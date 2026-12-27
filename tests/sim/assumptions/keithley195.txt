@@ -1,0 +1,47 @@
+# What the pretend 195A in src/beamfind/sim/keithley_x.py assumes beyond keithley197.txt, whose
+# entries on strings, on old readings and on a baseline hold for it too. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The pages are those of the 195A's
+# instruction manual, 195A-901-01 Rev F, as printed. What it doesn't say is marked as a guess.
+
+The status word: the model, a space, then the trigger, the function, the range, the end signal,
+two of the buffer, the rate, the service requests, zero, two of the delay, the multiplexer, the
+self-test, the format, the source, the filter and two for how a reply ends (p. 4-20). A 195
+begins its own with 195 and a space (its manual, 195-901-01 Rev C, p. 4-19). Not yet settled on
+the bench.
+
+The two bytes of the delay are no text (p. 4-20, note 8). Guess, the stricter one: a line feed
+and a byte over 127. Not yet settled on the bench.
+
+It wakes up in DC volts, with two samples of one line cycle, the filter of 8 readings and T6,
+continuous on the external trigger (p. 4-13). Guess: in autorange, where the table has the 1000 V
+range. Not yet settled on the bench.
+
+F, R, S, P, Z and T do what Table 4-11 says (pp. 4-15 and 4-16), in the order of the string.
+Guess, the stricter one: F also brings the rate and the filter that the panel has for that
+function (p. 2-5), so those have to come after it. Not yet settled on the bench.
+
+A reading takes all the samples of its rate, times those of the filter, each as long as the
+specifications give for the first byte after a trigger: 17, 30 or 114 ms. Guess: also with the
+filter on, so that nothing in it is from before the trigger, as the TRIG light suggests, which
+flashes until the last one is in (p. 2-7). Not yet settled on the bench.
+
+Guess, the stricter one: what begins within 2 s of a change of function is a tenth too low. The
+manual gives only 6.5 ms before each measurement (p. 4-20), and others who drive a 195 wait 2 s.
+Not yet settled on the bench.
+
+T6 and T7 wait for the TRIG key or a pulse (p. 4-19), which nobody gives here. Guess, the
+stricter one: after T1, T6 alone doesn't start the measurements again. Not yet settled on the
+bench.
+
+Z1 stores a new baseline also while zero is on (p. 4-18). Each function has its own (p. 4-18), and
+here only the last one is kept. Not yet settled on the bench.
+
+It has the Model 1950 option. Without it the panel shows NO OP for AC and AMPS (p. 2-5), and what the
+command for AC volts does isn't said. Not yet settled on the bench.
+
+Any setting that comes while it's in current counts as one that touched the circuit. By pp. 7-12
+to 7-14 only the function and the range move relays there. Not yet settled on the bench.
+
+A key that's pressed over the bus, the buffer, temperature, the formats without a prefix and the
+values of a calibration aren't played. A calibration is only noted. Not yet settled on the bench.

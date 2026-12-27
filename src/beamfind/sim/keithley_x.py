@@ -1,9 +1,10 @@
-"""A pretend Keithley 197 or 175 behind a pretend network adapter: the readings, the status
-word and the codes that Beamfind sends.
+"""A pretend Keithley 197, 175 or 195A behind a pretend network adapter: the readings, the
+status word and the codes that Beamfind sends.
 
 The pages are those of the Model 1973 interface manual (1973-901-01 Rev C), as printed, and
-"1753" those of the 175's (1753-901-01 Rev E). What it assumes beyond them is in
-``tests/sim/assumptions/keithley197.txt``.
+"1753" those of the 175's (1753-901-01 Rev E). In ``SimKeithley195`` they're those of the
+195A's manual (195A-901-01 Rev F). What it assumes beyond them is in
+``tests/sim/assumptions/keithley197.txt`` and ``keithley195.txt``.
 """
 
 import math
@@ -16,10 +17,6 @@ from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 DCV, ACV, OHM, DCA, ACA, DC_DB, AC_DB = CODES = 0, 1, 2, 4, 5, 6, 7  # p. 4-7
 _NAMES = ("DCV", "ACV", "OHM", "DCA", "ACA", "DCD", "ACD")
 _LETTERS = dict(zip(CODES, _NAMES, strict=True))
-# What each command takes (Table 4-3, p. 4-5). A string with anything else is dropped whole.
-_COMMAND = re.compile(
-    rb"[ \r\n]|(?P<code>R[0-5]|[ZDKGB][01]|T[0-5]|U0|L0)|(?P<value>V[+-]?[\d.]+)"
-)
 # The highest number of each range, by its code.
 _VOLTS = (0.2, 2, 20, 200, 1000)
 _OHMS = (200, 2e3, 2e4, 2e5, 2e8)
@@ -42,6 +39,11 @@ class SimKeithley197:
     for silence.
     ``refuses`` are codes that this meter doesn't take. ``calibrated`` is whether anything
     reached its calibration."""
+
+    # What each command takes (Table 4-3, p. 4-5). A string with anything else is dropped whole.
+    commands = re.compile(
+        rb"[ \r\n]|(?P<code>R[0-5]|[ZDKGB][01]|T[0-5]|U0|L0)|(?P<value>V[+-]?[\d.]+)"
+    )
 
     def __init__(self, model: str = "197", *, clock: Callable[[], float]) -> None:
         self._clock = clock
@@ -80,14 +82,19 @@ class SimKeithley197:
         """Start one, unless one is under way."""
         if self._now is not None:
             return
+        source = {DC_DB: DCV, AC_DB: ACV}.get(self.function, self.function)
+        value = self.inputs.get(source, 0.0)
+        self._now = _Measurement(self.function, self.range, value, at + self._takes_s())
+
+    def _takes_s(self) -> float:
         slow = self.function == OHM
         if self.model == "197":
-            takes = 0.65 if slow else 0.5  # the specifications
-        else:
-            takes = 1.0 if slow else 0.7  # 1753, the specifications
-        source = {DC_DB: DCV, AC_DB: ACV}.get(self.function, self.function)
-        value = self.inputs[source]
-        self._now = _Measurement(self.function, self.range, value, at + takes)
+            return 0.65 if slow else 0.5  # the specifications
+        return 1.0 if slow else 0.7  # 1753, the specifications
+
+    def _tops(self, function: int) -> tuple[float, ...]:
+        """The highest number of each range, from the code 1."""
+        return {OHM: _OHMS, DCA: _AMPS, ACA: _AMPS}.get(function, _VOLTS)
 
     def _measure(self) -> None:
         while self._now is not None and self._now.ends <= self._clock():
@@ -99,8 +106,8 @@ class SimKeithley197:
 
     def _text(self, done: _Measurement) -> str:
         """One reading (Figure 4-3, p. 4-10)."""
-        value, places = done.value, 5 if self.model == "197" else 4
-        ranges = {OHM: _OHMS, DCA: _AMPS, ACA: _AMPS}.get(done.function, _VOLTS)
+        value, places = done.value, 4 if self.model == "175" else 5
+        ranges = self._tops(done.function)
         tops = [ranges[done.range - 1]] if done.range else ranges
         top = next((top for top in tops if abs(value) <= 1.1 * top), None)
         flag = "N"
@@ -136,13 +143,16 @@ class SimKeithley197:
         """One string up to its X, or nothing of it (p. 4-3)."""
         at, found = 0, []
         while at < len(string):
-            command = _COMMAND.match(string, at)
+            command = self.commands.match(string, at)
             if command is None or command[0].decode() in self.refuses:
                 return
             at = command.end()
             if command["code"]:
                 found.append(command["code"].decode())
-            self.calibrated |= bool(command["value"]) or command["code"] == b"L0"
+            self.calibrated |= bool(command["value"]) or command["code"] in (
+                b"L0",
+                b"L1",
+            )
         for code in found:
             self._set(code[0], int(code[1]))
         if self.trigger in (4, 5):  # X is the trigger
@@ -190,7 +200,7 @@ class SimKeithley197:
             self._begin(self._clock())
         if self._word_due:
             self._word_due = False
-            return 0.0, f"{self._word()}\r\n".encode(), True
+            return 0.0, f"{self._word()}\r\n".encode("latin-1"), True
         after = 0.0
         if waited is None:
             if self._now is None or self._now.ends - self._clock() > wait_s:
@@ -204,14 +214,87 @@ class SimKeithley197:
         return after, f"{waited}\r\n".encode(), True
 
 
+class SimKeithley195(SimKeithley197):
+    """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
+    it in current, where one can open or close the circuit."""
+
+    commands = re.compile(  # Table 4-11, pp. 4-15 and 4-16
+        rb"[ \r\n]|(?P<code>[FP][0-6]|[RT][0-7]|S\d|[ZKBA][01]|G[0-5]|U0|L1|H\d)"
+        rb"|(?P<value>V[+-]?[\d.]+)"
+    )
+
+    def __init__(self, model: str = "195A", *, clock: Callable[[], float]) -> None:
+        # What it wakes up with (Table 4-10, p. 4-13)
+        self.speed, self.filter, self.source, self.multiplex = 2, 3, 0, 0
+        self.disturbed = False
+        self._settled_at = 0.0
+        super().__init__(model, clock=clock)
+        self.trigger = 6
+
+    def _begin(self, at: float) -> None:
+        """One that begins within 2 s of a change of function is wrong."""
+        super()._begin(at)
+        if self._now is not None and at < self._settled_at:
+            self._now.value *= 0.9
+
+    def _takes_s(self) -> float:
+        """All the samples of the rate and of the filter (Tables 4-13 and 4-14), each as long
+        as the specifications have it."""
+        one = 0.017 if self.speed == 0 else 0.03 if self.speed < 6 else 0.114
+        samples = (1, 1, 2, 4, 8, 16, 1, 2, 4, 8)[self.speed]
+        return one * samples * (1, 64, 32, 8)[self.filter]
+
+    def _tops(self, function: int) -> tuple[float, ...]:
+        """Table 4-12, p. 4-17."""
+        return {
+            DCV: (0.02, 0.2, 2, 20, 200, 1000, 1000),
+            ACV: (0.2, 0.2, 2, 20, 200, 700, 700),
+            OHM: (20, 200, 2e3, 2e4, 2e5, 2e6, 2e7),
+        }.get(function, (2e-5, 2e-4, 2e-3, 0.02, 0.2, 2, 2))
+
+    def _carry_out(self, string: bytes) -> None:
+        in_current = self.function in (DCA, ACA)
+        if in_current and string.strip() != b"U0":
+            self.disturbed = True
+        super()._carry_out(string)
+
+    def _set(self, letter: str, digit: int) -> None:
+        if letter == "F":
+            now = (DCV, ACV, OHM, DCA, ACA)[digit]
+            if now != self.function:
+                self._settled_at = self._clock() + 2.0
+            # Each function has a rate and a filter of its own at the panel (p. 2-5).
+            self.function, self.speed, self.filter = now, 6 if now == ACV else 2, 2
+        elif letter == "R":
+            self.range = digit
+        elif letter in "SPBA":
+            name = {"S": "speed", "P": "filter", "B": "source", "A": "multiplex"}[
+                letter
+            ]
+            setattr(self, name, digit)
+        elif letter == "Z" and digit:
+            self.baseline = self.function, None
+        elif letter != "G":  # the formats without a prefix aren't played
+            super()._set(letter, digit)
+
+    def _word(self) -> str:
+        """Table 4-15, p. 4-20, with two bytes for the delay that are no digits."""
+        function = (DCV, ACV, OHM, DCA, ACA).index(self.function)
+        return (
+            f"{self.model} {self.trigger}{function}{self.range}000{self.speed}0"
+            f"{self.relative:d}\n\xff{self.multiplex}04{self.source}{self.filter}=:"
+        )
+
+
 def sim_adapter(
     link: str,
     serial: str,
     *,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    meter: type[SimKeithley197] = SimKeithley197,
 ) -> SimGateway:
-    """An adapter with this serial number, and a 197 at ``link``."""
+    """An adapter with this serial number, and ``meter`` at ``link``."""
     says = SimAnswerer({b"*IDN?\n": f"ACME,GPIB adapter,{serial},1.0\n".encode()})
-    devices = {"inst0": says, link: SimKeithley197(clock=clock)}
+    devices = {"inst0": says, link: meter(clock=clock)}
     return SimGateway(devices, clock=clock, sleep=sleep)
