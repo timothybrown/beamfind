@@ -6,8 +6,8 @@ that's outside the data sheet's ranges, or that another setting would still cut 
 A family's row and these attributes say what differs: ``settings`` (each one's catalog entry
 and argument), ``words`` for a shape or polarity, ``high_z``, ``takes`` (what each waveform
 has), ``off_only`` (what waits until the output is off), ``not_peaks`` (its modes that go past
-the levels shown, and why), ``no_peaks`` (its waveforms without any) and ``menus`` (where its
-channels are coupled). With a ``pulse_hold`` of "duty" in its settings, a pulse keeps its duty
+the levels shown, and why), ``no_peaks`` (its waveforms without any), ``leaves`` (what's left
+to the panel) and ``menus`` (where its channels are coupled). With a ``pulse_hold`` of "duty" in its settings, a pulse keeps its duty
 cycle as the frequency changes, else its width."""
 
 import re
@@ -33,6 +33,7 @@ from beamfind.words import listed
 from beamfind.workers import Refused, SequenceContext
 
 ENDS = {"high", "low"}
+FREQUENCIES = {"frequency", "sweep_start", "sweep_stop"}
 SWING = {"amplitude", "offset", *ENDS}
 # What else can read differently after a setting. A waveform has values of its own.
 MOVES = {
@@ -94,6 +95,7 @@ class TwoChannelGenerator(GeneratorDriver):
     moves = MOVES
     instead = _INSTEAD  # what to do about a setting that it hasn't got
     turn_off = ". Turn that off at the generator."  # after each of ``not_peaks``
+    leaves = "modulation, sweep, burst and noise"  # to the panel
     # Where an inverted output's offset goes isn't known: why, for its two refusals. A family
     # that knows it has None.
     inverted_offset = None
@@ -180,8 +182,8 @@ class TwoChannelGenerator(GeneratorDriver):
         if name not in self.settings:
             instead = self.instead.get(
                 name,
-                "It leaves modulation, sweep, burst and noise to the panel. Set that there,"
-                " and turn the output on there too.",
+                f"It leaves {self.leaves} to the panel. Set that there, and turn the output"
+                " on there too.",
             )
             raise ToolError(f"Beamfind can't set {name} on this generator. {instead}")
         entry, argument = self.settings[name]
@@ -245,6 +247,10 @@ class TwoChannelGenerator(GeneratorDriver):
         near = row.hz_near if name == "frequency" else 6 * 10**-row.digits
         return isclose(actual, value, rel_tol=near, abs_tol=1e-12)
 
+    def highest(self, settings: Settings) -> float:
+        """The highest frequency that the signal reaches, or 0 if it isn't known."""
+        return settings.get("frequency") or 0.0
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
@@ -255,19 +261,21 @@ class TwoChannelGenerator(GeneratorDriver):
             old = current.get(name)
             return old is None or changes[name] >= old
 
-        old = current.get("frequency") or 0
-        most = self._row.step(changes.get("frequency", old))[1]
-        less = most < self._row.step(0)[1] and most <= self._row.step(old)[1]
+        old = self._row.step(self.highest(current))[1]
+        most = self._row.step(self.highest(current | changes))[1]
+        less = most < self._row.step(0)[1] and most <= old
         up = "frequency" in changes and grows("frequency")
         held = "duty" if current.get("pulse_hold") == "duty" else "width"
 
         def place(name: str) -> int:
             if name in ("shape", "polarity"):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
+            if name == "sweep":
+                return 1
             if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):
                 return 8 if grows(name) else 1
             before = less if name in SWING else name == f"pulse_{held}" and up
-            return 2 if before else 3 if name == "frequency" else 4
+            return 2 if before else 3 if name in FREQUENCIES else 4
 
         return sorted(changes, key=place)
 
@@ -341,8 +349,8 @@ class TwoChannelGenerator(GeneratorDriver):
                 f" {self.inverted_offset[1]}. Set the polarity to normal first, or"
                 " give an amplitude with an offset of 0."
             )
-        old = settings.get("frequency") or 0.0
-        hz = min(changes.get("frequency", old), row.shape_max_hz.get(shape, 0.0))
+        old = self.highest(settings)
+        hz = min(self.highest(settings | changes), row.shape_max_hz.get(shape, 0.0))
         above, vpp = row.step(hz)
         if not (changes.keys() & SWING or vpp < row.step(old)[1]):
             return None

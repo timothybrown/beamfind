@@ -161,6 +161,7 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
 
 
 WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
+SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,DIR,UP"
 
 
 @pytest.mark.parametrize(
@@ -187,6 +188,9 @@ WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
+        (f"{SWEPT},SYM,1.2e-47,CARR,W", {"sweep_stop": 4e7, "sweep_mode": "manual"}),
+        (f"{SWEPT},CARR,W".replace("DIR,UP", "DIR,"), {"sweep": None}),
+        (SWEPT, {"sweep": None}),
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
         ("C1:CMBN", {"combined": None}),
     ],
@@ -235,7 +239,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ({"inverted": True, "offset": 1.0}, None, "inverted with an offset", None),
         ({"harmonics": True}, None, "harmonics are on", None),
         ({"mode": AM}, None, "modulation is on", None),
-        ({"mode": SWEEP}, None, "a sweep is on", None),
+        ({"mode": SWEEP}, (-2, 2), None, None),
+        ({"mode": SWEEP, "sweep_source": "EXT"}, None, "a sweep is on that a", None),
         ({"mode": BURST}, None, "a burst is on", None),
         ({"shape": "NOISE"}, None, "how high noise goes", None),
         ({"shape": "ARB"}, None, "how high arb goes", None),

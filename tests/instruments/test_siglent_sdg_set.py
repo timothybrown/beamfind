@@ -47,6 +47,14 @@ DC = of(shape="DC", dc=-3.0, load=50, amplitude=20.0)
 LOGIC = of(shape="square", high=3.3, low=0.0)
 LOGICS = "LOAD,HZ WVTP,SQUARE HLEV,3.3 LLEV,0"
 EDGY, SHORTER = PULSE | of(rise=2e-8), "RISE,0.00000001 WIDTH,0.00000002"
+ONCE = of(sweep=True, sweep_start=100.0, sweep_stop=1e4, sweep_time=0.5)
+ONCE |= of(sweep_spacing="logarithmic", sweep_mode="manual")
+ONCES = "STOP,10000 START,100 TRSR,MAN SWMD,LOG TIME,0.5"
+SWEPT, WIDE = of(mode=SWEEP), of(sweep=True, sweep_stop=9e3)
+RAMPS = "WVTP,RAMP STATE,ON STOP,9000"
+OTHER = of(sweep_source="EXT", sweep_direction="DOWN")
+OTHERS = "LOAD,50 STATE,ON TRSR,INT DIR,UP START,9 STOP,99"
+UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
     ("CH1", {}, of(amplitude=12.345702), "AMP,12.345702", {}),  # it shows six digits
@@ -70,6 +78,13 @@ SETTINGS = [
     ("CH1", SLOW, of(frequency=25e6, pulse_duty=50.0), "FRQ,25000000 DUTY,50", {}),
     ("CH1", TURNED, of(offset=1.0, polarity="normal"), "PLRT,NOR OFST,1", {}),
     ("CH1", UP, of(polarity="inverted", offset=0.0), "OFST,0 PLRT,INVT", {}),
+    ("CH1", {}, ONCE, f"STATE,ON {ONCES}", of(sweep_stop=1e4, sweep_source="MAN")),
+    ("CH2", OTHER, of(sweep=True, sweep_start=9.0, sweep_stop=99.0), OTHERS, UPWARDS),
+    ("CH1", SLOW, of(shape="ramp") | WIDE, RAMPS, of(sweep_stop=9e3)),
+    ("CH1", SWEPT, of(sweep_stop=3e7, amplitude=10.0), "AMP,10 STOP,30000000", {}),
+    ("CH1", SWEPT | FAST, of(sweep=False, frequency=9.0), "STATE,OFF FRQ,9", {}),
+    ("CH1", SWEPT, of(shape="square"), "WVTP,SQUARE", of(mode=None)),
+    ("CH1", {}, of(shape="dc", sweep=False), "WVTP,DC STATE,OFF", {}),
 ]
 
 
@@ -85,6 +100,7 @@ async def test_settings_go_out_one_by_one_and_read_back(
         assert not found.error and found.data["unexpected"] == [], found.text
         assert [m.split()[1] for m in sent(r)] == messages.split()
         held, settings = vars(r.sim.channels[name]), found.data["after"]["settings"]
+        assert ("ended CH1's sweep" in found.text) is (messages == "WVTP,SQUARE")
         assert {key: held[key] for key in holds} == pytest.approx(holds)
         asked = change | ({"phase": 1.5 * math.pi} if "phase" in change else {})
         assert {key: settings[key] for key in asked} == pytest.approx(asked)
@@ -139,6 +155,15 @@ REFUSED = [
     ("CH1", {}, of(pulse_period=1e-3), "Give the frequency."),
     ("CH1", {}, of(phase=1.0), "Choose Phase-locked"),
     ("CH1", {}, of(shape="pulse", frequency=1e7), "Only the shape was set."),
+    ("CH1", {}, of(sweep=True, sweep_start=2e3), "Only the sweep was set."),
+    ("CH1", {}, of(sweep_stop=9.0), "Give sweep=True with sweep_stop"),
+    ("CH1", SWEPT, of(shape="ramp", sweep_stop=9.0), "Give sweep=True with sweep_stop"),
+    ("CH1", SWEPT, of(frequency=9.0), "Give sweep_start and sweep_stop, or"),
+    ("CH1", SWEPT, of(sweep_start=1501.0), "1501 Hz is above 1500 Hz"),
+    ("CH1", SWEPT, of(sweep_center=9.0), "Give sweep_start and sweep_stop."),
+    ("CH1", {}, WIDE | of(shape="ramp", sweep_stop=2e6), "up to 1000000 Hz, not 2"),
+    ("CH1", SLOW, of(sweep=True), "The shape pulse has no sweep"),
+    ("CH1", of(amplitude=15.0), WIDE | of(sweep_stop=3e7), "above 20 MHz, not 15"),
 ]
 
 
@@ -154,7 +179,8 @@ async def test_what_it_would_cut_off_or_hasnt_got_is_refused_first(
         before = vars(r.sim.channels[name]).copy()
         found = await r.call("gen_configure", channel=name, **change)
         assert found.error and why in found.text, found.text
-        only = ["C1:BSWV WVTP,PULSE"] if "Only" in why else []
+        only = ["C1:BSWV WVTP,PULSE"] if "Only the shape" in why else []
+        only += ["C1:SWWV STATE,ON"] * ("Only the sweep" in why)
         assert sent(r) == only and (only or vars(r.sim.channels[name]) == before)
 
 
@@ -224,9 +250,10 @@ def couple(r, how):
 
 
 COUPLED = ["tracking", "frequency", "amplitude", "phase", "CH2 combined", "unread"]
-FOUND = [of(mode=AM), of(mode=SWEEP), of(mode=BURST), of(harmonics=True)]
+FOUND = [of(mode=AM), SWEPT | OTHER, of(mode=BURST), of(harmonics=True)]
 FOUND += [of(shape="NOISE"), of(inverted=True, offset=1.0), of(combined=True)]
 SINCE = [of(amplitude=6.0), of(load=50, amplitude=9.0), of(frequency=2e3), of(on=True)]
+SINCE += [SWEPT]
 
 
 @pytest.mark.parametrize("since", [*COUPLED, *FOUND, *SINCE], ids=str)
@@ -304,6 +331,11 @@ LIVE = [
     ({}, of(shape="Square"), "Turn CH1 off to change its shape"),
     ({}, of(polarity="inverted"), "Turn CH1 off to change its polarity"),
     ({}, of(amplitude=5.0), "within CH1's approved range"),
+    (SWEPT, of(sweep_start=2e3, sweep_stop=3e3), "STOP,3000 START,2000"),
+    (SWEPT, of(sweep_time=2.0, sweep_spacing="logarithmic"), "SWMD,LOG TIME,2"),
+    (SWEPT, of(sweep=False), "Turn CH1 off to change its sweep"),
+    ({}, WIDE, "Turn CH1 off to change its sweep"),
+    (SWEPT, of(frequency=9.0), "Give sweep_start and sweep_stop, or"),
 ]
 
 
@@ -328,6 +360,46 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         r.sim.handle(b"C1:BSWV FRQ,2000")
         assert not (await r.call("gen_output_off", channels=["CH1"])).error
         assert not r.sim.channels["CH1"].on
+
+
+async def test_a_sweep_is_approved_in_words_and_sent_on_request(tmp_path, monkeypatch):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        one = r.sim.channels["CH1"]
+        found = await r.call("gen_trigger", channel="CH1")
+        assert "no sweep that waits for a trigger" in found.text and sent(r) == []
+        await r.call("gen_configure", channel="CH1", **ONCE)
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert given["expect"]["CH1"] == (
+            "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"
+            " 0 V: peaks −2 V to +2 V at High Z"
+        )
+        assert "symmetry, sweep and pulse settings may change" in given["notes"][1]
+        # The same ends, but by itself.
+        r.sim.panel_set("CH1", sweep_source="INT")
+        assert (await r.call("gen_output_on", **given)).error and not one.on
+        r.sim.panel_set("CH1", sweep_source="MAN")
+        r.sim.panel_output("CH1")  # not by this session, so its sweep isn't either
+        found = await r.call("gen_trigger", channel="CH1")
+        assert "no current approval" in found.text and not one.sweeps
+        r.sim.panel_output("CH1")
+        assert not (await r.call("gen_output_on", **given)).error
+        sent(r)
+        assert not (await r.call("gen_trigger", channel="CH1")).error
+        assert sent(r) == ["C1:SWWV MTRIG"] and one.sweeps == 1 and one.on
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_a_sweep_that_somebody_ends_is_told(tmp_path, monkeypatch, live):
+    """What's sent after that is thrown away without a word."""
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.sim.panel_set("CH1", mode=SWEEP)
+        if live:
+            await turned_on(r, "CH1")
+        r.tap.before = lambda sent: "SWMD" in sent and r.sim.panel_set("CH1", mode=None)
+        change = of(sweep_time=2.0, sweep_spacing="logarithmic")
+        found = await r.call("gen_configure", channel="CH1", **change)
+        assert found.error and "sweep_spacing" in found.text, found.text
+        assert sent(r) == ["C1:SWWV SWMD,LOG"]
 
 
 async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeypatch):

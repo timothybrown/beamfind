@@ -9,6 +9,8 @@ value outside the data sheet's ranges, sends one setting at a time and reads the
 after each. A setting can also get lost behind one that still runs, and the question in
 between prevents that.
 
+It sweeps by itself or on request. Its other modes are only read, and set nothing then.
+
 Each answer starts with its question's header, and with that its channel. One that names
 another channel, or hasn't the guide's form, counts for nothing."""
 
@@ -23,11 +25,16 @@ from beamfind.catalog.scpi import render
 from beamfind.config import UnitConfig
 from beamfind.generator.levels import Load, Setting, Settings, at_load
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments._two_channels import TwoChannelGenerator, TwoChannelRow
-from beamfind.instruments.base import IdentitySequence, ModelRow, OutputState
+from beamfind.instruments._two_channels import (
+    MOVES,
+    TwoChannelGenerator,
+    TwoChannelRow,
+)
+from beamfind.instruments.base import IdentitySequence, ModelRow, OutputState, ToolError
 from beamfind.sim.siglent_sdg import SimSiglentSDG
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import Usbtmc, Vxi11
+from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
 _NUMBER = r"([+-]?\d+(?:\.\d+)?(?:e[+-]\d+)?)"
@@ -65,9 +72,26 @@ _TAKES: Final = {
     for shape, keys in _WAVES.items()
 }
 _TAKES["pulse"].add("pulse_duty")
+# UM p. 70 has these and stored waveforms. The others only take it off.
+_SWEPT: Final = ("sine", "square", "ramp")
+_PARTS: Final = {f"sweep_{x}" for x in ("start", "stop", "time", "spacing", "mode")}
+for _shape, _takes in _TAKES.items():
+    _takes |= {"sweep"} | (_PARTS if _shape in _SWEPT else set())
 _WORDS: Final = {
     "shape": {shape.lower(): shape for shape in _WAVES},
     "polarity": {"normal": "NOR", "inverted": "INVT"},
+    "sweep_spacing": {"linear": "LINE", "logarithmic": "LOG"},
+    "sweep_mode": {"auto": "INT", "manual": "MAN"},
+}
+# A sweep's middle is the plain frequency, as owners read it.
+_MOVES: Final = MOVES | {
+    "shape": MOVES["shape"] | {"sweep"},
+    "sweep_mode": {"sweep_source"},
+    **{x: {"frequency", "square_duty"} for x in ("sweep", "sweep_start", "sweep_stop")},
+}
+_INSTEAD: Final = TwoChannelGenerator.instead | {
+    **dict.fromkeys(("sweep_center", "sweep_span"), "Give sweep_start and sweep_stop."),
+    **dict.fromkeys(("sweep_hold", "sweep_return"), "Leave it out."),
 }
 # What the answer may have beside them.
 _BESIDE: Final = {"WVTP", "PERI", "AMPVRMS", "AMPDBM", "MAX_OUTPUT_AMP"}
@@ -75,7 +99,7 @@ _BESIDE: Final = {"WVTP", "PERI", "AMPVRMS", "AMPDBM", "MAX_OUTPUT_AMP"}
 _NOT_PEAKS: Final = {
     # untested: sdg-am-refused
     "modulation": "modulation is on, and AM may go past the levels that are shown",
-    "sweep": "a sweep is on, which Beamfind doesn't work out yet",
+    "sweep": "a sweep is on that a signal at the rear panel starts",
     "burst": "a burst is on, which Beamfind doesn't work out yet",
     "harmonics": "harmonics are on, and they come on top of the levels that are shown",
     "combined": "Wave Combine is on, and it adds the other channel's signal",
@@ -87,6 +111,15 @@ _COUPLED: Final = {
     "ACOUP": "amplitude coupling",
 }
 _SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
+# A sweep's parts by their words in the answer, and what each can say (PG pp. 25 and 26).
+_SWEEP: Final = {
+    "START": ("sweep_start", "HZ"),
+    "STOP": ("sweep_stop", "HZ"),
+    "TIME": ("sweep_time", "S"),
+    "SWMD": ("sweep_spacing", {"LINE": "linear", "LOG": "logarithmic", "STEP": "step"}),
+    "DIR": ("sweep_direction", {"UP": "up", "DOWN": "down", "UP_DOWN": "up and down"}),
+    "TRSR": ("sweep_source", _SOURCES),
+}
 # Each setting's catalog entry, and its argument's name there.
 _SETTINGS: Final = {
     "shape": ("wave.shape", "shape"),
@@ -101,13 +134,19 @@ _SETTINGS: Final = {
         name: (f"wave.{name}", name)
         for name in ("frequency", "amplitude", "offset", "high", "low", "phase")
     },
+    "sweep": ("sweep.state", "state"),
+    "sweep_mode": ("sweep.source", "source"),
+    **{f"sweep_{x}": (f"sweep.{x}", x) for x in ("start", "stop", "time", "spacing")},
 }
 
 
 @dataclass(frozen=True)
 class SDGRow(TwoChannelRow):
     profile: str
-    may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
+    names_sweep: ClassVar[bool] = True
+    may_change: ClassVar[str] = (
+        "levels, frequency, phase, symmetry, sweep and pulse settings"
+    )
     # untested: sdg-load-rounding
     # An owner's SDG2042X showed six digits.
     odd_load_v: ClassVar[str] = "0.0003"
@@ -201,8 +240,12 @@ class SiglentSDG(TwoChannelGenerator):
     # untested: sdg-shape-off-only
     # untested: sdg-polarity-off-only
     # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
-    # where an offset goes when the output is inverted isn't known.
-    off_only = ("shape", "polarity")
+    # where an offset goes when the output is inverted isn't known. A sweep comes on as it
+    # was last used, which nobody has approved.
+    off_only = ("shape", "polarity", "sweep", "sweep_mode")
+    moves = _MOVES
+    instead = _INSTEAD
+    leaves = "modulation, burst and noise"
     not_peaks = _NOT_PEAKS
     no_peaks = _NO_PEAKS
     menus = ("Utility > CH Copy Coupling", "Utility > Output Setup")
@@ -299,8 +342,9 @@ class SiglentSDG(TwoChannelGenerator):
             self._odd(ctx, f"C{channel[2:]}:BSWV?", found.string)
         if settings["shape"] == "sine":  # with another one no answer may come
             settings["harmonics"] = self._harmonics(ctx, channel)
-        for mode in ("modulation", "sweep", "burst"):
-            settings |= self._mode(ctx, mode, channel)
+        settings |= self._mode(ctx, "modulation", channel)
+        settings |= self._sweep(ctx, channel)
+        settings |= self._mode(ctx, "burst", channel)
         found = self._ask(ctx, "combine", "(ON|OFF)", channel)
         settings["combined"] = found and found[1] == "ON"
         found = self._ask(ctx, "phase.mode", "(PHASE-?LOCKED|INDEPENDENT)")
@@ -379,6 +423,27 @@ class SiglentSDG(TwoChannelGenerator):
         said = source and _SOURCES.get(source[1], source[1])
         return {mode: kind, f"{mode}_source": said}
 
+    def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
+        """Whether it's on, and then all of its parts, or None if one is missing. Newer
+        firmware has more in the answer, which doesn't count."""
+        form = "STATE,(?:OFF|ON,(.+),CARR,.+)"
+        found = self._ask(ctx, "sweep", form, channel)
+        if found is None or found[1] is None:
+            return {"sweep": found and False}
+        said, settings = self._pairs(found), {"sweep": True}
+        for word, (name, means) in _SWEEP.items():
+            value = said.get(word, "")
+            if isinstance(means, str):
+                number = re.fullmatch(_NUMBER + means, value)
+                settings[name] = number and float(number[1])
+            else:
+                settings[name] = means.get(value)
+        if None in settings.values():
+            self._odd(ctx, f"C{channel[2:]}:SWWV?", found.string)
+            return {"sweep": None}
+        modes = {"internal": "auto", "manual": "manual"}
+        return settings | {"sweep_mode": modes.get(settings["sweep_source"])}
+
     def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
         """Another channel's signal counts as external."""
         found = {}
@@ -392,6 +457,8 @@ class SiglentSDG(TwoChannelGenerator):
         # untested: sdg-harmonics-unread
         unasked = self._silent and settings.get("harmonics", True) is None
         known = settings | ({"harmonics": False} if unasked else {})
+        if settings.get("sweep_mode"):  # nothing from outside starts it
+            known["sweep"] = False
         return super().peaks_unknown(known)
 
     def coupling(self, ctx: SequenceContext) -> str | None:
@@ -435,6 +502,92 @@ class SiglentSDG(TwoChannelGenerator):
 
     # Its levels are always in Vpp, and its panel is never locked.
     set_vpp = release_panel = TwoChannelGenerator._never
+
+    def write_setting(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
+    ) -> set[str]:
+        """An owner's SDG2042X threw away what's sent of a sweep while it's off. It comes on
+        as it was last used, so here also with another source or downwards."""
+        moved = super().write_setting(ctx, channel, name, value, current)
+        if name == "sweep" and value:
+            n = int(channel[2:])
+            if not self._sweep(ctx, channel).get("sweep_mode"):
+                ctx.send("sweep.source", {"n": n, "source": "INT"})
+            if self._sweep(ctx, channel).get("sweep_direction") != "up":
+                ctx.send("sweep.direction", {"n": n, "direction": "UP"})
+        elif name == "shape" and current["sweep"]:
+            ctx.note(f"The new waveform ended {channel}'s sweep.")
+        return moved
+
+    def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
+        """A sweep's old start and stop can only be read once it's on."""
+        first = super().comes_first(changes, current)
+        opens = changes.get("sweep") and not current["sweep"]
+        return first or ("sweep" if opens else None)
+
+    def highest(self, settings: Settings) -> float:
+        if settings.get("sweep"):
+            return settings.get("sweep_stop") or 0.0
+        return super().highest(settings)
+
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        """An owner's kept the start and the stop from passing each other."""
+        stop, start = changes.get("sweep_stop"), current.get("sweep_start")
+        if None not in (stop, start) and stop >= start:
+            changes = {"sweep_stop": stop} | changes
+        return super().setting_order(changes, current)
+
+    def range_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        return self._sweep_problem(changes, settings) or super().range_problem(
+            changes, settings
+        )
+
+    def _sweep_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        shape = str(changes.get("shape", settings["shape"]))
+        # A new waveform ends it.
+        on = changes.get("sweep", settings["sweep"] and "shape" not in changes)
+        if not on:
+            if parts := sorted(changes.keys() & _PARTS):
+                return f"Give sweep=True with {listed(parts)}, since the sweep is off then."
+            return None
+        if shape not in _SWEPT:
+            return f"The shape {shape} has no sweep. Choose {listed(_SWEPT, 'or')}."
+        if "frequency" in changes:
+            return (
+                "While a sweep is on, its start and stop set the frequency. Give"
+                " sweep_start and sweep_stop, or sweep=False to turn it off."
+            )
+        after = settings | changes
+        start, stop = after.get("sweep_start"), after.get("sweep_stop")
+        if None not in (start, stop) and start > stop:
+            return (
+                "A sweep goes up, so sweep_start can't be above sweep_stop:"
+                f" {start:.10g} Hz is above {stop:.10g} Hz."
+            )
+        top = self._row.shape_max_hz[shape]
+        if (highest := max(start or 0.0, stop or 0.0)) > top:
+            return f"A {shape} sweeps up to {top:.10g} Hz, not {highest:.10g} Hz."
+        return None
+
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        if self._sweep(ctx, channel).get("sweep_mode") != "manual":
+            raise ToolError(
+                f"{channel} has no sweep that waits for a trigger. For one, use"
+                f' {self.unit.name}_configure with sweep=True and sweep_mode="manual"'
+                " while its output is off."
+            )
+        ctx.send("sweep", {"n": int(channel[2:]), "part": "MTRIG"})
 
     def level_problem(
         self, changes: dict[str, Setting], settings: Settings, shape: str
