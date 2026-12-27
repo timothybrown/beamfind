@@ -89,7 +89,6 @@ from beamfind.instruments.base import (
     check_kept,
     equipment_class,
     inherits,
-    live_in,
     own_methods,
     tool,
     tool_effects,
@@ -905,8 +904,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self._end_covers([channel])
             self._forget(ctx, channel)
             raise
-        if reading != live_in(ctx.unit.snapshot, channel):
-            self._record(ctx, {channel: reading})  # it took more than that one reply
         if reading != "on":
             self._end_covers([channel])
         return reading
