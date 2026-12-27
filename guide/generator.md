@@ -13,7 +13,7 @@ The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User 
 
 ### The AFG3021B
 
-**Nobody has confirmed the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it, and no grant covers it. The other AFG3000 models aren't supported yet.
+**We haven't tested the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, its turn-off too, so stay within reach of the panel. We still have some questions, above all whether its panel locks while Beamfind uses it. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/generator.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then, and no grant covers it. The other AFG3000 models aren't supported yet.
 
 **To stop it at the panel:**
 

@@ -250,8 +250,10 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
 
 ## Scope
 
-It has no limits, timer or switchable outputs. PROBE COMP stays on after `bench_safe`
-(Tektronix user manual 077-0724-00, p. 38).
+It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
+`bench_safe` (user manual 077-0724-00, p. 38), and so does a Rigol DS1000Z's test signal. A
+DS1000Z takes no new recording by itself yet: say so once, and point to
+`guide/rigol-ds1000z.md`.
 
 ## On a serial port: a meter or a load
 

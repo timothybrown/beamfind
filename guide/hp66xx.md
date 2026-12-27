@@ -3,7 +3,7 @@
 This page is for the 6631B, 6632B, 6633B and 6634B, the 66332A, and the 6611C, 6612C, 6613C and 6614C, by HP, Agilent or Keysight. Each has one output, which Beamfind calls CH1. They're reached over GPIB, through [an adapter that speaks VXI-11](bench-file.md#an-instrument-behind-a-network-adapter). Their serial port isn't supported yet, and neither is an older 6632A, 6633A or 6634A, or a 664xA or 665xA.
 
 > [!WARNING]
-> **Nobody has tried this on a real supply yet.** Beamfind's commands come from the makers' guides, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until somebody has confirmed your model. You can be that person: the [bench sheet](../bench-sheets/hp66xx.md) is a short test that you run together with Claude.
+> **We haven't tested this on a real supply yet.** Beamfind's commands come from the makers' guides, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. We still have some questions, above all whether a setting reads back just as it was sent. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/hp66xx.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 On this page, UB is the user's guide of the B models and the 66332A (5962-8196), UC that of the C models (5962-8194), and P the programming guide for all of them (5962-8198).
 

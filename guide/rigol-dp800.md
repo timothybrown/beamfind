@@ -3,7 +3,7 @@
 This page is for the Rigol DP832, DP822 and DP821, each with or without an A at the end. For a Keithley 2220 or 2230, see [Using the supply](supply.md). If you have both, start with [what's different](#if-you-also-have-a-keithley).
 
 > [!WARNING]
-> **Nobody has tried this on a real supply yet.** Beamfind's commands for the DP800 come from Rigol's manuals, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until somebody has confirmed your model. You can be that person: the [bench sheet](../bench-sheets/rigol-dp800.md) is a short test that you run together with Claude.
+> **We haven't tested this on a real supply yet.** Beamfind's commands for the DP800 come from Rigol's manuals, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. We still have some questions, above all what the supply says of an output after a shutoff has tripped. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/rigol-dp800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP800 Programming Guide* (PGH03109-1110).
 

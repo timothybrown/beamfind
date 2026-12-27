@@ -13,13 +13,11 @@ from conftest import FakeClock
 from scope.conformance import CHECKS, DeviceTap, run_conformance
 from scope_truth import Claim, ClaimedChannel, Judge
 
-from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.capture_tools import _load_waveform
 from beamfind.config import BenchConfig
-from beamfind.instruments._rigol_ds1000z import RigolDS1000Z
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.scope.uncounted import AGE
 from beamfind.sim.rigol_ds1000z import Answers, Signal, SimRigolDS1000Z
 
@@ -28,7 +26,7 @@ DATA = ":WAVeform:DATA?"
 
 
 @pytest.fixture(name="bench")
-def rigol_bench(tmp_path, unit_config, monkeypatch):
+def rigol_bench(tmp_path, unit_config):
     @asynccontextmanager
     async def start(**answers):
         unit = unit_config(
@@ -40,8 +38,6 @@ def rigol_bench(tmp_path, unit_config, monkeypatch):
             wiring={},
             unconfirmed=True,
         )
-        drivers = load_drivers(None) | {RigolDS1000Z.model: RigolDS1000Z}
-        monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
         clock = FakeClock()
         answers = Answers(**({"recovers_by": "reopen"} | answers))
         sim = SimRigolDS1000Z(clock=clock.monotonic, answers=answers)
@@ -584,3 +580,27 @@ async def test_a_lost_reply_at_any_step_keeps_nothing_and_the_next_call_works(be
                 assert tap.received[mark] == "*IDN?"
                 kept = len(app.capture_store.list())
         assert not any(event.kind == "clear" for event in sim.log)
+
+
+async def test_a_direct_query_that_doesnt_apply_isnt_sent(bench):
+    """The guide has it only for some triggers, or not in roll mode. A real one may keep
+    silent, which costs the connection."""
+    never = {
+        ":TRIGger:HOLDoff?": {"trigger_type": "VID"},
+        ":TRIGger:COUPling?": {"source": "AC"},
+        ":TRIGger:NREJect?": {"trigger_type": "PULS"},
+        ":TRIGger:EDGe:LEVel?": {"source": "AC"},
+        ":TRIGger:EDGe:SLOPe?": {"trigger_type": "PULS"},
+        ":TRIGger:EDGe:SOURce?": {"trigger_type": "PULS"},
+        ":TIMebase:OFFSet?": {"time_mode": "ROLL"},
+    }
+    async with bench() as (call, sim, tap, _, _):
+        for text, panel in never.items():
+            ask = {"instrument": "scope", "command": text}
+            await call("command_query", **ask)
+            was = {name: getattr(sim.settings, name) for name in panel}
+            sim.panel_set(**panel)
+            mark = len(tap.received)
+            said = await call("command_query", fails=True, **ask)
+            assert "wasn't sent" in said and text not in tap.received[mark:], said
+            sim.panel_set(**was)

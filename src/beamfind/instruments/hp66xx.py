@@ -97,9 +97,8 @@ class HP66xx(SeparateSwitchSupply):
     family_label = "HP 66xx"
     bench_sheet = "hp66xx"
     checked_text = None
-    untested_sentence = (
-        "Nobody has tried it on a real one, so stay within reach of its power switch."
-    )
+    untested_sentence = "Stay within reach of its power switch."
+    unsure = "whether its settings read back just as they were sent"
     absent_next_step = (
         "check that the supply and the adapter are on and that the GPIB cable is in. Under"
         " its Address key, the address has to be the one in the bench file's link, and"

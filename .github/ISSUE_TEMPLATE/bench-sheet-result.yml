@@ -14,7 +14,7 @@ body:
     id: sheet
     attributes:
       label: Which sheet?
-      description: Supply, Rigol DP800, scope, meter, generator or load.
+      description: Its name in the list of sheets (bench-sheets/README.md), such as supply or scope-tds.
     validations:
       required: true
   - type: input

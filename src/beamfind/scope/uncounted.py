@@ -75,8 +75,8 @@ from beamfind.workers import Health, SequenceContext
 
 INSTRUCTIONS_PARAGRAPH = """\
 Scopes that don't count their recordings:
-- <instrument>_capture only reads what's on the screen. When that was recorded, and what \
-triggered it, isn't known.
+- <instrument>_capture only reads the screen. How old that is, and what triggered it, \
+isn't known.
 - Beamfind never clears a scope. If one stops answering, do what the refusal says.
 """
 # How long to wait for the scope's status to follow a run or a stop. Another make showed
@@ -383,6 +383,7 @@ def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> boo
 class UncountedScope(DigitalScope, metaclass=ABCMeta):
     """The scopes that have no count of their records. See the module docstring."""
 
+    instrument_label = "scope"
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     # The only ones that it takes. A wrong one that it rounds has moved other settings by
     # the time that it's read back, so it's refused first.
@@ -884,8 +885,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " settings here are those from before."
             )
         words = listed(dict.fromkeys(str(s.scope_says) for s in (before, after)))
-        if before.running is not False or after.running is not False:
+        if before.running or after.running:
             said.append(f"The scope ran while it was read (it said {words}).")
+        elif None in (before.running, after.running):
+            said.append("Whether the scope ran while it was read couldn't be read.")
         if channels > 1:
             said.append(
                 "The channels were read one after another, so they may show different"

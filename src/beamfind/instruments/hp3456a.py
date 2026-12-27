@@ -308,7 +308,10 @@ class HP3456A(MeterDriver):
     suggested_name = "dvm"
     bench_sheet = "meter3456a"
     checked_text = None
-    untested_sentence = "Compare its first readings with the meter's display."
+    untested_sentence = (
+        "We've tried only DC volts, on one. Compare its first readings with the meter's"
+        " display."
+    )
     absent_next_step = (
         "check that the adapter has power and is on the network, and that the bench file"
         " has its address. It must answer *IDN? by itself. The next call opens the"

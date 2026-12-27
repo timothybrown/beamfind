@@ -121,7 +121,7 @@ REFUSED = {
     "*RST": "scope_configure",
     ":SYST:SET #15ABCDE": "scope_configure",
     ":AUT": "scope_configure",
-    ":DISP:CLE": "scope_capture",
+    ":DISP:CLE": "looking at",
     ":SYST:AUT OFF": "AUTO key",
     ":SYST:OPT:INST ABC": "options",
     ":SYST:OPT:UNINST": "options",
@@ -134,16 +134,16 @@ REFUSED = {
 }
 # Whoever sends one of these is told what does the job.
 INTERNAL = {
-    ":SING": "scope_capture or scope_arm",
+    ":SING": "Press SINGLE .*scope_capture",
     ":TRIG:SWE SING": "scope_configure",
-    ":RUN": "scope_configure.*scope_capture",
+    ":RUN": "scope_configure",
     ":STOP": "scope_configure",
-    ":TFOR": "scope_capture",
-    ":CLE": "scope_capture",
+    ":TFOR": "Press FORCE",
+    ":CLE": "looking at",
     ":SYST:LOCK ON": "only to release the lock",
     ":SYST:ERR?": "scope_status",
     ":DISP:DATA?": "scope_screenshot",
-    ":WAV:DATA?": "scope_capture or scope_fetch",
+    ":WAV:DATA?": "scope_capture",
 }
 
 
