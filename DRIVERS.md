@@ -714,8 +714,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
   simulator, so there's nothing else to write.
   For one that loses what comes too soon after the message before, `Usbtmc(after_reply_s=0.1, after_set_s=0.3)` has the
-  link wait that long behind a reply, and behind a message that gets none. Before a stop, call the transport's `hurry()`:
-  the next message then waits only `after_reply_s`, whatever came before it.
+  link wait that long behind a reply, and behind a message that gets none. After the transport's `hurry()` the next message
+  waits only `after_reply_s`, whatever came before it. A stop may call `hurry()` only where a second OFF mends one that
+  came too soon, as `korad_ka.py`. `siglent_spd.py` doesn't.
   For an instrument whose USB link breaks at a long read, say how much may be asked for at once:
   `Usbtmc(max_request=16_384)`. A longer reply is then read in parts.
   With `no_class_requests` only the plain `UsbtmcTransport` goes, since Beamfind can't keep such a request from a transport it
