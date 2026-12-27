@@ -242,6 +242,9 @@ stop bit, no flow control.
 
 ## Generator
 
+The first points are a Tektronix's. A Siglent SDG has two channels and no Trigger Out: use its
+own part below, with what's said here about `load`, the limits, their preview and the timer.
+
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
   to 3.5 V even with CH1 off.** Connect it only to an input that can take 3.5 V.
   For an AFG3021B, one that can take 5 V: its manuals say TTL and give no highest voltage.
@@ -268,6 +271,27 @@ stop bit, no flow control.
 - **Stopping it at the panel:** if unsure, use the power switch, which stops both
   outputs. Otherwise press Cancel twice if the panel is locked, then Channel On/Off only
   if CH1 shows on. It toggles (same manual, pp. 23 and 33). Trigger Out stays live.
+
+### Siglent SDG2000X and SDG1000X (`siglent_sdg`)
+
+An SDG2042X, SDG2082X, SDG2122X, SDG1032X or SDG1062X. UM is Siglent's *SDG2000X User Manual*,
+UM0202X-E02C.
+
+- **Say first that we haven't tested this driver on a real generator yet,** its turn-off
+  included. Step 5's `unconfirmed` question is about that.
+- **Propose its network port.** See "On a network port of its own". Owners have had trouble with
+  its USB port on Linux: late answers, and a port that got stuck.
+- Give `high`, `low` and `load` for `CH1` and for `CH2`. For an unused channel suggest 0.5 V and
+  −0.5 V at `high_z`.
+- `wiring` needs `CH1` and `CH2`, and asks for two sockets on the back: `AUX_OUT`, which is Aux
+  In/Out, and `CLOCK_OUT`, which is 10 MHz In/Out. **Both can be live with the outputs off,** and
+  Beamfind doesn't switch them. Connect them only to inputs that can take 5 V.
+- **Have the user switch these off,** or Beamfind sets nothing: tracking and coupling under
+  Utility > CH Copy Coupling, and Wave Combine under Utility > Output Setup (UM pp. 109 to 113).
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press a channel's
+  Output key once, briefly, and only if it's lit. It toggles. Held for two seconds, it changes the
+  load setting (UM p. 14).
+- `guide/siglent-sdg.md` has the rest.
 
 ## Scope
 
@@ -308,11 +332,12 @@ Guide*, 34401-90004). Before the call:
 ## On a network port of its own
 
 For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module, an AFG3021B, an AFG2021 with option GL, or a Rigol DP800, for which you propose
-USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a
-network adapter". Ask the user which one they want, since only one can be in the bench
+module, an AFG3021B, an AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, or a Rigol
+DP800, for which you propose USB first (its section says why). All have USB too, and the AFGs
+GPIB: see "Behind a network adapter". Ask the user which one they want, since only one can be in the bench
 file. For the network, ask for the instrument's own IPv4 address, from its network menu
-(an AFG's: Utility, I/O Interface, Ethernet). It should be a fixed one. Tell them that
+(an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's: Utility, page 2, Interface. There
+LAN State has to be On, and LAN Setup has the address and DHCP, which is off from the factory). It should be a fixed one. Tell them that
 everybody on that network can operate it too, and turn an output on, without a password
 and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with
 `sends` and `note` from the driver's row in `supported` that connects by network. If

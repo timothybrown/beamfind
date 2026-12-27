@@ -31,7 +31,7 @@ CH3 = "nothing"
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. Two entries can't have the same `driver` and `instrument_serial`. If it's nothing but zeros, as on every HP 34401A, two instruments without outputs have to differ in the cable instead. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230|1ab1:0e11) cat "$d/serial" ;; esac; done`.
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer. **A Keysight 34461A** connects by USB, so it takes none of the cable and line fields: `driver = "keysight34461a"`, `usb_serial`, `instrument_serial`, `current_jack` as `"3A"`, `"10A"` or `"none"`, `unconfirmed = true`, and a wiring table with `volts`, `current` and `vm_comp`, the rear connector that [pulses after each measurement](meter.md#the-keysight-34461a).
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. A Rigol DS1000Z has `driver = "rigol_ds1000z"`, and a Siglent SDS800X HD `driver = "siglent_sds"`. Both need `unconfirmed = true`. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
-- **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits).
+- **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits). A Siglent SDG2000X or SDG1000X has [an entry of its own kind](#a-siglent-sdg).
 - **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port).
 - **Rigol supply.** A DP832, DP822 or DP821 has [an entry of its own kind](#limits-for-a-rigol-dp800).
 - **Korad supply.** A [Korad KA3005P or one of its kin](korad-ka3005p.md) has `driver = "korad_ka"` and needs `unconfirmed = true`. It has the cable and line fields of a meter, with `usb_port` in place of `usb_serial`, since two of these supplies can have the same number there: 9600 baud, 8 data bits, no parity, 1 stop bit, no flow control. An older one has its name in place of `instrument_serial`, such as `"KORAD/KA3005P/V2.0"`, and only one with that name can be in the file. Its limits are `volts` and `amps` for `CH1`.
@@ -68,6 +68,31 @@ TRIGGER_OUT = "scope CH3"
 Set `low` and `high` to the lowest and highest safe peak voltages at the declared load. The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](../deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
 
 When adding the generator, have Claude pass the driver and limits to `bench_file_read` in `proposed`, then copy its `shown` list into `bench_file_edit` alongside `after`. Check both signs and the load in the prompt. For later changes use the [limits tools](#changing-limits-through-beamfind).
+
+### A Siglent SDG
+
+It has two channels, each with its own limits and load, and no Trigger Out. This one is on its [network port](#an-instrument-on-its-own-network-port):
+
+```toml
+[units.gen]
+driver = "siglent_sdg"
+address = "192.0.2.30"               # the generator's own IPv4 address, not a name
+instrument_serial = "1234567"        # third in its *IDN? reply
+unconfirmed = true                   # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-27
+
+[units.gen.limits]
+CH1 = { high = 1, low = -1, load = "high_z" }
+CH2 = { high = 3.3, low = 0, load = "high_z" }
+
+[units.gen.wiring]
+CH1 = "scope CH1"
+CH2 = "nothing"
+AUX_OUT = "nothing"                  # Aux In/Out on the back
+CLOCK_OUT = "nothing"                # 10 MHz In/Out on the back
+```
+
+Over USB it has `usb_serial` in place of `address`. **The two sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. What's said above about `load` holds here too, for each channel. [Its page](siglent-sdg.md) has the rest.
 
 ## Load limits and USB port
 
@@ -136,7 +161,7 @@ Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#
 
 ## An instrument on its own network port
 
-The [Keysight 34461A](meter.md#the-keysight-34461a), the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network), the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib) and the [Rigol DP800 supplies](rigol-dp800.md#over-your-network) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that, an AFG2021 option GL, and a DP800 without an A Rigol's LAN option. For a DP800, use USB if you can. The instrument has to speak VXI-11, as these do. The entry then looks like this:
+The [Keysight 34461A](meter.md#the-keysight-34461a), the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network), the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib), the [Siglent SDG2000X and SDG1000X generators](siglent-sdg.md#connect-it) and the [Rigol DP800 supplies](rigol-dp800.md#over-your-network) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that, an AFG2021 option GL, and a DP800 without an A Rigol's LAN option. For a DP800, use USB if you can. The instrument has to speak VXI-11, as these do. The entry then looks like this:
 
 ```toml
 [units.meter]
@@ -155,6 +180,7 @@ vm_comp = "nothing"
 
 - **For a scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so.
 - **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel.
+- **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB.
 - **For a Rigol DP800,** use USB if you can: [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB. Leave out `current_jack`.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
 - **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator or a supply on.** Keep it on a network you trust, and don't make it reachable from the internet.
