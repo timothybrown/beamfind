@@ -48,10 +48,10 @@ from beamfind.setup_tools import (
     _PROMPT_ONLY,
     COPY_INTO_AFTER,
     UNSUPPORTED,
+    _ask_about_manual,
     _may_be_filed,
     _still_to_give,
     _suggested_name,
-    _to_ask,
     filed_by_serial,
     frozen,
     network_words,
@@ -340,9 +340,9 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
     if not identity.row.supported:
         notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
-    kind = "network" if args.link is None else "adapter"
     notes += _may_be_filed(app, asked) if args.link is None else []
-    notes += _to_ask(cls, identity, kind)
+    if identity.unconfirmed:
+        notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
     return answer(
         "identified",
         heard=found.heard,
@@ -361,7 +361,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             link=args.link,
             gateway_serial=found.serial,
         ),
-        add_also_needs=_still_to_give(cls, identity, kind),
+        add_also_needs=_still_to_give(cls, identity),
     )
 
 

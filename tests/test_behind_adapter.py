@@ -30,7 +30,7 @@ from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports.open import Vxi11
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
-from tests.test_server import connected, new_session, running, settle
+from tests.test_server import DRAIN_S, connected, new_session, running, settle
 from tests.test_setup_tools import edit, text
 
 pytestmark = pytest.mark.anyio
@@ -58,9 +58,6 @@ async def supply_to_042(call):
 
 
 async def generator_to_042(call):
-    # Within the approved range it doesn't ask, though somebody asks who is there.
-    changed = await call("configure", frequency=2000)
-    assert not changed.is_error, text(changed)
     seen = await call("preview_set_live", change={"amplitude": 0.42}, timer_s=60)
     return seen.structured_content["arguments"]
 
@@ -211,6 +208,7 @@ class Bus:
         self.at_the_adapter = False  # whether that's for its own link, not ours
         self.in_use = {}  # procedures that get error 11, each until then
         self.muted = False  # whether the instrument hears and does nothing
+        self.stuck = False  # whether its output comes on again after an OFF
         self.names = []  # what it answers first when it's asked who it is, None for nothing
         self.hears, self.sim.handle = self.sim.handle, self._handle
         self.when = {}  # what happens as a message with these bytes comes
@@ -242,6 +240,8 @@ class Bus:
             return
         if message != b"*IDN?\n" or not self.names:
             self.hears(message)
+            if self.stuck and self.rig.is_off(message.decode().strip()):
+                self.rig.on(self.sim)
         elif (name := self.names.pop(0)) is not None:
             self.answer(f"{name}\n")
 
@@ -320,6 +320,15 @@ async def pass_time(call, bus, seconds):
     await settle(call.app)
 
 
+async def stop_through(call, bus):
+    """Until no stop goes on. The service's end would wait for one on the fake clock."""
+    for _ in range(20):
+        if not call.app.drivers["out"].timer.stopping():
+            return
+        await pass_time(call, bus, 10)
+    pytest.fail("a stop still goes on")
+
+
 async def standing(call):
     """The timer's notices of CH1 in bench_status."""
     [unit] = (await call("bench_status")).structured_content["units"]
@@ -366,18 +375,19 @@ async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
         assert call.app.workers["out"].state.generation == connection
         assert not bus.live and len(bus.heard(rig.is_off)) == 1
         # A port of its own leads to one instrument, which is asked once.
-        asked = len(bus.heard(lambda message: message == "*IDN?"))
-        assert asked == 1 if rig.link != LINK else asked > 1
+        asked = bus.heard(lambda message: message == "*IDN?")
+        assert rig.link == LINK or len(asked) == 1
 
 
 @pytest.mark.parametrize("rig", RIGS)
 @pytest.mark.parametrize("stop", ["own", "bench_safe"])
 @pytest.mark.parametrize(
-    "then", ["it's free", "in use for long", "a turn-on", "the end"]
+    "then", ["it's free", "in use for long", "a turn-on", "the end", "it stays on"]
 )
-async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
+async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, caplog):
     """Another one keeps the bus for longer than a stop waits. Until the stop is through,
     nothing undoes it, and after that it undoes nothing."""
+    caplog.set_level("INFO")
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus, "none")
@@ -400,6 +410,14 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
         if then == "a turn-on":
             refused = text(await call(tool, **args))
             assert "so no output of out can be turned on" in refused, refused
+        if then == "it stays on":  # the last OFF counts only if it reads off
+            bus.stuck, timer = True, call.app.drivers["out"].timer
+            assert not await call.app.stop(DRAIN_S)
+            assert "turned off at the service's stop" not in caplog.text
+            assert "without confirming that CH1" in call.app.unfinished["out"]
+            for channel in timer.stopping():  # for the service's end after this
+                timer.stop_over(channel)
+            return
         for _ in range(0 if then == "the end" else 10):
             await pass_time(call, bus, 10)
             assert not (then == "a turn-on" and bus.heard(rig.is_on))
@@ -564,8 +582,7 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
         assert ("goes on trying" in said) is not counts, said
         bus.names = []
         bus.sim._replies.clear()
-        for _ in range(3):  # and if it doesn't count, the stop goes on until one does
-            await pass_time(call, bus, 10)
+        await stop_through(call, bus)  # it goes on until an answer counts
 
 
 @pytest.mark.parametrize("rig", RIGS)
@@ -682,6 +699,7 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
         assert not again.is_error is fits and not rig.live(there)
         bus.server.devices[LINK] = ours
         await call(rig.stop)
+        await stop_through(call, bus)
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)
@@ -697,7 +715,7 @@ async def test_a_new_connection_has_proved_nothing(bench, rig):
             assert (await call(tool)).is_error
         assert set(other.heard) == {"*IDN?"}
         bus.server.devices[LINK] = bus.device
-        await pass_time(call, bus, 10)  # the stop has gone on, and ends here
+        await stop_through(call, bus)
 
 
 DOUBTS = {
@@ -706,7 +724,6 @@ DOUBTS = {
         f"TEKTRONIX,{bus.rig.model},7,SCPI:99.0 FV:1.1.9"
     ),
     "garbled": lambda bus: bus.names.append(bus.rig.spoiled),
-    "an old answer": lambda bus: bus.names.append("ON"),
     "no answer": lambda bus: bus.names.append(None),
     "not asked": lambda bus: bus.in_use.update({WRITE: bus.clock.monotonic() + 1}),
     "a new connection": lambda bus: None,

@@ -436,7 +436,7 @@ class TekMSO2000Family(TekScope):
     checked_text = "an MSO2024B on firmware v1.56"
     untested_sentence = (
         "The family shares one command set, so it should work; if the scope doesn't"
-        " answer a query, Beamfind quarantines it and tries to recover it."
+        " answer a query, Beamfind tries to recover it."
     )
     capabilities: ClassVar[ScopeCapabilities] = ScopeCapabilities(
         header_mode="off_command",

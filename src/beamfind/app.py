@@ -1270,7 +1270,7 @@ class App:
                 name,
                 failure,
             )
-        elif sent:
+        elif sent and not self._timer_books[name].stopping():
             log.info(
                 "%s: turned off at the service's stop, while its timer was still"
                 " running",

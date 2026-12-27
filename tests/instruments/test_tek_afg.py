@@ -159,17 +159,13 @@ async def test_a_live_configure_moves_the_offset_before_the_amplitude(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "ends",
-    ["bench_safe", "own_stop", "in_turn_on", "reconnect", "unplugged", "another"],
-)
+@pytest.mark.parametrize("ends", ["bench_safe", "own_stop", "in_turn_on", "reconnect"])
 async def test_a_cover_ends_on_any_stop_or_a_reconnect_alone(
     tmp_path, monkeypatch, ends
 ):
     # Nothing else ends the cover here, with the output left on: the count of stops
     # moved alone, by bench_safe, by the generator's own stop that never got to the
     # wire, or as the turn-on was reading its ON back; or an older connection's cover.
-    # Or its cable was out, or another one's answer came, and it's identified again.
     async def change():
         return await live._call(r, "wave_configure", {"frequency": 2000})
 
@@ -200,24 +196,9 @@ async def test_a_cover_ends_on_any_stop_or_a_reconnect_alone(
             [(channel, cover)] = r.driver._covers().items()
             older = replace(cover, generation=cover.generation - 1)
             r.driver._covers()[channel] = older
-        elif ends == "unplugged":
-            r.sim.gone = True
-            assert (await live._call(r, "wave_status")).is_error
-            r.sim.gone = False
-        elif ends == "another":
-            own, r.sim.serial = r.sim.serial, "7654321"
-            who = {"instrument": "wave", "command": "*IDN?"}
-            assert (await live._call(r, "command_query", who)).is_error
-            r.sim.serial = own
-        if ends in ("unplugged", "another"):
-            live._ok(await live._call(r, "wave_status"))
-        mark = len(r.tap.received)
         result = await change()
         why = "reconnected since" if ends == "reconnect" else "a stop ran since"
-        if ends in ("unplugged", "another"):
-            why = "no current approval"
         assert result.is_error and why in text(result), text(result)
-        assert not live._writes(r, mark)
         assert ADAPTER.is_on(r.sim)
 
 

@@ -717,9 +717,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   list or a second try in it is for the other link. A driver with USB can't have `again_if_silent`. With USB and a serial line the simulator needs the methods of both `SimDevice` and
   `SimLineDevice`, for whichever link an entry picks. `hp34401a.py` has a network link and a serial line: ask
   `kind_of(unit, type(self))` in `__init__` for what differs between them, such as whether the panel can be given back.
-- **Say which link nobody has tried,** as `Vxi11(untried=True)`, until somebody's bench report shows that it works. An
-  entry that picks it then needs `unconfirmed = true` and shows a notice, also for a confirmed model, whose other rules
-  stay as they are. A driver with one link leaves it out: whoever confirms the model confirms the link.
+- **Say which link nobody has tried,** as `Vxi11(untried=True)`, until somebody's bench report shows that it works. A
+  confirmed model on such a link shows a notice that says so, and keeps its rules. A driver with one link leaves it out:
+  whoever confirms the model confirms the link.
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which

@@ -196,7 +196,7 @@ def link_by(cls: type[Driver], kind: Kind) -> Link | None:
 
 def link_untried(cls: type[Driver], kind: Kind) -> str:
     """How this link reaches ``cls``' instrument, if nobody has tried it yet, else nothing.
-    Everything that is stricter for one goes by this alone."""
+    The standing notice goes by it. No rule does."""
     link = link_by(cls, kind)
     return ENTRY_KINDS[kind].how if link is not None and link.untried else ""
 
