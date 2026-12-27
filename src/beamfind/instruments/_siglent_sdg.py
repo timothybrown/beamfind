@@ -40,6 +40,7 @@ from beamfind.instruments.base import (
     ToolError,
 )
 from beamfind.sim.siglent_sdg import SimSiglentSDG
+from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.words import listed
 from beamfind.workers import Refused, SequenceContext
@@ -213,6 +214,8 @@ class SiglentSDG(GeneratorDriver):
     untested_sentence = (
         "Nobody has tried it on a real one, so stay within reach of its Output keys."
     )
+    # Who didn't answer the question for harmonics, and how often that one had been away.
+    _silent = None
     locks_panel = False  # PG p. 59 has the only such command for another series
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
     off_gap_s = 0.3
@@ -299,8 +302,7 @@ class SiglentSDG(GeneratorDriver):
         if found and settings["shape"] is None:
             self._odd(ctx, f"C{channel[2:]}:BSWV?", found.string)
         if settings["shape"] == "sine":  # with another one no answer may come
-            found = self._ask(ctx, "harmonics", ",?HARMSTATE,(ON|OFF)(?:,.+)?", channel)
-            settings["harmonics"] = found and found[1] == "ON"
+            settings["harmonics"] = self._harmonics(ctx, channel)
         for mode in ("modulation", "sweep", "burst"):
             settings |= self._mode(ctx, mode, channel)
         found = self._ask(ctx, "combine", "(ON|OFF)", channel)
@@ -308,6 +310,34 @@ class SiglentSDG(GeneratorDriver):
         found = self._ask(ctx, "phase.mode", "(PHASE-?LOCKED|INDEPENDENT)")
         settings["phase_mode"] = found and found[1].replace("-", "_").lower()
         return settings
+
+    def _harmonics(self, ctx: SequenceContext, channel: str) -> bool | None:
+        """An owner's SDG2042X gave no answer to this one. That costs the connection, so it
+        isn't asked again of the same one until that has been away."""
+        now = ctx.unit.identity, ctx.unit.away
+        if self._silent == now:
+            return None
+        self._silent = None
+        name = self.unit.name
+        try:
+            found = self._ask(ctx, "harmonics", ",?HARMSTATE,(ON|OFF)(?:,.+)?", channel)
+        except AmbiguousIO as error:
+            if error.phase == "read":
+                self._silent = now
+                error.add_note(
+                    f"{name} may not know that question. After {name}_output_off, Beamfind"
+                    " goes on without it."
+                )
+            raise
+        return found and found[1] == "ON"
+
+    def unseen(self, channel: str, settings: Settings) -> str | None:
+        if self._silent is None or settings["shape"] != "sine":
+            return None
+        return (
+            f"Beamfind can't read whether {channel}'s harmonics are on, which would go past"
+            " these levels. Check the generator's screen first: Waveforms > Sine > Harmonic."
+        )
 
     @staticmethod
     def _wave(pairs: Mapping[str, str]) -> Settings:
@@ -361,7 +391,7 @@ class SiglentSDG(GeneratorDriver):
     def peaks_unknown(self, settings: Settings) -> str | None:
         for name, what in _NOT_PEAKS.items():
             state = settings.get(name, False)
-            if state is None:
+            if state is None and (name != "harmonics" or not self._silent):
                 return f"The peaks aren't known, since {name} couldn't be read."
             if state:
                 return (

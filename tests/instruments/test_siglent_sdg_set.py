@@ -6,7 +6,7 @@ import math
 import pytest
 
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP
-from tests.instruments.test_siglent_sdg import OFF, sdg_rig
+from tests.instruments.test_siglent_sdg import OFF, PORTS, sdg_rig
 
 pytestmark = pytest.mark.anyio
 
@@ -349,3 +349,51 @@ async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeyp
         await r.wait(60)
         assert not r.sim.channels["CH1"].on and r.sim.channels["CH2"].on
         assert not (await r.call("gen_configure", channel="CH2", offset=0.0)).error
+
+
+UNREAD = (
+    "Beamfind can't read whether CH1's harmonics are on, which would go past these levels."
+    " Check the generator's screen first: Waveforms > Sine > Harmonic."
+)
+
+
+@pytest.mark.parametrize("port", PORTS)
+async def test_harmonics_that_cant_be_read_are_named_each_time(
+    tmp_path, monkeypatch, port
+):
+    """One firmware may have no answer to that question, and then the link is lost."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        r.sim.panel_set("CH1", harmonics=True)
+        r.tap.drop = lambda message: "HARM" in message
+        found = await r.call("gen_status")
+        assert found.error and "After gen_output_off, Beamfind goes on" in found.text
+        assert not (await r.call("gen_output_off")).error
+        await r.call("gen_configure", channel="CH2", shape="dc", offset=1.0)
+        r.tap.received.clear()
+        found = await r.call("gen_configure", channel="CH1", amplitude=3.0)
+        assert found.data["after"]["settings"]["harmonics"] is None, found.text
+        change = of(channel="CH1", change=of(amplitude=4.0))
+        for tool, asked in (("output_on", {}), ("set_live", change)):
+            found = await r.call("gen_status")
+            assert found.data["notices"].count(UNREAD) == 1, found.text
+            given = await approved(r, tool, **asked)
+            assert [line for line in given["notes"] if "harmonics" in line] == [UNREAD]
+            assert not (await r.call(f"gen_{tool}", **given)).error
+            r.reached(False)  # a link that opens again at once wasn't away
+            r.reached(True)
+        assert not (await r.call("gen_output_off")).error
+        r.tap.rewrite = lambda asked: lambda data: data.replace(b"STATE", b"STAGE")
+        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
+        assert "since modulation couldn't be read" in found.text, found.text
+        assert "C1:HARM?" not in r.tap.received
+        # Once it has been away, the question goes out again. An odd answer is a refusal.
+        if port == "usb":
+            r.sim.connection += 1  # unplugged, and back before the next call
+        else:
+            r.reached(False)
+            assert (await r.call("gen_status")).error
+            r.reached(True)
+        r.tap.drop, odd = None, b"C1:HARM\n"
+        r.tap.rewrite = lambda asked: (lambda _: odd) if "HARM" in asked else None
+        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
+        assert "since harmonics couldn't be read" in found.text, found.text

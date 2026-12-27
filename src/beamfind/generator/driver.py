@@ -306,10 +306,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             f"{unit}: {GRANT_TIMER_NOTE.format(listed(self.can_fail))}",
         ]
 
-    def _notes(self, *terms: Any, change: bool = False) -> list[str]:
-        """``approval_notes`` of this generator, by the link that it has."""
+    def _unseen(self, currents: Mapping[str, ChannelStatus]) -> list[str]:
+        said = (self.unseen(ch, c.settings) for ch, c in currents.items())
+        return [line for line in said if line]
+
+    def _notes(self, currents: Any, *terms: Any, change: bool = False) -> list[str]:
+        """``approval_notes`` of this generator, by the link that it has, and what
+        ``currents`` can't say."""
         link = listed(self.can_fail)
         lines = approval_notes(*terms, self.always_live(), change=change, link=link)
+        lines += self._unseen(currents)
         return [*lines, *([self.approval_caveat] if self.approval_caveat else [])]
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -445,7 +451,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         for ch, current in channels.items():
             channels[ch] = self._shown_covered(ctx, ch, current, arming)
-        notices = [*ctx.unit.notices, *self.limit_notices()]
+        notices = [*ctx.unit.notices, *self.limit_notices(), *self._unseen(channels)]
         if (coupled := self.coupling(ctx)) is not None:
             notices.append(coupled)
         if (
@@ -1902,7 +1908,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 envelope=envelopes,
                 timer_s=timer_s,
                 expect=expect,
-                notes=self._notes(row, levels, loads, timer_s),
+                notes=self._notes(currents, row, levels, loads, timer_s),
             )
         return PreviewOnResult(
             arguments=arguments, blocked=blocked, peaks=shown, notes=notes
@@ -2037,7 +2043,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 "expect",
                 "preview_output_on",
             )
-            notes = self._notes(row, envelopes, loads, args.timer_s)
+            notes = self._notes(currents, row, envelopes, loads, args.timer_s)
             self._check_copied(args.notes, notes, "notes", "preview_output_on")
             identity = ctx.unit.identity
             assert identity is not None
@@ -2517,9 +2523,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         next_step=f"{unit}_preview_set_live prepares it again.",
                     )
                 envelope = Levels(args.envelope.low, args.envelope.high)
-                notes = self._notes(
-                    row, {channel: envelope}, {channel: load}, args.timer_s, change=True
-                )
+                terms = {channel: current}, row, {channel: envelope}, {channel: load}
+                notes = self._notes(*terms, args.timer_s, change=True)
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
                 grant = (
                     self._armed_range(ctx, channel, arming)
@@ -2703,15 +2708,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if problem := self._timer_problem():
                 blocked.append(problem)
             if not blocked and envelope is not None:
+                terms = {channel: current}, row, {channel: envelope}, {channel: load}
                 arguments = SetLiveArgs(
                     channel=channel,
                     change=SignalChange.model_validate(change),
                     before=describe(row, current.settings, current.nominal_peaks, load),
                     envelope=LevelRange(high=envelope.high, low=envelope.low),
                     timer_s=timer_s,
-                    notes=self._notes(
-                        row, {channel: envelope}, {channel: load}, timer_s, change=True
-                    ),
+                    notes=self._notes(*terms, timer_s, change=True),
                 )
         return PreviewSetLiveResult(
             arguments=arguments, blocked=blocked, peaks=new, notes=notes

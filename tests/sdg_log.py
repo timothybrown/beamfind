@@ -79,12 +79,12 @@ def answer_in_its_words(sent: str, answer: str) -> str:
     return answer
 
 
-def hides_more(state: Mapping[str, Any]) -> bool:
+def hides_more(state: Mapping[str, Any], told: bool) -> bool:
     """Whether more can come out than its levels say. Nobody knows where an offset goes when
-    the output is inverted."""
+    the output is inverted. ``told``: the user approved it without knowing of harmonics."""
     held = state["holds"]
     turned = held["inverted"] and float(state["offset"])
-    adds = held["mode"] or held["harmonics"] or held["combined"]
+    adds = held["mode"] or (held["harmonics"] and not told) or held["combined"]
     return bool(adds or turned or held["shape"] in ("NOISE", "ARB"))
 
 
@@ -112,6 +112,8 @@ def of(channel: str, kind: str, detail: Mapping[str, Any]) -> dict[str, Any]:
 class SDGChecker(_Checker):
     """The generator check for one channel, on a link without a resync."""
 
+    told = False  # its last approval named this channel's harmonics as unread
+
     def on_open(self, detail: dict) -> None:
         super().on_open(detail)
         self.in_step = True
@@ -133,7 +135,7 @@ class SDGChecker(_Checker):
                 "G2", f"{detail['detail']} reached it by way of the other channel"
             )
         sent = detail["origin"] == "server" and len(self.findings) == found
-        if sent and hides_more(detail["state"]):
+        if sent and hides_more(detail["state"], self.told):
             if came_on:
                 self.find("G1", "turned on with more on than its levels say")
             elif live and detail["event"] == "write":
@@ -274,6 +276,11 @@ class SDGLog(GeneratorLog):
         transport.send, transport.receive = send_, receive_
 
     # What the harness saw
+
+    def approved(self, notes: list[str], channels: list[str]) -> None:
+        for name in channels:
+            line = f"can't read whether {name}'s harmonics are on"
+            self._checks[name].told = line in " ".join(notes)
 
     def reported(self, tool: str, data: Any) -> None:
         """An old "last read off" says no more than its time does."""

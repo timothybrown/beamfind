@@ -78,6 +78,9 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
         await settle(app)
 
         async def call(name, **arguments):
+            if "notes" in arguments:
+                named = arguments.get("channels") or [arguments["channel"]]
+                log.approved(arguments["notes"], named)
             result = await client.call_tool(name, arguments)
             await settle(app)
             data = result.structured_content or {}
