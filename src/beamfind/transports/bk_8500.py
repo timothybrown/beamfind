@@ -59,13 +59,14 @@ REFUSALS = {
 BAUDS = (4800, 9600, 19200, 38400)  # M p. 46, F p. 7
 # Opening the port raises DTR and RTS, which the load's cable needs (M p. 46). Neither
 # manual gives a pause between frames, so these are guesses. After a lost reply the pause
-# is as long as an answer at 4800 baud with its question.
+# is as long as a question at 4800 baud with its answer (108 ms) and twice that, so that
+# the answer has come and half a frame that the load may hold is forgotten.
 LINE_FRAMING = LineFraming(
     line_ending=b"",
     prompts=(),
     clear_byte=None,
     after_reply_s=0.020,
-    after_set_s=0.110,
+    after_set_s=0.250,
     quiet_s=0.050,
 )
 # How long a set's answer may take. At 4800 baud a frame alone takes 55 ms each way, and a
@@ -114,6 +115,11 @@ class BK8500Transport(LineTransport):
                 " flow control"
             )
         super().__init__(open_port, settings, **how)
+
+    def hurry(self, *, asks: bool = False) -> None:
+        """Nothing: a stop waits as long as any message. All that's sent is answered, so
+        an OFF that went out too soon could take the "done" of a lost command for its own.
+        After a whole reply the pause is short anyway."""
 
     def send(self, command: str, deadline: float) -> None:
         """Send one command. For a set, read its status too: FrameRefused if the load

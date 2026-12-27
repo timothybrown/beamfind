@@ -128,6 +128,14 @@ def test_a_damaged_or_strange_answer_is_lost_and_a_refusal_is_told_from_it(
     whole = VOLTS if asks else DONE
     script.answers[asked] = [(0.06, whole[:20]), (0.9, whole[20:])]
     assert ask(link, clock) == (b"80 3e" + b" 00" * 20 if asks else None)
+    # A stop behind a lost "done" doesn't take that for its own: it waits for it.
+    script.answers |= {REMOTE: [(0.13, DONE)], asked: b""}
+    with pytest.raises(AmbiguousIO):
+        link.send("X20 1", clock.now + 0.01)
+    link.clear(clock.now + 9)
+    with pytest.raises(AmbiguousIO):
+        ask(link, clock)
+    link.clear(clock.now + 9)
     # A done where numbers were asked for is no answer to it.
     if asks:
         script.answers[asked] = DONE

@@ -281,6 +281,8 @@ class SimBK8500:
     @_up_to_now
     def panel_set_mode(self, mode: str) -> None:
         if self._key("mode", mode):
+            if mode != self.mode:  # which turns the input off (M p. 30)
+                self._switch(False, "panel", self.clock())
             self.mode = _MODES[_MODES.index(mode)]
             self._changed(self.clock())
 
