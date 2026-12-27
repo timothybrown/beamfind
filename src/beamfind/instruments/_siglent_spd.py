@@ -353,8 +353,20 @@ class SiglentSPD(SeparateSwitchSupply):
     def write_setpoint(
         self, ctx: SequenceContext, output: str, quantity: Quantity, value: float
     ) -> None:
+        """On an output that's on, it's read back before the next one goes out: the class
+        sends what goes down first, and if that got lost, what goes up would meet the old one."""
         self._require_alone(output)
-        ctx.send(_SETTINGS[quantity], {"n": int(output[2:]), quantity: value})
+        at, entry = {"n": int(output[2:])}, _SETTINGS[quantity]
+        ctx.send(entry, {**at, quantity: value})
+        if _switch(self._word, OUTPUTS.index(output)) == "off":
+            return  # the class reads both back
+        if (now := self._number(ctx, entry, at)) != value:
+            now = "It can't be read" if now is None else f"It's {now:g} now"
+            raise ToolError(
+                f"{output}'s {quantity} setting didn't take {value:g}, so nothing more was"
+                f" sent. {now}.",
+                unit=self.unit.name,
+            )
 
     def _require_alone(self, output: str) -> None:
         """Somebody may have pressed Ser or Para since the ``movers`` were read. The last

@@ -230,6 +230,11 @@ async def test_an_answer_that_is_not_one_is_never_a_value(tmp_path, monkeypatch)
             answered = re.findall(r"answered ([^\"]+) with '7;7'", found.text)
             assert {*answered} == {odd} - {None}
             assert found.data["outputs"]["CH2"]["output"] == "on"
+        # If a reduction got lost, what goes up would go with the old one.
+        r.lose = ["CH1:CURRent 0.1"]
+        found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=9, amps=0.1)
+        assert found.error and "CH1 may have changed. " in found.text, found.text
+        assert "It's 0.5 now" in found.text and "CH1:VOLTage 9" not in r.texts
         # With an odd one in a stop none counts, and it starts again on a new connection.
         r.odd = ["MEASure:VOLTage? CH2"]
         r.sent.clear()
