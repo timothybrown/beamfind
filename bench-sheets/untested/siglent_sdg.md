@@ -42,10 +42,10 @@
 
 ## sdg-harmonics-unread
 
-- **What we do:** If the question for harmonics gets no answer, that call fails, and after a turn-off Beamfind goes on without it. The status and each approval then say that harmonics can't be read. A call under a grant is refused.
+- **What we do:** If the question for harmonics gets no answer, that call fails, and after a turn-off Beamfind goes on without it, until it's restarted or another firmware answers. The status and each approval then say that harmonics can't be read. A call under a grant is refused.
 - **What isn't known:** Whether every firmware answers it. An SDG2042X on 2.01.01.38R4 didn't, and its owner doesn't say with which waveform: the guide has the question for a sine only (PG p. 130). Two SDG2122X, on 39R7 and 39R7T2, did.
 - **What settles it:** The sheet, step 1, on firmware 2.01.01.38R4 with a sine on both channels.
-- **If it turns out fine:** If it's answered there too, take `_silent`, `_answers` and `unseen` out of the driver, and the sentences off the page and out of step 1 of the sheet. No other driver needs them, so the class can lose `unseen`, `_unseen` and `_require_shown`, the worker `away`, and DRIVERS.md its sentence. The question itself stays.
+- **If it turns out fine:** If it's answered there too, take `_silent`, `_answers` and `unseen` out of the driver, and the sentences off the page and out of step 1 of the sheet. No other driver needs them, so the class can lose `unseen`, `_unseen` and `_require_shown`, and DRIVERS.md its sentence. The question itself stays.
 
 ## sdg-5v-above-step
 
