@@ -306,7 +306,7 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
         ({"history": True}, "its history is on"),
         ({"sequence": True}, "its sequence mode is on"),
         ({"type": "AVERage"}, "acquisition mode is average"),
-        ({"depth": 1_000_000, "time_scale": 1e-3}, "each channel has 1,000,000 points"),
+        ({"depth": 1_000_000, "time_scale": 1e-3}, "can have up to 1,000,000 points"),
     ],
 )
 async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why):
@@ -327,7 +327,7 @@ async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why)
             assert await call("scope_capture", if_no_trigger="force")
             # Many allowed, and the rate is still that of few.
             sim.panel_set(depth=10_000_000)
-            assert "each channel has 10,000,000" in await call("scope_arm", fails=True)
+            assert "can have up to 10,000,000" in await call("scope_arm", fails=True)
             # Many allowed, and few taken in so short a time.
             sim.panel_set(time_scale=1e-6)
             assert await call("scope_capture", if_no_trigger="force")

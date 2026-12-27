@@ -994,7 +994,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         screen without that may lack a channel, or there may be nothing at all, and asking
         for it would cost the connection."""
         now = self._status(ctx)
-        wanted = self._wanted(now, asked, now._next)
+        wanted = self._wanted(now, asked, now._next, "can have up to")
         time = now.timebase
         half = (
             (time.seconds_per_div or math.inf) * self.capabilities.record_divisions / 2
@@ -1134,10 +1134,15 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         return None
 
     def _wanted(
-        self, now: ScreenStatus, asked: list[Channel] | None, points: int | None
+        self,
+        now: ScreenStatus,
+        asked: list[Channel] | None,
+        points: int | None,
+        has: str,
     ) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
-        or a unit, or could get no answer."""
+        or a unit, or could get no answer. ``points`` is what each channel ``has``, or for
+        the next recording the most that it can have."""
         time = now.timebase
         if time.mode not in ("yt", "roll") or time.zoom is not False:
             what = (
@@ -1180,7 +1185,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 )
             if points * len(wanted) > self.most_points:
                 raise ToolError(
-                    f"each channel has {points:,} points, and Beamfind reads"
+                    f"each channel {has} {points:,} points, and Beamfind reads"
                     f" {self.most_points:,} at most, of all channels together",
                     unit=self.unit.name,
                     next_step="set a shorter record_length, or name fewer channels",
@@ -1198,7 +1203,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """``single`` is what a new recording is compared with, and whether it was
         forced."""
         before = self._status(ctx)
-        wanted = self._wanted(before, asked, before._held)
+        wanted = self._wanted(before, asked, before._held, "has")
         most = self.bytes_a_point * (before._held or 0)
         store.check_space((64 * 1024 + most) * len(wanted))
         taken = self.services.wall()
