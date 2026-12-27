@@ -54,7 +54,7 @@ Until then no message for the instrument goes out.
 and the next ``listen`` or message opens it again. An adapter may keep its bus for whoever has
 a link to an instrument on it, so one left open would shut every other program out (bench
 2026-12-25). Between calls nothing is locked either. That's so for an instrument on a port of
-its own too. If its connection has died by then, as after a power cycle, opening the link is
+its own too. If the connection has died by then, as after a power cycle, opening the link is
 what finds it out: ``DeviceGone``, since no message had gone out.
 
 ``receive`` is for a reply that something sent before is owed, so there every failure is
@@ -469,7 +469,7 @@ class Vxi11Transport(Transport):
         link = self._asked if command == _IDENTITY else self.link
         proved = self._listened or self.adapter_proved or self._door == self.link
         if link not in self._links and proved:
-            self._open_behind(core, "write", deadline)
+            self._open_behind(core, deadline)
         if link not in self._links:
             raise NotSent(
                 f"{command!r} wasn't sent: {link}'s link isn't open on this connection"
@@ -559,27 +559,24 @@ class Vxi11Transport(Transport):
         core = self._ready(end)
         self._command = "a reading"
         if self.link not in self._links:
-            self._open_behind(core, "read", end)
+            self._open_behind(core, end)
             self._listened = True
         return self._read_message(core, self.link, contract, end, unasked=True)
 
-    def _open_behind(
-        self, core: _Program, phase: Literal["write", "read"], end: float
-    ) -> None:
-        """Open the instrument's link again. NotSent if it's refused."""
-        own = self._door == self.link
-        if own:
+    def _open_behind(self, core: _Program, end: float) -> None:
+        """Open the instrument's link again. NotSent if it's refused, DeviceGone if there's
+        no answer: while the link is closed, no message has gone through it in this call.
+        An adapter may answer late, since it does one thing at a time for everybody."""
+        if self._door == self.link:
             end = min(end, self._clock() + OPEN_S)
 
         def once() -> None:
             try:
                 error = self._create_link(core, self.link, end)
             except (OSError, _Untrusted) as e:
-                if own:  # so whatever comes next in this call finds it dead too
-                    _cut(core.stream)
-                    raise self._gone(_described(e)) from e
-                detail = f"opening {self.link}: {_described(e)}"
-                raise self._ambiguous(phase, detail) from e
+                # So whatever comes next in this call finds it dead too.
+                _cut(core.stream)
+                raise self._gone(_described(e)) from e
             if error:
                 raise (InUse if error == _LOCKED else NotSent)(
                     f"{self._refused(self.link, error)}. Nothing reached the instrument."
@@ -698,7 +695,9 @@ class Vxi11Transport(Transport):
         return core
 
     def _gone(self, why: str) -> DeviceGone:
-        gone = DeviceGone(f"the connection to {self.address}: {why}; nothing was sent")
+        gone = DeviceGone(
+            f"the connection to {self.address}: {why}; this message wasn't sent"
+        )
         gone.write_not_started = True  # type: ignore[attr-defined]
         return gone
 

@@ -415,6 +415,43 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
     assert not bus.live  # the service sent one more OFF as it stopped
 
 
+@pytest.mark.parametrize("rig", BUS_RIGS)
+@pytest.mark.parametrize("tool", ["status", "turn-on"])
+@pytest.mark.parametrize("how", ["reset", "silence", "late"])
+async def test_a_connection_that_died_between_calls_sets_nothing_aside(
+    bench, rig, tool, how
+):
+    """The adapter restarted, and this computer finds it out as it opens the instrument's
+    link. No message had gone out, so no reply is owed and no turn-off is needed first.
+    ``late``: it didn't restart, and was busy with somebody else's long reading."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        name, args = await turned_on(call, bus, "none")
+        if tool == "status":
+            name, args = "status", {}
+            rig.on(bus.sim)
+        heard = len(bus.device.heard)
+        if how == "silence":
+            bus.server.spoil = lambda answer: None
+        elif how == "reset":
+            bus.when[LINK.encode()] = bus.server.hang_up
+        else:
+            bus.when[LINK.encode()] = lambda: bus.clock.sleep(8)
+        connection = call.app.workers["out"].state.generation
+        first = await call(name, **args)
+        # An approved call isn't sent again by itself.
+        if how == "late":
+            assert not first.is_error and bus.live, text(first)
+            assert call.app.workers["out"].state.generation == connection
+            return
+        assert first.is_error is (tool == "turn-on"), text(first)
+        assert not first.is_error or len(bus.device.heard) == heard
+        again = await call("status")
+        assert not again.is_error and bus.live is (tool == "status"), text(again)
+        if tool == "turn-on":
+            assert not (await call(name, **args)).is_error and bus.live
+
+
 async def silent(bus, call):
     """It was so as the service started. Nothing but a stop asks it again."""
     assert (await call("status")).is_error
