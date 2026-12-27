@@ -134,11 +134,11 @@ REFUSED = {
 }
 # Whoever sends one of these is told what does the job.
 INTERNAL = {
-    ":SING": "Press SINGLE .*scope_capture",
+    ":SING": "scope_capture or scope_arm",
     ":TRIG:SWE SING": "scope_configure",
     ":RUN": "scope_configure",
     ":STOP": "scope_configure",
-    ":TFOR": "Press FORCE",
+    ":TFOR": "scope_capture",
     ":CLE": "looking at",
     ":SYST:LOCK ON": "only to release the lock",
     ":SYST:ERR?": "scope_status",

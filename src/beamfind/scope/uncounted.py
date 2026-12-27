@@ -1,7 +1,8 @@
 """A scope that doesn't count its records (``UncountedScope``), such as Rigol's DS1000Z.
 
-Nothing that such a scope answers shows that a record is new. So this type reads what is
-on the screen, and says each time that its age and its trigger aren't known.
+Nothing that such a scope answers shows that a record is new. A read of the screen says
+each time that its age and its trigger aren't known. For a new one, the points before a
+Single are compared with those after it.
 
 - **Units.** A channel can be in amps or watts, and inverted. ``ChannelSettings`` calls
   everything volts, so the results here have fields of their own, and ``unit`` and
@@ -14,12 +15,16 @@ on the screen, and says each time that its age and its trigger aren't known.
 - **The screen.** ``waveform_read`` gives the points of the screen, with the numbers that
   the scope gives with them. It raises ``Turned`` if those changed meanwhile, since the
   volts or the times would then be wrong.
+- **A new recording** (``_reference``, ``_judge``). Noise makes two recordings differ, so
+  points that differ from those before are new. It's a guess that holds on an ordinary
+  bench, and no more: a Stop pressed halfway gives part of each, and a clean signal can
+  give the same points twice. The result says what isn't known, and gives the points.
 """
 
 import dataclasses
 import math
 from abc import ABCMeta, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -75,8 +80,8 @@ from beamfind.workers import Health, SequenceContext
 
 INSTRUCTIONS_PARAGRAPH = """\
 Scopes that don't count their recordings:
-- <instrument>_capture only reads the screen. How old that is, and what triggered it, \
-isn't known.
+- <instrument>_capture compares a new one with what was on the screen before. Read its \
+notes first.
 - Beamfind never clears a scope. If one stops answering, do what the refusal says.
 """
 # How long to wait for the scope's status to follow a run or a stop. Another make showed
@@ -91,14 +96,39 @@ NOTHING_TO_SEND = (
     "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
     " let it trigger first."
 )
-AGE = (
-    "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
-    " while it was recording can show an older recording behind the new points. A signal"
-    " that was cut off before the scale or the offset was changed isn't counted as"
+SCREEN_ONLY = (
+    "A signal that was cut off before the scale or the offset was changed isn't counted as"
     " clipped. Each channel is the points of the screen, not the scope's own samples."
 )
+AGE = (
+    "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
+    f" while it was recording can show an older recording behind the new points. {SCREEN_ONLY}"
+)
+NEW = (
+    "This is a new recording: its points differ from those of one that Beamfind forced just"
+    " before."
+)
+CANT_TELL = "Beamfind can't tell whether this is new: "
+UNTRIED = (
+    "Nobody has tried this way on a real one yet. Part of this can be older if the scope"
+    " triggered very early, or if somebody pressed Stop at the scope. After a Stop it may"
+    " not have triggered at all. If something's off, please tell us at"
+    " github.com/timothybrown/beamfind/issues."
+)
+BY_TRIGGER = "Its trigger or the Force key started it: the scope doesn't say which."
+LEFT_STOPPED = (
+    "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
+    " run true."
+)
+MEMORY = (
+    "reading the scope's whole memory isn't there yet: Beamfind reads the points of the"
+    " screen"
+)
+LONGEST_S = 30.0
+READING_S = 60.0
 
 type Value = bool | int | float | str
+type _Keep = tuple[CaptureStore, str]  # and the session's public ID
 
 
 class Turned(ToolError):
@@ -172,11 +202,27 @@ class SettingsIn(ToolInput):
         return found if self.run is None else found | {"running": self.run}
 
 
+type Named = (
+    Annotated[list[Channel], Field(min_length=1), AfterValidator(_distinct)] | None
+)
+Wait = Annotated[Number, Field(gt=0, le=60)]
+
+
 class ScreenIn(ToolInput):
-    record: Literal["on_screen"]
-    channels: (
-        Annotated[list[Channel], Field(min_length=1), AfterValidator(_distinct)] | None
-    ) = None
+    record: Literal["new", "on_screen"] = "new"
+    channels: Named = None
+    points: Literal["screen", "memory"] = "screen"
+    timeout_s: Wait | None = None
+    if_no_trigger: Literal["fail", "force"] | None = None
+
+
+class ArmIn(ToolInput):
+    channels: Named = None
+
+
+class FetchIn(ToolInput):
+    timeout_s: Wait = 10.0
+    if_no_trigger: Literal["fail", "force"] = "fail"
 
 
 # What a result says
@@ -303,12 +349,35 @@ class ChannelNumbers(BaseModel):
 
 
 class ScreenOut(ToolResult):
+    """``recording`` is "new" only if the points show it."""
+
     capture_id: str
+    recording: Literal["new", "not known"]
+    trigger: Literal["trigger or Force key", "forced by Beamfind", "not known"]
     read_wall: float
     channels: dict[str, ChannelNumbers]
     left_out: list[str]
     settings: dict
     warnings: list[str]
+
+
+class ArmOut(ToolResult):
+    waiting: Literal[True] = True
+    channels: list[str]
+
+
+@dataclass(frozen=True)
+class _Reference:
+    """What was on the screen before a Single: each channel's points, whether a second
+    read gave the same, and the settings."""
+
+    channels: list[str]
+    points: dict[str, bytes]
+    steady: bool
+    status: ScreenStatus
+    before_s: float  # how long the part before the trigger takes
+    after_s: float
+    owner: tuple[str, int]  # the session and the connection
 
 
 def amount(value: object, unit: str | None) -> str:
@@ -389,6 +458,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # the time that it's read back, so it's refused first.
     probe_ratios: ClassVar[tuple[float, ...]]
     codes_per_div: ClassVar[int]  # of the screen's points
+    _armed: _Reference | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -420,6 +490,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         self, ctx: SequenceContext, trigger: TriggerSettings
     ) -> ScopeDetails:
         """The rest of the settings, asking only what applies to this ``trigger``."""
+
+    @abstractmethod
+    def single(self, ctx: SequenceContext) -> None:
+        """Wait for one trigger, then stop."""
+
+    @abstractmethod
+    def force(self, ctx: SequenceContext) -> None:
+        """Trigger a scope that waits."""
 
     # The class's own methods
 
@@ -571,6 +649,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 unit=self.unit.name,
                 next_step="choose YT at the scope's panel, or leave these two out",
             )
+        self._armed = None
         if trigger.mode is not None:  # first, since it can start a stopped scope
             self.trigger_set(ctx, TriggerChange(mode=trigger.mode))
         if args.run is False:  # then the rest is set on a stopped scope
@@ -711,36 +790,265 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     @tool(
         name="capture",
-        title="Save what's on the scope's screen",
+        title="Record with the scope",
         effect=Effect.CONFIGURE,
         always_load=True,
     )
     async def capture(self, call: CallContext, args: ScreenIn) -> ScreenOut:
-        """Save the waveforms that are on the scope's screen now, whether it runs or not.
-        Give record="on_screen": this tool takes no new recording, and how old the one on
-        the screen is and what triggered it aren't known. It saves the points of the
-        screen, not the scope's own samples, for every channel that is on, or for those
-        named. Read the notes first: they say what the screen can hide, and if the scope
-        ran or was changed meanwhile.
-        Each channel's numbers are in the unit named beside them. For the shape of the
-        signal, use capture_window, or capture_info with preview=true."""
+        """Take one new recording and save it, or with record="on_screen" save what's on
+        the scope's screen now.
+        A new one waits for one trigger with the settings that the scope has, up to
+        timeout_s (10 s), and leaves the scope stopped. With if_no_trigger="force"
+        Beamfind then triggers it. The scope can't say whether a recording is new, so
+        Beamfind first forces one, which replaces what's on the screen, and compares.
+        recording is "new" if they differ, else "not known": read the notes first. For an
+        event that you cause, use <instrument>_arm before it.
+        It saves the points of the screen, not the scope's own samples, for every channel
+        that is on, or for those named. Each channel's numbers are in the unit named
+        beside them. For the shape of the signal, use capture_window, or capture_info
+        with preview=true."""
+        unit = self.unit.name
+        if args.points == "memory":
+            raise ToolError(MEMORY, unit=unit, next_step='leave out points="memory"')
+        new = args.record == "new"
+        if not new and (args.timeout_s or args.if_no_trigger):
+            raise ToolError(
+                'timeout_s and if_no_trigger are for a new recording: with "on_screen"'
+                " nothing is waited for",
+                unit=unit,
+            )
+        timeout_s = args.timeout_s or 10.0
+
+        def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
+            if not new:
+                return self._screen(ctx, args.channels, *keep)
+            reference = self._reference(ctx, args.channels, call.session.token)
+            self.single(ctx)
+            wait = max(timeout_s, reference.before_s + 0.5)
+            forced = self._triggers(ctx, reference, wait, args.if_no_trigger, stop=True)
+            return self._screen(ctx, reference.channels, *keep, (reference, forced))
+
+        most = SCREEN_S + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
+        return await self._keeping(call, take, "capture", most)
+
+    @tool(name="arm", title="Arm the scope", effect=Effect.CONFIGURE)
+    async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
+        """Make the scope wait for one trigger, for an event that you cause next, such as
+        a supply's turn-on. Set the channels, the time and the trigger first. Then cause
+        the event, and call <instrument>_fetch. A setting that's changed in between ends
+        the arm."""
+
+        def wait(ctx: SequenceContext) -> ArmOut:
+            reference = self._reference(ctx, args.channels, call.session.token)
+            self.single(ctx)
+            end = ctx.clock() + FOLLOWS_S + 1
+            while not (waits := self.poll_running(ctx)) and ctx.clock() < end:
+                self.sleep(0.1)
+            if waits:  # one that triggers as soon as it can is over by then
+                self.sleep(reference.before_s + reference.after_s + FOLLOWS_S)
+                waits = self.poll_running(ctx)
+            if not waits:
+                raise ToolError(
+                    "the scope doesn't wait: it triggered at once, or didn't start",
+                    unit=self.unit.name,
+                    next_step="check the trigger's source and level, so that only the event"
+                    ' crosses it. What it recorded is on the screen: record="on_screen"',
+                )
+            self._armed = reference
+            return ArmOut(channels=reference.channels)
+
+        most = READING_S + 4 * LONGEST_S
+        return await self.sequence_call(
+            call, wait, label="arm", deadline_s=most, writes=True
+        )
+
+    @tool(name="fetch", title="Fetch an armed recording", effect=Effect.CONFIGURE)
+    async def fetch(self, call: CallContext, args: FetchIn) -> ScreenOut:
+        """Save the recording that <instrument>_arm waited for, once it has triggered, or
+        wait up to timeout_s for it. If nothing triggers, the scope goes on waiting, so
+        you can cause the event again and fetch again. The result is
+        <instrument>_capture's: read the notes first."""
+
+        def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
+            armed = self._armed
+            if armed is None:
+                why = "nothing is armed, or a setting or a new recording ended it"
+            elif armed.owner != (call.session.token, ctx.unit.generation):
+                why = "another session armed it, or the scope reconnected since"
+            else:
+                forced = self._triggers(
+                    ctx, armed, args.timeout_s, args.if_no_trigger, stop=False
+                )
+                self._armed = None
+                out = self._screen(ctx, armed.channels, *keep, (armed, forced))
+                if out.recording == "new" and not forced:
+                    out.notes.append(
+                        "The trigger came after the arm. What caused it isn't known."
+                    )
+                return out
+            raise ToolError(
+                why, unit=self.unit.name, next_step=f"use {self.unit.name}_arm first"
+            )
+
+        most = SCREEN_S + args.timeout_s + 4 * LONGEST_S
+        return await self._keeping(call, take, "fetch", most)
+
+    async def _keeping(
+        self,
+        call: CallContext,
+        take: Callable[[SequenceContext, _Keep], ScreenOut],
+        label: str,
+        deadline_s: float,
+    ) -> ScreenOut:
         unit = self.unit.name
         store = call.app.capture_store
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
         await self._prune(call, store)
 
-        def take(ctx: SequenceContext) -> ScreenOut:
+        def kept(ctx: SequenceContext) -> ScreenOut:
             try:
-                return self._screen(ctx, args.channels, store, call.session.public_id)
+                return take(ctx, (store, call.session.public_id))
             except (OSError, StoreRefused) as error:
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
                 ) from error
 
         return await self.sequence_call(
-            call, take, label="capture", deadline_s=SCREEN_S, writes=True
+            call, kept, label=label, deadline_s=deadline_s, writes=True
         )
+
+    # A new recording
+
+    def _reference(
+        self, ctx: SequenceContext, asked: list[Channel] | None, session: str
+    ) -> _Reference:
+        """Force one recording with the settings of now, and read it twice. What's on the
+        screen without that may lack a channel, or there may be nothing at all, and asking
+        for it would cost the connection."""
+        now = self._status(ctx)
+        wanted = self._wanted(now, asked)
+        time = now.timebase
+        half = (
+            (time.seconds_per_div or math.inf) * self.capabilities.record_divisions / 2
+        )
+        before_s = max(0.0, half - (time.offset_s or 0.0))
+        after_s = max(0.0, half + (time.offset_s or 0.0))
+        if time.mode == "roll" or before_s + after_s > LONGEST_S:
+            raise ToolError(
+                "can't take a new recording: "
+                + (
+                    "the scope is in roll mode"
+                    if time.mode == "roll"
+                    else f"it would take {before_s + after_s:g} s, and Beamfind waits"
+                    f" for {LONGEST_S:g} s at most"
+                ),
+                unit=self.unit.name,
+                next_step="change that, or let the scope run and read the screen",
+            )
+        self._armed = None
+        self.single(ctx)
+        self.sleep(before_s + 0.5)
+        self.force(ctx)
+        self.sleep(after_s + 0.5)
+        self._halt(ctx)
+        points = self._points(ctx, wanted)
+        steady = points == self._points(ctx, wanted)
+        owner = session, ctx.unit.generation
+        return _Reference(wanted, points, steady, now, before_s, after_s, owner)
+
+    def _halt(self, ctx: SequenceContext) -> None:
+        self.stop(ctx)
+        self._follow(ctx, running=False)
+        if self.poll_running(ctx):
+            raise ToolError(
+                "the scope didn't stop when it was told to, so it can't take a recording"
+                " for Beamfind",
+                unit=self.unit.name,
+                next_step="see at the scope what it's doing, such as recording waveforms",
+            )
+
+    def _points(self, ctx: SequenceContext, channels: list[str]) -> dict[str, bytes]:
+        points = {}
+        for ch in channels:
+            try:
+                points[ch] = self.waveform_read(ctx, ch, width=1).codes
+            except Turned:
+                continue
+        return points
+
+    def _triggers(
+        self,
+        ctx: SequenceContext,
+        reference: _Reference,
+        timeout_s: float,
+        if_no_trigger: str | None,
+        *,
+        stop: bool,
+    ) -> bool:
+        """Wait until the scope has stopped and stays so, since a scope can show its old
+        state for a while, or stop in the middle. Whether Beamfind forced it. ToolError if
+        nothing triggered: then the scope is stopped, or goes on waiting. An arm ends with
+        the force."""
+        holds = max(FOLLOWS_S, reference.before_s + reference.after_s)
+        for forced in (False, True):
+            # One that triggered in time still has to fill, and its status can be late.
+            wait = (0.0 if forced else timeout_s) + reference.after_s + FOLLOWS_S
+            if self._stopped_for(ctx, holds, wait):
+                return forced
+            if if_no_trigger != "force":
+                break
+            if not forced:
+                self._armed, stop = None, True
+                self.force(ctx)
+        if stop:
+            self._halt(ctx)
+        raise ToolError(
+            f"nothing triggered in {timeout_s:g} s. The scope"
+            + (" is stopped" if stop else " still waits"),
+            unit=self.unit.name,
+            next_step="check the trigger's source and level, or ask for"
+            ' if_no_trigger="force"',
+        )
+
+    def _stopped_for(self, ctx: SequenceContext, holds: float, wait: float) -> bool:
+        end, since = ctx.clock() + wait, None
+        while True:
+            running, now = self.poll_running(ctx), ctx.clock()
+            if running:
+                since = None
+                if now >= end:
+                    return False
+            elif since is None:
+                since = now
+            elif now - since >= holds:
+                return True
+            self.sleep(0.1)
+
+    def _judge(
+        self, reference: _Reference, points: dict[str, bytes], after: ScreenStatus
+    ) -> str | None:
+        """Why Beamfind can't tell that these points are new, or None if they are."""
+        before = reference.status
+        was, now = before.flat(), after.flat()
+        # A Single changes these two itself.
+        ours = ("running", "trigger mode", "timebase sample_rate_hz")
+        turned = [
+            f"{name} from {amount(was[name], before.unit_of(name))} to"
+            f" {amount(value, after.unit_of(name))}"
+            for name, value in now.items()
+            if value != was[name] and name not in ours
+        ]
+        both = reference.points.keys() & points.keys()
+        if turned:
+            return f"the scope was changed meanwhile ({', '.join(turned)})."
+        if not reference.steady:
+            return "this scope gives different points for one recording."
+        if not both:
+            return "there was nothing on the screen to compare it with."
+        if all(reference.points[ch] == points[ch] for ch in both):
+            return "its points are the same as before."
+        return None
 
     def _wanted(self, now: ScreenStatus, asked: list[Channel] | None) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
@@ -779,20 +1087,24 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     def _screen(
         self,
         ctx: SequenceContext,
-        asked: list[Channel] | None,
+        asked: list[str] | None,
         store: CaptureStore,
         session: str,
+        single: tuple[_Reference, bool] | None = None,
     ) -> ScreenOut:
+        """``single`` is what a new recording is compared with, and whether it was
+        forced."""
         before = self._status(ctx)
         wanted = self._wanted(before, asked)
         store.check_space(64 * 1024 * len(wanted))
         taken = self.services.wall()
         waves: dict[str, Waveform] = {}
+        points: dict[str, bytes] = {}
         left_out = []
         with store.stage() as stage:
             for ch in wanted:
                 try:
-                    waves[ch] = self._screen_channel(ctx, ch, before, stage)
+                    waves[ch], points[ch] = self._screen_channel(ctx, ch, before, stage)
                 except Turned as why:
                     left_out.append(f"{ch} is left out: {why.what}.")
             after = self._status(ctx)
@@ -802,7 +1114,19 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     unit=self.unit.name,
                     next_step=NOTHING_TO_SEND,
                 )
-            notes = [AGE, *left_out, *self._moments(before, after, len(wanted))]
+            why = None if single is None else self._judge(single[0], points, after)
+            new = single is not None and why is None
+            by: Literal["triggered", "forced", "reused"] = "reused"
+            if single is not None and new:
+                by = "forced" if single[1] else "triggered"
+            still = new and before.running is False and after.running is False
+            moments = self._moments(before, after, 1 if still else len(wanted))
+            first = [AGE] if single is None else [NEW if new else f"{CANT_TELL}{why}"]
+            if single is not None:
+                first += [UNTRIED, SCREEN_ONLY, LEFT_STOPPED]
+            if by == "triggered":
+                first.append(BY_TRIGGER)
+            notes = [*first, *left_out, *moments]
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
             if before.acquisition.mode == "average":
@@ -831,7 +1155,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 firmware=identity.firmware,
                 taken_wall=taken,
                 session_public_id=session,
-                label="reused",
+                label=by,
                 bracket=None,
                 stimulus=None,
                 numacq=None,
@@ -842,6 +1166,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             )
         return ScreenOut(
             capture_id=record.id,
+            recording="new" if new else "not known",
+            trigger=_BY[by],
             read_wall=taken,
             channels=numbers,
             left_out=[ch for ch in wanted if ch not in waves],
@@ -853,8 +1179,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     def _screen_channel(
         self, ctx: SequenceContext, ch: str, now: ScreenStatus, stage: CaptureStaging
-    ) -> Waveform:
-        """One channel's points, staged. A second try if its numbers changed meanwhile."""
+    ) -> tuple[Waveform, bytes]:
+        """One channel's points, staged, and as they came. A second try if its numbers
+        changed meanwhile."""
         try:
             raw = self.waveform_read(ctx, ch, width=1)
         except Turned:
@@ -863,9 +1190,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if self.sample_meaning(raw).unit == "V":
             channel["volts_per_div"] = channel.pop("scale_per_div")
             channel["offset_v"] = channel.pop("offset")
-        return self.keep_channel(
-            stage, raw, self.to_waveform(raw), {"points": "screen"} | channel
-        )
+        kept = {"points": "screen"} | channel
+        return self.keep_channel(stage, raw, self.to_waveform(raw), kept), raw.codes
 
     def _moments(
         self, before: ScreenStatus, after: ScreenStatus, channels: int
@@ -895,6 +1221,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " moments."
             )
         return said
+
+
+_BY = {
+    "triggered": "trigger or Force key",
+    "forced": "forced by Beamfind",
+    "reused": "not known",
+}
 
 
 def _value(value: Value | None) -> Value:
