@@ -905,6 +905,13 @@ class SimTekAFG:
                 return b"", transfer.eom
             return transfer.data[:max_len], transfer.eom
 
+    def network_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        """``next_transfer`` over a network: a waiting reply gets its read request here."""
+        with self._lock:
+            if self._reply is not None and not self._requests:
+                self.on_read_request(max_len)
+            return self.next_transfer(max_len)
+
     def raw_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         """A raw bulk-IN read: the next transfer at the endpoint, whatever request it
         answers, with no new request. None means nothing is ready. If nothing

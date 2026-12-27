@@ -25,10 +25,12 @@ from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
+from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.stores import PublishUncertain
 from beamfind.transports import discovery, tek_afg
 from beamfind.transports.base import TransportError
-from tests.conftest import FakeSysfs, ScriptedDevice
+from tests.conftest import FakeClock, FakeSysfs, ScriptedDevice
+from tests.test_adapter_asks import ADDRESS, LINK, SERIAL, behind_one, reachable
 from tests.test_benchfile_units import example_path
 from tests.test_first_contact import second_error
 from tests.test_server import (
@@ -511,6 +513,55 @@ async def test_instruments_with_one_usb_serial_are_kept_apart(
             assert "plug it in again. That's enough" in first["reason"]
             assert second["add"] is None and "can't be added" in second["notes"][-1]
         assert silent.received == [b"*IDN?\n"]
+
+
+LEVELS = "limits.CH1 = { high = 1, low = -1, load = 50 }\nwiring.CH1 = 'nothing'\n"
+AN_AFG = f"instrument_serial = 'C000001'\n{LEVELS}"
+BY_GPIB = f"address = '192.0.2.9'\nlink = 'gpib0,9'\ngateway_serial = '1'\n{LEVELS}"
+IS_IT, MAY_BE = "remove that entry and add it again", "has `gen` behind an adapter"
+
+
+@pytest.mark.parametrize(
+    ("filed", "ways", "says_it", "add"),
+    [
+        (f"{AN_AFG}usb_serial = 'A2'", ["adapter"], IS_IT, "so first"),
+        (f"{AN_AFG}address = '192.0.2.9'", ["USB", "adapter"], IS_IT, "so first"),
+        (BY_GPIB, ["USB", "network"], MAY_BE, "only once it has heard it"),
+    ],
+    ids=["by USB", "by its port", "by GPIB"],
+)
+async def test_setup_sees_one_that_is_in_the_file_by_another_link(
+    filed, ways, says_it, add, tmp_path, bus, monkeypatch
+):
+    """Two entries for one instrument could undo each other's limits. ``add`` is why
+    another one behind an adapter isn't taken."""
+    bus.plug(0, "2-1", SimTekAFG(serial="C000001"), serial="A1", **AFG)
+    b, path = behind_one(FakeClock()), example_path(tmp_path)
+    entry = f"[units.gen]\ndriver = 'tek_afg'\nwiring_date = 2026-12-26\n{filed}\n"
+    path.write_text(f"{path.read_text()}\n{entry}")
+    says_who = b"TEKTRONIX,AFG2021,C000001,SCPI:99.0 FV:1.1.9\n"
+    there = b.server.devices[LINK] = SimAnswerer({b"*IDN?\n": says_who})
+    async with served(path) as (app, client):
+        reachable(monkeypatch, b, app)
+        app.scan_root = bus.root
+        for way in ways:
+            if way == "USB":
+                [asked] = await identify(client, "2-1")
+            else:
+                call = {"address": ADDRESS, "driver": "tek_afg"}
+                call |= setup_tools.network_words(app.driver_classes["tek_afg"], way)
+                call |= {"link": LINK} if way == "adapter" else {}
+                b.server.devices["inst0"] = b.adapter if way == "adapter" else there
+                asked = edited(await client.call_tool("bench_identify_network", call))
+            assert says_it in " ".join(asked["notes"]), asked
+            assert (asked["add"] is None) is (says_it is IS_IT), asked
+        after = {"driver": "tek_afg", "address": ADDRESS, "link": LINK}
+        after |= {"gateway_serial": SERIAL, "wiring_date": "2026-12-26"}
+        after |= {"limits": {"CH1": {"high": 1, "low": -1, "load": 50}}}
+        after |= {"wiring": {"CH1": "nothing"}}
+        shown = ["CH1 −1 V to +1 V at 50 Ω"]
+        refused = await edit(client, "gen2", after=after, shown=shown)
+        assert refused.is_error and add in text(refused), text(refused)
 
 
 async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):

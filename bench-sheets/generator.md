@@ -12,12 +12,14 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 |---|---|---|---:|
 | **Short version** | 1 to 3 | About 10 minutes | 1 |
 | **Full sheet** | 1 to 5 | About 30 minutes | 5 |
+| **By its network port** | 6 | About 20 minutes | 4 |
+| **By GPIB** | 7 | About 20 minutes | 4 |
 
-The short version is worth sending by itself.
+The short version is worth sending by itself. So is part 6 or 7: nobody has tried either yet.
 
 ## What you need
 
-- The generator, already in Beamfind's bench file. If it isn't, type `/mcp__beamfind__setup` first.
+- The generator, already in Beamfind's bench file, except for parts 6 and 7, which add it. If it isn't, type `/mcp__beamfind__setup` first.
 - CH1's bench limits at −0.5 V to +0.5 V or wider, with the load set to `high_z`. Step 2 checks.
 - A scope or an AC voltmeter on CH1 is welcome, but you don't need one.
 
@@ -172,6 +174,58 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 - **Ask:** "Switch it on, and tell me when it has started. Is CH1's light on or off?"
 - **Then:** `afg_status()`. **Expect:** it connects within about 10 seconds, and `output` agrees with the light. `power_on` says whether it starts with its default or its last settings.
 - **If not:** if CH1 came on, turn it off with `afg_output_off()` and **Note it**. If it doesn't connect, try once more, then **Stop**.
+
+## Part 6: by its own network port (20 minutes)
+
+You can do this part alone, or after the others. It needs a generator with a network socket on its back: an AFG3021B, or an AFG2021 with option GL. [Anybody on your network can turn it on](../guide/generator.md#over-your-network-or-gpib), so use a network you trust. Two of the four prompts are for asking the generator who it is and for changing the bench file.
+
+**18. Add it.**
+- **Ask:** "Is CH1's light off, and is nothing connected to CH1 but a high-impedance input? Take the USB cable out and plug the network cable in. Press **Utility**, **I/O Interface**, **Ethernet**. If there's no IP address, set DHCP to On. What's the address?"
+- If the generator is in the bench file already, plug its USB cable in once more, remove that entry with CH1 off, and take the cable out again.
+- **Then:** `bench_identify_network` with that address and no link, and add it as `afg`, with CH1 from −0.5 V to +0.5 V and `high_z`. On an AFG3021B Claude asks whether you accept a driver that nobody has confirmed. Restart Beamfind when Claude says so.
+- **Expect:** its model, and the serial number on its label. `afg_status()` gives the settings on the screen, with CH1 `off`, and `bench_status()` has a notice that nobody has tried it that way (on an AFG3021B, that its driver is from the manual).
+- **Ask:** "Did CH1's light or the screen change as Beamfind connected? Do the keys still work? Try **Utility**."
+- **If not:** if CH1 came on, **Stop**. If nothing answers, check the address and the cable, try once more, and **Note it**.
+
+**19. On and off. Prompt.** Steps 2 to 4, then 6 to 8.
+- **Expect:** as there. The prompt says that turning off needs the network connected, and doesn't mention USB.
+
+**20. Load a long waveform, with CH1 off.** This replaces the waveform in the generator's edit memory: if it's still needed, save it to a free user slot with `afg_arb_save` first, which has a prompt of its own. Claude writes a text file on the lab machine with 131,072 lines, whole numbers that rise evenly from 0 to 16382. Then `afg_arb_load(file="<its full path>")` and `afg_configure(channel="CH1", shape="edit")`
+- **Expect:** `points` is 131072, with no error. Write down how long the load took.
+- **Ask:** "Does the screen show a rising ramp?"
+- **If not:** switch the generator off and on, check that CH1's light is off before you go on, and **Note it**.
+
+**21. Pull the network cable while CH1 is on. Prompt.** Step 4, then step 15, with the network cable in place of the USB cable.
+- **Expect:** CH1 is `unknown` with the cable out, never `off`. Its light stays on past the 120 seconds.
+- **Ask:** "Did CH1's light or the screen change as you pulled the cable?"
+- **If not:** as in step 15.
+
+**22. Plug it back in,** as in step 16.
+- **Expect:** CH1 goes off by itself, usually within about 30 seconds. `afg_output_off()` then reads `off`.
+- **Ask:** "Did anything else change as it went back in?"
+- **If not:** as in step 16.
+
+Then go to [Put it back](#put-it-back), and say in the report that this was the network port. Nobody knows yet what a generator does after an upload that was cut short. It may take the next commands, a turn-off too, for the rest of the waveform. Don't try it on purpose.
+
+## Part 7: by GPIB (20 minutes)
+
+You can do this part alone too. It needs a generator with a GPIB socket and an adapter that speaks VXI-11 and answers `*IDN?` itself. [Anybody on your network can turn it on](../guide/generator.md#over-your-network-or-gpib), so use a network you trust. Close every other program that uses the bus. **Nothing else on that adapter may be on:** step 24 pulls its cable, and then Beamfind can't turn off any of them.
+
+**23. Add it.**
+- **Ask:** "Is CH1's light off, and is nothing connected to CH1 but a high-impedance input? Press **Utility**, **I/O Interface**, **GPIB**. What's the address there? Does **Configuration** say **Talk/Listen**? What's the adapter's IP address?"
+- **Then:** as in step 18, with the adapter's address and the link, such as `gpib0,11` for address 11.
+- **Expect, ask and if not:** as in step 18.
+
+**24. On and off, a waveform, and a pulled cable. Prompts.** Steps 19 to 22. In steps 21 and 22 use the adapter's network cable, and leave the GPIB cable in.
+- **Expect:** as there. The prompt names the network and the GPIB adapter.
+- **Ask, while CH1 is on:** "Do the generator's keys still work? Try **Utility**, not **Channel On/Off**. Does the screen say anything about remote or a lock?" Write the answer down, whatever it is: the manuals don't say.
+- **If not:** as there.
+
+**25. Switch it off and on,** as in step 17.
+- **Expect:** `afg_status()` fails while it's off, and answers once it has started. CH1's light is off before you go on. If it says that the generator was set aside, call `afg_output_off()` first.
+- **If not:** as in step 17.
+
+Then go to [Put it back](#put-it-back), and say in the report that this was GPIB, and which adapter. What part 6 says at its end about an upload cut short holds here too: nobody knows, so don't try it on purpose.
 
 ## Put it back
 

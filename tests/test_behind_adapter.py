@@ -3,7 +3,8 @@ through a GPIB bus that others use, behind an adapter that speaks VXI-11, and th
 network port of the instrument's own while another program has it.
 
 Each class adds rigs and no test. The first is a made-up supply: the simulated DP800 at the
-end of the bus, or on a port of its own. The generator is the simulated AFG3021B. The server carries out one request at a time, so all
+end of the bus, or on a port of its own. The generators are the AFG3021B and the AFG2021,
+which is confirmed over USB, each with its own driver. The server carries out one request at a time, so all
 others wait. One whose own time is over by then is dropped, with error 15.
 
 What is only about a bus, ``BUS_RIGS`` runs: another instrument at the same address of a
@@ -21,8 +22,10 @@ import pytest
 from beamfind import daemon
 from beamfind.instruments.base import IdentitySequence, check_driver, live_in
 from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.tek_afg3000 import SimAFG3021B
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports.open import Vxi11
@@ -95,69 +98,57 @@ CH1 = "nothing"
 )
 
 
-class GeneratorOnBus(TekAFG3000):
-    model = "onbus"
-    reached_by = (Vxi11(behind_adapter=True),)
-    vid = None
-    models = tuple(replace(row, pid=None) for row in TekAFG3000.models)
-    no_class_requests = None
-    identity_sequence = IdentitySequence()
+def generator_there(clock, model, serial="0"):
+    """``_replies`` come before its own."""
+    kind = SimTekAFG if model == "AFG2021" else SimAFG3021B
+    sim = kind(clock.monotonic, serial=serial)
+    sim.name, sim._replies, own = f"TEKTRONIX,{model}", [], sim.network_transfer
+
+    def network_transfer(size):
+        return (sim._replies.pop(0)[1], True) if sim._replies else own(size)
+
+    sim.network_transfer = network_transfer
+    return sim
 
 
-class GeneratorOnPort(GeneratorOnBus):
-    reached_by = (Vxi11(),)
-    identity_sequence = IdentitySequence()
-
-
-class SimOnNetwork(SimAFG3021B):
-    """Without USB's read requests. ``_replies`` come before its own."""
-
-    def __init__(self, clock, model="AFG3021B", serial="0"):
-        super().__init__(clock.monotonic, serial=serial)
-        self.name, self._replies = f"TEKTRONIX,{model}", []
-
-    def next_transfer(self, size):
-        if self._replies:
-            return self._replies.pop(0)[1], True
-        if self._reply is None and not self._endpoint:
-            return None
-        if not self._requests:
-            self.on_read_request(size)
-        return super().next_transfer(size)
-
-
-GENERATOR = SimpleNamespace(
-    cls="GeneratorOnBus",
-    link=LINK,
-    needs="the computer awake and the network and the GPIB adapter connected.",
-    limits="""[units.out.limits]
+def generator(driver, model, firmware):
+    return SimpleNamespace(
+        cls=driver.__name__,
+        model=model,
+        link=LINK,
+        needs="the computer awake and the network and the GPIB adapter connected.",
+        limits="""[units.out.limits]
 CH1 = { high = 5, low = -5, load = 50 }
 [units.out.wiring]
 CH1 = "nothing"
 """,
-    sim=SimOnNetwork,
-    on=lambda sim: sim._set_output(True, "panel"),
-    live=lambda sim: sim.output_on,
-    set_up=("configure", {"amplitude": 0.5, "frequency": 1000}),
-    turn_on=("output_on", {"channels": ["CH1"]}),
-    stop="output_off",
-    on_bytes=b"OUTPut1 ON",
-    off_bytes=b"OUTPut1 OFF",
-    asks_on=b"OUTPut1?",
-    is_on=lambda message: message == "OUTPut1 ON",
-    is_off=lambda message: message == "OUTPut1 OFF",
-    another="TEKTRONIX,MSO2024B,0,CF:91.1CT FV:v1.56",
-    spoiled="TEKTRONIX,AFG3021B,0,SCPI:99.0 FV:\xff2.0",
-    others={  # and Beamfind supports no other model with one output
-        "other": ("AFG3102", "0"),
-        "same": ("AFG3021B", "8"),
-        "serial": ("AFG3021B", "7"),
-    },
-    another_there=SimOnNetwork,
-    to_042=generator_to_042,
-    drops_old_answers=True,  # at the next message (PM p. 3-12)
-    off_again="last_read_off",  # its panel can be used at any time
-)
+        sim=lambda clock: generator_there(clock, model),
+        on=lambda sim: sim._set_output(True, "panel"),
+        live=lambda sim: sim.output_on,
+        set_up=("configure", {"amplitude": 0.5, "frequency": 1000}),
+        turn_on=("output_on", {"channels": ["CH1"]}),
+        stop="output_off",
+        on_bytes=b"OUTPut1 ON",
+        off_bytes=b"OUTPut1 OFF",
+        asks_on=b"OUTPut1?",
+        is_on=lambda message: message == "OUTPut1 ON",
+        is_off=lambda message: message == "OUTPut1 OFF",
+        another="TEKTRONIX,MSO2024B,0,CF:91.1CT FV:v1.56",
+        spoiled=f"TEKTRONIX,{model},0,SCPI:99.0 FV:\xff{firmware}",
+        others={  # and neither driver supports another model with one output
+            "other": ("AFG3102", "0"),
+            "same": (model, "8"),
+            "serial": (model, "7"),
+        },
+        another_there=generator_there,
+        to_042=generator_to_042,
+        drops_old_answers=True,  # at the next message (PM p. 3-12)
+        off_again="last_read_off",  # its panel can be used at any time
+    )
+
+
+GENERATOR = generator(TekAFG3000, "AFG3021B", "2.0")
+CONFIRMED = generator(TekAFGFamily, "AFG2021", "1.1.9")
 
 
 def on_port(rig, cls, needs):
@@ -168,6 +159,7 @@ def on_port(rig, cls, needs):
 BUS_RIGS = [
     pytest.param(SUPPLY, id="supply"),
     pytest.param(GENERATOR, id="generator"),
+    pytest.param(CONFIRMED, id="generator-confirmed"),
 ]
 RIGS = [
     *BUS_RIGS,
@@ -177,11 +169,12 @@ RIGS = [
         ),
         id="supply-port",
     ),
-    pytest.param(
-        on_port(
-            GENERATOR, "GeneratorOnPort", "computer awake and the network connected."
-        ),
-        id="generator-port",
+    *(
+        pytest.param(
+            on_port(rig, rig.cls, "computer awake and the network connected."),
+            id=f"generator-port-{rig.model}",
+        )
+        for rig in (GENERATOR, CONFIRMED)
     ),
 ]
 
@@ -336,6 +329,8 @@ async def turned_on(call, bus, timer_s=300):
     seen = await call(f"preview_{tool}", timer_s=timer_s, **args)
     notes = " ".join(seen.structured_content["arguments"]["notes"])
     assert (bus.rig.needs in notes) is (timer_s != "none") and "USB" not in notes, notes
+    untried = "nobody has tried it that way" in text(await call("bench_status"))
+    assert untried is (bus.rig.cls == TekAFGFamily.__name__)
     return tool, seen.structured_content["arguments"]
 
 
@@ -462,9 +457,32 @@ async def adapter_in_use(bus, call):
     bus.in_use[CREATE] = bus.clock.monotonic() + 3
 
 
+async def uploading(bus, call):
+    """The longest waveform has gone out, with line feeds in it. It isn't sent unless the
+    output reads off: cut short, it could take the OFF for its own data. A supply takes
+    none."""
+    if not hasattr(bus.rig, "model"):
+        return
+    for reads in ("1", "?"):
+        bus.sim._q_output = lambda unit, reads=reads: reads
+        said = text(await call("arb_load", points=[1, 2]))
+        assert "may not take a turn-off" in said and "out_output_off" in said, said
+    del bus.sim._q_output
+    bus.sim._set_output(False, "panel")
+    bus.when[b"EMEMORY,#"] = lambda: bus.clock.sleep(26)  # at 10 kB/s
+    points = [2570, 3338, 2570, 16382] * 32768
+    loaded = await call("arb_load", points=points)
+    assert not loaded.is_error, text(loaded)
+    data = struct.pack(">131072H", *points).decode("latin-1")
+    sent = bus.heard(lambda message: message.startswith("TRACe:DATA"))
+    assert sent == [f"TRACe:DATA EMEMORY,#6262144{data}"]
+    bus.rig.on(bus.sim)
+
+
 @pytest.mark.parametrize("rig", RIGS)
 @pytest.mark.parametrize(
-    "trouble", [silent, lost, lost_and_held, away, never_asked, adapter_in_use]
+    "trouble",
+    [silent, lost, lost_and_held, away, never_asked, adapter_in_use, uploading],
 )
 async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
     bus = Bus(rig)
@@ -478,8 +496,11 @@ async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
         assert not bus.live, said
         # It has said who it is, so every call may ask it again.
         call.disconnect()
+        if hasattr(rig, "model"):  # which USB's resync would leave, and nothing here
+            bus.sim.errors.append((-410, "Query INTERRUPTED"))
         again = await call("status")
         assert not again.is_error, text(again)
+        assert "-410" in text(again) or not hasattr(rig, "model"), text(again)
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)
@@ -664,12 +685,14 @@ async def test_a_new_connection_has_proved_nothing(bench, rig):
 DOUBTS = {
     "another": lambda bus: bus.names.append(bus.rig.another),
     "another of its kind": lambda bus: bus.names.append(
-        "TEKTRONIX,AFG3021B,7,SCPI:99.0 FV:2.0"
+        f"TEKTRONIX,{bus.rig.model},7,SCPI:99.0 FV:1.1.9"
     ),
     "garbled": lambda bus: bus.names.append(bus.rig.spoiled),
     "no answer": lambda bus: bus.names.append(None),
     "not asked": lambda bus: bus.in_use.update({WRITE: bus.clock.monotonic() + 1}),
     "a new connection": lambda bus: None,
+    # Which an adapter doesn't notice
+    "a power cycle": lambda bus: bus.sim._queue(-500),
 }
 
 
@@ -684,6 +707,7 @@ async def test_no_live_change_goes_out_after_a_doubt_who_is_there(bench, rig, do
         tool, args = await turned_on(call, bus)
         assert not (await call(tool, **args)).is_error
         assert not (await call("configure", frequency=2000)).is_error
+        assert rig.needs in call.app.drivers["out"].grant_notes({})[-1]
         if doubt == "a new connection" or rig.link != LINK:  # which is asked only then
             call.disconnect()
         DOUBTS[doubt](bus)
