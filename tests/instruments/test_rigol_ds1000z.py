@@ -702,6 +702,25 @@ async def test_nothing_triggers_and_the_next_call_works(bench):
         assert tap.received.count("*IDN?") == 1  # no connection was lost
 
 
+async def test_the_wait_begins_once_the_part_before_the_trigger_is_full(bench):
+    """At 2 s a division that part takes longer than the 10 s that a capture waits."""
+    async with bench() as (call, sim, tap, _, clock):
+        level = Signal("level", 0.0, noise=2)
+        await ready(call, sim, clock, level, sweep="NORM", time_scale=2.0)
+        singles = []
+
+        def before(message):
+            singles.extend([message] * (message == ":SINGle"))
+            if message == ":SINGle" and len(singles) == 2:  # the first is for the force
+                late = clock.now + 12 + 8
+                sim.put("CHAN1", Signal("step", 2.0, 0.0, at=late, noise=2))
+
+        tap.before = before
+        began = clock.now
+        out = await call("scope_capture")
+        assert true_of(sim, out, began).by == "trigger" and out["recording"] == "new"
+
+
 async def test_an_arm_waits_for_the_event_and_the_fetch_has_it(bench):
     async with bench() as (call, sim, _, _, clock):
         await ready(call, sim, clock, Signal("level", 0.0, noise=2), sweep="NORM")

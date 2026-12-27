@@ -884,8 +884,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             reference = self._reference(ctx, args.channels, call.session.token)
             self._doubts = ()
             self.single(ctx)
-            wait = max(timeout_s, reference.before_s + 0.5)
-            forced = self._triggers(ctx, reference, wait, args.if_no_trigger, stop=True)
+            forced = self._triggers(
+                ctx, reference, timeout_s, args.if_no_trigger, stop=True
+            )
             return self._screen(ctx, reference.channels, *keep, (reference, forced))
 
         most = SCREEN_S + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
@@ -1057,11 +1058,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """Wait until the scope has stopped and stays so, since a scope can show its old
         state for a while, or stop in the middle. Whether Beamfind forced it. ToolError if
         nothing triggered: then the scope is stopped, or goes on waiting. An arm ends with
-        the force."""
+        the force. With ``stop`` the Single has just gone out, so ``timeout_s`` begins once
+        the part before the trigger is full."""
         holds = max(FOLLOWS_S, reference.before_s + reference.after_s)
         # One that triggered in time still has to fill, and its status can be late.
         fills = reference.after_s + FOLLOWS_S
-        if self._stopped_for(ctx, holds, timeout_s + fills):
+        first = reference.before_s if stop else 0.0
+        if self._stopped_for(ctx, holds, first + timeout_s + fills):
             return False
         if if_no_trigger == "force":
             self._armed = None
