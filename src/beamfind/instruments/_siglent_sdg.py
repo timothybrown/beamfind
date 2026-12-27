@@ -212,6 +212,8 @@ class SiglentSDG(GeneratorDriver):
         "Nobody has tried it on a real one, so stay within reach of its Output keys."
     )
     locks_panel = False  # PG p. 59 has the only such command for another series
+    # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
+    off_gap_s = 0.3
     # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
     # where an offset goes when the output is inverted isn't known.
     off_only = frozenset({"shape", "polarity"})

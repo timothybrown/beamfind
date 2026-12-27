@@ -13,6 +13,9 @@ from beamfind.workers import SequenceContext
 
 
 class GeneratorHooks(ABC):
+    # Seconds between one channel's first OFF of a stop and the next one's, for a family
+    # that can lose one that comes too soon after another. The first waits for nothing.
+    off_gap_s = 0.0
     # The settings that change only while the output is off.
     off_only: frozenset[str] = frozenset()
     # Whether each waveform comes with values of its own, so that what else a change asks
