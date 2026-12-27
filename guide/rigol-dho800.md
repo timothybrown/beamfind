@@ -60,7 +60,7 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO92
 - **`record_length`** is 1,000, 10,000, 100,000, 1,000,000, 5,000,000, 10,000,000 or 25,000,000 points, on a DHO900 also 50,000,000, or `"auto"`. The longest need fewer channels on. If the scope takes a shorter one, that's an error that says which. It doesn't change how many points Beamfind reads.
 - **The external trigger** of a two-channel model is set at the panel. Beamfind can set its level.
 - **XY, zoom and UltraAcquire are set at the panel.** With one of them on, Beamfind doesn't read the points, and says which it is.
-- **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, the result says so.
+- **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, Beamfind takes no new recording, since that could be a mix of two. <!-- untested: dho800-average --> It still reads what's on the screen, and the result says that it's an average.
 
 ## USB or network
 
