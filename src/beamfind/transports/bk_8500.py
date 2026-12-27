@@ -1,0 +1,160 @@
+"""The link to BK Precision's 8500 loads and ITECH's IT8500+: frames of 26 bytes.
+
+M is BK's 8500 manual, version 032218. F is ITECH's frame guide, 8500-401 version 1.1.
+
+Every message has 26 bytes, either way (M p. 47, F pp. 9 and 12): 0xAA, the load's
+address, a command byte, 22 bytes of data and the sum of all these, modulo 256.
+
+**Out**, a command is ``X`` and its command byte in two hex digits, as text:
+
+- ``X24 1100`` is a set. Its value is one whole number in the maker's own unit, here 0.1
+  mA, and goes into the first four bytes of the data, the lowest byte first. A value that
+  has one byte in the manual fits too, since the bytes behind it are 0 there.
+- ``X5F?`` is a question. All its data are 0.
+
+One rule makes the frame. Which commands there are, what they take and what they do, only
+the catalog says. A question looks just like a set of 0, so ``X21?`` would turn the input
+off. The catalog has no such form.
+
+**In**, a question's reply is its 22 bytes of data in hex, with a space between them. A
+set is always answered by a status frame, 0x12 (M p. 47), so ``send`` reads that before it
+returns. 0x80 is done. Any other known status means that the load took nothing
+(``FrameRefused``), and a question can get one too. All else is a lost reply, never a
+number: no answer, a wrong first byte, length or sum, another address, the answer to
+another command, or a status that no manual has. It poisons the link as on any other.
+
+**The address** sent is 0, the factory's (M p. 49, F p. 7). M calls the address optional
+(p. 47), and F says that nothing gets through with a wrong one (p. 7). So a load set to
+another one stays silent, or answers with its own address, and that's a lost reply too.
+"""
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    InstrumentRefused,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
+from beamfind.transports.line import LineTransport
+from beamfind.transports.serial import LineFraming, LineSettings, SerialPort
+
+FRAME_BYTES = 26
+START = 0xAA
+ADDRESS = 0
+STATUS = 0x12
+DONE = 0x80
+# M pp. 47 and 53. F says the same of the first two, that 0xB0 is a command that isn't
+# carried out, and that 0xC0 is an invalid one (p. 31).
+REFUSALS = {
+    0x90: "a wrong checksum",
+    0xA0: "a wrong parameter",
+    0xB0: "a command that it doesn't know or can't carry out now",
+    0xC0: "an invalid command",
+}
+BAUDS = (4800, 9600, 19200, 38400)  # M p. 46, F p. 7
+# Opening the port raises DTR and RTS, which the load's cable needs (M p. 46). Neither
+# manual gives a pause between frames, so these are guesses. After a lost reply the pause
+# is as long as an answer at 4800 baud with its question.
+LINE_FRAMING = LineFraming(
+    line_ending=b"",
+    prompts=(),
+    clear_byte=None,
+    after_reply_s=0.020,
+    after_set_s=0.110,
+    quiet_s=0.050,
+)
+# How long a set's answer may take. At 4800 baud a frame alone takes 55 ms each way, and a
+# question's own time is in the catalog.
+ANSWER = ReplyContract(ReplyKind.COUNT, FRAME_BYTES, deadline_s=1.0)
+
+_COMMAND = re.compile(r"X([0-9A-F]{2})(?:\?| (0|[1-9][0-9]{0,9}))")
+
+
+class FrameRefused(InstrumentRefused):
+    """The load answered with a status that means it took nothing. The link is in step."""
+
+    def __init__(self, command: str, status: int):
+        self.command = command
+        self.prompt = f"0x{status:02X}"
+        self.kind = REFUSALS[status]
+        self.lines = ()
+        TransportError.__init__(
+            self, f"the load refused {command!r} with {self.prompt}, {self.kind}"
+        )
+
+
+def frame(command: str) -> bytes:
+    """The frame for a command's text, or ValueError for any other text."""
+    found = _COMMAND.fullmatch(command)
+    value = int(found[2] or 0) if found else 0
+    if found is None or value >= 1 << 32:
+        raise ValueError(
+            f"{command!r} isn't a command for this load: write X24 1100 or X5F?"
+        )
+    head = bytes((START, ADDRESS, int(found[1], 16))) + value.to_bytes(4, "little")
+    body = head.ljust(FRAME_BYTES - 1, b"\0")
+    return body + bytes((sum(body) % 256,))
+
+
+class BK8500Transport(LineTransport):
+    """A ``LineTransport`` that puts each command into its frame and reads one back."""
+
+    def __init__(
+        self, open_port: Callable[[], SerialPort], settings: LineSettings, **how: Any
+    ) -> None:
+        its_own = LineSettings(settings.baud, 8, "none", 1, "none", LINE_FRAMING)
+        if settings != its_own or settings.baud not in BAUDS:
+            raise TransportError(
+                f"the load needs one of {', '.join(map(str, BAUDS))} baud, 8N1 and no"
+                " flow control"
+            )
+        super().__init__(open_port, settings, **how)
+
+    def send(self, command: str, deadline: float) -> None:
+        """Send one command. For a set, read its status too: FrameRefused if the load
+        didn't take it, and AmbiguousIO if it may have."""
+        super().send(command, deadline)
+        if (
+            not command.endswith("?")
+            and (status := self._data(ANSWER, deadline)[0]) != DONE
+        ):
+            raise self._broken(f"its status is 0x{status:02X}, which no manual has")
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        """The data of the answer to a question, in hex."""
+        if (contract.kind, contract.max_bytes) != (ReplyKind.COUNT, FRAME_BYTES):
+            raise ValueError(f"the load answers with {FRAME_BYTES} bytes: {contract}")
+        return self._data(contract, deadline).hex(" ").encode("ascii")
+
+    def _message(self, command: str) -> bytes:
+        return frame(command)
+
+    def _data(self, contract: ReplyContract, deadline: float) -> bytes:
+        """The data of the one whole frame that answers the last command."""
+        try:
+            reply = super().receive(contract, deadline)
+        except ContractViolation as error:  # more bytes than one frame has
+            raise self._broken(str(error)) from error
+        start, address, answers = reply[:3]
+        asked = int(self._command[1:3], 16)
+        if start != START:
+            raise self._broken(f"it begins with 0x{start:02X}")
+        if sum(reply[:-1]) % 256 != reply[-1]:
+            raise self._broken("its checksum is wrong")
+        if address != ADDRESS:
+            raise self._broken(f"it's from address {address}")
+        if answers == STATUS and reply[3] in REFUSALS:
+            raise FrameRefused(self._command, reply[3])
+        if answers != (asked if self._command.endswith("?") else STATUS):
+            raise self._broken(f"it answers command 0x{answers:02X}")
+        return reply[3:-1]
+
+    def _broken(self, detail: str) -> AmbiguousIO:
+        """A frame that can't be this command's answer: a lost reply."""
+        self.poison(f"the reply to {self._command!r} was no answer: {detail}")
+        return self._lost(detail)
