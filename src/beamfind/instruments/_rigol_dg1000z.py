@@ -488,6 +488,14 @@ class RigolDG1000Z(TwoChannelGenerator):
                 "A level change can make this generator's output jump, once to -10 V on the"
                 f" way to -5 V. Turn {channel} off, set it, and turn it on again."
             )
+        # untested: dg1000z-step-off-only
+        old, new = settings.get("frequency"), changes.get("frequency")
+        steps = [hz for hz, _ in self._row.steps] if None not in (old, new) else []
+        if past := [hz for hz in steps if (old > hz) != (new > hz)]:
+            return (
+                f"Going past {past[0] / 1e6:g} MHz can make this generator's output jump."
+                f" Turn {channel} off, set it, and turn it on again."
+            )
         return super().live_problem(channel, changes, settings)
 
     # The front and the rear panel

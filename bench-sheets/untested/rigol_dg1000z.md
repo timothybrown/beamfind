@@ -30,6 +30,13 @@
 - **What settles it:** The sheet, step 13, for 0.5 V and 4 V DC. No step yet for a negative level.
 - **If it turns out fine:** Take the sentence off the page. If the voltage does jump, say in the approval how far.
 
+## dg1000z-step-off-only
+
+- **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz. Beamfind refuses one that goes past either, and says to turn the channel off.
+- **What isn't known:** Whether the generator changes its range there. The most that it gives halves at both (UG p. 5-3), and a range change made one owner's output drop out, and once go to −10 V. Nobody has said that a new frequency does that.
+- **What settles it:** No step yet. A scope on CH1 that catches single events, a sine of 0.5 Vpp, and a small program that goes from 9 to 11 MHz and back with the output on. On a DG1062Z, also from 29 to 31 MHz.
+- **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`.
+
 ## dg1000z-new-waveform
 
 - **What we do:** After a new waveform Beamfind waits half a second before it asks anything.
