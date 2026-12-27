@@ -620,7 +620,7 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         else:
             assert ended in ([], ["failed"]) and "may be on" not in said, said
             why = "or it answers slowly" if own else "The bus was busy"
-            assert why in said or "slow" not in how, said
+            assert why in said or not ("slow" in how or most == 35), said
         bus.hold(0)
         bus.in_use.clear()
         assert not (await call(rig.stop)).is_error
