@@ -19,16 +19,19 @@ from beamfind.transports.bk_8500 import LINE_FRAMING, BK8500Transport
 from beamfind.transports.serial import LineSettings
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
-GUIDES = {"bk": "BK 8500 manual 032218 p. ", "itech": "8500-401 p. "}
+BK, ITECH = "BK 8500 manual 032218 p. ", "8500-401 p. "
 CONFIGURE, ENERGIZE = Effect.CONFIGURE, Effect.ENERGIZE
 VOLTS, AMPS, WATTS = (0, 800_000, True), (0, 2_400_000, True), (0, 5_000_000, True)
 # What only the driver sends, in an order that the load takes: its pages in the two guides,
-# its effect, and the limits of its value.
+# its effect, and the limits of its value. BK's manual lacks the ones without a first page.
 SETS = {
     "X20 1": (54, 13, CONFIGURE, (0, 1, False)),
     "X22 16230": (54, 13, ENERGIZE, VOLTS),
     "X24 31200": (55, 13, ENERGIZE, AMPS),
     "X26 213450": (55, 14, ENERGIZE, WATTS),
+    "X80 31000": (None, 22, ENERGIZE, AMPS),
+    "X82 2": (None, 22, ENERGIZE, (0, 255, True)),
+    "X84 1": (None, 22, ENERGIZE, (0, 1, True)),
     "X28 3": (56, 14, CONFIGURE, (0, 3, False)),
     "X2A 1100": (56, 14, CONFIGURE, AMPS),
     "X2C 5000": (57, 15, CONFIGURE, VOLTS),
@@ -48,10 +51,13 @@ QUERIES = {
     "X2D?": (57, 15, (5000).to_bytes(4, "little")),
     "X2F?": (57, 15, (605).to_bytes(4, "little")),
     "X31?": (58, 16, (200_000).to_bytes(4, "little")),
+    "X81?": (None, 22, (31_000).to_bytes(4, "little")),
+    "X83?": (None, 22, b"\x02"),
+    "X85?": (None, 22, b"\x01"),
     "X57?": (66, 19, b""),
     "X5E?": (68, 20, b""),
     "X5F?": (68, 20, STATE),
-    "X6A?": (69, None, b"8500\0\x03\x021234567"),
+    "X6A?": (69, None, b"8512+\x03\x021234567"),
 }
 REFUSED = {
     "50 52": "counts after an on by command",
@@ -68,31 +74,28 @@ REFUSED = {
     "58 59 5A": "triggers",
     "60 61 62 63 64 65 66 67 68 69": "calibration",
     "6B": "bar code",
-    "80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90": "ITECH's own shutoffs",
+    "86 87 88 89": "no command that switches its shutoff for watts on",
+    "8A 8B 8C 8D 8E 8F 90": "ITECH's measuring points",
 }
 
 
-def test_each_form_has_its_pages_and_goes_through_the_link_and_the_rest_is_refused():
+def test_each_form_goes_through_the_link_with_its_pages_effect_and_limits():
     catalog = load_catalog(CATALOGS / "bk_8500.json")
     clock = FakeClock()
-    sim = SimBK8500(baud=4800, clock=clock.monotonic)
+    sim = SimBK8500("IT8512+", baud=4800, clock=clock.monotonic)
     sim.set_source(12, 5)
     line = LineSettings(4800, 8, "none", 1, "none", LINE_FRAMING)
     times = {"clock": clock.monotonic, "sleep": clock.sleep}
     link = BK8500Transport(lambda: SimSerialPort(sim, line, **times), line, **times)
     link.open()
-    found = set()
     for text, (page, itech, *more) in (SETS | QUERIES).items():
         parsed, end = parse(catalog, text), clock.monotonic() + 9
         form = parsed.form
-        assert render(form, parsed.args) == text and parsed.entry.page == str(page)
-        found.add((parsed.entry.id, parsed.kind))
-        pages = {"bk": page, "itech": itech}
-        for profile, guide in GUIDES.items():
-            cites = (
-                f"{guide}{pages[profile]}" if pages[profile] else f"{GUIDES['bk']}69"
-            )
-            assert catalog.backing(form, text, profile) == f"manual, {cites}"
+        assert render(form, parsed.args) == text
+        assert parsed.entry.page == str(page or f"{ITECH}{itech}")
+        bk = page and f"manual, {BK}{page}"
+        cited = [bk, f"manual, {ITECH}{itech}" if itech else bk]
+        assert [catalog.backing(form, text, p) for p in ("bk", "itech")] == cited
         link.send(text, end)
         if text in SETS:
             effect, limits = more
@@ -112,11 +115,17 @@ def test_each_form_has_its_pages_and_goes_through_the_link_and_the_rest_is_refus
             )
     heard = [e.detail for e in sim.log if e.kind in ("write", "query")]
     assert heard == [*SETS, *QUERIES]
-    # Those are all, and the rest of both makers' commands is refused with its reason.
-    forms = {
-        (e.id, k) for e in catalog.entries for k in ("set", "query") if getattr(e, k)
+
+
+def test_every_other_command_of_both_makers_is_refused_with_its_reason():
+    catalog = load_catalog(CATALOGS / "bk_8500.json")
+    sent = {
+        f"X{e.header[2:]}{mark}"
+        for e in catalog.entries
+        for mark, form in (("", e.set), ("?", e.query))
+        if form
     }
-    assert forms == found
+    assert sent == {text.split()[0] for text in SETS | QUERIES}
     for commands, why in REFUSED.items():
         for command in commands.split():
             for typed in (f"X{command} 1", f"X{command}?", f"x{command.lower()} 0"):

@@ -111,6 +111,69 @@
       }
     },
     {
+      "id": "current.shutoff", "header": "0x80", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: the amps of its own shutoff. Above them for longer than its delay, the load turns its input off (IT8500+ manual 2.2 p. 41). ITECH's guide gives no unit here (p. 22). This takes the 0.1 mA of its other currents (p. 13).",
+      "pattern": "X80",
+      "set": {
+        "wire": "X80", "effect": "ENERGIZE",
+        "args": [{"name": "amps", "type": "int", "unit": "x 0.1 mA", "min": 0, "max": 2400000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X80": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.read", "header": "0x81", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads the amps of its own shutoff, in the unit of 0x80, which ITECH's guide doesn't give (p. 22).",
+      "pattern": "X81",
+      "query": {
+        "wire": "X81?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X81?": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.delay", "header": "0x82", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: how long the current may be above the amps of its own shutoff. It's one byte, and ITECH's guide gives neither its unit nor its range (p. 22). The panel has seconds (IT8500+ manual 2.2 p. 25).",
+      "pattern": "X82",
+      "set": {
+        "wire": "X82", "effect": "ENERGIZE",
+        "args": [{"name": "delay", "type": "int", "min": 0, "max": 255, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X82": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.delay.read", "header": "0x83", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads the delay of its own shutoff for amps, in the unit of 0x82, which ITECH's guide doesn't give (p. 22).",
+      "pattern": "X83",
+      "query": {
+        "wire": "X83?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X83?": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.state", "header": "0x84", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: switches its own shutoff for amps: 1 is on, 0 is off.",
+      "pattern": "X84",
+      "set": {
+        "wire": "X84", "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X84": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.state.read", "header": "0x85", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads whether its own shutoff for amps is on: 0 off, 1 on.",
+      "pattern": "X85",
+      "query": {
+        "wire": "X85?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X85?": "8500-401 p. 22"}}
+      }
+    },
+    {
       "id": "function", "header": "0x28", "page": "56", "group": "Operation mode",
       "description": "Selects the quantity to hold constant: 0 current, 1 voltage, 2 power, 3 resistance.",
       "pattern": "X28",
@@ -331,10 +394,14 @@
       ]
     },
     {
-      "refused": "ITECH's own shutoffs with a delay, its measuring points and its LED mode are not supported yet, and clearing a trip is for the user. They are set at the panel, and a BK load doesn't have them",
+      "refused": "never sent because ITECH's guide has no command that switches its shutoff for watts on. It's set at the panel, and a BK load doesn't have it",
       "commands": [
-        {"0x80": ["X80"]}, {"0x81": ["X81"]}, {"0x82": ["X82"]}, {"0x83": ["X83"]}, {"0x84": ["X84"]},
-        {"0x85": ["X85"]}, {"0x86": ["X86"]}, {"0x87": ["X87"]}, {"0x88": ["X88"]}, {"0x89": ["X89"]},
+        {"0x86": ["X86"]}, {"0x87": ["X87"]}, {"0x88": ["X88"]}, {"0x89": ["X89"]}
+      ]
+    },
+    {
+      "refused": "ITECH's measuring points and its LED mode are not supported yet, and clearing a trip is for the user. They are set at the panel, and a BK load doesn't have them",
+      "commands": [
         {"0x8A": ["X8A"]}, {"0x8B": ["X8B"]}, {"0x8C": ["X8C"]}, {"0x8D": ["X8D"]}, {"0x8E": ["X8E"]},
         {"0x8F": ["X8F"]}, {"0x90": ["X90"]}
       ]
