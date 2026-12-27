@@ -196,6 +196,10 @@ class SimSiglentSPD:
             volts += (output.was - volts) * fallen
         return volts, amps
 
+    def _follows(self, name: str) -> bool:
+        """Whether CH1 drives it, so that neither its commands nor its keys do anything."""
+        return name == "CH2" and self.mode != "independent"
+
     def _status(self) -> int:
         modes = {"independent": 0x04, "parallel": 0x08, "series": self.sides.series}
         word = modes[self.mode]
@@ -323,7 +327,7 @@ class SimSiglentSPD:
         if found is None:
             return self._note(at, "unknown", text)
         name = found[1].upper()
-        follows = name == "CH2" and self.mode != "independent"
+        follows = self._follows(name)
         if found.re is _SETPOINT:
             key = "volts" if found[2][0] in "Vv" else "amps"
             value = Decimal(found[3]).quantize(self.step)
@@ -383,7 +387,7 @@ class SimSiglentSPD:
     @_up_to_now
     def panel_output(self, name: str) -> bool:
         """An output's own key. It goes by what the output does, as its light."""
-        if works := self._key(name):
+        if works := self._key(name) and not self._follows(name):
             on = not self._outputs[name].on
             self._change(self.clock(), "panel", name, on=on, says=on)
         return works
@@ -394,14 +398,15 @@ class SimSiglentSPD:
         if works := self._key("ALL"):
             on = not any(output.on for output in self._outputs.values())
             for name in self._outputs:
-                self._change(self.clock(), "panel", name, on=on, says=on)
+                if not self._follows(name):
+                    self._change(self.clock(), "panel", name, on=on, says=on)
         return works
 
     @_up_to_now
     def panel_set(self, name: str, **settings: float | None) -> bool:
         """The ``volts`` and ``amps`` of CH1 or CH2, and ``trips_at``, the over-current
         shutoff, with None to end it."""
-        if works := self._key(f"{name} settings"):
+        if works := self._key(f"{name} settings") and not self._follows(name):
             new = {
                 key: None if value is None else Decimal(str(value)).quantize(self.step)
                 for key, value in settings.items()
@@ -416,6 +421,8 @@ class SimSiglentSPD:
             now, first = self.clock(), self._outputs["CH1"]
             for name in ("CH1", "CH2") if mode != "independent" else ():
                 self._change(now, "panel", name, timer=False)
+            event = SimEvent(now, "panel", "change", "mode", None, self.mode, mode)
+            self._log.append(event)
             self.mode = mode
             same = {key: getattr(first, key) for key in ("volts", "amps", "on", "says")}
             self._change(now, "panel", "CH1", **same)  # which CH2 takes over

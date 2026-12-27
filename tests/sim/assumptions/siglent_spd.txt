@@ -89,8 +89,8 @@ A stuck USB port: guess: a read without an answer blocks it until it's opened ag
 USBTMC clear does nothing. Not yet settled on the bench.
 
 Series and parallel: CH1 controls both (QS pp. 14 and 15). Guess: CH2 takes over CH1's
-settings and its switch as the mode begins, with the outputs on too, and its own commands do
-nothing until the mode ends. Then all stays as it is. Its volts and amps are those of each
+settings and its switch as the mode begins, with the outputs on too, and its own commands and
+its own key do nothing until the mode ends. Then all stays as it is. Its volts and amps are those of each
 half, so the 60 V aren't seen here. Not yet settled on the bench.
 
 The timer: up to five steps of volts, amps and seconds for CH1 and for CH2. An output that's
