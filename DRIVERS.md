@@ -192,7 +192,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
   `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter, and
   `korad_ka.py` defines `KoradKA`, model `korad_ka`, on a serial line. It's known by its cable
-  (`known_by_its_cable`): a stop sends its OFF before it asks who's there.
+  (`known_by_its_cable`): a stop sends its OFF before it asks who's there. `siglent_spd.py` defines
+  `SiglentSPD`, model `siglent_spd`, over USB. It's the first whose link keeps pauses there, and the
+  first with an output that nothing can read: a stop of all others sends that one its OFF too.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
   speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
@@ -556,10 +558,11 @@ in `TABLES` what it has in place of another table. A supply with other commands 
 than that. `tests/supply/made_up.py` has supplies that lack each of these things, and an `Adapter` for
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
-**A supply with one output isn't run through the conformance suite yet,** since most of its checks
-name three. For `korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
-over all tools instead, from a log that writes what went over the line down in the check's words
-(`tests/korad_log.py`, `tests/hp66xx_log.py`).
+**A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
+checks name three. For `korad_ka.py`, `hp66xx.py` and `siglent_spd.py` the supply check judges every
+test and a random play over all tools instead, from a log that writes what went over the line down in
+the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`). They share a rig,
+`supply_served` in `tests/instruments/korad_rig.py`.
 
 ### Share what the output classes share
 

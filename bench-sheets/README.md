@@ -13,6 +13,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
 | [hp66xx.md](hp66xx.md) | HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C, behind a network adapter | 15 min | 35 min | A 10 Ω resistor that takes 5 W |
 | [korad-ka3005p.md](korad-ka3005p.md) | Korad KA3003P, KA3005P and KA6003P, RND 320-KA3005P, Tenma 72-2535 and 72-2540 | 15 min | 35 min | A multimeter |
+| [siglent-spd3303x.md](siglent-spd3303x.md) | Siglent SPD3303X and SPD3303X-E | 15 min | 45 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus scopes | 15 min | 40 min | A probe |

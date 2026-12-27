@@ -6,9 +6,6 @@ from contextlib import asynccontextmanager
 
 from spd_log import SPDLog
 
-from beamfind import app as app_module
-from beamfind.instruments._siglent_spd import SiglentSPD
-from beamfind.instruments.loader import load_drivers
 from beamfind.sim.siglent_spd import SimSiglentSPD
 from tests.conftest import FakeClock
 from tests.instruments.korad_rig import Rig, supply_served
@@ -115,8 +112,6 @@ class SPDRig(Rig):
 
 @asynccontextmanager
 async def spd_rig(tmp_path, monkeypatch, *, bench=BENCH, **how):
-    drivers = load_drivers(None) | {SiglentSPD.model: SiglentSPD}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimSiglentSPD(clock=clock.monotonic, **how)
     log = SPDLog(sim, "psu", serial="1234567", wall=clock.wall)

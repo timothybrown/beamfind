@@ -57,8 +57,8 @@ OFF_CAVEAT: Final = (
 )
 # untested: spd-keys
 BY_HAND: Final = (
-    "Press the key of each output whose light is on, and only of those: it toggles. If its"
-    " keys are locked or you aren't sure, use its power switch."
+    "Press the On/Off key of each output whose light is on, and only of those: it toggles. If"
+    " its keys are locked or you aren't sure, use its power switch."
 )
 
 
@@ -171,6 +171,7 @@ class SiglentSPD(SeparateSwitchSupply):
     )
     # untested: spd-off-caveat
     off_caveat = OFF_CAVEAT
+    bench_sheet = "siglent-spd3303x"
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SPD3303X but a stop's last"

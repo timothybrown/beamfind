@@ -12,8 +12,8 @@ import pytest
 from supply_check import RATED
 
 from beamfind.first_contact import AnswerRefused, first_contact
-from beamfind.instruments._siglent_spd import CH3, OFF_CAVEAT, Said, SiglentSPD, judged
 from beamfind.instruments.base import ToolError
+from beamfind.instruments.siglent_spd import CH3, OFF_CAVEAT, Said, SiglentSPD, judged
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.siglent_spd import Sides, SimSiglentSPD
@@ -130,7 +130,9 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
         assert report["cannot_switch"] == [CH3] and OFF_CAVEAT in report["notes"]
         held, said = before == "a battery", " ".join(report["notes"])
         assert report["outputs"] == reads | ({"CH1": "unknown"} if held else {})
-        assert ("such as a battery. Press the key of each output" in said) is held, said
+        assert (
+            "such as a battery. Press the On/Off key of each output" in said
+        ) is held, said
 
 
 @pytest.mark.parametrize(
