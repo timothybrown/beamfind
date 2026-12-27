@@ -353,7 +353,9 @@ class LoadDriver(LoadHooks, Driver):
 
     def grant_notes(self, ranges: Mapping[str, ChannelLimit]) -> list[str]:
         policy, name = self.policy(INPUT), self.unit.name
-        return grant_notes(self._rated(), policy, ranges[INPUT], name, self.trip_time)
+        return grant_notes(
+            self._rated(), policy, ranges[INPUT], name, self.trip_time, self.holds
+        )
 
     def _change_line(
         self, before: Mapping[str, ChannelPolicy], after: Mapping[str, ChannelPolicy]
@@ -419,6 +421,22 @@ class LoadDriver(LoadHooks, Driver):
             again = f"To use it again, {self._way_back_on(ctx)}."
             ctx.note(f"The load reported {high(tripped)}{when}. {again}")
         return tripped
+
+    def _note_holding(
+        self,
+        ctx: SequenceContext,
+        sample: Measurements | None,
+        levels: Mapping[str, float | None],
+    ) -> None:
+        """Say where the load holds instead of giving what was set. Only for an input
+        that reads on, with no trip. ``levels`` are the settings as last read."""
+        for quantity in sample.holding if sample else ():
+            level = levels.get(quantity)
+            shown = with_symbol(quantity, level) if level else _KINDS[quantity]
+            ctx.note(
+                f"The load is at its own {shown} setting. It holds there, and goes on"
+                " drawing."
+            )
 
     def _reported(self, flag: str) -> str:
         """How the notice about one of the load's warnings begins, with the panel's
@@ -1178,13 +1196,14 @@ class LoadDriver(LoadHooks, Driver):
         if ctx.remote_hold() == "taken_back":
             result.input_reason = PANEL_HAS_CONTROL
         if result.input_reason is None:
+            sample = None
             with self._sequence(ctx, "read"):
                 if ctx.remote_hold() == "taken_back":
                     result.input_reason = PANEL_HAS_CONTROL
                 else:
                     try:
                         with ctx.optional_io([]):
-                            self._read_details(ctx, result)
+                            sample = self._read_details(ctx, result)
                     except TurnOffFirst:
                         self._record(ctx, "unknown")
                         raise ToolError(
@@ -1194,11 +1213,13 @@ class LoadDriver(LoadHooks, Driver):
             if self._heard_reply(ctx):
                 # A second reply could have displaced a reading anywhere in the sequence.
                 self._record(ctx, "unknown")
-                result = empty
+                result, sample = empty, None
                 result.input_reason = "An unexpected reply made the readings uncertain."
             self._record_trips(ctx, result.trip_flags)
             for field, value in result.levels.items():
                 self._record_level(ctx, field, value)
+            if result.input == "on" and not trips_in(result.trip_flags):
+                self._note_holding(ctx, sample, result.levels)
         if self.timer is not None:
             result.timer = self.timer.view(INPUT)
         cover, _ = self._usable_cover(ctx, arming)
@@ -1209,7 +1230,9 @@ class LoadDriver(LoadHooks, Driver):
             result.notices.append(ctx.frozen_notice)
         return result
 
-    def _read_details(self, ctx: SequenceContext, result: LoadStatus) -> None:
+    def _read_details(
+        self, ctx: SequenceContext, result: LoadStatus
+    ) -> Measurements | None:
         result.input = self._read_in_frame(ctx)
         if result.input == "unknown":
             result.input_reason = "The input didn't read on or off."
@@ -1237,6 +1260,7 @@ class LoadDriver(LoadHooks, Driver):
                 result.input_reason = PANEL_HAS_CONTROL
             elif result.input == "unknown":
                 result.input_reason = "The input didn't read on or off."
+        return sample
 
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> LoadStatus:
@@ -1411,7 +1435,7 @@ class LoadDriver(LoadHooks, Driver):
         """A setpoint that these trip levels allow, and its step. A refusal names only
         what bounds it: the bench limits, the grant that clips a proposal, the
         envelope the user approved, or the call's own. In cp the cap itself is allowed:
-        a load that trips there turns itself off, which is safe."""
+        a load that trips there turns itself off, which is safe, or holds there."""
         number, step = self._checked_setpoint(mode, value)
         if number <= self._allowed(mode, levels)[1]:
             return number, step
@@ -1441,7 +1465,8 @@ class LoadDriver(LoadHooks, Driver):
                 break
         shown = with_symbol(mode, most)
         near = with_symbol("amps", bounding.amps)
-        why = f" At {near} the load may shut off." if mode == "cc" else ""
+        does = "only holds" if "amps" in self.holds else "may shut off"
+        why = f" At {near} the load {does}." if mode == "cc" else ""
         raise ToolError(
             f"No setting was sent. {who} up to {shown}.{why}",
             next_step=f"choose {shown} or less. For more, {more}"
@@ -1567,7 +1592,8 @@ class LoadDriver(LoadHooks, Driver):
         local, waiting, tripped = False, False, []
         try:
             with ctx.optional_io([]):
-                tripped = self._note_trips(ctx, self.read_measurements(ctx))
+                sample = self.read_measurements(ctx)
+                tripped = self._note_trips(ctx, sample)
                 live, local = self._ask(ctx)
                 if tripped:
                     live, local = self._wait_for_off(ctx, live, local)
@@ -1580,6 +1606,7 @@ class LoadDriver(LoadHooks, Driver):
             live = "unknown"
             self._record(ctx, live)
         if live == "on" and not tripped:
+            self._note_holding(ctx, sample, self._last_levels)
             return live
         self._end_cover()
         if waiting:
@@ -1709,6 +1736,7 @@ class LoadDriver(LoadHooks, Driver):
             allowed=self._allowed(mode, levels),
             trip_time=self.trip_time,
             at_level=self.trips_at_level,
+            holds=self.holds,
         )
 
     def _ready_to_turn_on(self, ctx: SequenceContext, args: InputOnArgs) -> TurnOn:
@@ -1886,6 +1914,7 @@ class LoadDriver(LoadHooks, Driver):
         if done:
             approved = Approved(on.mode, levels)
             self._cover_book().covers[INPUT] = change.cover(INPUT, approved)
+            self._note_holding(ctx, sample, asdict(levels))
         self._note_reading(ctx, live, "turn-on", tripped=bool(tripped))
         if tripped:
             ctx.note("The approval has ended.")
@@ -2070,9 +2099,8 @@ class LoadDriver(LoadHooks, Driver):
         self._approved_setpoint(mode, value, levels, grant=grant)
         if problem := source_problem(self._rated(), levels, sample.volts):
             raise ToolError(problem)
-        if tight := tight_amps_note(
-            self._rated(), mode, value, sample.volts, levels.amps
-        ):
+        tight = tight_amps_note(self._rated(), mode, value, sample.volts, levels.amps)
+        if tight and "amps" not in self.holds:
             notes.append(tight)
         return InputOnArgs(
             mode=mode,
@@ -2190,8 +2218,9 @@ class LoadDriver(LoadHooks, Driver):
         Copy every argument from preview_input_on. The input must read off. A load that
         shut itself off must be switched off and on at its power switch first. max_volts
         and max_amps become the load's own shutoff settings, and so does their product
-        in watts, or the bench limit if that is lower. Current can rise higher before
-        the load shuts off. Beamfind starts any timer before setup and tries to turn
+        in watts, or the bench limit if that is lower. If the notes say that it holds
+        at a setting, it doesn't shut off there. Current can rise higher before the
+        load shuts off. Beamfind starts any timer before setup and tries to turn
         the input off at the deadline. A normal service shutdown tries to stop a timed
         load early. Check status a second after turn-on. Taking remote control can
         interrupt someone at the panel."""

@@ -196,6 +196,9 @@ class Measurements:
     trip_flags: dict[str, bool | None] = field(
         default_factory=lambda: dict.fromkeys(TRIPS)
     )
+    # The quantities that the load says it's holding at its own setting. It hasn't
+    # tripped, so their trip flags read False.
+    holding: tuple[str, ...] = ()
 
     def values(self) -> dict[str, float | None]:
         return {quantity: getattr(self, quantity) for quantity in QUANTITIES}
