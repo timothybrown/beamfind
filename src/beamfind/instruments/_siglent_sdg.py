@@ -142,6 +142,8 @@ class SiglentSDG(GeneratorDriver):
         "Nobody has tried it on a real one, so stay within reach of its Output keys."
     )
     locks_panel = False  # PG p. 59 has the only such command for another series
+    # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
+    off_gap_s = 0.3
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SDG but a stop's last resort,"

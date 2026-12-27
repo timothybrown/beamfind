@@ -297,7 +297,7 @@ def said_of(found):
 async def test_both_outputs_go_off_though_an_off_can_get_lost(
     tmp_path, monkeypatch, port, stop, behind
 ):
-    """The second is lost behind the first, and both behind a setting that still runs."""
+    """The first is lost behind something that still runs, and the second comes later."""
     async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
         for name in r.sim.channels:
             r.sim.panel_output(name)
@@ -309,10 +309,37 @@ async def test_both_outputs_go_off_though_an_off_can_get_lost(
         assert said_of(found) == {"CH1": "off", "CH2": "off"}, found.text
         assert not any(channel.on for channel in r.sim.channels.values())
         again = [*OFF[:1], *READ[:1]] if behind else []
-        # At once, without a question before them, and then only what's still on.
-        assert r.tap.received == [*OFF, *READ, *again, OFF[1], READ[1]]
+        # Without a question before them, and then only what's still on.
+        assert r.tap.received == [*OFF, *READ, *again]
         lost = [event.detail for event in r.sim.log if event.kind == "lost"]
-        assert lost == (OFF if behind else OFF[1:])
+        assert lost == (OFF[:1] if behind else [])
+
+
+def no_answers(r):
+    r.tap.drop = lambda sent: sent.endswith("?")
+
+
+def odd_answers(r):
+    """With one more thing in them, as newer firmware once added POWERON_STATE."""
+    r.tap.rewrite = lambda sent: lambda data: data.replace(b",PLRT", b",NEW,1,PLRT")
+
+
+@pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize("fault", [no_answers, odd_answers])
+@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
+async def test_ch2_goes_off_though_no_answer_says_what_is_on(
+    tmp_path, monkeypatch, port, stop, fault
+):
+    """A second OFF goes only to one that reads on, so the first mustn't get lost."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        for name in r.sim.channels:
+            r.sim.panel_output(name)
+        assert not (await r.call("gen_status")).error
+        fault(r)
+        found = await r.call(stop)
+        assert found.error or set(said_of(found).values()) == {"unknown"}, found.text
+        assert not any(channel.on for channel in r.sim.channels.values())
+        r.tap.drop = r.tap.rewrite = None
 
 
 @pytest.mark.parametrize(
