@@ -617,13 +617,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 next_step=f"After that, check {self.unit.name}_status.",
             )
 
-    def _require_off_for(self, channel: str, changes: Mapping[str, Setting]) -> None:
-        if found := [name for name in changes if name in self.off_only]:
+    def _require_live(
+        self, channel: str, changes: dict[str, Setting], current: ChannelStatus
+    ) -> None:
+        problem = self.live_problem(channel, changes, current.settings)
+        if problem is not None:
             raise ToolError(
-                f"Turn {channel} off to change its {listed(found)}. None of these"
-                " settings was sent.",
-                unit=self.unit.name,
-                next_step=f"Leave {listed(found)} out to change the rest while it's on.",
+                f"{problem} None of these settings was sent.", unit=self.unit.name
             )
 
     def _off_order(
@@ -2332,7 +2332,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         current = self._live_start(ctx, channel, before)
         bound = self._covered_bound(channel, cover, current)
         shown_before = self._shown_covered(ctx, channel, before, arming)
-        self._require_off_for(channel, changes)
+        self._require_live(channel, changes, current)
         self.require_range(changes, current)
         order = self._live_order(current, changes, bound)
         if order is None:
@@ -2410,7 +2410,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         within the limits and under a grant also the grant, so a write may bring
         an outside signal straight inside but never leave one outside. Refuses a
         new envelope outside the limits or not containing the new peaks."""
-        self._require_off_for(channel, change)
+        self._require_live(channel, change, current)
         self._require_frequency(change, current.settings)
         self.require_range(change, current)
         row = self._configured_row(self.unit)

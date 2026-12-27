@@ -16,8 +16,6 @@ class GeneratorHooks(ABC):
     # Seconds between one channel's first OFF of a stop and the next one's, for a family
     # that can lose one that comes too soon after another. The first waits for nothing.
     off_gap_s = 0.0
-    # The settings that change only while the output is off.
-    off_only: frozenset[str] = frozenset()
     # Whether each waveform comes with values of its own, so that what else a change asks
     # for can only be judged and put in order once the new waveform has been read.
     waveform_first = False
@@ -86,6 +84,14 @@ class GeneratorHooks(ABC):
         ranges that depend on other settings, where nobody has seen the generator refuse a
         value outside them. Nothing of a change it objects to is sent. A family
         that leaves that to the generator keeps this default."""
+        return None
+
+    def live_problem(
+        self, channel: str, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """Why ``changes`` can't be made on top of ``settings`` while the channel is on, in
+        a sentence that also says what to do, or None. Nothing of such a change is sent. A
+        family that can change everything live keeps this default."""
         return None
 
     @abstractmethod

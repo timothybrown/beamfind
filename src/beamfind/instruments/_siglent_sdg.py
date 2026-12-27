@@ -214,9 +214,6 @@ class SiglentSDG(GeneratorDriver):
     locks_panel = False  # PG p. 59 has the only such command for another series
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
     off_gap_s = 0.3
-    # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
-    # where an offset goes when the output is inverted isn't known.
-    off_only = frozenset({"shape", "polarity"})
     waveform_first = True
     # UM p. 126
     approval_caveat = (
@@ -564,6 +561,25 @@ class SiglentSDG(GeneratorDriver):
             return 2 if before else 3 if name == "frequency" else 4
 
         return sorted(changes, key=place)
+
+    def live_problem(
+        self, channel: str, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay,
+        and where an offset goes when the output is inverted isn't known. A pulse keeps its
+        width when the frequency goes up, until its duty cycle is set."""
+        if found := [name for name in ("shape", "polarity") if name in changes]:
+            return (
+                f"Turn {channel} off to change its {listed(found)}, or leave that out to"
+                " change the rest."
+            )
+        up = changes.get("frequency", 0.0) > (settings.get("frequency") or 0.0)
+        if up and "pulse_duty" in changes:
+            return (
+                "In between, the pulse could be high almost all the time. Give pulse_width"
+                f" in place of pulse_duty, or turn {channel} off first."
+            )
+        return None
 
     # The ranges, since it says nothing about a value that's outside them
 
