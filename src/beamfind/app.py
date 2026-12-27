@@ -207,7 +207,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.sim.vxi11 import SimGateway, SimOnLink
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway, SimOnLink
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
@@ -2106,7 +2106,10 @@ def _sim_opener(
     if isinstance(link, Vxi11):
         if not isinstance(sim, SimGateway):
             port = SimOnLink(sim, clock=clock, sleep=sleep)
-            sim = SimGateway({OWN_PORT: port}, clock=clock, sleep=sleep)
+            says = f"ACME,GPIB adapter,{unit.gateway_serial},1.0\n".encode()
+            adapter = SimAnswerer({b"*IDN?\n": says})
+            at = {OWN_PORT: adapter, unit.link or OWN_PORT: port}
+            sim = SimGateway(at, clock=clock, sleep=sleep)
         return partial(link.to_unit, cls, unit, connect=sim.connect, sleep=sleep, **how)
     how |= {"sleep": sleep, "usb_path": usb_path}
     if isinstance(link, Serial):

@@ -1240,6 +1240,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             output = self.output_now(ctx, channel)
             if output == "off":
                 continue
+            if self.unit.address is not None:
+                raise ToolError(
+                    f"{channel} is {output}, and if an upload over the network is cut"
+                    " short, the generator may not take a turn-off.",
+                    next_step=f"Call {self.unit.name}_output_off, then load it again.",
+                )
             selected = self._waveforms().selected_waveforms(ctx, channel)
             if selected is None or "edit" in selected:
                 raise ToolError(
@@ -1277,6 +1283,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         data = memory.encode_waveform(points)
 
         def load(ctx: SequenceContext) -> ArbLoadResult:
+            if not hasattr(ctx.transport, "send_bytes"):
+                raise ToolError("This link can't carry a waveform. Nothing was sent.")
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
                 # Both preparing the memory and filling it change the waveform.
                 self._check_edit_memory(ctx)

@@ -262,9 +262,9 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | AFG2021 | CH1 | Trigger Out | `1.1.9` |
 
-The [generator tools](guide/generator.md#using-the-generator) use USBTMC. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
+The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on one with option GL, VXI-11 [over your network or GPIB](guide/generator.md#over-your-network-or-gpib), which nobody has tried yet. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
 
-- **CH1** has a [service timer](guide/generator.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](guide/generator.md#read-this-first).
+- **CH1** has a [service timer](guide/generator.md#the-generator-timer). A lost link can leave CH1 on past the deadline. Know the [panel stop action](guide/generator.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
 - **Waveform files.** Pass the absolute path on the machine running Beamfind as `file` to `afg_arb_load`. Use UTF-8 text or CSV (up to 4 MiB) with 2 to 131,072 sample codes, one whole number from 0 to 16382 per line. Each line may start with a numeric index or time followed by a comma, spaces or tabs. Use the same number of columns throughout. A header must contain a word. Numbers alone are data. Since pandas labels an unnamed column `0`, name the column or pass `header=False`.
 
@@ -276,7 +276,7 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC. The dr
 | AFG3011, AFG3101, AFG3251, AFG3011C, AFG3021C, AFG3051C, AFG3101C, AFG3251C | CH1 | not listed here | No | — |
 | AFG3022B, AFG3102, AFG3252, AFG3022C, AFG3052C, AFG3102C, AFG3252C | CH1, CH2 | not listed here | No | — |
 
-**Nobody has tried this driver on a real AFG3021B.** It was written from Tektronix's manuals, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry, and you approve every turn-on. It works like the AFG2021's, with [these differences](guide/generator.md#the-afg3021b). To help get it confirmed, run the [generator sheet](bench-sheets/generator.md).
+**Nobody has tried this driver on a real AFG3021B.** It was written from Tektronix's manuals, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry, and you approve every turn-on. It works like the AFG2021's, with [these differences](guide/generator.md#the-afg3021b). Its network and GPIB ports are built in. To help get it confirmed, run the [generator sheet](bench-sheets/generator.md).
 
 - **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need.
 - **The other AFG3000 models** are only known by name. Their USB IDs aren't in Tektronix's manuals, so `bench_scan` can't tell which one it is. Send its `support_request` with the model from the front panel.

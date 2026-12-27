@@ -254,6 +254,10 @@ tested compound text only). Refuse the wrong point count or a code over 16382 wi
 Refuse copying to a playing or locked slot and playing an empty slot with -221. Not yet
 settled on the bench.
 
+Over a network or GPIB: guess: everything works as over USB, but for the read requests,
+which are USB's own. A block cut short stays open across connections too, though END may
+well end it there. Nobody has tried either port. Not yet settled on the bench.
+
 USB unplug: a new connection invalidates old descriptors and drops replies. Power,
 panel, output and unanswered requests survive. Run 1 found the wedge survived USB reset
 and reauthorization. Cable removal alone is an assumption. Not yet settled on the bench.

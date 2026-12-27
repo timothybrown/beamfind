@@ -36,7 +36,7 @@ from beamfind.instruments.base import (
     ToolError,
 )
 from beamfind.sim.tek_afg import SimTekAFG
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Refused, SequenceContext
 
@@ -442,23 +442,28 @@ def _taken_out(ask: Callable[[], str], interrupted: bool) -> Iterator[Instrument
         code, message = int(match[1]), match[2]
         if code == 0:
             return
-        if code == -500 and message == "Power on":
-            continue
         if code == -410 and interrupted:
             interrupted = False
             continue
         kind = "refusal" if code in (-221, -222) else "fault"
+        kind = "power on" if (code, message) == (-500, "Power on") else kind
         yield InstrumentError(kind, reply)
     raise ErrorsRemain("The generator error queue did not empty.")
 
 
 def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
-    return (error.text for error in _taken_out(ask, interrupted=True))
+    taken = _taken_out(ask, interrupted=True)
+    return (error.text for error in taken if error.kind != "power on")
 
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
-    reached_by = (Usbtmc(TekAFGTransport),)
+    # Its network and GPIB ports come only with option GL (Quick Start pp. 1 and 16).
+    reached_by = (
+        Usbtmc(TekAFGTransport),
+        Vxi11(untried=True),
+        Vxi11(behind_adapter=True, untried=True),
+    )
     models = (AFG2021,)
     vid = "0699"
     idn_padding = _SPACE
@@ -501,7 +506,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> SimTekAFG:
-        return SimTekAFG(clock=clock, serial=unit.instrument_serial)
+        return SimTekAFG(clock=clock, serial=unit.instrument_serial or "1234567")
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
@@ -551,10 +556,14 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def read_errors(
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:
-        errors = []
+        errors, resynced = [], connecting and self.unit.address is None
         try:
-            for error in _taken_out(partial(ctx.query, "system.error"), connecting):
-                errors.append(error)  # noqa: PERF402 - kept if the next one fails
+            for error in _taken_out(partial(ctx.query, "system.error"), resynced):
+                if error.kind != "power on":
+                    errors.append(error)
+                elif not connecting:  # behind an adapter nothing else tells
+                    self._end_covers()
+                    self._record(ctx, {}, whole=True)
         except ErrorsRemain as e:
             errors.append(InstrumentError("fault", str(e)))
         return errors

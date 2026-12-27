@@ -30,7 +30,7 @@ from beamfind.generator.levels import (
 from beamfind.instruments.base import SUPPORT_FORM, IdentitySequence
 from beamfind.instruments.tek_afg import _SLOTS, TekAFGFamily, _AFGRow, _pulse_fits
 from beamfind.sim.tek_afg3000 import SimAFG3021B
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 
 _STORED = ("edit", "file", *_SLOTS.values())  # the shapes of stored waveforms
 _SLOW = ("ramp", "sinc", "gaussian", "lorentz", "haversine")
@@ -150,7 +150,11 @@ class TekAFG3000(TekAFGFamily):
     # with every family has no room for more (``beamfind.server``).
 
     # A plain link: nobody has seen the AFG2021's resync on one.
-    reached_by = (Usbtmc(),)
+    reached_by = (
+        Usbtmc(),
+        Vxi11(untried=True),
+        Vxi11(behind_adapter=True, untried=True),
+    )
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an AFG3021B but a stop's last"
@@ -172,7 +176,7 @@ class TekAFG3000(TekAFGFamily):
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> SimAFG3021B:
-        return SimAFG3021B(clock=clock, serial=unit.instrument_serial)
+        return SimAFG3021B(clock=clock, serial=unit.instrument_serial or "1234567")
 
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:

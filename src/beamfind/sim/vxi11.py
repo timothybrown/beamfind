@@ -91,13 +91,14 @@ class SimOnLink:
         self._message += data
         if end:
             message, self._message = self._message, b""
-            self.heard.append(message.decode("ascii").strip())
+            self.heard.append(message.decode("latin-1").strip())  # or a waveform
             self.sim.handle(message)
         return 0
 
     def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
         until = self._clock() + wait_s
-        while (part := self.sim.next_transfer(size)) is None:
+        read = getattr(self.sim, "network_transfer", self.sim.next_transfer)
+        while (part := read(size)) is None:
             if self._clock() >= until:
                 return None
             self._sleep(0.01)

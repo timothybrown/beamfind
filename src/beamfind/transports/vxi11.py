@@ -454,11 +454,18 @@ class Vxi11Transport(Transport):
             core.stream.close(reset=False)
 
     def send(self, command: str, deadline: float) -> None:
-        core = self._ready(deadline)
         try:
             message = (command + "\n").encode("ascii")
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
+        self._send(message, command, deadline)
+
+    def send_bytes(self, message: bytes, deadline: float) -> None:
+        """Send one complete binary message verbatim. Keep its bytes out of errors."""
+        self._send(message, "binary message", deadline)
+
+    def _send(self, message: bytes, command: str, deadline: float) -> None:
+        core = self._ready(deadline)
         self._command = command
         link = self._asked if command == _IDENTITY else self.link
         proved = self._listened or self.adapter_proved or self._door == self.link

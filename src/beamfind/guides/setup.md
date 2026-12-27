@@ -241,7 +241,7 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
   `bench_file_edit`, with the same driver and limits in `after`. If either changes,
   preview again.
 - **Beamfind runs its timer,** normally 600 s. It can turn CH1 off only while the
-  service runs, the computer is awake and USB is connected. Have the user check with
+  service runs, the computer is awake and the link to it is up. Have the user check with
   `~/.local/bin/beamfind doctor` on the lab machine that the service keeps running after
   they log out (lingering).
 - **Stopping it at the panel:** if unsure, use the power switch, which stops both
@@ -284,22 +284,22 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, or a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module. Both have USB too. Ask the user which of the two they want, since only one can be
-in the bench file. For the network, ask for the instrument's own IPv4 address, from its
-network menu. It should be a fixed one. Tell them that everybody on that network can
-operate it too, without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
-the driver's row in `supported` that connects by network. If nothing comes, follow
-`reason`. Each call needs another approval.
-
-A Rigol DP800 can be asked this way too, but propose USB first (see its section).
+For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
+module, an AFG3021B, an AFG2021 with option GL, or a Rigol DP800, for which you propose USB
+first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a network
+adapter". Ask the user which one they want, since only one can be in the bench file. For the network, ask for the instrument's own IPv4 address, from its
+network menu (an AFG's: Utility, I/O Interface, Ethernet). It should be a fixed one. Tell
+them that everybody on that network can operate it too, and turn an output on, without a
+password and without Beamfind's prompts. Then call `bench_identify_network` without `link`,
+with `sends` and `note` from the driver's row in `supported` that connects by network. If
+nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter
-or a Tektronix TDS 540C, 754C or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB
-adapter that speaks VXI-11. Beamfind never searches the network or the bus, so ask the user
-for:
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter,
+an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
+the network or the bus, so ask the user for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
@@ -312,6 +312,7 @@ for:
     port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
+  - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
     menu, as GP EXER 11, and GP EXER 12 has to say TALK LISTEN. The guide page
@@ -338,9 +339,10 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
   For an HP 3456A it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
-  them. A 66xx supply has them all: see "Supply".
+  them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
-  `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
+  `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way. But an
+  instrument with outputs is removed and added again for that.
 
 ## Meter
 
@@ -439,7 +441,8 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   Tighten and loosen in separate calls.
 - **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
-  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter is silent, first check its power, cable and menu.
+  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter
+  is silent, first check its power, cable and menu.
 - **To remove one,** keep it connected and on, and verify that each switchable output is
   off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
   change a USB serial number, cable or driver, remove it, then add it again.

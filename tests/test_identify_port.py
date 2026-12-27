@@ -370,7 +370,8 @@ wiring_date = 2026-12-26
 wiring = { volts = "nothing", current = "nothing", vm_comp = "nothing" }
 """
 PORT = 'usb_port = "1-2"'
-# Three more 34401As in the bench file, on other cables, and what setup says of each.
+# Three more 34401As in the bench file, on other cables, and what setup says of each, and of
+# the one behind an adapter.
 OTHERS = {
     "dmma": HP_TABLE.replace(PORT, 'usb_serial = "A1"'),
     "dmmb": HP_TABLE.replace(PORT, 'usb_serial = "A2"'),
@@ -386,6 +387,7 @@ FILED = [
                 ("dmma", "with the cable whose USB serial is A1"),
                 ("dmmb", "with the cable whose USB serial is A2"),
                 ("far", "at USB port 1-9"),
+                ("gpib", "behind an adapter"),
             )
         ),
     )
