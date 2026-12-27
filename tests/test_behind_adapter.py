@@ -156,6 +156,9 @@ def on_port(rig, cls, needs):
     return SimpleNamespace(**{**vars(rig), **own})
 
 
+SUPPLY_PORT = on_port(
+    SUPPLY, "SupplyOnPort", "if Beamfind, the computer or the network fails."
+)
 BUS_RIGS = [
     pytest.param(SUPPLY, id="supply"),
     pytest.param(GENERATOR, id="generator"),
@@ -163,12 +166,7 @@ BUS_RIGS = [
 ]
 RIGS = [
     *BUS_RIGS,
-    pytest.param(
-        on_port(
-            SUPPLY, "SupplyOnPort", "if Beamfind, the computer or the network fails."
-        ),
-        id="supply-port",
-    ),
+    pytest.param(SUPPLY_PORT, id="supply-port"),
     *(
         pytest.param(
             on_port(rig, rig.cls, "computer awake and the network connected."),
@@ -625,6 +623,23 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         bus.in_use.clear()
         assert not (await call(rig.stop)).is_error
         assert not bus.live and not bus.heard(rig.is_on)
+
+
+async def test_no_second_on_comes_late(bench):
+    """A supply's port takes the first ON in time, but so slowly that the next is too late."""
+    bus = Bus(SUPPLY_PORT)
+    async with bench(bus) as call:
+        for name in ("CH1", "CH2"):
+            await call("configure", channel=name, volts=1, amps=0.5)
+        seen = await call("preview_output_on", channels=["CH1", "CH2"], timer_s=300)
+        assert not seen.is_error, text(seen)
+        late = bus.clock.monotonic() + 31
+        bus.slow = [3] * 6
+        bus.when[b"CH1,ON"] = lambda: bus.clock.sleep(late - bus.clock.monotonic())
+        said = text(await call("output_on", **seen.structured_content["arguments"]))
+        assert "CH1 is on, CH2 is not" in said and "30 s since your Yes" in said, said
+        assert bus.sim.channel("CH1").output and not bus.sim.channel("CH2").output
+        assert not (await call("output_off")).is_error
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)

@@ -236,11 +236,11 @@ This part gets no report of its own. The person adds what it showed to the issue
 
 Only if the supply has a network port, and only after parts 1 to 3 went well over USB. It can't be in the bench file twice, so its USB entry goes first. **Read [what owners report](../guide/rigol-dp800.md#over-your-network) before you start: the port can hang, and then only the power switch turns an output off.** Stay beside it for the whole part. Nothing is connected to any output, and only CH1 comes on, at 1 V and 0.1 A.
 
-**Before each turn-on, tell the person:** "If the supply seems frozen, a call fails or an output isn't as you expect, switch the supply off at its power switch at once. Don't wait for me." Then this part ends there. Only while they've pulled the cable for a step is a failed call expected.
+**Before each turn-on, tell the person:** "If the supply seems frozen, a call fails or an output isn't as you expect, switch the supply off at its power switch at once. Don't wait for me." Then this part ends there. A failed call is expected only while they've pulled the cable for a step, and in the minute after it's back.
 
 **25. Add it.** Have Claude remove the USB entry and ask the supply with `bench_identify_network`, with its address and no link. Then add it with the same limits. Two prompts for the bench file, and one for the question. Call `bench_release(instruments=["supply"])` before each `bench_restart`, and reserve it again as in step 5 after the last one. **The report's time begins after that restart,** so write it down.
 - **Expect:** its model, and the serial number that it gave over USB. After the restart, `supply_status()` reads every output `off`.
-- **If not:** if nothing answers, **Note it** and end the part here.
+- **If not:** if nothing answers, or another model or serial number does, **Note it** and end the part here.
 
 **26. On for 20 idle minutes, then a stop. Prompt.** `supply_configure(channel="CH1", volts=1, amps=0.1)`, then `supply_preview_output_on(channels=["CH1"], timer_s=1800)`, then `supply_output_on` with its `arguments`.
 - **Before the call, ask:** "The prompt should name CH1 only, at 1 V and 0.1 A. It should also say that the supply's network port is known to hang, and that only its power switch then turns it off. Do you see that line?"

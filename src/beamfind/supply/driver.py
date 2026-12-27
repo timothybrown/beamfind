@@ -1019,11 +1019,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
                     raise ToolError(f"{one.output} isn't as you approved it.{also}")
-            stopped = change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S)
-            if not stopped:
+            for output in outputs:
+                if stopped := change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S):
+                    break
                 self._withdraw(ctx)  # or an off would count if the link goes now
                 with self._energizing(ctx), ctx.optional_io(sent):
-                    self.send_on(ctx, outputs)
+                    self.send_on(ctx, [output])
         except NOT_SENT as error:
             stopped = self._why(error)
         if sent:
