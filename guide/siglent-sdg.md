@@ -56,7 +56,7 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 **The generator cuts off what's too high and doesn't say so.** So Beamfind refuses a value outside these ranges before it sends anything, sends one setting at a time, and reads each one back.
 
 - **The waveform and the polarity change only while the channel is off.** DC, for example, has an offset of its own, so the voltage could jump.
-- **A square's duty cycle** is set at the generator. A higher frequency can change it, and then the result lists `square_duty` under `side_effects`.
+- **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator. A higher frequency can change it, and then the result lists `square_duty` under `side_effects`.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. It keeps its width when the frequency changes. While the channel is on, give `pulse_width` along with a higher frequency.
 - **`phase`** is in radians. The generator takes it only while Utility > Mode says Phase-locked (UM p. 125).
 - **Not supported yet:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms. If one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.

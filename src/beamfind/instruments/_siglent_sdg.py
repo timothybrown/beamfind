@@ -600,9 +600,10 @@ class SiglentSDG(GeneratorDriver):
         if shape == "pulse":
             takes.add("pulse_duty")
         elif shape == "square" and "pulse_duty" in changes:
+            top = self._sdg.shape_max_hz["pulse"] / 1e6
             return (
-                "Beamfind can't set a square's duty cycle. Set it at the generator, and"
-                " leave pulse_duty out."
+                "Beamfind can't set a square's duty cycle. Use shape=\"pulse\" with pulse_duty,"
+                f" which goes up to {top:g} MHz."
             )
         if other := sorted(changes.keys() - takes):
             return f"The shape {shape} has no {listed(other)}. It has {listed(sorted(takes))}."
@@ -690,7 +691,7 @@ class SiglentSDG(GeneratorDriver):
             return (
                 f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
                 f" these edges it and the gap behind it take at least {least:.6g} s each."
-                " Give a pulse_width or pulse_duty that fits."
+                " Give a pulse_width that fits."
             )
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
             return f"The pulse's delay can be up to one period, {period:.6g} s."
