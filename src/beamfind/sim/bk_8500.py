@@ -123,7 +123,7 @@ class SimBK8500:
         self._expires = math.inf
         self._sent: list[tuple[float, int]] = []
         self._previous = b""
-        self._deaf_until = self._late = -math.inf
+        self._deaf_until = self._line_free = -math.inf
         self._fault: Fault | None = None
 
     def _reset(self) -> None:
@@ -522,9 +522,8 @@ class SimBK8500:
         fault, self._fault = self._fault, None
         byte_s = 10 / self.baud
         frame_s = FRAME_BYTES * byte_s
-        start = now + frame_s + THINK_S
-        if self._late - frame_s < start < self._late + frame_s:
-            start = self._late + frame_s  # it sends one frame at a time
+        # It answers one thing after the other.
+        start = max(now + frame_s + THINK_S, self._line_free)
         self._deaf_until = start + frame_s + REST_S
         sent = whole
         match fault:
@@ -535,10 +534,10 @@ class SimBK8500:
             case "half":
                 sent = whole[: FRAME_BYTES // 2]
             case "late":
-                start = self._late = start + LATE_S
+                start += LATE_S
             case "previous":
                 sent = self._previous
         if fault is not None:
             self._log.append(SimEvent(now, "server", fault, text))
-        self._previous = whole
+        self._previous, self._line_free = whole, start + frame_s
         self._sent += [(start + n * byte_s, byte) for n, byte in enumerate(sent, 1)]

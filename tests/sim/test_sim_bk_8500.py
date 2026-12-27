@@ -12,7 +12,7 @@ from beamfind.transports.base import (
     ReplyContract,
     ReplyKind,
 )
-from beamfind.transports.bk_8500 import LINE_FRAMING, BK8500Transport
+from beamfind.transports.bk_8500 import LINE_FRAMING, BK8500Transport, frame
 from beamfind.transports.serial import LineSettings
 
 FRAME = ReplyContract(ReplyKind.COUNT, 26, 1.0)
@@ -206,3 +206,14 @@ def test_the_load_does_what_the_manuals_and_the_list_say(
     assert bench.sim.input_on is ("on" in flags.split())
     assert bench.sim.amps == pytest.approx(amps, abs=0.0006)
     assert not [entry for entry in sim_assumptions("bk_8500") if INTERNAL.search(entry)]
+
+
+def test_it_answers_one_thing_after_the_other():
+    bench = Bench()
+    now = bench.clock.monotonic() + 9
+    bench.sim.spoil_next_reply("late")
+    bench.sim.receive_bytes(frame("X29?"), now)
+    bench.sim.receive_bytes(frame("X5E?"), now + 1)
+    assert bench.sim.output(now + 1.9, LINE) == b""
+    came = bench.sim.output(now + 2.1, LINE)
+    assert (len(came), came[2], came[28]) == (52, 0x29, 0x5E)
