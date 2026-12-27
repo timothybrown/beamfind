@@ -328,10 +328,12 @@ class UsbtmcTransport(Transport):
         self.last_look: Callable[[], None] | None = None
 
     def hurry(self, *, asks: bool = False) -> None:
-        """The next message is a stop, or with ``asks`` the question before one. It waits
-        only ``after_reply_s``, behind whatever went either way last. What's sent after it
-        waits as long as ever, also if the stop didn't go out."""
-        self._hurried = True
+        """The next message is a stop. It waits only ``after_reply_s``, behind whatever went
+        either way last. What's sent after it waits as long as ever, also if the stop didn't
+        go out. With ``asks`` it's the question before a stop, on a new connection, and waits
+        as long as ever too: the stop comes right behind its answer, and a setting may just
+        have gone out on the connection before."""
+        self._hurried = not asks
 
     def bar_class_requests(
         self,

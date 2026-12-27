@@ -138,8 +138,8 @@ def test_a_link_with_pauses_keeps_them_and_a_stop_meanwhile_holds_a_message_back
         sent, looks, began = [], [], clock.now
         t.open()
         for command in ("SET1", "Q?", "Q?", "SET2", "OUT0", "Q?"):
-            if command == "OUT0":
-                t.hurry()
+            if command in ("OUT0", "Q?"):  # a question before a stop isn't in a hurry
+                t.hurry(asks=command == "Q?")
             t.send(command, clock.now + 9)
             sent.append(clock.now - began)
             if command == "Q?":
