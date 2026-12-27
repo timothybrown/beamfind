@@ -104,7 +104,7 @@ import anyio.to_thread
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal
 from beamfind.stores import write_json_atomic
-from beamfind.transports.base import DeviceGone, NotSent
+from beamfind.transports.base import AmbiguousIO, DeviceGone, NotSent
 from beamfind.workers import Authority, Priority
 
 if TYPE_CHECKING:
@@ -544,7 +544,13 @@ class TimerBook:
     ``in_doubt``, which the App sets, says whether the running stop is on a link that
     was opened again after a fault (``InstrumentWorker.link_remade``). Whatever it reads
     then ends no timer: its replies may still belong to other questions, which can show
-    after the reading. The next stop, on a link that has proved itself, ends it."""
+    after the reading. The next stop, on a link that has proved itself, ends it.
+
+    ``first_off(ctx, channel, wait, sending)``, which a driver with several outputs may
+    set, sends one channel's OFF and reads nothing. ``wait`` says that another one went
+    out just before it, and it calls ``sending`` as the send begins."""
+
+    first_off: Callable[..., None] | None = None
 
     def __init__(
         self,
@@ -1264,7 +1270,10 @@ class TimerItem:
     obligation, it turns that channel off, by the emergency route where the
     worker delegated identity. A read of off after an OFF ends the channel's
     obligations; anything else is tried again in ``RETRY_S``, recorded once, here,
-    against its operation and the connection it ran on. Once every channel was
+    against its operation and the connection it ran on. If several are due as it starts,
+    each gets an OFF before any is read (``TimerBook.first_off``), since an answer that
+    doesn't come ends the item. That one counts for nothing: a channel's obligations end
+    by its own OFF and reading after it. Once every channel was
     sent OFF, the end record is written. After a failure the worker may run the item
     again, so ``run_due`` writes it then, and only a channel that the item never reached
     waits for that.
@@ -1297,7 +1306,30 @@ class TimerItem:
         connection = book.connections
         started = reached_all = False
         sent_wall: float | None = None
+
+        def stamp() -> None:
+            nonlocal sent_wall
+            sent_wall = book.wall()
+
         try:
+            first = self.claims if len(self.claims) > 1 and book.first_off else ()
+            if first and (ctx.set_aside or ctx.transport.poisoned):
+                first = ()  # after a fault each stop is on its own, as the loop has it
+            for index, claim in enumerate(first):
+                if not book.check(claim.channel, claim.op_id):
+                    continue
+                if not started:
+                    stamps.sessionless_started(book.unit, label=TIMER_LABEL)
+                    started = True
+                before = sent_wall
+                try:
+                    book.first_off(ctx, claim.channel, index > 0, stamp)
+                except AmbiguousIO, DeviceGone, OSError:
+                    book.passed_over(c.channel for c in first[index:])
+                    raise
+                except Exception as e:  # noqa: BLE001 - the loop meets it again
+                    sent_wall = before
+                    ctx.note(f"{claim.channel}'s first OFF failed: {_describe(e)}")
             index = 0
             while True:
                 if index == len(self.claims):
