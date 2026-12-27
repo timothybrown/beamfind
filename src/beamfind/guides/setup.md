@@ -189,7 +189,8 @@ PGH03109-1110.
   and choose limits whose sum is safe.
 - **Beamfind runs its timer.** Tell the user the generator's conditions and have them make
   its check here too. A turn-on proposes 3600 s. For another, give `timer_default_s`.
-- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press the
+- **Stopping it at the panel:** if unsure, use the power switch. The same if it's on its
+  network port and seems to hang, or its screen and Beamfind disagree. Otherwise press the
   On/Off key beside each output that's on, and only those. It toggles: on an output that's
   off, it turns it on. If a key does nothing, somebody may have locked it (UG p. 2-70): use
   the power switch. Don't use the key for all outputs: it can turn them all on (UG

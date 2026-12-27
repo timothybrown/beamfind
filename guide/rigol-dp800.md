@@ -11,7 +11,7 @@ On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP8
 
 **Learn this before you turn anything on. Each output has two keys: one selects it, and the other, On/Off, switches it.** On/Off is a toggle: pressed while the output is off, it turns it on.
 
-**To stop a DP800 at the panel. Not sure what's on? Use the power switch.** Otherwise press the **On/Off** key of each output that's on, and only of those.
+**To stop a DP800 at the panel. Not sure what's on? Use the power switch.** The same if it's on [its network port](#over-your-network) and seems to hang, or its screen and Beamfind disagree: don't go by the screen or the keys then. Otherwise press the **On/Off** key of each output that's on, and only of those.
 
 - If a key does nothing, use the power switch. These keys work while a computer has control (PG p. 2-121), but somebody can have locked them (UG p. 2-70).
 - Don't use the key for all outputs. It can turn them all on (UG p. 1-5).
@@ -190,11 +190,12 @@ Beamfind can use that port in place of USB. The A models have it from the factor
 - **Keep mDNS off that network.** Devices use it to find each other, and it's the likely cause: two owners traced the hang to it, and one who then kept it off the network saw none for a day. iPhones send it, and so does avahi-daemon, which many Linux machines run. **The lab machine may be one of them,** so stop avahi-daemon there or keep it off the port that leads to the supply. A network of its own for the two is best.
 - **There may be other causes.** One owner saw a hang after a reply that never came, and one after a connection had been open for 15 minutes with nothing sent. Beamfind keeps one open while it runs. Firmware 1.16 helped some owners, but it's no full cure.
 - **Anybody on your network can turn an output on,** with another program and without Beamfind's prompts. Keep the supply on a network you trust.
+- **A turn-on can take longer.** The prompt says 30 seconds after your Yes there, not 15. After that Beamfind sends no ON any more.
 - **Its address** is under Utility > I/O Config > LAN (UG p. 2-52). It gets one by DHCP unless you change that (UG p. 2-53), and **Def Cfg** there puts the network settings back (UG p. 2-55). Its [entry in the bench file](bench-file.md#an-instrument-on-its-own-network-port) has the rest.
 
 **If it hangs while an output is on, switch the supply off at its power switch.** Beamfind can't turn that output off. Once a call or a timer finds the port dead, `bench_status` shows every output as unknown, never as off, and nothing can be turned on. A stop that you asked for, or a timer that's due, goes on every 10 seconds, with a notice there until the outputs read off. A restart of Beamfind ends such a stop, but not the timer.
 
-**Once it's on again, don't turn on an output at the panel while that notice stands.** Beamfind's next try reaches the supply and turns that output off. If Beamfind still refuses other calls after that, have Claude call `supply_output_off`.
+**Once it's on again, don't turn on an output at the panel while that notice stands.** If that output is one of those that Beamfind is trying to stop, its next try turns it off. If Beamfind still refuses other calls after that, have Claude call `supply_output_off`. If that doesn't help either, switch the supply off and on.
 
 [Part 6 of the bench sheet](../bench-sheets/rigol-dp800.md#part-6-by-its-own-network-port-45-minutes) tries all this at 1 V.
 
