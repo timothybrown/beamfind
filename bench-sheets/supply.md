@@ -58,7 +58,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 **1. See the bench.** `bench_status()`
 - **Expect:** `supply` is connected, `health` is `ok`, and its model and firmware are shown. No lease or grant belongs to another session. A notice that this model or firmware is untested is normal.
-- **Ask:** "What model is on the front panel? Is anything else in the bench file in use right now?"
+- **Ask:** "What model is on the front panel? Is anything else in the bench file in use right now?" <!-- untested: keithley-2220-usb-id -->
 - **If not:** for a wrong model or a fault, **Stop**. If another session holds the supply, wait for it to finish.
 
 **2. Read the supply.** `supply_status()`

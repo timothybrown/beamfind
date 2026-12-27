@@ -57,6 +57,7 @@ class _NamedRow(GeneratorModelRow):
 # one for an AFG3102. PM has AFG3021 in its description of the reply and in its
 # example (p. 2-28), so the name is inferred too. The levels are at TR pp. 8 and 9 and QS p. 23, the loads at PM p. 2-36, the
 # frequencies at TR pp. 6 and 7 and the narrowest pulse at PM p. 2-70 and TR p. 12.
+# untested: afg3000-name-and-id
 AFG3021B = _ManualRow(
     idn_maker="TEKTRONIX",
     idn_model="AFG3021B",
@@ -146,22 +147,27 @@ class TekAFG3000(TekAFGFamily):
     catalog_file = "tek_afg3000.json"
     family_label = "Tek AFG3000"
     checked_text = None
+    # untested: afg3000-panel-lock
     unsure = "whether its panel locks while Beamfind uses it"
     # The instructions stay the AFG2021's word for word, so that they come once: a bench
     # with every family has no room for more (``beamfind.server``).
 
     # A plain link: nobody has seen the AFG2021's resync on one.
+    # untested: afg3000-usb-link
+    # untested: afg3000-links
     reached_by = (
         Usbtmc(),
         Vxi11(untried=True),
         Vxi11(behind_adapter=True, untried=True),
     )
     identity_sequence = IdentitySequence()
+    # untested: afg3000-usb-link
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an AFG3021B but a stop's last"
         " resort, since nobody has seen what one does there"
     )
 
+    # untested: afg3000-name-and-id
     unlisted_ids = (
         "It may be one of Tektronix's AFG3000 generators. The manuals don't give"
         " their USB IDs, and Beamfind knows only the AFG3021B's. bench_scan's"
@@ -182,6 +188,7 @@ class TekAFG3000(TekAFGFamily):
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:
         said = super().unlisted(maker, model, reply)
+        # untested: afg3000-name-and-id
         if model != "AFG3021":
             return said
         fields = reply.split(",")
@@ -207,6 +214,7 @@ class TekAFG3000(TekAFGFamily):
         to = f" (to {wiring})" if wiring else ""
         return f"Trigger Out{to} may run with the main output off"
 
+    # untested: afg3000-trigger-out
     def fixed_outputs(self) -> dict[str, str]:
         """TTL pulses (TR p. 16). The manuals give no highest voltage, and don't say that
         turning the output off stops them."""
@@ -257,6 +265,7 @@ class TekAFG3000(TekAFGFamily):
 
     # The printed ranges that depend on other settings
 
+    # untested: afg3000-ranges
     def range_problem(
         self, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
@@ -291,6 +300,7 @@ class TekAFG3000(TekAFGFamily):
         if "phase" in asked and shape in ("pulse", "noise", "dc"):
             return f"the shape {shape} has no phase"  # PM p. 2-61
         for mode, shapes in _MODE_SHAPES.items():
+            # untested: afg3000-ranges
             unclear = "shape" in asked and shapes == _FEW and shape in _SLOW
             if (mode in asked or unclear) and shape not in shapes and after[mode]:
                 off = "" if mode in asked else f". Turn {mode} off first"

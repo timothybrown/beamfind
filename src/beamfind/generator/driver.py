@@ -307,10 +307,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             f"{unit}: {GRANT_TIMER_NOTE.format(listed(self.can_fail))}",
         ]
 
+    # untested: sdg-harmonics-unread
     def _unseen(self, currents: Mapping[str, ChannelStatus]) -> list[str]:
         said = (self.unseen(ch, c.settings) for ch, c in currents.items())
         return [line for line in said if line]
 
+    # untested: sdg-harmonics-unread
     def _require_shown(
         self, ctx: SequenceContext, currents: Mapping[str, ChannelStatus], tool: str
     ) -> None:
@@ -1170,6 +1172,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             with self.write_sequence(ctx, turning_off=True) as found:
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 for ch in channels:
+                    # untested: sdg-off-gap
                     if ch != channels[0] and self.off_gap_s:
                         self.sleep(self.off_gap_s)
                     send(ch)
@@ -1247,6 +1250,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         reads it."""
         self._end_covers([channel])
         self._record(ctx, {channel: "unknown"})
+        # untested: sdg-off-gap
         if wait and self.off_gap_s:
             self.sleep(self.off_gap_s)
         sending()
@@ -1374,6 +1378,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             output = self.output_now(ctx, channel)
             if output == "off":
                 continue
+            # untested: afg-cut-upload
             if self.unit.address is not None:
                 raise ToolError(
                     f"{channel} is {output}, and if an upload over the network is cut"

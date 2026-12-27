@@ -26,6 +26,7 @@ its query forms in remote. Not yet settled on the bench.
 CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim except for the paired
 stop below. The bench used OUTPut:ENABle alone on 2026-12-11 17:50Z. The driver sends
 both for a per-channel stop. Not yet settled on the bench.
+untested: keithley-off-by-both
 
 A channel is live when the master and enable are on and its timer has not expired since
 it went live. CHANnel:OUTPut? follows the live state. Settled on the bench (2026-12-11
@@ -69,6 +70,7 @@ A channel that went live with its timer off, then had TIMER ON written: the sim 
 from when it went live, as the toggle run suggests; timer_on_starts_count=True starts
 the count at that TIMER ON instead (later toggles resume it). Not yet settled: the bench
 hasn't tried it.
+untested: keithley-timer-was-off
 
 Caps on a channel that is off: VOLTage:LIMit and VOLTage:LIMit:STATe are taken and read
 back as written, and an active cap can be raised. Turning a cap off keeps the setpoints.
@@ -221,6 +223,7 @@ CH1's timer also ends the pair in PARALLEL. A live CH3 keeps running, so the pai
 timeout cannot count as stopping it. The sim extends the other paired readbacks to live
 outputs and assumes MEASure:CURRent? CH2 is silent like voltage and entering a paired
 mode moves a CH2 selection to CH1. Not yet settled on the bench.
+untested: keithley-paired-queries
 
 Leaving combined mode at the panel: only on a panel move to NONE, the sim sets both CH1
 and CH2 caps to 10.5 V and disables them, copies CH1 voltage to CH2 and CH2 current to
@@ -347,3 +350,4 @@ turn them off. The sim keeps them unless clear_drops_outputs is set, a switch ap
 the model and firmware, so any of them may be given it, the bench's own included; then a
 clear turns the master off, after clear_log has recorded the channels live before it.
 Not yet settled on the bench.
+untested: keithley-clear-live

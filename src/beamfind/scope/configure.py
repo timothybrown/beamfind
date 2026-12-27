@@ -133,6 +133,7 @@ class TriggerIn(ToolInput):
     @field_validator("source", mode="before")
     @classmethod
     def _refuse_aux(cls, value: object) -> object:
+        # untested: mso2000-aux-trigger
         if isinstance(value, str) and value.lower() == "aux":
             raise ValueError(
                 "no bench scope has an AUX input, so its level query can't be verified"

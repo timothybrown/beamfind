@@ -268,6 +268,8 @@ class NoCurrentMeter(MeterDriver):
         known = name in self.functions or name in CURRENT
         return name if known and self._answer == f'"{given}"' else None
 
+    # untested: k34461a-no-current
+    # untested: hp34401a-no-current
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
         """The function, asked now, if it isn't current. Nothing that changes the meter
         or starts a measurement goes out without this right before it. ``begun`` says
@@ -431,6 +433,7 @@ class NoCurrentMeter(MeterDriver):
         else:
             self._give_back(ctx)
 
+    # untested: k34461a-panel-back
     def hand_back(self, ctx: SequenceContext) -> None:
         if not self._kept_remote:
             self._give_back(ctx)

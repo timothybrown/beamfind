@@ -45,7 +45,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 - **If not:** if CH1 is on, or anything in `movers`, **Stop**.
 
 **2. Does it read back what was sent?** `psu_configure(channel="CH1", volts=5.01, amps=0.123)`, then the same with `volts=3.33, amps=0.5`.
-- **Expect:** each result gives the same numbers back. **This is the most important answer of the sheet.**
+- **Expect:** each result gives the same numbers back. **This is the most important answer of the sheet.** <!-- untested: hp66xx-read-back -->
 - **If not:** **Note it**, word for word. Then ask `command_query` for `VOLT?` and for `CURR?`, write both down, and end the sheet here.
 
 ## Part 2: the first turn-on
@@ -74,10 +74,10 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 - **Before the call, ask:** "This time it should shut itself off right away, since the resistor takes more than 0.1 A. Are you ready?"
 - **Expect:** the result can say `on`, and a note may say that a shutoff tripped.
 - **Ask:** "Does the display say `Prot`? Is there still a voltage?"
-- **Then:** the three questions of step 4. **Write them down.** We don't know what `OUTP?` says here.
+- **Then:** the three questions of step 4. **Write them down.** We don't know what `OUTP?` says here. <!-- untested: hp66xx-trip-state -->
 
 **8. The way back.** `psu_output_off()`. Have the person take the resistor off, press **Local**, then **Shift** and **Prot Clr**, and look at the display.
-- **Ask:** "Did the voltage come back?" **We want to know this.** Then `OUTP?` once more, and `psu_output_off()`.
+- **Ask:** "Did the voltage come back?" **We want to know this.** <!-- untested: hp66xx-clear --> Then `OUTP?` once more, and `psu_output_off()`.
 - **Expect:** CH1 `off`. Have the person press **Shift** and **OCP** again, so that `OCP` is dark.
 
 ## Part 4: the timer and a pulled cable

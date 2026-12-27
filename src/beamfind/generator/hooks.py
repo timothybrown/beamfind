@@ -13,6 +13,7 @@ from beamfind.workers import SequenceContext
 
 
 class GeneratorHooks(ABC):
+    # untested: sdg-off-gap
     # Seconds between one channel's first OFF of a stop and the next one's, for a family
     # that can lose one that comes too soon after another. The first waits for nothing.
     off_gap_s = 0.0
@@ -61,6 +62,7 @@ class GeneratorHooks(ABC):
         with a mode or a waveform that can go past the levels it shows."""
         return None
 
+    # untested: sdg-harmonics-unread
     def unseen(self, channel: str, settings: Settings) -> str | None:
         """What this instrument can't say about ``settings`` though more could come out than
         they show, in a sentence that names the channel, or None. The status and each

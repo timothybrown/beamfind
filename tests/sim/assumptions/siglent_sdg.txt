@@ -18,12 +18,14 @@ an error, and none with a question in between. PG p. 13 says that a command is o
 at once the one before is done. Guess: every setting that comes while another one runs is
 lost, a turn-off too, which nobody has seen. The other side: each waits for its turn (loses
 = False). Not yet settled on the bench.
+untested: sdg-off-gap
 
 How long a setting runs: 45 ms for BSWV, 110 ms if it ends a mode, 260 ms for the switch and
 5 ms for the load and the polarity. B measured about 35 ms, and 70 to 110 ms for a burst, and
 A 80 to 260 ms for the switch, which has a relay, and 4 to 10 ms for most others. The longest
 of each is the harder guess. What it changes shows at once at the panel. Not yet settled on
 the bench.
+untested: sdg-off-gap
 
 A question: it waits for the setting that runs, and its answer comes 5 ms after that. A and B
 measured 1 to 8 ms, and C 80 ms. *OPC? gives 1 (PG p. 13). Not yet settled on the bench.
@@ -32,12 +34,14 @@ Unknown questions: B got no answer to them. PG p. 130 has HARM? for a sine only,
 for it in vain with a stored waveform on. Guess: with any other waveform none comes. B found
 none at all on its firmware, and doesn't say with which waveform. Not yet settled on the
 bench.
+untested: sdg-harmonics-unread
 
 A stuck USB port: guess: a read without an answer blocks it until it's opened again, and a
 USBTMC clear does nothing, which D's refused. E's got stuck on a number such as 1e+06 and on
 several settings in one message. A's took both over its network port, where here they do
 nothing. An upload blocked D's until the mains switch, and that isn't modelled. Not yet
 settled on the bench.
+untested: sdg-network-first
 
 The switch: OUTP? gives ON or OFF, the load and the polarity (PG pp. 15 and 16), as A to D
 read. C's has POWERON_STATE behind the load as well (newer = True). Not yet settled on the
@@ -52,6 +56,7 @@ too. Not yet settled on the bench.
 Levels: it keeps them for the open output and shows them at the load, so a new load changes
 every one that's shown, and back again (A and B). A saw up to 0.3 mV of rounding at loads
 other than 50 ohms, which isn't modelled. Not yet settled on the bench.
+untested: sdg-load-rounding
 
 What's too high: it takes the nearest that it can do and says nothing (A, B and D). The
 amplitude goes to 20 Vpp and to twice what the offset leaves of 10 V, and above 20 MHz, or
@@ -59,15 +64,19 @@ amplitude goes to 20 Vpp and to twice what the offset leaves of 10 V, and above 
 clipped there stays when the frequency goes down again (A). The high and the low level each
 keep the other one, 2 mV apart at least, as A's showed at every load. An SDG1000X takes half of that at 50 ohms (DS
 p. 9). Not yet settled on the bench.
+untested: sdg-5v-above-step
+untested: sdg-2mv-at-50
 
 The other limits: the highest frequency of each waveform, the shortest pulse and the shortest
 edge (DS pp. 7 and 8), a load from 50 ohms to 100 kohm in whole ohms (UM p. 107, and A), a
 delay up to one period and a phase past 360 degrees that turns over (A). A setting that the
 waveform hasn't got does nothing (A). Not yet settled on the bench.
+untested: sdg-pulse-gap
 
 A new waveform: it ends a modulation, a sweep or a burst, also if it's the one that's on (B).
 DC has an offset of its own (A). A pulse's delay changes the phase on a real one (A), which
 isn't modelled. Not yet settled on the bench.
+untested: sdg-shape-off-only
 
 Modes: a modulation, a sweep or a burst is set at the panel only. While one is on, its answer
 has STATE,ON, its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind
@@ -81,6 +90,7 @@ Tracking: CH2 takes over what changes on CH1, its settings and its state (UM p. 
 that's the switch too, and all of it at once as tracking is turned on, the harder side. A command
 for CH2 still acts, until CH1 changes again. COUP? then says TRACE,ON and no more (D). Not
 yet settled on the bench.
+untested: sdg-coupled-refused
 
 Coupling: a new frequency, phase or amplitude on either channel goes to the other one (UM pp.
 111 and 112), with a ratio of 1. COUP? has a word for each (PG p. 85), and with newer = True
@@ -88,6 +98,7 @@ TRDUCH (PG p. 60). Not yet settled on the bench.
 
 Wave Combine: with it on for either channel, both get the same load (UM p. 109). Not yet
 settled on the bench.
+untested: sdg-coupled-refused
 
 Overload: with the protection on, a voltage from outside turns the output off (UM p. 126), and
 no answer says so. Guess: it's on at first. Not yet settled on the bench.

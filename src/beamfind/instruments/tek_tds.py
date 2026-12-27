@@ -88,6 +88,7 @@ RECORD_LENGTHS = (
 # The most samples a second with one, two, three and four channels on (TDS PV p. 2-10). From
 # 50 of them a division one acquisition fills a record: 12.5, 25 and 50 ns on the bench's
 # 784C.
+# untested: tek-tds-fast-limits
 _RATES = {
     "TDS 540C": (2e9, 1e9, 500e6, 500e6),
     "TDS 754C": (2e9, 2e9, 1e9, 1e9),
@@ -114,6 +115,7 @@ def _row(model: str, megahertz: int, fastest: float) -> ScopeModelRow:
 
 
 # TDS PV pp. 2-1 and 2-10.
+# untested: tek-tds-other-models
 _ROWS = (
     _row("TDS 540C", 500, 0.5e-9),
     _row("TDS 754C", 500, 0.5e-9),
@@ -486,6 +488,7 @@ _NOT_A_SINGLE = (
         "DISplay:MODe NORMal",
     ),
     (
+        # untested: tek-tds-fit-to-screen
         "horizontal.fit",
         "0",
         "Fit to Screen is on, and how long a record is then hasn't been measured",
@@ -515,6 +518,7 @@ _NOT_A_RECORD = (
 # What a picture needs, by the catalog's names. The TDS 500C is monochrome: it has no palette
 # to choose (TDS PM p. 2-151), and doesn't answer a question about one.
 _PICTURE = {"port": "GPIb", "format": "BMPCOLOR", "layout": "PORTRait"}
+# untested: tek-tds-540c-picture
 _MONOCHROME = ("TDS 540C",)
 _FIELD = re.compile(r'(?:CH[1-4]:)?([A-Z_]+) ("[^"]*"|[^";]*)(?:;|$)')
 _FIELDS = (

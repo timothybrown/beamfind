@@ -19,6 +19,7 @@ from beamfind.transports.open import Usbtmc
 # P. 2-14.
 PROBES = tuple(float(f"{s}e{p}") for p in range(-2, 3) for s in (1, 2, 5)) + (1000.0,)
 
+# untested: ds1000z-no-answer
 ABSENT_NEXT_STEP = (
     f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, then call"
     " again: that opens a new connection. If it still doesn't answer, unplug its USB cable and plug it in again,"
@@ -79,6 +80,7 @@ class RigolDS1000Z(RigolScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    # untested: ds1000z-new-recording
     unsure = "how it shows that a recording is new"
     bench_sheet = "scope-ds1000z"
     identity_sequence = IdentitySequence()
@@ -93,6 +95,7 @@ class RigolDS1000Z(RigolScope):
     sent_acquisitions = MappingProxyType(
         {"sample": "NORMal", "peak": "PEAK", "high_resolution": "HRESolution"}
     )
+    # untested: ds1000z-screen-only
     screen_points = 1200
     rails = (
         0 - 128,

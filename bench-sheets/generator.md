@@ -15,7 +15,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 | **By its network port** | 6 | About 20 minutes | 4 |
 | **By GPIB** | 7 | About 20 minutes | 4 |
 
-The short version is worth sending by itself. So is part 6 or 7: nobody has tried either yet.
+The short version is worth sending by itself. So is part 6 or 7: nobody has tried either yet. <!-- untested: afg2021-links --> <!-- untested: afg3000-links -->
 
 ## What you need
 
@@ -62,7 +62,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 
 **1. See the bench.** `bench_status()`
 - **Expect:** `afg` is connected, `health` is `ok`, and its model and firmware are shown. No lease or grant belongs to another session. A notice that this firmware is untested is normal.
-- **Ask:** "What model is on the front panel? What is connected to CH1, and to Trigger Out?"
+- **Ask:** "What model is on the front panel? What is connected to CH1, and to Trigger Out?" <!-- untested: afg3000-name-and-id -->
 - **If not:** for a wrong model or a fault, **Stop**. If another session holds the generator, wait for it to finish. If the wiring isn't as described above, fix it before going on.
 
 **2. Read the generator.** `afg_status()`
@@ -107,6 +107,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 **8. Turn it off.** `afg_output_off()`
 - **Expect:** CH1 reads `off`. `cannot_switch` names Trigger Out.
 - **Ask:** "Is CH1's light off?"
+- **Ask, if a scope is on an AFG3021B's Trigger Out:** "Does it still give pulses with CH1 off, and how high are they?" <!-- untested: afg3000-trigger-out -->
 - **If not:** **Stop**.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
@@ -141,7 +142,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 
 **14. Use the panel, then `bench_safe`. Prompt.** Ask first: "This step can end with `bench_safe`, which turns off every supply, generator and load in your bench file. Is that all right now?" Wait for the answer. On a no, use `afg_output_off()` wherever this step says `bench_safe()`.
 - Set 0.5 Vpp again with the call in step 4. Preview as in step 6, with `timer_s=600`, then `afg_output_on` with its `arguments`. **Expect:** CH1 `on`.
-- **Ask:** "Is CH1's light on? If it is, press **Channel On/Off** once. If it's already off, don't press anything, and tell me. What does the light do?"
+- **Ask:** "Is CH1's light on? If it is, press **Channel On/Off** once. If it's already off, don't press anything, and tell me. What does the light do?" <!-- untested: afg3000-panel-lock -->
 - **Then:** `afg_status()`. **Expect:** CH1 is `off` and `cover` is null. `timer` may still be there, because a key press doesn't cancel it.
 - **Ask:** "If CH1's light is off, press **Channel On/Off** once more. If it's on, don't press anything, and tell me. Is it on again?"
 - **Then:** `afg_status()`. **Expect:** CH1 is `on`, and `cover` is still null: turning it on yourself gives Claude no approval to change it.
@@ -184,7 +185,7 @@ You can do this part alone, or after the others. It needs a generator with a net
 - If the generator is in the bench file already, plug its USB cable in once more, remove that entry with CH1 off, and take the cable out again.
 - **Then:** `bench_identify_network` with that address and no link, and add it as `afg`, with CH1 from −0.5 V to +0.5 V and `high_z`. On an AFG3021B Claude asks whether you accept a driver that nobody has confirmed. Restart Beamfind when Claude says so.
 - **Expect:** its model, and the serial number on its label. `afg_status()` gives the settings on the screen, with CH1 `off`, and `bench_status()` has a notice that nobody has tried it that way (on an AFG3021B, that its driver is from the manual).
-- **Ask:** "Did CH1's light or the screen change as Beamfind connected? Do the keys still work? Try **Utility**."
+- **Ask:** "Did CH1's light or the screen change as Beamfind connected? Do the keys still work? Try **Utility**." <!-- untested: afg-panel-over-link -->
 - **If not:** if CH1 came on, **Stop**. If nothing answers, check the address and the cable, try once more, and **Note it**.
 
 **19. On and off. Prompt.** Steps 2 to 4, then 6 to 8.
@@ -197,15 +198,15 @@ You can do this part alone, or after the others. It needs a generator with a net
 
 **21. Pull the network cable while CH1 is on. Prompt.** Step 4, then step 15, with the network cable in place of the USB cable.
 - **Expect:** CH1 is `unknown` with the cable out, never `off`. Its light stays on past the 120 seconds.
-- **Ask:** "Did CH1's light or the screen change as you pulled the cable?"
+- **Ask:** "Did CH1's light or the screen change as you pulled the cable?" <!-- untested: afg-panel-over-link -->
 - **If not:** as in step 15.
 
 **22. Plug it back in,** as in step 16.
 - **Expect:** CH1 goes off by itself, usually within about 30 seconds. `afg_output_off()` then reads `off`.
-- **Ask:** "Did anything else change as it went back in?"
+- **Ask:** "Did anything else change as it went back in?" <!-- untested: afg-panel-over-link -->
 - **If not:** as in step 16.
 
-Then go to [Put it back](#put-it-back), and say in the report that this was the network port. Nobody knows yet what a generator does after an upload that was cut short. It may take the next commands, a turn-off too, for the rest of the waveform. Don't try it on purpose.
+Then go to [Put it back](#put-it-back), and say in the report that this was the network port. Nobody knows yet what a generator does after an upload that was cut short. It may take the next commands, a turn-off too, for the rest of the waveform. Don't try it on purpose. <!-- untested: afg-cut-upload -->
 
 ## Part 7: by GPIB (20 minutes)
 
@@ -218,7 +219,7 @@ You can do this part alone too. It needs a generator with a GPIB socket and an a
 
 **24. On and off, a waveform, and a pulled cable. Prompts.** Steps 19 to 22. In steps 21 and 22 use the adapter's network cable, and leave the GPIB cable in.
 - **Expect:** as there. The prompt names the network and the GPIB adapter.
-- **Ask, while CH1 is on:** "Do the generator's keys still work? Try **Utility**, not **Channel On/Off**. Does the screen say anything about remote or a lock?" Write the answer down, whatever it is: the manuals don't say.
+- **Ask, while CH1 is on:** "Do the generator's keys still work? Try **Utility**, not **Channel On/Off**. Does the screen say anything about remote or a lock?" Write the answer down, whatever it is: the manuals don't say. <!-- untested: afg-panel-over-link -->
 - **If not:** as there.
 
 **25. Switch it off and on,** as in step 17.

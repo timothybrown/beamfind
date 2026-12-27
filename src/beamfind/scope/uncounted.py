@@ -87,12 +87,15 @@ notes first.
 # How long to wait for the scope's status to follow a run or a stop. Another make showed
 # its old state for 1.4 s.
 # untested: dho800-waits
+# untested: ds1000z-waits
+# untested: sds800-waits
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
 LOCKS = {
     "locked": "The keys at the scope's panel are locked, and not by Beamfind.",
     "unknown": "Whether the keys at the scope's panel are locked couldn't be read.",
 }
+# untested: ds1000z-no-answer
 NOTHING_TO_SEND = (
     "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
     " let it trigger first."
@@ -111,6 +114,8 @@ NEW = (
 )
 CANT_TELL = "Beamfind can't tell whether this is new: "
 # untested: dho800-new-recording
+# untested: ds1000z-new-recording
+# untested: sds800-new-recording
 UNTRIED = (
     "Nobody has tried this way on a real one yet. Part of this can be older if the scope"
     " triggered very early, or if somebody pressed Stop at the scope. After a Stop it may"
@@ -127,6 +132,7 @@ LEFT_STOPPED = (
     " run true."
 )
 # untested: dho800-screen-only
+# untested: ds1000z-screen-only
 MEMORY = (
     "reading the scope's whole memory isn't there yet: Beamfind reads the points of the"
     " screen"
@@ -781,6 +787,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 f"{n} from {amount(was[n], c.unit)} to {amount(now[n], c.unit)}"
                 for n, c in changed.items()
             ]
+            # untested: ds1000z-stopped-length
             waits = {"timebase record_length", "timebase seconds_per_div"} & {*wrong}
             late = waits and before.running is False
             raise ToolError(
@@ -817,6 +824,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             if isinstance(value, float)
             and not math.isclose(value, now[name], rel_tol=1e-5)
         ]
+        # untested: ds1000z-no-answer
         if after.running is False:
             result.notes += [
                 f"The scope is stopped, so {name.split()[0]} may not be in the recording that"
@@ -1010,6 +1018,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         self.sleep(after_s + 0.5)
         self._halt(ctx)
         points = self._points(ctx, wanted)
+        # untested: dho800-read-twice
+        # untested: ds1000z-read-twice
+        # untested: sds800-read-twice
         steady = points == self._points(ctx, wanted)
         owner = session, ctx.unit.generation
         return _Reference(wanted, points, steady, now, before_s, after_s, owner)

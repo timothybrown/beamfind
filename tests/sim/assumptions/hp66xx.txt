@@ -12,10 +12,12 @@ Not yet settled on the bench.
 The switch: OUTP? answers 0 or 1 (P p. 55). Guess: after a trip it still says 1, since a clear
 brings the output back to how it was (P p. 56). The other side is trip_reads_on = False.
 Not yet settled on the bench.
+untested: hp66xx-trip-state
 
 A clear: it gives the output back as it was before the fault (P p. 56). Guess: also if an OFF
 came after the trip, so that power comes on. The other side is clear_restores = False.
 Not yet settled on the bench.
+untested: hp66xx-clear
 
 An OFF or an ON during a trip: both change the switch, and neither ends the trip. A guess.
 Not yet settled on the bench.
@@ -55,6 +57,7 @@ read back as they were sent. That's the easier side: with rounds = True they com
 supply's own steps (U pp. 49, 50, V pp. 49, 50), and then every setting would fail, since
 Beamfind compares exactly. It's the first question for a real one.
 Not yet settled on the bench.
+untested: hp66xx-read-back
 
 Numbers in answers: as 5.01000E+00 with a sign and five places (P p. 16 has the form, not
 the places). Not yet settled on the bench.
@@ -79,3 +82,4 @@ Option 760's relays: their polarity answers NORM or REV, and is error 5 without 
 switch works them too, and on the C models it doesn't (P p. 55). Guess: the supply measures 0 V
 behind open ones, whatever holds the terminals, and a C model's are closed.
 Not yet settled on the bench.
+untested: hp66xx-relays
