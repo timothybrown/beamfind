@@ -27,6 +27,7 @@ from beamfind.instruments.rigol_dho800 import RigolDHO800
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.instruments.siglent_sdg import SiglentSDG
+from beamfind.instruments.siglent_sdm import SiglentSDM
 from beamfind.instruments.siglent_sds import SiglentSDS
 from beamfind.instruments.siglent_spd import SiglentSPD
 from beamfind.instruments.tek_afg import TekAFGFamily
@@ -256,6 +257,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         RigolDS1000Z,
         RigolDHO800,
         SiglentSDG,
+        SiglentSDM,
         SiglentSDS,
         SiglentSPD,
         TekAFGFamily,
@@ -269,7 +271,8 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
     for vid, pid, cls in known:
         ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'
         start = 'ACTION=="add|change", SUBSYSTEM=="usb'
-        expected.append(f'{start}misc", KERNEL=="usbtmc*", {ids}, {node}')
+        line = f'{start}misc", KERNEL=="usbtmc*", {ids}, {node}'
+        expected += [line] * (line not in expected)  # two drivers can share an ID
         if cls is TekMSO2000Family:
             device = f'{start}", ENV{{DEVTYPE}}=="usb_device", '
             expected.append(f"{device}{ids.replace('ATTRS', 'ATTR')}, {reset}")

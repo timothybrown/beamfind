@@ -575,8 +575,8 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
 
 
 def gives_back(rig: MeterRig) -> bool:
-    """Whether a command gives the panel back. Only one behind an adapter may lack it."""
-    return not rig.network or getattr(rig.driver, "gives_back", True)
+    """Whether a command gives the panel back. A family may lack it."""
+    return getattr(rig.driver, "gives_back", True)
 
 
 def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
