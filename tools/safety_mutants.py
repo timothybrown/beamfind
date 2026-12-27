@@ -681,6 +681,8 @@ _LOAD_CABLE_IDS = (
 _SUPPLY_DRIVER = "src/beamfind/supply/driver.py"
 _RIGOL = "src/beamfind/instruments/rigol_dp800.py"
 _RIGOL_CATALOG = "catalogs/rigol_dp800.json"
+_SIGLENT = "src/beamfind/instruments/siglent_spd.py"
+_SIGLENT_TESTS = "tests/instruments/test_siglent_spd.py"
 # How a test on the supply's rig fails by what the supply check found.
 _SUPPLY_FINDS = 'assert not findings, "\\n".join(findings)'
 _CLEAR_SET = '"wire": ":SOURce{n}:VOLTage:PROTection:CLEar", "effect": "ENERGIZE"'
@@ -3845,6 +3847,40 @@ MUTANTS = (
             ),
         ),
         "assert r.sets(found.sent) == [*volts, fill(a.on)]",
+    ),
+    Mutant(
+        "SUPPLY_VOLTS_LEFT",
+        "an output that says off is called off, though it still gives volts",
+        None,
+        (
+            (
+                _SIGLENT,
+                'if says == "on" or (said.volts < least and abs(said.amps) < LIVE_AMPS):',
+                'if says != "unknown":',
+            ),
+        ),
+        (f"{_SIGLENT_TESTS}::test_only_answers_that_agree_say_off",),
+        "assert found == live and"
+        " (reason is None if why is None else why in reason), reason",
+    ),
+    Mutant(
+        "SUPPLY_UNREAD_ON",
+        "an output that nothing can read gets an ON in an approved turn-on",
+        None,
+        (
+            (
+                _SIGLENT,
+                'if args.get("channel") not in OUTPUTS or not self.energizing:',
+                "if not self.energizing:",
+            ),
+        ),
+        (
+            (
+                f"{_SIGLENT_TESTS}"
+                "::test_what_can_move_an_output_blocks_a_setting_and_an_on_and_no_stop"
+            ),
+        ),
+        "assert passed == [False]",
     ),
     # The rest are caught by the supply check alone (``tests/supply_check.py``), in tests
     # that don't assert on them themselves.
