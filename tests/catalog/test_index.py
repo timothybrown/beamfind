@@ -57,6 +57,7 @@ INDEXED = [
     "hp66xx",
     "siglent_sdg",
     "rigol_dho800",
+    "bk_8500",
 ]
 FIXTURES = Path(__file__).with_name("fixtures")
 
