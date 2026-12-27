@@ -1345,8 +1345,13 @@ class Driver:
         named = [by_name[n.casefold()] for n in asked if n.casefold() in by_name]
         named = list(dict.fromkeys(named))
         lacking = list(dict.fromkeys(n for n in asked if n.casefold() not in by_name))
+        own = {  # what it has, but doesn't stop by name
+            name.casefold(): f"{name} can't be stopped by name. {line}"
+            for name, line in (self.fixed_outputs() if lacking else {}).items()
+        }
         missing = [
-            f"{name} isn't an output of {unit}, which has only"
+            own.get(name.casefold())
+            or f"{name} isn't an output of {unit}, which has only"
             f" {listed(by_name.values())}, so there was nothing to turn off there"
             for name in lacking
         ]
@@ -1411,11 +1416,13 @@ class Driver:
 
         try:
             if lacking and not named:
+                what = f"{unit} has no output {listed(lacking)}. It has only"
+                what = f"{what} {listed(by_name.values())}."
                 raise ToolError(
-                    f"Nothing was sent: {unit} has no output {listed(lacking)}. It has"
-                    f" only {listed(by_name.values())}.",
+                    f"Nothing was sent: {own.get(lacking[0].casefold(), what)}",
                     unit=unit,
-                    next_step="name one of those, or leave channels out to stop them all",
+                    next_step=f"name {listed(by_name.values(), 'or')}, or leave channels"
+                    " out to stop them all",
                 )
             connection = call.app.workers[unit].state.generation
             over = self.stop_asked(whole)

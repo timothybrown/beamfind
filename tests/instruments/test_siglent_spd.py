@@ -209,6 +209,8 @@ async def test_what_can_move_an_output_blocks_a_setting_and_an_on_and_no_stop(
         assert r.sim.live() == set() and not (await turn_on()).error
         # And CH3's ON never goes out, in an approved turn-on either.
         assert (await r.call("psu_preview_output_on", channels=["CH3"])).error
+        found = await r.call("psu_output_off", channels=["ch3"])
+        assert "Nothing was sent: CH3 can't be stopped by name. " + CH3 in found.text
         switch = r.app.catalogs["psu"].entry("output.state").set
         monkeypatch.setattr(r.driver, "energizing", True)
         passed = []
