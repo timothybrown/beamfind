@@ -185,7 +185,10 @@ class Sim5335A:
             self._waiting = []  # a command ends the wait (p. 3-34)
             if token["terse"] == b"PQ":
                 over = b"" if self.firmware == "1.0" else b"0"  # add. p. 6
-                self._waiting = [over + bytes(range(30))]
+                before = self._before
+                if self._ends is None or self._result() is None:
+                    self._waiting = [over + bytes(range(30))]
+                self._before = before
             elif token["terse"]:
                 self._start()
             elif token["name"]:
