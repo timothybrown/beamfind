@@ -258,16 +258,28 @@ def shutoff_problem(flags: Mapping[str, bool | None]) -> str | None:
     return None
 
 
-def _shuts_off(levels: Levels, at_level: Collection[str]) -> str:
-    """What makes the load shut off: reaching a setting, or only passing it."""
-    reached, passed = [], []
+def _shuts_off(
+    levels: Levels, at_level: Collection[str], holds: Collection[str]
+) -> str:
+    """What makes the load shut off: reaching a setting, or only passing it. And where
+    it doesn't, but holds."""
+    reached, passed, held = [], [], []
     for quantity in ("amps", "volts", "watts"):
         shown = with_symbol(quantity, getattr(levels, quantity))
-        (reached if quantity in at_level else passed).append(shown)
+        if quantity in holds:
+            held.append(shown)
+        else:
+            (reached if quantity in at_level else passed).append(shown)
     parts = [f"at {listed(reached, 'or')}"] if reached else []
     if passed:
         parts.append(f"above {listed(passed, 'or')}")
-    return f"The load itself should shut off {', or '.join(parts)}."
+    says = f"The load itself should shut off {', or '.join(parts)}."
+    if held:
+        says += (
+            f" At {listed(held, 'or')} it doesn't shut off: it holds there, and goes on"
+            " drawing."
+        )
+    return says
 
 
 def _ratings_that_apply(
@@ -342,13 +354,14 @@ def input_on_notes(
     allowed: tuple[float, float],
     trip_time: str,
     at_level: Collection[str],
+    holds: Collection[str] = (),
 ) -> list[str]:
     """The lines a turn-on is approved with, in the prompt's order: the most important
     first. ``allowed`` is what a live change is checked against."""
     return [
         _turns_on(mode, setpoint),
         *_may_set(mode, allowed),
-        _shuts_off(levels, at_level),
+        _shuts_off(levels, at_level, holds),
         f"Shutoff can take {trip_time}.",
         "Current can go higher before then, so limit it at the source.",
         *_timer_notes(timer_s),
@@ -362,6 +375,7 @@ def grant_notes(
     grant: ChannelLimit,
     name: str,
     trip_time: str,
+    holds: Collection[str] = (),
 ) -> list[str]:
     """What a grant on this load must show, since its armed calls aren't prompted. A
     grant can cover other instruments too, so each line names the load. The watts are
@@ -383,6 +397,11 @@ def grant_notes(
         ),
         *_ratings_that_apply(row, policy, levels),
     ]
+    at = listed([quantity for quantity in ("amps", "watts") if quantity in holds], "or")
+    held = (
+        f"{name}: at its {at} setting it doesn't shut off: it holds there, and goes on"
+        " drawing."
+    )
     return [
         (
             f"This session may turn on {name} {INPUT} in any mode and change its setting"
@@ -393,6 +412,7 @@ def grant_notes(
             f"{name}: voltage mode (cv) allows up to {_exact(volts)} V and resistance"
             " mode (cr) allows the full resistance range. Neither mode sets the current."
         ),
+        *([held] if holds else []),
         f"{name}: its own shutoff can take {trip_time}.",
         f"{name}: current can go higher before then, so limit it at the source.",
         (

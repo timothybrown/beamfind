@@ -56,6 +56,7 @@ class RigolRow(SupplyModelRow):
 # DP822's steps: they're inferred from the decimals printed there. An over-current level's
 # step is the lowest one that DP800 PG p. 2-52 gives, which is a guess. The models without
 # any are refused by name: one has a negative output, and two have outputs with ranges.
+# untested: dp800-steps
 _MA, _TEN_MA, _FINER = ("0.001", "0.001"), ("0.01", "0.001"), ("0.01", "0.0001")
 _FIGURES = {
     "DP832": ((30, 3, _MA, _MA), (30, 3, _MA, _MA), (5, 3, _MA, _MA)),
@@ -88,6 +89,7 @@ _ROWS = tuple(
 
 class RigolDP800(SeparateSwitchSupply):
     model = "rigol_dp800"
+    # untested: dp800-network
     reached_by = (Usbtmc(), Vxi11(untried=True))
     models = _ROWS
     vid = "1ab1"
@@ -95,9 +97,11 @@ class RigolDP800(SeparateSwitchSupply):
     family_label = "Rigol DP800"
     checked_text = None
     untested_sentence = "Stay within reach of its panel."
+    # untested: dp800-trip-state
     unsure = "what it says of an output after a shutoff has tripped"
     local_key = "Back"  # DP800 UG p. 1-7
     words = SupplyWords(
+        # untested: dp800-answer-time
         comes_on=(
             "After your Yes, power can take 15 seconds to come on. Leave the panel alone"
             " until then."
@@ -106,6 +110,7 @@ class RigolDP800(SeparateSwitchSupply):
         raise_volts="press Back, select {output}, press OVP and raise its level",
         raise_any="press Back, select the output, press OVP or OCP",
         # A clear may take only the label away (DP800 PG pp. 2-55, 2-86).
+        # untested: dp800-blocked-after-trip
         stays_off=(
             "An earlier trip may still block it, and switching the supply off and on may"
             " clear that."
@@ -219,6 +224,7 @@ class RigolDP800(SeparateSwitchSupply):
         power_on = f"Power-on setting: {found[0] if found else "couldn't be read"}."
         first = []
         if found and found[0] == "LAST":  # DP800 PG p. 2-123
+            # untested: dp800-power-on-last
             power_on += (
                 " The settings from before come back when it's switched on. Rigol says"
                 " that the outputs stay off, but a delayer or a trigger input that was set"
@@ -283,6 +289,7 @@ class RigolDP800(SeparateSwitchSupply):
     def clear_trip(self, ctx: SequenceContext, output: str, quantity: Quantity) -> None:
         """Never the ``:SOURce`` spelling, which also turns the output on. This one may
         leave the output blocked (DP800 PG pp. 2-55, 2-59, 2-86, 2-93)."""
+        # untested: dp800-blocked-after-trip
         ctx.send(f"output.{_TRIPS[quantity]}.clear", {"channel": output})
 
     # What can change an output by itself
@@ -304,6 +311,7 @@ class RigolDP800(SeparateSwitchSupply):
     def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """A delayer runs on after an OFF, and an input can wait for a level that is
         still there (DP800 PG pp. 2-12, 2-149)."""
+        # untested: dp800-on-after-off
         return self._programs(ctx, "delayer") | self._trigger_inputs(ctx)
 
     def _programs(self, ctx: SequenceContext, *names: str) -> dict[str, OutputState]:
@@ -346,6 +354,7 @@ class RigolDP800(SeparateSwitchSupply):
     # The panel
 
     def release_panel(self, ctx: SequenceContext) -> None:
+        # untested: dp800-panel-back
         ctx.send("system.local")
 
     def panel_stop(self) -> str:

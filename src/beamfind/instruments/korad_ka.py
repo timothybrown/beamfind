@@ -57,18 +57,23 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _NAME = re.compile(r"(KORAD|RND|TENMA) ?(\S+?) ?V(\d+\.\d+)(?: SN:([!-+\--~]{1,64}))?")
 
 _ON, _MODES, _STEADY, _TRIPPED = 0x40, 0x0C, 0x01, 0xFF
+# untested: korad-off-caveat
 OFF_CAVEAT: Final = (
     'Nobody has compared this supply\'s "off" with a meter yet. After a turn-off, look at its'
     " OUT light or a meter."
 )
+# untested: korad-battery-unknown
 LIVE_VOLTS, LIVE_AMPS = 0.5, 0.01  # with this much an output isn't called off
 
 
+# untested: korad-dead-keys
 BY_HAND: Final = (
     "Use its power button, which always works. Its other keys can be locked while Beamfind"
     " uses it."
 )
+# untested: korad-trip-unknown
 CLEARED: Final = "Clearing a trip at its key may bring the power back."
+# untested: korad-battery-unknown
 HELD: Final = (
     "Take that off, or check that the OUT light on its front is out. Connect it only after"
     " a turn-on."
@@ -90,6 +95,7 @@ def judged(said: Said) -> tuple[OutputState, tuple[str, str] | None]:
     against it."""
     both = said.before, said.after
     codes = " and ".join(dict.fromkeys(f"0x{status:02X}" for status in both))
+    # untested: korad-trip-unknown
     if _TRIPPED in both:
         why = (
             f"It answered {codes}, as one did after its OVP or OCP had tripped, and that"
@@ -147,8 +153,10 @@ _TEN_AMPS = "it gives 10 A or more, and its answers for the amps have another fo
 _KD = "after a trip its knob brings the output back"
 # Models known by name only, and why Beamfind doesn't drive them.
 REFUSED: Final = {
+    # untested: korad-other-models
     "72-2550": "nobody has shown yet that these commands work on it. Its owner can help"
     " with the short check that Beamfind has for these supplies",
+    # untested: korad-other-models
     "KA6002P": "Korad's guide contradicts itself on it",
     "KA6005P": "Korad's guide contradicts itself on it",
     "KA3010P": _TEN_AMPS,
@@ -173,11 +181,14 @@ class KoradKA(SeparateSwitchSupply):
     family_label = "Korad KA"
     checked_text = None
     untested_sentence = "Stay within reach of its power button."
+    # untested: korad-off-caveat
     unsure = "whether its output is really off each time it says so"
     bench_sheet = "korad-ka3005p"
     known_by_its_cable = True
+    # untested: korad-off-caveat
     off_caveat = OFF_CAVEAT
     allow_usb_port = True  # the number that its USB port gives looks the same on all
+    # untested: korad-pauses
     line_framing = LineFraming(
         line_ending=b"",
         prompts=(),
@@ -186,8 +197,10 @@ class KoradKA(SeparateSwitchSupply):
         after_set_s=0.6,
         quiet_s=0.1,
     )
+    # untested: korad-name-twice
     identity_sequence = IdentitySequence(again_if_silent=True, twice=True)
     words = SupplyWords(
+        # untested: korad-pauses
         comes_on=(
             "After your Yes, power comes on within about 4 seconds, and Beamfind needs 2 more"
             " to see it. At switch-on it can go above the set volts for a moment: with 3.3 V"
@@ -197,6 +210,7 @@ class KoradKA(SeparateSwitchSupply):
         follows="follows",  # it has one output
         raise_volts="raise the level at its front",  # which can't be read, so unused
         raise_any="see its own guide",
+        # untested: korad-trip-unknown
         stays_off=(
             "It may have given power for a moment. After a trip of its OVP or OCP it can"
             f" read the same. {CLEARED}"
@@ -207,6 +221,7 @@ class KoradKA(SeparateSwitchSupply):
         ("volts", "amps"),
         "there's no command for their levels, and its answers about them aren't reliable",
     )
+    # untested: korad-dead-keys
     keys_return = (
         "Its keys may be dead until a while after Beamfind's last question to it. Its power"
         " button always works."
@@ -386,6 +401,7 @@ class KoradKA(SeparateSwitchSupply):
 
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """At once, and again after the whole pause behind a set: one may be dropped."""
+        # untested: korad-off-twice
         ctx.transport.hurry()
         for _ in range(2):
             ctx.send("output.state", {"state": 0})
@@ -398,6 +414,7 @@ class KoradKA(SeparateSwitchSupply):
     ) -> None:
         """Read back before anything else goes out. Else a change of both could end with
         the old volts and the new amps, if the first one got lost."""
+        # untested: korad-read-back-each
         ctx.send(_SETTINGS[quantity], {"x": 1, quantity: value})
         now = self._number(ctx, _SETTINGS[quantity])
         if now != value:

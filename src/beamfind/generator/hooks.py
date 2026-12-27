@@ -53,6 +53,12 @@ class GeneratorHooks(ABC):
         with a mode or a waveform that can go past the levels it shows."""
         return None
 
+    def unseen(self, channel: str, settings: Settings) -> str | None:
+        """What this instrument can't say about ``settings`` though more could come out than
+        they show, in a sentence that names the channel, or None. The status and each
+        approval say it, and the peaks still count as known."""
+        return None
+
     def coupling(self, ctx: SequenceContext) -> str | None:
         """What makes a change of one channel reach another one now, in one sentence that
         also says how to end it, or None. If it can't be read, say that. The status shows

@@ -389,6 +389,9 @@ class UnitState:
     # Set under the worker's lock (``commit_barrier``), before anything can use that
     # identity: ``App.retire_unidentified`` goes by it.
     ever_identified: bool = False
+    # How often it was gone from USB, or no connection to it could be opened. A link that's
+    # let go after a lost reply doesn't count.
+    away: int = 0
     health: Health = Health.ABSENT
     health_reason: str | None = None
     health_since: float | None = None  # wall time
@@ -3389,6 +3392,7 @@ class InstrumentWorker:
         """
         self._close()
         state = self.state
+        state.away += not self._networked
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
@@ -4303,6 +4307,8 @@ class InstrumentWorker:
         transport = self._transport
         tried: str | None = None
         command = ctx._in_flight
+        opening = error is not None and stage == "open"
+        self.state.away += opening or (gone is not None and not self._networked)
         if gone is not None:
             tried = self._lost(item, ctx, gone)
         elif transport is not None and transport.poisoned:

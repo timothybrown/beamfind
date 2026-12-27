@@ -1,0 +1,150 @@
+# What the simulator in src/beamfind/sim/rigol_dho800.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. The pages are those of Rigol's
+# DHO800/DHO900 Programming Guide, PGA39106-1110, as it prints them (DHO PG). What neither
+# the guide nor an owner says is marked as a guess. It's the one that's harder for a
+# driver, except where the entry says otherwise. What an owner has published is marked,
+# too, and settles nothing. A name in brackets, such as (stale_s), is the field of Answers
+# that plays the other side. What isn't here is as on the simulated DS1000Z, whose list is
+# beside this one.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (DHO PG p.
+126). Owners have published "RIGOL TECHNOLOGIES", DHO804 and DHO814, and 00.01.05. Guess:
+the other four models have their names in the same form. Not yet settled on the bench.
+
+Errors: a query takes the oldest off the list (DHO PG p. 268). An owner found -200 where
+the scope wouldn't do something. Guess: 0 and "No error" when there's none. Not yet
+settled on the bench.
+
+A lost reply: guess: it wedges the link until a clear, a replug or a power cycle
+(recovers_by), as on the DS1000Z. Not yet settled on the bench.
+
+Requests over USB: an owner found that one for more than 24,564 bytes ended the link until
+it was plugged in again (breaks_over). Guess: nothing that comes after it gets through, and
+a new connection doesn't help. Not yet settled on the bench.
+untested: dho800-usb-reads
+
+A USBTMC clear: an owner found that the next answer is lost (clear_loses). Guess: each time.
+Not yet settled on the bench.
+
+End of a block: a line feed. An owner found that it can come as a transfer of its own
+(line_feed_apart). Guess: it always does. Not yet settled on the bench.
+
+*OPC?: two owners always got 0, though the guide has 1 for a finished operation (DHO PG p.
+129). Not yet settled on the bench.
+
+Left out, so unknown here: every command that the catalog refuses, digital lines, math,
+measurements, the settings of every trigger but the edge, points in any mode but NORMal or
+of any size but two bytes, a stopped scope's limits for its time settings, and what the
+second shift of a channel (DHO PG p. 79), the zoom, XY and UltraAcquire change. The last
+three can be set and read, and all else stays as it is. Guess: a driver has to refuse them.
+Not yet settled on the bench.
+
+Voltage scale: 0.5 mV to 10 V a division at 1X, the DHO800's (DHO PG p. 75). The DHO900's
+begins at 0.2 mV. Guess: in steps of 1, 2 and 5 unless the fine scale is on (p. 79). Not
+yet settled on the bench.
+
+Offset: up to 0.5, 1, 8, 20 or 100 V either way, by the scale (DHO PG p. 74). Guess: a probe
+ratio multiplies it. Not yet settled on the bench.
+
+Probe ratio: 24 of them, from 0.001 to 50000 (DHO PG p. 76). An owner found that a new one
+multiplies a trigger level. Guess: it multiplies the channel's offset, too. Not yet settled
+on the bench.
+
+Trigger level: up to 4.5 divisions from the middle, less the offset (DHO PG p. 306). Guess:
+a new scale or offset pulls it inside. Not yet settled on the bench.
+
+Trigger input EXT: only two-channel models have it (DHO PG p. 305). Here it can be chosen on
+all of them, and has a sine of 50 Hz on it. Its level isn't modelled. Guess: a driver only
+names it. Not yet settled on the bench.
+
+Time scale: 5 ns to 500 s a division, from the DHO800's data sheet. Guess: in steps of 1, 2
+and 5, and the same on a DHO900. Not yet settled on the bench.
+
+Time offset: from 5 divisions before the trigger to a time that depends on the scale (DHO PG
+p. 292). Guess: a stopped scope takes the same. Not yet settled on the bench.
+
+Memory depth: 1k to 25M points, 10M with two channels on and 5M with more (DHO PG p. 20).
+An owner found that a longer one was cut without an error. The other side: it's refused
+(deep_depth). A DHO900 takes more, which isn't modelled. Guess: a recording has as many
+points as the fastest sampling gives over the screen, but no more than the depth. Not yet
+settled on the bench.
+
+Depth in AUTO: an owner found that the query gives a number then, too. Guess: the most that
+the channels allow. Not yet settled on the bench.
+untested: dho800-read-back
+
+Status words: TD, WAIT, RUN, AUTO and STOP (DHO PG p. 302), none explained. Guess: RUN is the
+part before the trigger. Not yet settled on the bench.
+
+A status that's late: owners found that it still reads STOP for a moment after a start, up
+to 0.1 s after :RUN. Guess: 1.4 s (stale_s), as on the DS1000Z. Not yet settled on the bench.
+untested: dho800-waits
+
+A STOP in the middle: at 0.1 s a division an owner's scope read STOP during a Single, WAIT
+again after 0.3 s, and STOP at its end. Guess: that happens from its trigger on, in each
+recording of 0.5 s or more (false_stop_s). Not yet settled on the bench.
+untested: dho800-waits
+
+A Single after a setting: an owner found that the scope can still be applying it, and then
+begins the Single again. Guess: up to 1.4 s later (settles_s). Not yet settled on the bench.
+untested: dho800-waits
+
+A Single in AUTO: an owner found that it ended without an edge (auto_single). Guess: 0.1 s
+after the part before the trigger is full. Not yet settled on the bench.
+untested: dho800-normal-mode
+
+The sweep after a Single: an owner found that it goes back to what it was before
+(sweep_returns). Guess: not if a Stop ends the Single. Not yet settled on the bench.
+
+A Stop while a Single waits: guess: nothing is left. The old recording could be there again,
+or one that's overwritten as far as the wait had come (stopped_memory). Not yet settled on
+the bench.
+untested: dho800-new-recording
+
+A read without a recording: guess: no reply, and an error. Owners got an empty block from the
+memory while the scope ran, and that's the other side (nothing_there). Not yet settled on
+the bench.
+
+A channel that's off: two owners found that it's refused as the source of the points, with
+an error, and the old one stays chosen. The guide doesn't say (DHO PG p. 404). The other
+side: it's taken (off_source). Not yet settled on the bench.
+
+Roll: the scope goes into it by itself from 50 ms a division on, if :TIMebase:ROLL allows
+that, which is the default (DHO PG p. 297). An owner found that a Single doesn't arm there.
+Guess: the mode goes on reading MAIN, and the status reads RUN. Not yet settled on the bench.
+untested: dho800-roll
+
+Points of the screen: 1000, with 100 a division (DHO PG pp. 406, 408). Guess: both
+:WAVeform:POINts and :WAVeform:STOP limit a read, and the shorter one counts. Not yet settled
+on the bench.
+
+Codes and volts: 7500 codes a division (DHO PG p. 410), and volts by the formula on p. 403.
+Owners found the low byte first and 32768 as the reference. Guess: the 12 bits are at the
+left end of 16. A test can move the reference. Not yet settled on the bench.
+untested: dho800-byte-order
+
+A signal that's cut off: an owner found that it reads as the first or the last code. Guess:
+the last is 65520, by the 12 bits. Not yet settled on the bench.
+untested: dho800-clipped
+
+Key lock: :SYSTem:LOCKed takes the keys and the touch screen out of action (DHO PG p. 271).
+Not yet settled on the bench.
+
+Picture: a block with a PNG (DHO PG p. 112). An owner found 1024 by 600 points in 73 to 116
+kB. Here it has noise in it, so that it's as long. Not yet settled on the bench.
+
+Power cycle: guess: the settings come back, and the memory, the lock and the :WAVeform
+settings don't. Not yet settled on the bench.
+
+Trigger position: the answer is a number, 0 in the guide's example (DHO800 PG p. 305), and
+what it means isn't said. Guess: it's always 0. Not yet settled on the bench.
+
+A stopped scope's time per division: an owner's, stopped at 1 ms a division, read back 4 us
+after 2 us had been sent, without an error. Guess: it goes no lower than a 250th of its
+recording's (stopped_time). A longer one is taken. Not yet settled on the bench.
+untested: dho800-stopped-time
+
+A slow recording that isn't done: the same owner read back 422 after 1000 had been sent as
+the last point (DHO PG p. 412), while the scope ran at 100 ms a division. Guess: it's as many
+as there are so far, from 0.5 s over the screen on (slow_stop). Not yet settled on the bench.

@@ -200,12 +200,16 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
   what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
-  `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
+  `rigol_ds1000z`, for a scope that can't show that a recording is new. Most of it is in
+  `_rigol_scope.py`, which it shares with `RigolDHO800` in `rigol_dho800.py`. The class
   (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands. `siglent_sds.py`
   beside it defines `SiglentSDS`, model `siglent_sds`, which gives the scope's own samples.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
+- `src/beamfind/instruments/siglent_sdg.py` defines `SiglentSDG(GeneratorDriver)`, model
+  `siglent_sdg`, written from Siglent's guide. It's the first generator with two channels, which can
+  depend on each other (`coupling`), and it can lose a command that comes too soon (`off_gap_s`).
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every family
@@ -335,7 +339,7 @@ reply formats and recovery procedures in the family and its transport. For examp
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
 | Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. Override `range_problem` for a model from its manual, whose ranges can depend on other settings: nobody has seen it refuse a value outside them. Override `live_problem` for a change that's only for an output that's off. Set `waveform_first` if each waveform has values of its own, and the model row's `may_change` to what an approved range really lets change. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries, with the channel that was asked about. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it, and sends it once more to an output that still reads on. Set `off_gap_s` if an instrument can lose one channel's OFF behind another's. Override `send_trigger` for a manual trigger. |
-| What the settings don't show | Override `peaks_unknown` if a mode or a waveform can go past the levels that the generator shows, and `coupling` if a change of one channel can reach another. The status and the previews say both, and nothing is set or turned on meanwhile. Set `approval_caveat` for what only the user can know about a live output. |
+| What the settings don't show | Override `peaks_unknown` if a mode or a waveform can go past the levels that the generator shows, and `coupling` if a change of one channel can reach another. The status and the previews say both, and nothing is set or turned on meanwhile. Override `unseen` if one firmware can't answer such a question: the peaks still count as known, and the status and each approval name what couldn't be read. Set `approval_caveat` for what only the user can know about a live output. |
 | Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. Set `locks_panel = False` if no command locks the panel. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
 | Direct commands | Implement `check_parsed`, `check_wire`, `live_predicates` and `check_limits`. Require all switchable outputs to read off before a direct setting. Enforce restrictions on argument values at the send point too. |
@@ -678,6 +682,9 @@ confirmed models beside it. For the driver they mean this:
   `absent_next_step`: the usual text only asks whether the instrument is on and connected.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
+- **Write down what's there only because nobody has tried it,** in the same change: a list of the driver's own in
+  `bench-sheets/untested/`, and a tag at every place that belongs to an entry. [How that works](bench-sheets/untested/README.md),
+  with the lists of other drivers beside it.
 
 **To confirm a model,** a person reads a bench report that covers every form the driver sends on that
 profile. Copy those texts into `verified_by_profile`, then add the firmware to `bench_checked`. From then
@@ -714,7 +721,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   class Slow(MeterDriver):
       reached_by = (Usbtmc(SlowTransport),)
   ```
-  With `no_class_requests` only the plain `Usbtmc()` goes, since Beamfind can't keep such a request from a transport it
+  For an instrument whose USB link breaks at a long read, say how much may be asked for at once:
+  `Usbtmc(max_request=16_384)`. A longer reply is then read in parts.
+  With `no_class_requests` only the plain `UsbtmcTransport` goes, since Beamfind can't keep such a request from a transport it
   doesn't know.
 - **If it's found in another way,** derive a link from `Usbtmc` or `Serial`, with a `to_unit` of its own for the
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
@@ -1403,7 +1412,10 @@ A model whose commands come from its manual (`from_manual`) is confirmed on one 
    number as its record.
 4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
    `checked_text` with it.
-5. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
+5. Go through the driver's list in [`bench-sheets/untested/`](bench-sheets/untested/README.md). For each precaution
+   that the report settles, change what its entry says, and take the entry and its tags out. A report can settle
+   one without confirming the model.
+6. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
 
 ## 11. Leave hardware and approvals to the person at the bench
 

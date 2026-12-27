@@ -2,11 +2,13 @@
 channel by a log in its own words (``sdg_log``), and ``sdg_rig`` ends with that."""
 
 import math
+from dataclasses import replace
+from functools import partial
 
 import pytest
 
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP
-from tests.instruments.test_siglent_sdg import OFF, sdg_rig
+from tests.instruments.test_siglent_sdg import OFF, PORTS, sdg_rig
 
 pytestmark = pytest.mark.anyio
 
@@ -125,9 +127,9 @@ REFUSED = [
     ("CH1", {}, of(high=1.0, low=1.0), "not 0 Vpp"),
     ("CH1", {}, of(shape="dc", amplitude=1.0), "The shape dc has no amplitude"),
     ("CH1", PULSE, of(phase=1.0), "The shape pulse has no phase"),
-    ("CH1", {}, of(shape="square", pulse_duty=20.0), "at the generator"),
+    ("CH1", {}, of(shape="square", pulse_duty=20.0), 'shape="pulse" with pulse_duty'),
     ("CH1", PULSE, of(pulse_width=2e-8, pulse_duty=9.0), "Give only one"),
-    ("CH1", SLOW, of(frequency=1e4), "pulse 0.0002 s wide doesn't"),
+    ("CH1", SLOW, of(frequency=1e4), "each. Give a pulse_width that fits."),
     ("CH1", PULSE, of(pulse_trailing=8e-8), "doesn't fit a period of 1e-07"),
     ("CH1", PULSE, of(pulse_delay=1.1e-7), "up to one period"),
     ("CH1", TURNED, UP, "can't have an offset here"),
@@ -177,6 +179,7 @@ TURN_ONS = [
     (of(shape="DC", dc=5.0, load=50), None, of(CH1=(5, 5))),
     (None, of(amplitude=6.0, offset=2.0), of(CH2=(-0.5, 2.5))),
     (None, of(shape="DC", dc=-10.0, load=75), of(CH2=(-5, -5))),
+    (of(amplitude=0.2, offset=4.16334e-17), None, of(CH1=(-0.1, 0.1))),
     (TURNED, of(load=50), of(CH1=(-2, 2), CH2=(-1, 1))),
     (PULSE, FAST, of(CH1=(-2, 2), CH2=(-2.5, 2.5))),
 ]
@@ -195,6 +198,7 @@ async def test_turn_on_with_the_levels_that_the_load_gets(
         shown = {name: (p["low"], p["high"]) for name, p in found.data["peaks"].items()}
         assert shown == {name: pytest.approx(p, abs=2e-4) for name, p in peaks.items()}
         assert "Only Beamfind limits" in found.text and "shape and" not in found.text
+        assert "00000" not in str(found.data["arguments"]["expect"]), found.text
         r.tap.received.clear()
         await r.call("gen_output_on", **found.data["arguments"])
         # Each is read on before the next one goes out.
@@ -347,3 +351,68 @@ async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeyp
         await r.wait(60)
         assert not r.sim.channels["CH1"].on and r.sim.channels["CH2"].on
         assert not (await r.call("gen_configure", channel="CH2", offset=0.0)).error
+
+
+def armed(submit, fn, *, authority, **how):
+    return submit(fn, authority=replace(authority, route="arming"), **how)
+
+
+UNREAD = (
+    "Beamfind can't read whether CH1's harmonics are on, which would go past these levels."
+    " Check the generator's screen first: Waveforms > Sine > Harmonic."
+)
+
+
+@pytest.mark.parametrize("port", PORTS)
+async def test_harmonics_that_cant_be_read_are_named_each_time(
+    tmp_path, monkeypatch, port
+):
+    """One firmware may have no answer to that question, and then the link is lost."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        r.sim.panel_set("CH1", harmonics=True)
+        odd = lambda q: (lambda _: b"C1:HARM\n") if "HARM" in q else None
+        r.tap.rewrite = odd  # which doesn't count as an answer
+        await r.call("gen_status")
+        r.tap.rewrite, r.tap.drop = None, lambda message: "HARM" in message
+        found = await r.call("gen_status")
+        assert found.error and "After gen_output_off, Beamfind goes on" in found.text
+        assert not (await r.call("gen_output_off")).error
+        await r.call("gen_configure", channel="CH2", shape="dc", offset=1.0)
+        r.tap.received.clear()
+        found = await r.call("gen_configure", channel="CH1", amplitude=3.0)
+        assert found.data["after"]["settings"]["harmonics"] is None, found.text
+        change = of(channel="CH1", change=of(amplitude=4.0))
+        for tool, asked in (("output_on", {}), ("set_live", change)):
+            found = await r.call("gen_status")
+            assert found.data["notices"].count(UNREAD) == 1, found.text
+            given = await approved(r, tool, **asked)
+            assert [line for line in given["notes"] if "harmonics" in line] == [UNREAD]
+            with monkeypatch.context() as grant:  # an armed call shows no notes
+                submit = r.app.workers["gen"].submit
+                grant.setattr(r.app.workers["gen"], "submit", partial(armed, submit))
+                found = await r.call(f"gen_{tool}", **given)
+                assert f"Use gen_{tool} without the grant" in found.text, found.text
+            assert not (await r.call(f"gen_{tool}", **given)).error
+            r.reached(False)  # a link that opens again at once wasn't away
+            r.reached(True)
+        assert not (await r.call("gen_output_off")).error
+        r.tap.rewrite = lambda asked: lambda data: data.replace(b"STATE", b"STAGE")
+        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
+        assert "since modulation couldn't be read" in found.text, found.text
+        assert "C1:HARM?" not in r.tap.received
+        # Once it has been away, the question goes out again. An odd answer is a refusal.
+        if port == "usb":
+            r.sim.connection += 1  # unplugged, and back before the next call
+        else:
+            r.reached(False)
+            assert (await r.call("gen_status")).error
+            r.reached(True)
+        r.tap.drop, r.tap.rewrite = None, odd
+        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
+        assert "since harmonics couldn't be read" in found.text, found.text
+        # One that has answered it knows the question, so later its answer was lost.
+        r.tap.rewrite = None
+        assert "harmonics are on" in (await r.call("gen_status")).text
+        r.tap.drop = lambda message: "HARM" in message
+        found = await r.call("gen_status")
+        assert found.error and "goes on without it" not in found.text, found.text

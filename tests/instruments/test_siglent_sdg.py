@@ -3,15 +3,14 @@ turning them off. ``test_siglent_sdg_set`` has the rest. The generator check jud
 test that uses ``sdg_rig``, each channel by a log in its own words (``sdg_log``)."""
 
 from contextlib import asynccontextmanager
+from functools import partial
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
 from sdg_log import SDGLog
 
-from beamfind import app as app_module
 from beamfind import daemon
-from beamfind.instruments._siglent_sdg import SiglentSDG
-from beamfind.instruments.loader import load_drivers
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
 from beamfind.transports.base import NotSent
@@ -19,7 +18,10 @@ from beamfind.transports.vxi11 import OWN_PORT
 from tests.conftest import FakeClock
 from tests.generator.test_timer import turn_on as start_timer
 from tests.scope.conformance import DeviceTap
+from tests.test_adapter_asks import reachable
+from tests.test_bench_identify import Bus, identify
 from tests.test_benchfile import write_bench
+from tests.test_own_port import ADDRESS, on_a_port
 from tests.test_server import (
     connected,
     new_session,
@@ -28,6 +30,7 @@ from tests.test_server import (
     text,
     wait_for,
 )
+from tests.test_setup_tools import edit, edited, served
 
 pytestmark = pytest.mark.anyio
 
@@ -52,8 +55,6 @@ AUX_OUT = "scope trigger"
 
 @asynccontextmanager
 async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
-    drivers = load_drivers(None) | {SiglentSDG.model: SiglentSDG}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimSiglentSDG(clock=clock.monotonic, **how)
     log = SDGLog(sim, "gen", serial="1234567", wall=clock.wall)
@@ -78,6 +79,9 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
         await settle(app)
 
         async def call(name, **arguments):
+            if "notes" in arguments:
+                named = arguments.get("channels") or [arguments["channel"]]
+                log.approved(arguments["notes"], named)
             result = await client.call_tool(name, arguments)
             await settle(app)
             data = result.structured_content or {}
@@ -140,7 +144,7 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
             assert settings["shape"] == shape.lower() and settings["load"] == "high_z"
         assert found.data["row"]["idn_model"] == model and not r.sim.stalled
         assert "Aux In/Out on the rear panel (to scope trigger)" in found.text
-        assert "Nobody has tried it on a real one" in found.text
+        assert "We aren't sure yet whether its USB connection holds up" in found.text
         for name in r.sim.channels:
             r.sim.panel_output(name)
         r.tap.received.clear()
@@ -502,3 +506,42 @@ async def test_an_old_off_is_never_shown_as_a_new_one(
         found = await r.call(name, **given)
         assert not found.error and r.live() == {"CH1": "off", "CH2": then}, found.text
         await r.call("bench_status")
+
+
+@pytest.mark.parametrize("port", PORTS)
+async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
+    tmp_path, monkeypatch, port
+):
+    """By USB, any model can have any of the three IDs."""
+    behind = on_a_port(FakeClock(), "1234567", partial(SimSiglentSDG, "SDG1032X"))
+    bus, sim = Bus(tmp_path, monkeypatch), behind.meter.sim
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        if port == "usb":
+            sim = SimSiglentSDG("SDG1032X", clock=count().__next__)
+            bus.plug(0, "2-1", sim, vid="f4ec", pid="ee38", serial="A1")
+            [asked] = await identify(client, "2-1")
+        else:
+            reachable(monkeypatch, behind, app)
+            rows = edited(await client.call_tool("bench_scan"))["supported"]
+            [way] = [
+                row
+                for row in rows
+                if row["driver"] == "siglent_sdg" and row["connects_by"] == "network"
+            ]
+            call = {"address": ADDRESS, "driver": "siglent_sdg"}
+            call |= {name: way[name] for name in ("sends", "note")}
+            asked = edited(await client.call_tool("bench_identify_network", call))
+        assert asked["outcome"] == "identified" and "SDG1032X" in asked["model"], asked
+        assert "nobody has confirmed" in str(asked["notes"])
+        range_ = {"high": 1, "low": -1, "load": "high_z"}
+        entry = asked["add"] | {"wiring_date": "2026-12-27"}
+        entry |= {"limits": {"CH1": range_, "CH2": range_}}
+        entry |= {"wiring": dict.fromkeys(("CH1", "CH2"), "nothing")}
+        read = {"proposed": {name: entry[name] for name in ("driver", "limits")}}
+        shown = edited(await client.call_tool("bench_file_read", read))["shown"]
+        refused = await edit(client, "gen", after=entry, shown=shown)
+        assert "nobody has confirmed" in text(refused), text(refused)
+        entry |= {"unconfirmed": True}
+        edited(await edit(client, "gen", after=entry, shown=shown))
+        assert [event.detail for event in sim.log] == ["*IDN?"]

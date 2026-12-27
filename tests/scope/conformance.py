@@ -1436,8 +1436,9 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             _check_byte_order(rig.driver, raw)
         assert rig.health is Health.OK
         if _uncounted(family) and family.most_points is None:
-            # The screen's points, whatever the record has.
-            assert [len(raw.codes) for raw in raws] == [1200]
+            # The screen's points, whatever the record has: 100 a division.
+            points = 100 * family.capabilities.record_divisions
+            assert [len(raw.codes) for raw in raws] == [points * family.bytes_a_point]
             return
         timebase = await rig.call("timebase_get")
         for raw in raws:

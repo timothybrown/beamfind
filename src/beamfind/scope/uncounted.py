@@ -86,6 +86,7 @@ notes first.
 """
 # How long to wait for the scope's status to follow a run or a stop. Another make showed
 # its old state for 1.4 s.
+# untested: dho800-waits
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
 LOCKS = {
@@ -109,6 +110,7 @@ NEW = (
     " before."
 )
 CANT_TELL = "Beamfind can't tell whether this is new: "
+# untested: dho800-new-recording
 UNTRIED = (
     "Nobody has tried this way on a real one yet. Part of this can be older if the scope"
     " triggered very early, or if somebody pressed Stop at the scope. After a Stop it may"
@@ -124,6 +126,7 @@ LEFT_STOPPED = (
     "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
     " run true."
 )
+# untested: dho800-screen-only
 MEMORY = (
     "reading the scope's whole memory isn't there yet: Beamfind reads the points of the"
     " screen"
@@ -480,6 +483,15 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     )
     bytes_a_point: ClassVar[int] = 1
     most_points: ClassVar[int | None] = None
+    # Whether it goes into roll by itself at a long time per division, and out at a shorter.
+    rolls_by_itself: ClassVar[bool] = False
+    # Whether a stopped one keeps to what the recording that it holds allows. Then it has to
+    # run before it takes a much shorter time per division.
+    # untested: dho800-stopped-time
+    stopped_keeps_its_time: ClassVar[bool] = False
+    # Whether it answers with the number that it took while its record length is automatic.
+    # untested: dho800-read-back
+    auto_reads_as_a_number: ClassVar[bool] = False
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
@@ -670,7 +682,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 unit=self.unit.name,
             )
         timed = (time.seconds_per_div, time.offset_s) != (None, None)
-        if timed and before.timebase.mode != "yt":
+        leaves_roll = self.rolls_by_itself and before.timebase.mode == "roll"
+        if timed and before.timebase.mode != "yt" and not leaves_roll:
             raise ToolError(
                 "seconds_per_div and offset_s are only set in the YT time mode, and the"
                 f" scope's reads {before.timebase.mode or 'as none that is known'}",
@@ -683,6 +696,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if args.run is False:  # then the rest is set on a stopped scope
             self.stop(ctx)
             self._follow(ctx, running=False)
+        starts = args.run or (args.run is None and trigger.mode is not None)
+        starts &= before.running is False
+        if starts and timed and self.stopped_keeps_its_time:
+            self.run(ctx)
+            self._follow(ctx, running=True)
         for ch, asked in args.channels.items():
             change = ChannelChange(
                 enabled=asked.enabled,
@@ -718,9 +736,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self.trigger_set(ctx, change)
         if args.run:
             self.run(ctx)
-        if args.run or (
-            args.run is None and trigger.mode is not None and before.running is False
-        ):
+        if args.run or starts:
             self._follow(ctx, running=True)
         return self._outcome(args.asked(), before, self._status(ctx))
 
@@ -747,6 +763,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             n
             for n, value in asked.items()
             if not _took(n, value, after, self.codes_per_div)
+            and not (
+                self.auto_reads_as_a_number
+                and value == "auto"
+                and isinstance(now[n], int)
+            )
         ]
         changed = {
             name: Changed(
@@ -760,14 +781,15 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 f"{n} from {amount(was[n], c.unit)} to {amount(now[n], c.unit)}"
                 for n, c in changed.items()
             ]
-            late = "timebase record_length" in wrong and before.running is False
+            waits = {"timebase record_length", "timebase seconds_per_div"} & {*wrong}
+            late = waits and before.running is False
             raise ToolError(
                 f"the scope didn't take every setting. {'; '.join(map(differs, wrong))}."
                 + (f" This call changed {', '.join(also)}." if also else ""),
                 unit=self.unit.name,
                 next_step=(
-                    "a stopped scope may take a new record length only as it starts:"
-                    " call again with run true"
+                    "a stopped scope may take a new time per division or record length"
+                    " only once it runs: call again with run true and a trigger mode"
                     if late
                     else "ask for a value that this scope has, or put back what changed"
                 ),
@@ -974,7 +996,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     f" for {LONGEST_S:g} s at most"
                 ),
                 unit=self.unit.name,
-                next_step="change that, or let the scope run and read the screen",
+                next_step=(
+                    "switch roll off at the scope's panel or set a shorter"
+                    " seconds_per_div, or stop the scope and read the screen"
+                    if time.mode == "roll" and self.rolls_by_itself
+                    else "change that, or let the scope run and read the screen"
+                ),
             )
         self._armed = None
         self.single(ctx)

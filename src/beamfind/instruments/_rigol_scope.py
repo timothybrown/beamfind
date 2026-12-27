@@ -1,0 +1,565 @@
+"""What Rigol's oscilloscopes since the DS1000Z have in common: their words, their error
+list, their settings and the points of their screen.
+
+``RigolScope`` is the ``UncountedScope`` of the families here. Every command goes by its ID
+in the family's own catalog, so where two families spell one differently the code is the
+same. What differs is an attribute or a small method of the family. The pages in the
+comments are those of the DS1000Z's guide (DS PG) and of the DHO800's (DHO PG)."""
+
+import math
+import re
+from abc import ABCMeta
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from beamfind.catalog.scpi import ParsedCommand
+from beamfind.instruments.base import ToolError
+from beamfind.scope.driver import PanelLock, ScopeModelRow, StopAfter, TimedScreenImage
+from beamfind.scope.types import (
+    AUTO,
+    AcquisitionChange,
+    AcquisitionSettings,
+    ChannelChange,
+    ChannelSettings,
+    LogicChange,
+    RawWaveform,
+    SampleMeaning,
+    Timebase,
+    TimebaseChange,
+    TriggerChange,
+    TriggerSettings,
+    whole_png,
+)
+from beamfind.scope.uncounted import (
+    ChannelDetails,
+    ScopeDetails,
+    Turned,
+    UncountedScope,
+)
+from beamfind.scope.waveform import Waveform, validity
+from beamfind.transports.base import ContractViolation
+from beamfind.workers import SequenceContext
+
+# What the replies say, and the words that go out for them.
+SWITCH = {"1": True, "0": False}
+_COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd"}
+_BANDWIDTHS = {"20M": "20mhz", "OFF": "full"}
+_UNITS = {"VOLT": "V", "WATT": "W", "AMP": "A", "UNKN": "unknown"}
+TIME_MODES = {"MAIN": "yt", "XY": "xy", "ROLL": "roll"}
+SWEEPS = {"AUTO": "auto", "NORM": "normal", "SING": "single"}
+_SLOPES = {"POS": "rising", "NEG": "falling", "RFAL": "either"}
+_TRIGGER_COUPLINGS = {
+    "AC": "ac", "DC": "dc", "LFR": "low-frequency reject", "HFR": "high-frequency reject",
+}  # fmt: skip
+SOURCES = {f"CHAN{n}": f"CH{n}" for n in range(1, 5)}
+SOURCES |= {f"D{n}": f"D{n}" for n in range(16)}
+# The types that have a holdoff (DS PG p. 2-165, DHO PG p. 303).
+_HOLDOFF_TYPES = ("EDGE", "PULS", "RUNT", "WIND", "SLOP", "PATT", "DEL", "DUR")
+# Only for some types and sources (DS PG pp. 2-164 to 2-168).
+_SOME_TRIGGERS = (
+    "trigger.holdoff", "trigger.coupling", "trigger.noise_reject",
+    "trigger.edge.source", "trigger.edge.slope", "trigger.edge.level",
+)  # fmt: skip
+_ANY_EDGE = ("trigger.edge.source", "trigger.edge.slope")
+_STATUS = ("TD", "WAIT", "RUN", "AUTO", "STOP")  # DS PG p. 2-164
+_SEND = {
+    "slope": {"rising": "POSitive", "falling": "NEGative", "either": "RFALl"},
+    "mode": {"auto": "AUTO", "normal": "NORMal"},
+}  # fmt: skip
+NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?")
+_WHOLE = re.compile(r"[+-]?\d+")
+_ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
+_MOST_ERRORS = 30  # neither guide says how many there can be
+
+
+@dataclass(frozen=True, kw_only=True)
+class RigolScopeRow(ScopeModelRow):
+    """``refused`` is why Beamfind only recognises the model."""
+
+    refused: str | None = None
+
+    @property
+    def supported(self) -> bool:
+        return self.refused is None
+
+
+class RigolScope(UncountedScope, metaclass=ABCMeta):
+    """The base of a family. Its attributes, beside those of ``UncountedScope``:
+
+    - ``sources``: each word for an edge trigger's source, and what it's called here.
+      ``line_source`` is the word for the mains, if the family has it.
+    - ``trigger_types``: the types of a trigger that have no holdoff.
+    - ``acquisitions``: each acquisition mode's word, and what it's called here.
+      ``sent_acquisitions`` has the long words of those that Beamfind sets.
+    - ``screen_points``: how many a read of the screen gives. ``levels`` is how many of
+      their codes make a division, ``rails`` their lowest and highest, less the middle.
+    - ``point_format``: the word for their format, and its number in the preamble.
+      ``counts_apart`` says whether their count is a setting of its own.
+    - ``picture``: the arguments that ask for a PNG.
+
+    They have no annotations here, which ``check_kept`` would take for a change of the
+    scope class's own."""
+
+    line_source = None
+    counts_apart = False
+
+    def row_problem(self, row: ScopeModelRow) -> str | None:
+        assert isinstance(row, RigolScopeRow)
+        return row.refused and f"model {row.idn_model}: {row.refused}"
+
+    # Replies. One in none of the known forms is None: not read.
+
+    def _reply(self, ctx: SequenceContext, entry: str, n: int | None = None) -> str:
+        try:
+            return ctx.query(entry, n and {"n": n}).strip()
+        except ContractViolation:
+            return ""
+
+    def _word[T](
+        self, ctx: SequenceContext, entry: str, words: Mapping[str, T], n=None
+    ) -> T | None:
+        return words.get(self._reply(ctx, entry, n))
+
+    def _real(self, ctx: SequenceContext, entry: str, n=None) -> float | None:
+        reply = self._reply(ctx, entry, n)
+        return float(reply) if NUMBER.fullmatch(reply) else None
+
+    def _above_0(self, ctx: SequenceContext, entry: str, n=None) -> float | None:
+        value = self._real(ctx, entry, n)
+        return value if value is not None and value > 0 else None
+
+    def _whole(self, ctx: SequenceContext, entry: str) -> int | None:
+        reply = self._reply(ctx, entry)
+        return int(reply) if _WHOLE.fullmatch(reply) else None
+
+    def _n(self, ctx: SequenceContext, ch: str) -> int:
+        """A channel's number, if this model has it. Nothing is sent."""
+        assert ctx.unit.identity is not None
+        names = ctx.unit.identity.row.channel_names()
+        if ch not in names:
+            raise ToolError(
+                f"{self.unit.name} has CH1 to {names[-1]}, and no {ch}",
+                unit=self.unit.name,
+            )
+        return int(ch[2:])
+
+    # Direct queries
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse what the guide has only for some models, triggers or modes: the scope may
+        not answer it, and a lost answer costs the connection (DS PG pp. 2-161 to 2-168)."""
+        entry, why = parsed.entry.id, None
+        if "n" in parsed.args:
+            self._n(ctx, f"CH{parsed.args['n']}")
+        if entry == "timebase.offset":
+            if self._time_mode(ctx) in (None, "roll"):
+                why = "the scope is in roll mode, or its time mode couldn't be read"
+        elif entry in _SOME_TRIGGERS:
+            now = self.trigger_get(ctx)
+            channel = (now.source or "").startswith("CH")
+            if entry == "trigger.holdoff":
+                if self._reply(ctx, "trigger.type") not in _HOLDOFF_TYPES:
+                    why = f"the trigger's type is {now.type or 'not read'}"
+            elif now.type != "edge" or not (
+                channel
+                or entry in _ANY_EDGE
+                or (entry == "trigger.edge.level" and self._has_level(now.source))
+            ):
+                why = "that needs an edge trigger on one of its channels"
+        if why:
+            raise ToolError(
+                f"the scope may not answer {parsed.form.wire}: {why}; it wasn't sent",
+                unit=self.unit.name,
+                next_step=f"{self.unit.name}_status has every setting that applies now",
+            )
+
+    # Session
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """Reads only: the errors from before, so that no call takes them for its own."""
+        for error in self.read_errors(ctx):
+            ctx.note(f"The scope had this error from before: {error}")
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        return self.read_errors(ctx)
+
+    def read_errors(self, ctx: SequenceContext) -> list[str]:
+        """Each query takes one off (DS PG p. 2-150, DHO PG p. 268). 0 is taken for none left,
+        which neither guide says."""
+        found = []
+        while len(found) < _MOST_ERRORS:
+            try:
+                reply = ctx.query("system.error").strip()
+            except ContractViolation as error:
+                ctx.poison(str(error))
+            error = _ERROR.fullmatch(reply)
+            if error is None:
+                ctx.poison(f":SYSTem:ERRor? read {reply!r}, not a number and a text")
+            if int(error[1]) == 0:
+                break
+            found.append(f"{error[1]} {error[2]}")
+        return found
+
+    def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
+        locked = self._word(ctx, "system.lock", SWITCH)
+        return {None: "unknown", True: "locked", False: "unlocked"}[locked]
+
+    def panel_release(self, ctx: SequenceContext) -> None:
+        ctx.send("system.lock", {"state": "OFF"})
+
+    # Channels
+
+    def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
+        n = self._n(ctx, ch)
+        return ChannelSettings(
+            enabled=self._word(ctx, "channel.display", SWITCH, n),
+            volts_per_div=self._above_0(ctx, "channel.scale", n),
+            offset_v=self._real(ctx, "channel.offset", n),
+            coupling=self._word(ctx, "channel.coupling", _COUPLINGS, n),
+            probe_ratio=self._above_0(ctx, "channel.probe", n),
+            bandwidth_limit=self._word(ctx, "channel.bandwidth", _BANDWIDTHS, n),
+        )
+
+    def channel_details(self, ctx: SequenceContext, ch: str) -> ChannelDetails:
+        n = self._n(ctx, ch)
+        return ChannelDetails(
+            unit=self._word(ctx, "channel.unit", _UNITS, n),
+            inverted=self._word(ctx, "channel.invert", SWITCH, n),
+            fine_scale=self._word(ctx, "channel.fine_scale", SWITCH, n),
+        )
+
+    def channel_set(
+        self, ctx: SequenceContext, ch: str, change: ChannelChange
+    ) -> ChannelSettings:
+        """The probe ratio first, which moves the others (DS PG p. 2-14, DHO PG p. 76)."""
+        n = self._n(ctx, ch)
+        sends = (
+            ("probe", "ratio", change.probe_ratio),
+            ("scale", "volts_per_div", change.volts_per_div),
+            ("offset", "volts", change.offset_v),
+            ("coupling", "coupling", change.coupling and change.coupling.upper()),
+            (
+                "bandwidth",
+                "limit",
+                {word: sent for sent, word in _BANDWIDTHS.items()}.get(
+                    change.bandwidth_limit
+                ),
+            ),
+            ("display", "state", change.enabled),
+        )
+        for entry, name, value in sends:
+            if value is not None:
+                ctx.send(f"channel.{entry}", {"n": n, name: value})
+        return self.channel_get(ctx, ch)
+
+    def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
+        """The scope knows no probe that sets its own."""
+        return bool(self._n(ctx, ch))
+
+    # Time
+
+    def _time_mode(self, ctx: SequenceContext) -> str | None:
+        """ "yt", "xy" or "roll"."""
+        return self._word(ctx, "timebase.mode", TIME_MODES)
+
+    def _points_in(self, reply: str) -> int | None:
+        """How many points an answer about the depth says. No I/O."""
+        return int(reply) if _WHOLE.fullmatch(reply) and int(reply) > 0 else None
+
+    def _depth_word(self, length: int | str) -> str:
+        """How a record length is sent. No I/O."""
+        return str(length).upper()
+
+    def timebase_get(self, ctx: SequenceContext) -> Timebase:
+        """Not the offset in roll mode, which has none while it runs (DS PG p. 2-161)."""
+        depth = self._reply(ctx, "acquire.depth")
+        points = self._points_in(depth)
+        rolls = self._time_mode(ctx) == "roll"
+        return Timebase(
+            seconds_per_div=self._above_0(ctx, "timebase.scale"),
+            delay_s=None if rolls else self._real(ctx, "timebase.offset"),
+            record_length_nominal=AUTO if depth == "AUTO" else points,
+            record_length_actual=points,
+        )
+
+    def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
+        length = change.record_length_nominal
+        points = None if length is None else self._depth_word(length)
+        if change.seconds_per_div is not None:
+            ctx.send("timebase.scale", {"seconds_per_div": change.seconds_per_div})
+        if points is not None:
+            ctx.send("acquire.depth", {"points": points})
+        if change.delay_s is not None:
+            ctx.send("timebase.offset", {"seconds": change.delay_s})
+        return self.timebase_get(ctx)
+
+    # Trigger
+
+    def _has_level(self, source: str | None) -> bool:
+        """DS PG p. 2-168."""
+        return (source or "").startswith("CH")
+
+    def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
+        """Only what applies to the type: the scope may not answer the rest."""
+        types = _HOLDOFF_TYPES + self.trigger_types
+        kind = self._reply(ctx, "trigger.type")
+        source = slope = level = None
+        if kind == "EDGE":
+            source = self._word(ctx, "trigger.edge.source", self.sources)
+            slope = self._word(ctx, "trigger.edge.slope", _SLOPES)
+            if self._has_level(source):
+                level = self._real(ctx, "trigger.edge.level")
+        holdoff = None
+        if kind in _HOLDOFF_TYPES:
+            holdoff = self._above_0(ctx, "trigger.holdoff")
+        return TriggerSettings(
+            type=kind.lower() if kind in types else None,
+            mode=self._word(ctx, "trigger.sweep", SWEEPS),
+            source=source,
+            slope=slope,
+            level_v=level,
+            holdoff_s=holdoff,
+        )
+
+    def trigger_set(
+        self, ctx: SequenceContext, change: TriggerChange | LogicChange
+    ) -> TriggerSettings:
+        assert isinstance(change, TriggerChange)
+        source = change.source
+        if source is not None:
+            if source == "line" and self.line_source is None:
+                raise ToolError(
+                    "this scope can't trigger on the mains", unit=self.unit.name
+                )
+            line = source == "line"
+            source = self.line_source if line else f"CHANnel{self._n(ctx, source)}"
+        sends = (
+            ("trigger.type", "type", change.type and change.type.upper()),
+            ("trigger.edge.source", "source", source),
+            ("trigger.edge.slope", "slope", _SEND["slope"].get(change.slope)),
+            ("trigger.edge.level", "volts", change.level_v),
+            ("trigger.holdoff", "seconds", change.holdoff_s),
+            ("trigger.sweep", "sweep", _SEND["mode"].get(change.mode)),
+        )
+        for entry, name, value in sends:
+            if value is not None:
+                ctx.send(entry, {name: value})
+        return self.trigger_get(ctx)
+
+    def _position(self, ctx: SequenceContext) -> int | None:
+        return self._whole(ctx, "trigger.position")
+
+    def scope_details(
+        self, ctx: SequenceContext, trigger: TriggerSettings
+    ) -> ScopeDetails:
+        coupling = noise = None
+        if trigger.source is not None and trigger.source.startswith("CH"):
+            coupling = self._word(ctx, "trigger.coupling", _TRIGGER_COUPLINGS)
+            noise = self._word(ctx, "trigger.noise_reject", SWITCH)
+        return ScopeDetails(
+            sample_rate_hz=self._above_0(ctx, "acquire.rate"),
+            time_mode=self._time_mode(ctx),
+            zoom=self._word(ctx, "timebase.zoom", SWITCH),
+            trigger_coupling=coupling,
+            noise_reject=noise,
+            trigger_position=self._position(ctx),
+        )
+
+    # Acquisition
+
+    def status_word(self, ctx: SequenceContext) -> str | None:
+        return self._word(ctx, "trigger.status", {word: word for word in _STATUS})
+
+    def says_stopped(self, word: str) -> bool:
+        """The state after a :STOP (DS PG pp. 2-114, 2-224, DHO PG p. 302)."""
+        return word == "STOP"
+
+    def acquisition_get(self, ctx: SequenceContext) -> AcquisitionSettings:
+        mode = self._word(ctx, "acquire.type", self.acquisitions)
+        averages = self._whole(ctx, "acquire.averages") if mode == "average" else None
+        running = self.running(ctx)
+        return AcquisitionSettings(mode=mode, averages=averages, running=running)
+
+    def acquisition_set(
+        self, ctx: SequenceContext, change: AcquisitionChange
+    ) -> AcquisitionSettings:
+        """A mode that the family lacks isn't sent: the read-back then says that it wasn't
+        taken."""
+        if change.mode in (None, "average") or change.averages is not None:
+            raise ToolError(
+                "Beamfind doesn't set averages on this scope, which has no way to tell"
+                " how many are done",
+                unit=self.unit.name,
+            )
+        if change.mode in self.sent_acquisitions:
+            ctx.send("acquire.type", {"type": self.sent_acquisitions[change.mode]})
+        return self.acquisition_get(ctx)
+
+    def run(self, ctx: SequenceContext) -> None:
+        ctx.send("acquire.run")
+
+    def stop(self, ctx: SequenceContext) -> None:
+        ctx.send("acquire.stop")
+
+    def single(self, ctx: SequenceContext) -> None:
+        ctx.send("acquire.single")
+
+    def force(self, ctx: SequenceContext) -> None:
+        ctx.send("trigger.force")
+
+    def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
+        sweep = self._word(ctx, "trigger.sweep", SWEEPS)
+        if sweep is None:
+            return None
+        return "sequence" if sweep == "single" else "runstop"
+
+    # The screen's points
+
+    def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
+        on = self._word(ctx, "channel.display", SWITCH, self._n(ctx, ch))
+        if on is None:
+            raise ToolError(f"couldn't read whether {ch} is on", unit=self.unit.name)
+        return on
+
+    def _check_on(self, ctx: SequenceContext, ch: str) -> None:
+        if not self.channel_on(ctx, ch):
+            raise ToolError(
+                f"{ch} is off, so it isn't on the screen", unit=self.unit.name
+            )
+
+    def waveform_read(
+        self, ctx: SequenceContext, ch: str, *, width: int
+    ) -> RawWaveform:
+        """The points of the screen (DS PG pp. 2-222 to 2-230, DHO PG pp. 401 to 414), and
+        beside them what tells their volts and times. Samples and offset lose the middle of
+        their range, since a recording's are signed. The numbers are read before and after,
+        and have to fit the scale: a channel that isn't in the recording may answer with
+        noise. Each setting is read back, since a channel that's off can be refused, with
+        the one from before still chosen."""
+        n, count, (word, number) = (
+            self._n(ctx, ch),
+            self.screen_points,
+            self.point_format,
+        )
+        if width != self.bytes_a_point:
+            size = {1: "one byte", 2: "two bytes"}[self.bytes_a_point]
+            raise ToolError(f"this scope's points are read as {size} each")
+        self._check_on(ctx, ch)
+        asked = [
+            ("source", "source", f"CHANnel{n}", f"CHAN{n}"),
+            ("mode", "mode", "NORMal", "NORM"),
+            ("format", "format", word, word),
+            ("start", "point", 1, 1),
+            ("stop", "point", count, count),
+        ]
+        if self.counts_apart:
+            asked.append(("points", "points", count, count))
+        for entry, name, value, reads in asked:
+            ctx.send(f"waveform.{entry}", {name: value})
+            reply = self._reply(ctx, f"waveform.{entry}")
+            whole = isinstance(reads, int) and _WHOLE.fullmatch(reply)
+            if (int(reply) if whole else reply) != reads:
+                raise ToolError(
+                    f"the scope didn't take the waveform's {entry}: it reads {reply!r},"
+                    f" not {reads}",
+                    unit=self.unit.name,
+                    # An owner's DHO814 gave only what a slow recording had so far.
+                    next_step="stop the scope (run false), then read the screen"
+                    if entry == "stop"
+                    else None,
+                )
+        preamble = self._reply(ctx, "waveform.preamble")
+        details = self.channel_details(ctx, ch)
+        with ctx.busy(10, f"reading {ch} from the screen"):
+            self._check_on(ctx, ch)
+            codes = ctx.query_bytes("waveform.data")
+        if len(codes) != count * width:
+            came = f"{len(codes) / width:g}"
+            raise Turned(f"it came as {came} points, not {count}")
+        after = self._reply(ctx, "waveform.preamble")
+        same = details == self.channel_details(ctx, ch)
+        scale = self._above_0(ctx, "channel.scale", n)
+        time_scale = self._above_0(ctx, "timebase.scale")
+        fields = preamble.split(",")
+        numbers = [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+        if len(fields) != 10 or numbers[:3] != [number, 0, count] or numbers[6] != 0:
+            raise Turned(
+                f"its preamble isn't that of the screen's {count} points: {preamble!r}"
+            )
+        # The fourth field may count the averages that are done.
+        if not same or after.split(",")[4:] != fields[4:]:
+            raise Turned("somebody was changing it while it was read")
+        step, origin, reference = numbers[7:]
+        # DS PG pp. 2-227 and 2-228, DHO PG pp. 408 and 410.
+        fits = math.isclose(step, (scale or 0) / self.levels, rel_tol=1e-3)
+        fits &= math.isclose(numbers[4], (time_scale or 0) / 100, rel_tol=0.01)
+        if not fits or not math.isfinite(origin + reference + numbers[5]):
+            raise Turned(
+                f"its numbers don't fit its scale or the time ({fields[7]} a step,"
+                f" {fields[4]} s a point), so it may not be in the recording that the"
+                " scope holds"
+            )
+        if (why := self._doubt(ctx, n, scale or 0, numbers)) is not None:
+            raise Turned(why)
+        if details.unit is None:
+            raise ToolError(f"couldn't read {ch}'s unit", unit=self.unit.name)
+        middle = 1 << (8 * width - 1)
+        kept: dict[str, Any] = {
+            "XZERO": fields[5],
+            "XINCR": fields[4],
+            "YMULT": fields[7],
+            "YOFF": f"{origin + reference - middle:.17g}",
+            "YZERO": "0",
+            "UNIT": details.unit,
+            "INVERTED": {None: "", True: "1", False: "0"}[details.inverted],
+            "PREAMBLE": preamble,
+        }
+        import numpy as np
+
+        # The low byte comes first, and a recording is kept with the high one first. Turning
+        # the highest bit is the same as taking the middle off.
+        signed = np.frombuffer(codes, f"<u{width}") ^ middle
+        return RawWaveform(ch, kept, signed.astype(f">u{width}").tobytes(), width, None)
+
+    def _doubt(
+        self, ctx: SequenceContext, n: int, scale: float, preamble: list[float]
+    ) -> str | None:
+        """What else speaks against a channel's numbers, or None."""
+        return None
+
+    def to_waveform(self, raw: RawWaveform) -> Waveform:
+        import numpy as np
+
+        codes = np.frombuffer(raw.codes, dtype=f">i{raw.width}")
+        clipped = self.sample_meaning(raw).clipped
+        return Waveform(
+            channel=raw.channel,
+            codes=codes,
+            t0=float(raw.preamble["XZERO"]),
+            dt=float(raw.preamble["XINCR"]),
+            y_mult=float(raw.preamble["YMULT"]),
+            y_off=float(raw.preamble["YOFF"]),
+            y_zero=0.0,
+            valid=validity(codes, rails=clipped),
+            provenance={"rails": list(clipped)},
+        )
+
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
+        """What's at the edge of the codes' range or beyond was cut off."""
+        inverted = {"1": True, "0": False}.get(raw.preamble["INVERTED"])
+        return SampleMeaning(self.rails, raw.preamble["UNIT"], inverted)
+
+    def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
+        """A PNG. It takes no setting."""
+        running, taken = self.running(ctx), self.services.wall()
+        if running is None:
+            raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
+        png = ctx.query_bytes("screen.image", dict(self.picture))
+        if not whole_png(png):
+            raise ToolError(
+                f"the picture came broken or cut off, in {len(png)} bytes",
+                unit=self.unit.name,
+                next_step="take it again",
+            )
+        return TimedScreenImage(png, {}, True, running, "unknown", taken)

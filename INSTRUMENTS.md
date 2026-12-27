@@ -76,7 +76,7 @@ The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Un
 | `KORAD KA3005P`, `TENMA 72-2540`, `RND 320-KA3005P` | 30 V, 5 A | From its manual | — |
 | `KORAD KA6003P` | 60 V, 3 A | From its manual | — |
 
-The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
+The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, <!-- untested: korad-other-models --> the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
 
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
@@ -197,6 +197,20 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
+
+### Rigol DHO800 and DHO900 (`rigol_dho800` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `DHO802`, `DHO804` | 2, 4 | 70 MHz | `1ab1:044d` | — |
+| `DHO812`, `DHO814` | 2, 4 | 100 MHz | The same | — |
+| `DHO914` | 4 | 125 MHz | The same | — |
+| `DHO924` | 4 | 250 MHz | The same | — |
+
+**We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you, over USB or its own network port, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-dho800.md) says what it can do, and the [bench sheet](bench-sheets/scope-dho800.md) would confirm it.
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
 ### Siglent SDS800X HD (`siglent_sds` driver)
 
@@ -322,6 +336,21 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 - **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need.
 - **The other AFG3000 models** are only known by name. Their USB IDs aren't in Tektronix's manuals, so `bench_scan` can't tell which one it is. Send its `support_request` with the model from the front panel.
+
+### Siglent SDG2000X and SDG1000X (`siglent_sdg` driver)
+
+| Model | Switchable outputs | Sine up to | USB ID | Bench-checked firmware |
+|---|---|---:|---|---|
+| `SDG2042X`, `SDG2082X`, `SDG2122X` | CH1, CH2 | 40, 80 and 120 MHz | `f4ec:ee38`, `f4ec:1102` or `f4ec:1103` | — |
+| `SDG1032X`, `SDG1062X` | CH1, CH2 | 30 and 60 MHz | One of the same | — |
+
+**We haven't tested this driver on a real generator yet.** Its commands come from Siglent's programming guide, its turn-off included. We aren't sure yet whether its USB connection holds up, and whether it takes every command that comes close behind another. Claude adds it with you by its own network port or over USB, and asks whether you accept that (`unconfirmed = true`). You approve every turn-on. [Its page](guide/siglent-sdg.md) says what it can do and how to stop it, and the [bench sheet](bench-sheets/siglent-sdg.md) would confirm it.
+
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC. The waveform changes only while the channel is off.
+- **While tracking, a coupling or Wave Combine is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
+- **Aux In/Out and 10 MHz In/Out on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
+- **Its USB IDs are from owners.** Nobody has told us which model has which, so Beamfind goes by the name that the generator gives.
+- **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
 
 ## Electronic loads
 

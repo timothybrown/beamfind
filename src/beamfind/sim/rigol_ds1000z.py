@@ -194,6 +194,7 @@ class Channel(Input):
 @dataclass(frozen=True)
 class Settings(ScopeSettings):
     inputs = CHANNELS
+    divisions = DIVISIONS
     channels: tuple[Channel, ...] = (Channel(on=True), Channel(), Channel(), Channel())
     time_scale: float = 1e-6
     time_offset: float = 0.0
@@ -703,20 +704,6 @@ class SimRigolDS1000Z(RecordingScope):
         if answer != "empty":
             raise _Refused(-221)
         return self._block(b"")
-
-    def _shown(self, record: Acquisition, name: str, points: np.ndarray) -> np.ndarray:
-        """The record as the screen draws it, by the settings of now."""
-        now, then = self.settings, record.settings
-        t = now.time_offset + (points / 100 - DIVISIONS / 2) * now.time_scale
-        at = np.rint((t - then.start_s) * then.rate).astype(int)
-        inside = (at >= 0) & (at < then.points)
-        step, origin, reference = now.channel(name).numbers(own=False)
-        kept = record.at(name, at)
-        volts = record.volts(name, kept)
-        codes = np.clip(np.rint(volts / step) + origin + reference, 0, 255)
-        if then.channel(name).numbers(own=False) == (step, origin, reference):
-            codes = np.where((kept == 0) | (kept == 255), kept, codes)  # cut off
-        return np.where(inside, codes, 0).astype(np.uint8)
 
     # --- The panel and the power switch -------------------------------------------
 
