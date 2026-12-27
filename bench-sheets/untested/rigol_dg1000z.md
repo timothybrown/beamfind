@@ -1,41 +1,55 @@
 # Rigol DG1000Z (`rigol_dg1000z`)
 
-[How to use this list](README.md). There's no bench sheet for these generators yet, and nobody can choose their driver. PG is Rigol's *DG1000Z Programming Guide* (PGB09106-1110), and UG the *DG1000Z User's Guide*. All that we know from owners is from the DG1022Z. Some of the code is in the class that the Siglent and the Tektronix generators use too, and some in `_two_channels.py`.
+[How to use this list](README.md). "The sheet" is [rigol-dg1000z.md](../rigol-dg1000z.md). PG is Rigol's *DG1000Z Programming Guide* (PGB09106-1110), and UG the *DG1000Z User's Guide* (UGB09109-1110). All that we know from owners is from the DG1022Z. Some of the code is in the class that the Siglent and the Tektronix generators use too, and some in `_two_channels.py`.
 
 ## dg1000z-gated-unknown
 
 - **What we do:** While a channel's output mode is Gated, a switch that says OFF counts as `unknown`, never as off. The status and each stop say why. A stop isn't over until somebody sets the mode to Normal at the generator, and until then nothing is set or turned on.
 - **What isn't known:** Whether the switch wins over the signal at the rear panel. The guide only says that this signal controls the output (PG p. 2-57), and that with a negative gate a low one lets it out (PG p. 2-55).
-- **What settles it:** No step yet. It takes a scope on CH1 and a signal for the rear panel, with CH1 set to Gated at the panel. What comes out after `:OUTP1 OFF`, with that signal high, low and unplugged, and with a positive and a negative gate?
-- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too.
+- **What settles it:** The sheet, step 17: what comes out after Beamfind's OFF, with a positive and a negative gate and nothing at the rear panel. For a signal there that's high and low, the person needs one.
+- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too. Take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and step 17 out of the sheet.
 
 ## dg1000z-pause-before-on
 
 - **What we do:** Each turn-on waits half a second first. Only then does it read all that it goes by. It sends no setting after that, so with the wrong load or unit it's refused.
 - **What isn't known:** How long an output that's turned on right behind a setting gives the old signal. One owner's DG1022Z did that, on firmware 03.01.12, and half a second in between cured it.
-- **What settles it:** No step yet. It takes a scope on CH1 that catches the first moment, and a small program: a square of 1 MHz, then a sine of 1 kHz, then the ON after 0, 0.1, 0.2 and 0.5 s, ten times each. Which one comes out, and for how long?
-- **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and DRIVERS.md can lose it too, and a turn-on puts the load and the unit right by itself again.
+- **What settles it:** No step yet. Beamfind always waits, so the sheet can't show it. It takes a scope on CH1 that catches the first moment, and a small program: a square of 1 MHz, then a sine of 1 kHz, then the ON after 0, 0.1, 0.2 and 0.5 s, ten times each. Which one comes out, and for how long?
+- **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and DRIVERS.md can lose it too, and a turn-on puts the load and the unit right by itself again. The page has a section on the wait.
 
 ## dg1000z-levels-off-only
 
 - **What we do:** While a channel is on, no level goes out: not the amplitude, the offset, the high or the low level, and not the load or the unit that they're shown for. Beamfind refuses it and says to turn the channel off.
-- **What isn't known:** Where the generator changes its range, and what comes out then. One owner's DG1022Z, on firmware 03.01.12, dropped to 0 V for 23 to 43 ms near an offset of 2 V, and with the amplitude too. Once it went to at least −10 V for about 20 ms on the way from 0 to −5 V. Nobody has measured what happens if the range changes only as the output comes on.
-- **What settles it:** No step yet. It takes a scope on CH1 that catches single events, and a small program: 0.5 V, 1 V, 3 V and −5 V DC, one after the other with the output on. Then the same steps with the output off in between, to see the first moment after each ON.
-- **If it turns out fine:** Let `live_problem` take the levels that stay inside one range, and add them to `may_change`. If the first moment after an ON overshoots, say so in the approval.
+- **What isn't known:** Where the generator changes its range, and what comes out then. One owner's DG1022Z, on firmware 03.01.12, dropped to 0 V for 23 to 43 ms near an offset of 2 V, and with the amplitude too. Once it went to at least −10 V for about 20 ms on the way from 0 to −5 V.
+- **What settles it:** The sheet, step 15, for DC at five levels. No step yet for the amplitude.
+- **If it turns out fine:** Let `live_problem` take the levels that stay inside one range, and add them to `may_change`. Correct the page, INSTRUMENTS.md and step 8 of the sheet.
+
+## dg1000z-on-overshoot
+
+- **What we do:** The page says that nobody knows whether the voltage jumps as an output comes on. Beamfind can't prevent it.
+- **What isn't known:** Whether the generator changes its range only then. If it does, the first moment could go past the approved range, as a level change did for one owner.
+- **What settles it:** The sheet, step 13, for 0.5 V and 4 V DC. No step yet for a negative level.
+- **If it turns out fine:** Take the sentence off the page. If the voltage does jump, say in the approval how far.
 
 ## dg1000z-new-waveform
 
 - **What we do:** After a new waveform Beamfind waits half a second before it asks anything.
 - **What isn't known:** How long the generator stays silent. One owner's DG1022Z gave no answer for 0.35 s. A question in that time costs the connection.
-- **What settles it:** No step yet. A small program, with both outputs off: a new waveform, then a question after 0, 0.1, 0.2 and 0.4 s, for each of the five waveforms.
+- **What settles it:** No step yet. Steps 3 and 4 of the sheet only show whether half a second is enough. It takes a small program, with both outputs off: a new waveform, then a question after 0, 0.1, 0.2 and 0.4 s, for each of the five waveforms.
 - **If it turns out fine:** Shorten the wait in `write_setting`.
 
 ## dg1000z-level-steps
 
 - **What we do:** A level counts as taken if it reads back within 0.1 mV or one step of its fourth digit, whichever is more.
 - **What isn't known:** Whether the generator rounds what a program sets. The guide gives an amplitude's steps as 0.1 mVpp or four digits (UG p. 5-3), and says nothing of the other levels. Its answers have seven digits.
-- **What settles it:** No step yet. Both outputs off, an amplitude of 12.345 Vpp and an offset of 1.2345 V, each read back.
-- **If it turns out fine:** If both read back exactly, take `setting_matches` out of the driver.
+- **What settles it:** The sheet, step 5, for an amplitude of 2.3456 Vpp and an offset of 1.2345 V.
+- **If it turns out fine:** If both read back exactly, take `setting_matches` out of the driver, and that call out of step 5.
+
+## dg1000z-2mv-at-50
+
+- **What we do:** An amplitude doesn't go below 2 mVpp, at 50 Ω either.
+- **What isn't known:** The real least at 50 Ω. The user's guide has 1 mVpp there (UG p. 5-3). The programming guide has 2 mVpp and names no load (PG p. 2-182).
+- **What settles it:** No step yet. At the panel, with both outputs off: a load of 50 Ω and an amplitude of 1 mVpp. What does the screen show?
+- **If it turns out fine:** Halve `minimum_amplitude` at 50 Ω, and correct the sentence below the page's table.
 
 ## dg1000z-fast-pulse
 
@@ -46,16 +60,23 @@
 
 ## dg1000z-off-gap
 
-- **What we do:** A stop of both channels sends CH2's OFF 0.4 s after CH1's, and asks nothing before that. One owner's DG1022Z gave no answer for 0.35 s after a new waveform, so a question in that time costs the connection. The notice says that we aren't sure whether a turn-off gets through right behind a new waveform.
+- **What we do:** A stop of both channels sends CH2's OFF 0.4 s after CH1's, and asks nothing before that. One owner's DG1022Z gave no answer for 0.35 s after a new waveform, so a question in that time costs the connection. The notice and the page say that we aren't sure whether a turn-off gets through right behind a new waveform.
 - **What isn't known:** Whether an OFF can get lost. One owner's Siglent lost settings that came right behind another one. Nobody has said that of a DG1000Z, and nobody has tried an OFF right behind a new waveform.
-- **What settles it:** No step yet. It takes a small program, with nothing but a scope connected. Each of these goes out without a pause in between, ten times from the same start:
+- **What settles it:** No step yet. Beamfind always waits, so steps 7 and 10 of the sheet only show that both go off. It takes a small program, with nothing but a scope connected. Each of these goes out without a pause in between, ten times from the same start:
   - With both on, `:OUTP1 OFF` and `:OUTP2 OFF`, then half a second later `:OUTP1?` and `:OUTP2?`: are both off?
   - With CH1 on, `:SOUR1:FUNC SQU` and `:OUTP1 OFF`, then half a second later `:OUTP1?`: is it off?
-- **If it turns out fine:** Take `off_gap_s` out of the driver, and the first half of the doubt out of `unsure`. The Siglent's driver sets it too, so the class and DRIVERS.md keep it until `sdg-off-gap` is settled as well.
+- **If it turns out fine:** Take `off_gap_s` out of the driver, and the page's point on it. Take the first half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. The Siglent's driver sets it too, so the class and DRIVERS.md keep it until `sdg-off-gap` is settled as well.
 
 ## dg1000z-rear-sockets
 
 - **What we do:** The two Sync/Ext Mod/Trig/FSK sockets and 10MHz In/Out count as live with both outputs off, and each stop names them.
 - **What isn't known:** Whether the first two give anything then, and how many volts. The guide has the Sync signal come while its channel's output is on (UG p. 1-11), doesn't say that it stops with it, and calls it TTL-compatible (UG p. 5-6).
-- **What settles it:** No step yet. A scope on each socket, with both outputs on and then off.
-- **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.
+- **What settles it:** The sheet, step 14, for CH1's socket and 10MHz In/Out.
+- **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`, on the pages, and where there's no tag: in README.md, and in the DG1000Z's section in `src/beamfind/guides/setup.md`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.
+
+## dg1000z-pa1011
+
+- **What we do:** The page and each approval name the PA1011 amplifier, since Beamfind can't see one. It never asks `:PA?`.
+- **What isn't known:** Whether `:PA?` gets an answer when no amplifier is connected. If it doesn't, the question costs the connection.
+- **What settles it:** No step yet. A small program, with both outputs off and no amplifier: `:PA?`, then `*IDN?`. Which of them is answered?
+- **If it turns out fine:** Ask it, and turn nothing on while the amplifier is on. The amplifier's sentence in `approval_caveat` can go then. The one on the page about its own offset stays.
