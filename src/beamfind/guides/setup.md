@@ -347,8 +347,8 @@ nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter,
-an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 197, 175,
+195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
@@ -363,6 +363,11 @@ the network or the bus, so ask the user for:
     port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
+  - A Keithley 197, 197A, 175 or 175A has it on small switches at the back, marked 1, 2, 4, 8
+    and 16, which add up: 20 from the factory, or 24 on a 175. The last one has to be at
+    ADDRESSABLE. It reads them only as it's switched on, and it has to run on line power. A
+    195 or 195A shows it as it's switched on, or after PRGM and 3, and ENT leaves it as it
+    is: 16 from the factory. With 40 or 41 it only talks.
   - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
@@ -388,7 +393,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
-  For an HP 3456A it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+  For an HP 3456A or a Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -397,9 +402,9 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 ## Meter
 
-A Keysight 34461A connects by USB or its own network port, and an HP 34401A through a
-network adapter or on a serial cable. Their points are at the end of this section. The
-others are for any other meter on a serial cable.
+A Keysight 34461A connects by USB or its own network port, an HP 34401A through a network
+adapter or on a serial cable, and the old Keithleys through a network adapter. Their points
+are at the end of this section. The others are for any other meter on a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
@@ -447,6 +452,22 @@ it:
   call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
   comes back after each call, but not in current or while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
+
+For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
+"Behind a network adapter" has found it:
+
+- **Say first that we haven't tested these drivers on a real meter yet.** Step 5's
+  `unconfirmed` question is about that.
+- The meter gives its model number and no serial number or firmware. A 197A should say 197,
+  and a 175A 175.
+- `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.
+- **On a 197A or 175A, have the user check that the CALIBRATION switch at the back is on
+  DISABLED.**
+- Beamfind never puts one into current. There it only listens.
+- **The question put the meter in remote,** and nobody has checked yet whether its keys work
+  then. If they don't, switching it off and on gives them back. That puts a 195A in DC volts,
+  so ask first what's on its amps jack.
+- `guide/keithley-197-195.md` has the rest.
 
 ## Load
 

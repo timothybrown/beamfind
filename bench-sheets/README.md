@@ -23,6 +23,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [meter34461a.md](meter34461a.md) | Keysight 34461A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter34401a.md](meter34401a.md) | HP 34401A, behind a network adapter or on a serial cable | 20 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor, an LED; for part 4 a second meter |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A supply or a battery, clip leads, a 1 kΩ resistor |
+| [meter-keithley.md](meter-keithley.md) | Keithley 197, 197A, 175, 175A, 195 and 195A, behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor |
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [siglent-sdg.md](siglent-sdg.md) | Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X generators | 15 min | 40 min | A scope, two BNC cables |

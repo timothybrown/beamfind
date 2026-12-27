@@ -50,11 +50,11 @@ pytestmark = pytest.mark.anyio
     ],
 )
 async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
-    tmp_path, monkeypatch, panel, asked, sent, expected
+    tmp_path, panel, asked, sent, expected
 ):
     """The meter keeps an old reading, and one that begins right after a change of function
     is wrong. The user's filter and rate were others."""
-    async with bench(tmp_path, monkeypatch, "195A") as b:
+    async with bench(tmp_path, "195A") as b:
         panel = dict(panel)
         b.meter.filter = panel.pop("filter", 3)
         b.clock.sleep(5)
@@ -86,10 +86,10 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
 @pytest.mark.parametrize("function", [DCA, ACA])
 @pytest.mark.parametrize("when", [0, 1, 3, "temperature", "unreadable"])
 async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
-    tmp_path, monkeypatch, when, function
+    tmp_path, when, function
 ):
     """AMPS is pressed before the call, before Z1 or before the trigger goes back."""
-    async with bench(tmp_path, monkeypatch, "195A") as b:
+    async with bench(tmp_path, "195A") as b:
         say, talks = b.meter.say, []
 
         def pressed(size, wait_s):
@@ -135,9 +135,9 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
     ],
 )
 async def test_a_slow_reading_is_waited_for_and_one_too_slow_for_a_call_is_refused(
-    tmp_path, monkeypatch, asked, takes_s
+    tmp_path, asked, takes_s
 ):
-    async with bench(tmp_path, monkeypatch, "195A") as b:
+    async with bench(tmp_path, "195A") as b:
         began, written = b.clock.monotonic(), len(b.meter.written)
         result = await b.call("measure", function="VDC", count=9, **asked)
         if takes_s is None:

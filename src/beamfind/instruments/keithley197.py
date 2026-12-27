@@ -166,6 +166,7 @@ class Keithley197(KeithleyX):
     models = (_row("197", 6), _row("175", 5))  # a 197A's and a 175A's word is the same
     catalog_file = "keithley197.json"
     family_label = "Keithley 197/175"
+    bench_sheet = "meter-keithley"
     unsure = (
         "whether each reading that it measures is a new one, and whether its keys work while"
         " its RMT sign is on"

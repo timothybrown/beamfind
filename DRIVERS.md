@@ -300,7 +300,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
-own `read_sample` for that.
+own `read_sample` for that. `keithley197.py` and `keithley195.py` share `_keithley_x.py`: a status word in the
+place of `*IDN?`, strings of codes that `X` runs, and an order that the status word after it has to confirm. The 195A
+can measure current, so its driver looks at the function right before each string.
 
 A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
 

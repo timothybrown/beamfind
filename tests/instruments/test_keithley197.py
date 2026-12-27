@@ -6,11 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beamfind import app as app_module
 from beamfind import daemon
-from beamfind.instruments._keithley195 import Keithley195
-from beamfind.instruments._keithley197 import Keithley197
-from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.keithley195 import Keithley195
+from beamfind.instruments.keithley197 import Keithley197
 from beamfind.sim.keithley_x import (
     ACV,
     DCA,
@@ -21,9 +19,11 @@ from beamfind.sim.keithley_x import (
     sim_adapter,
 )
 from beamfind.workers import Health
+from tests import test_adapter_asks as asks
 from tests.conftest import INTERNAL, FakeClock, sim_assumptions
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
+from tests.test_setup_tools import edit, edited, served
 
 pytestmark = pytest.mark.anyio
 
@@ -41,13 +41,11 @@ wiring = {{{{ input = "a 1.5 V cell" }}}}
 
 
 @asynccontextmanager
-async def bench(tmp_path, monkeypatch, model="197"):
+async def bench(tmp_path, model="197"):
     """The service with the meter alone in its bench file, and a client."""
     driver, sim = Keithley197, SimKeithley197
     if model.startswith("195"):
         driver, sim = Keithley195, SimKeithley195
-    drivers = load_drivers(None) | {driver.model: driver}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
     meter = server.devices[LINK] = sim(model, clock=clock.monotonic)
@@ -99,10 +97,10 @@ async def bench(tmp_path, monkeypatch, model="197"):
     ],
 )
 async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
-    tmp_path, monkeypatch, sent, expected
+    tmp_path, sent, expected
 ):
     """Read sends nothing. A status word that nobody has read comes first, and isn't one."""
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         assert not (await b.call("status")).is_error
         written = len(b.meter.written)
         b.meter.sends = [b"1970200000000:", sent.encode()]
@@ -144,12 +142,12 @@ DB = 20 * 0.28705  # 1.5 V against 0.7746 V
     ],
 )
 async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
-    tmp_path, monkeypatch, model, panel, asked, sent, expected
+    tmp_path, model, panel, asked, sent, expected
 ):
     """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
     Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
     read comes before all of them. On a slow adapter one more is done before Z1 comes."""
-    async with bench(tmp_path, monkeypatch, model) as b:
+    async with bench(tmp_path, model) as b:
         if "rel" in asked or asked.get("db"):  # REL in volts, which dB doesn't share
             b.meter.hear(b"Z1X\n", True)
         b.clock.sleep(5)
@@ -228,10 +226,10 @@ SAYS = {
     + [(what, "197") for what in WRONG if what != "stored readings"],
 )
 async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_again(
-    tmp_path, monkeypatch, what, model
+    tmp_path, what, model
 ):
     asked = {"function": "VDC"} if model == "195A" else {}
-    async with bench(tmp_path, monkeypatch, model) as b:
+    async with bench(tmp_path, model) as b:
         b.meter.refuses = {"T1"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
         say, talks = b.meter.say, []
@@ -285,11 +283,11 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
     ],
 )
 async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
-    tmp_path, monkeypatch, model, first, says
+    tmp_path, model, first, says
 ):
     """On each connection, and nothing else reaches it before that."""
     asked = {"function": "VDC"} if model.startswith("195") else {}
-    async with bench(tmp_path, monkeypatch, model) as b:
+    async with bench(tmp_path, model) as b:
         assert b.meter.written == [b"U0X\n"]
         b.meter.written.clear()
         b.server.hang_up()
@@ -306,3 +304,31 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
     for name in ("keithley197", "keithley195"):
         for entry in sim_assumptions(name):
             assert not INTERNAL.search(entry), entry
+
+
+@pytest.mark.parametrize(
+    ("driver", "sim"), [(Keithley197, SimKeithley197), (Keithley195, SimKeithley195)]
+)
+async def test_setup_asks_for_the_status_word_once_and_adds_it_only_with_a_yes(
+    tmp_path, monkeypatch, driver, sim
+):
+    clock = FakeClock()
+    server = sim_adapter(
+        asks.LINK, asks.SERIAL, clock=clock.monotonic, sleep=clock.sleep, meter=sim
+    )
+    b = SimpleNamespace(clock=clock, server=server)
+    meter = server.devices[asks.LINK]
+    async with served(write_bench(tmp_path)) as (app, client):
+        ways = asks.reachable(monkeypatch, b, app, driver.model)
+        call = await ways(client.call_tool)
+        assert "U0X goes once to the instrument at link. Nothing else" in call["sends"]
+        asked = edited(await client.call_tool("bench_identify_network", call))
+        assert meter.written == [b"U0X\n"]
+        assert asked["model"] == f"Keithley {meter.model}"
+        assert asked["suggested_name"] == "dmm"
+        needs = {"wiring_date": "2026-12-27", "wiring": {"input": "a battery"}}
+        entry = asked["add"] | needs
+        refused = await edit(client, "dmm", after=entry)
+        assert "Ask the user whether they accept that" in text(refused)
+        edited(await edit(client, "dmm", after=entry | {"unconfirmed": True}))
+        assert meter.written == [b"U0X\n"]
