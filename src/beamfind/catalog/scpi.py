@@ -121,6 +121,7 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
         infixes = match_header(entry.pattern, header)
         if infixes is not None:
             matches.append((entry, infixes))
+            kind = "query" if entry.unmarked_question else kind
     if not matches:
         reason = f"not catalogued yet: {_shown(typed)}"
         # Some indexes have both a numbered heading and one for all numbers.
