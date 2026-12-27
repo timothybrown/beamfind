@@ -37,6 +37,7 @@ A setting in a hurry: nobody says that a DG1000Z loses one. Guess: it does, as a
 (B in siglent_sdg.txt). What comes while another setting runs is lost without an error, an ON
 or OFF too, except behind a new waveform. The other side: each waits for its turn (loses =
 False). Not yet settled on the bench.
+untested: dg1000z-off-gap
 
 How long a setting runs: 80 ms, which is what B leaves behind each, and 0.35 s for a new
 waveform. B could send a new offset every 25 ms, so 80 ms is the harder side. *OPC? gives 1
@@ -105,6 +106,7 @@ Gated output: set at the panel only. A signal at the back then controls the outp
 2-57). With a negative gate it's there while that signal is low (PG p. 2-55), so with nothing
 connected too. Guess: the gate alone decides, so the signal can be there while the switch
 reads OFF. The guide doesn't say which of the two wins. Not yet settled on the bench.
+untested: dg1000z-gated-unknown
 
 The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
 What it makes of the signal isn't modelled. Not yet settled on the bench.
