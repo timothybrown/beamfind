@@ -1,0 +1,669 @@
+{
+  "model": "siglent_sdg",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SDG PG02_E05C",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. C1 and C2 are CH1 and CH2. Levels are at the load that <unit>_status shows. The commands are from Siglent's guide, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN",
+      "page": "12",
+      "group": "IEEE 488.2 Common Command Introduction",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "13",
+      "group": "IEEE 488.2 Common Command Introduction",
+      "description": "Answers 1 once the setting before it is done. It doesn't say whether that setting was taken.",
+      "pattern": "*OPC",
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 16,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["*OPC?"]}
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "14",
+      "group": "IEEE 488.2 Common Command Introduction",
+      "description": "Puts everything back to the factory's settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it changes every setting of both channels at once, the load included. Use <unit>_configure for the settings you want"
+    },
+    {
+      "id": "output.state",
+      "header": "<channel>:OUTPut",
+      "page": "15",
+      "group": "Output Command",
+      "description": "Switches a channel's output, or reads whether it's on, with the load that its levels are shown for and its polarity. Newer firmware adds POWERON_STATE, which isn't the switch. A setting can get lost while the one before it still runs.",
+      "pattern": "C<n>:OUTP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:OUTP",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_output_on or <unit>_output_off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:OUTP", "C2:OUTP"]}
+      },
+      "query": {
+        "wire": "C{n}:OUTP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:OUTP?", "C2:OUTP?"]}
+      }
+    },
+    {
+      "id": "output.load",
+      "header": "<channel>:OUTPut LOAD",
+      "page": "15",
+      "group": "Output Command",
+      "description": "The load that the levels are shown for, in ohms, or HZ for High Z. It doesn't change what the output gives, but every level reads differently after it.",
+      "pattern": "C<n>:OUTP LOAD",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:OUTP LOAD,",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "load",
+            "type": "number",
+            "min": 50,
+            "max": 100000,
+            "words": ["HZ"],
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:OUTP LOAD,", "C2:OUTP LOAD,"]}
+      }
+    },
+    {
+      "id": "output.polarity",
+      "header": "<channel>:OUTPut PLRT",
+      "page": "15",
+      "group": "Output Command",
+      "description": "Normal (NOR) or inverted (INVT) output. The user manual says that the offset stays (SDG2000X p. 108), and an owner measured that it turns over too.",
+      "pattern": "C<n>:OUTP PLRT",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:OUTP PLRT,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "polarity", "type": "enum", "values": ["NOR", "INVT"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:OUTP PLRT,", "C2:OUTP PLRT,"]}
+      }
+    },
+    {
+      "id": "wave",
+      "header": "<channel>:BaSic_WaVe",
+      "page": "17",
+      "group": "Basic Wave Command",
+      "description": "Reads a channel's waveform with its frequency, levels, phase and shape settings, at the load that the output is set for. It doesn't show harmonics or a mode.",
+      "pattern": "C<n>:BSWV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV",
+        "effect": "FORBIDDEN",
+        "refused": "Beamfind sends only one setting at a time, and no noise, stored waveform or MAX_OUTPUT_AMP. Use <unit>_configure, or <unit>_set_live while the output is on"
+      },
+      "query": {
+        "wire": "C{n}:BSWV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sdg2000x, sdg1000x": {"C1:BSWV?": "SDG PG02_E05C p. 19", "C2:BSWV?": "SDG PG02_E05C p. 19"}
+        }
+      }
+    },
+    {
+      "id": "wave.shape",
+      "header": "<channel>:BaSic_WaVe WVTP",
+      "page": "17",
+      "group": "Basic Wave Command",
+      "description": "The waveform. A new one ends a modulation, sweep or burst, and brings a frequency that's too high for it down.",
+      "pattern": "C<n>:BSWV WVTP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV WVTP,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "shape", "type": "enum", "values": ["SINE", "SQUARE", "RAMP", "PULSE", "DC"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV WVTP,", "C2:BSWV WVTP,"]}
+      }
+    },
+    {
+      "id": "wave.frequency",
+      "header": "<channel>:BaSic_WaVe FRQ",
+      "page": "17",
+      "group": "Basic Wave Command",
+      "description": "The frequency in hertz. The highest depends on the model and the waveform (data sheets, SDG2000X and SDG1000X pp. 7 and 8). Not for DC.",
+      "pattern": "C<n>:BSWV FRQ",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV FRQ,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "min": 1e-06, "max": 120000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV FRQ,", "C2:BSWV FRQ,"]}
+      }
+    },
+    {
+      "id": "wave.amplitude",
+      "header": "<channel>:BaSic_WaVe AMP",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The amplitude in volts peak to peak, at the load that's set. Open, it goes to 20 Vpp, and to 10 Vpp above 20 MHz, or above 10 MHz on an SDG1000X (data sheets p. 9). One that's too high is clipped without an error. Not for DC.",
+      "pattern": "C<n>:BSWV AMP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV AMP,",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "amplitude",
+            "type": "number",
+            "min": 0.001,
+            "max": 20,
+            "safety": true,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV AMP,", "C2:BSWV AMP,"]}
+      }
+    },
+    {
+      "id": "wave.offset",
+      "header": "<channel>:BaSic_WaVe OFST",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The offset in volts, at the load that's set. For DC it's the level itself.",
+      "pattern": "C<n>:BSWV OFST",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV OFST,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "offset", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV OFST,", "C2:BSWV OFST,"]}
+      }
+    },
+    {
+      "id": "wave.high",
+      "header": "<channel>:BaSic_WaVe HLEV",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The high level in volts. The low level stays. Not for DC.",
+      "pattern": "C<n>:BSWV HLEV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV HLEV,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "high", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV HLEV,", "C2:BSWV HLEV,"]}
+      }
+    },
+    {
+      "id": "wave.low",
+      "header": "<channel>:BaSic_WaVe LLEV",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The low level in volts. The high level stays. Not for DC.",
+      "pattern": "C<n>:BSWV LLEV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV LLEV,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "low", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV LLEV,", "C2:BSWV LLEV,"]}
+      }
+    },
+    {
+      "id": "wave.phase",
+      "header": "<channel>:BaSic_WaVe PHSE",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The phase in degrees. Not for a pulse or DC, nor in the independent phase mode.",
+      "pattern": "C<n>:BSWV PHSE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV PHSE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "phase", "type": "number", "min": 0, "max": 360, "unit": "deg"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV PHSE,", "C2:BSWV PHSE,"]}
+      }
+    },
+    {
+      "id": "wave.symmetry",
+      "header": "<channel>:BaSic_WaVe SYM",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "A ramp's symmetry in percent.",
+      "pattern": "C<n>:BSWV SYM",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV SYM,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "symmetry", "type": "number", "min": 0, "max": 100, "unit": "%"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV SYM,", "C2:BSWV SYM,"]}
+      }
+    },
+    {
+      "id": "wave.duty",
+      "header": "<channel>:BaSic_WaVe DUTY",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "The duty cycle of a square or a pulse in percent. The frequency limits it.",
+      "pattern": "C<n>:BSWV DUTY",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV DUTY,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "duty", "type": "number", "min": 0.001, "max": 99.999, "unit": "%"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV DUTY,", "C2:BSWV DUTY,"]}
+      }
+    },
+    {
+      "id": "wave.width",
+      "header": "<channel>:BaSic_WaVe WIDTH",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "A pulse's width in seconds, from 16.3 ns, or 32.6 ns on an SDG1000X (data sheets pp. 8 and 7).",
+      "pattern": "C<n>:BSWV WIDTH",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV WIDTH,",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "width",
+            "type": "number",
+            "min": 1.63e-08,
+            "max": 1000000,
+            "places": 10,
+            "unit": "s"
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV WIDTH,", "C2:BSWV WIDTH,"]}
+      }
+    },
+    {
+      "id": "wave.rise",
+      "header": "<channel>:BaSic_WaVe RISE",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "A pulse's rise time in seconds, 10 to 90 %, from 8.4 ns, or 16.8 ns on an SDG1000X, to 22.4 s (data sheets p. 8).",
+      "pattern": "C<n>:BSWV RISE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV RISE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "rise", "type": "number", "min": 8.4e-09, "max": 22.4, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV RISE,", "C2:BSWV RISE,"]}
+      }
+    },
+    {
+      "id": "wave.fall",
+      "header": "<channel>:BaSic_WaVe FALL",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "A pulse's fall time in seconds, 90 to 10 %. Its range is the rise time's.",
+      "pattern": "C<n>:BSWV FALL",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV FALL,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "fall", "type": "number", "min": 8.4e-09, "max": 22.4, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV FALL,", "C2:BSWV FALL,"]}
+      }
+    },
+    {
+      "id": "wave.delay",
+      "header": "<channel>:BaSic_WaVe DLY",
+      "page": "18",
+      "group": "Basic Wave Command",
+      "description": "A pulse's delay in seconds. No manual gives its range.",
+      "pattern": "C<n>:BSWV DLY",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BSWV DLY,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "delay", "type": "number", "min": 0, "max": 1000000, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BSWV DLY,", "C2:BSWV DLY,"]}
+      }
+    },
+    {
+      "id": "modulation",
+      "header": "<channel>:MoDulateWaVe",
+      "page": "21",
+      "group": "Modulate Wave Command",
+      "description": "Reads whether a channel is modulated, and how. AM can go above the amplitude that's set.",
+      "pattern": "C<n>:MDWV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": "C{n}:MDWV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sdg2000x, sdg1000x": {"C1:MDWV?": "SDG PG02_E05C p. 24", "C2:MDWV?": "SDG PG02_E05C p. 24"}
+        }
+      }
+    },
+    {
+      "id": "sweep",
+      "header": "<channel>:SweepWaVe",
+      "page": "25",
+      "group": "Sweep Wave Command",
+      "description": "Reads whether a channel sweeps its frequency, and how.",
+      "pattern": "C<n>:SWWV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": "C{n}:SWWV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sdg2000x, sdg1000x": {"C1:SWWV?": "SDG PG02_E05C p. 26", "C2:SWWV?": "SDG PG02_E05C p. 26"}
+        }
+      }
+    },
+    {
+      "id": "burst",
+      "header": "<channel>:BursTWaVe",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "Reads whether a channel gives bursts, and how.",
+      "pattern": "C<n>:BTWV",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": "C{n}:BTWV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sdg2000x, sdg1000x": {"C1:BTWV?": "SDG PG02_E05C p. 48", "C2:BTWV?": "SDG PG02_E05C p. 48"}
+        }
+      }
+    },
+    {
+      "id": "copy",
+      "header": "ParaCoPy",
+      "page": "49",
+      "group": "Parameter Copy Command",
+      "description": "Copies one channel's settings to the other.",
+      "pattern": "PACP",
+      "refused": "never sent because it can switch the other output too. Use <unit>_configure for each channel"
+    },
+    {
+      "id": "stored",
+      "header": "<channel>:ArbWaVe",
+      "page": "50",
+      "group": "Arbitrary Wave Command",
+      "description": "Selects a built-in or stored waveform.",
+      "pattern": "C<n>:ARWV",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because Beamfind can't tell how high such a waveform goes. Choose sine, square, ramp, pulse or dc with <unit>_configure"
+    },
+    {
+      "id": "sync",
+      "header": "<channel>:SYNC",
+      "page": "54",
+      "group": "Sync Command",
+      "description": "The Sync signal at Aux In/Out on the rear panel.",
+      "pattern": "C<n>:SYNC",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it switches an output that Beamfind doesn't watch or turn off. Set it at the generator, with the outputs off"
+    },
+    {
+      "id": "phase.align",
+      "header": "EQPHASE",
+      "page": "55",
+      "group": "Equal Phase Command",
+      "description": "Aligns the phases of both channels.",
+      "pattern": "EQPHASE",
+      "refused": "never sent because it starts both channels' waveforms again, the other one's too. Set it at the generator, with the outputs off"
+    },
+    {
+      "id": "power_on",
+      "header": "Sys_CFG",
+      "page": "57",
+      "group": "Configuration Command",
+      "description": "Reads what the generator starts with: DEFAULT, LAST or USER. The outputs stay off (SDG2000X user manual p. 95).",
+      "pattern": "SCFG",
+      "set": {
+        "wire": "SCFG",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes what the generator starts with. Set it under Utility > System > Power On"
+      },
+      "query": {
+        "wire": "SCFG?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["SCFG?"]}
+      }
+    },
+    {
+      "id": "keys",
+      "header": "KEY",
+      "page": "59",
+      "group": "Key Command",
+      "description": "Turns the front panel's keys on or off, on an SDG7000A.",
+      "pattern": "KEY",
+      "refused": "never sent because it can lock the Output keys"
+    },
+    {
+      "id": "keys.press",
+      "header": "VirtualKEY",
+      "page": "124",
+      "group": "Virtual Key Command",
+      "description": "Presses a key of the front panel, the Output keys too.",
+      "pattern": "VKEY",
+      "refused": "never sent because a key can turn an output on. Use <unit>_output_on or <unit>_output_off"
+    },
+    {
+      "id": "clock",
+      "header": "ROSCillator",
+      "page": "61",
+      "group": "Clock Source Command",
+      "description": "The clock source, and the 10 MHz output on the rear panel.",
+      "pattern": "ROSCillator",
+      "refused": "never sent because it switches an output that Beamfind doesn't watch or turn off, and can take the clock away. Set it under Utility > Clock"
+    },
+    {
+      "id": "coupling",
+      "header": "COUPling",
+      "page": "84",
+      "group": "Coupling Command",
+      "description": "Reads whether CH2 tracks CH1 (TRACE), whether a change of one channel's frequency (FCOUP), phase (PCOUP) or amplitude (ACOUP) moves the other's, and whether a manual trigger starts both (TRDUCH, SDG2000X only).",
+      "pattern": "COUP",
+      "set": {
+        "wire": "COUP",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because then a change of one channel changes the other. Set it under Utility > CH Copy Coupling, with the outputs off"
+      },
+      "query": {
+        "wire": "COUP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["COUP?"]}
+      }
+    },
+    {
+      "id": "protection",
+      "header": "VOLTPRT",
+      "page": "85",
+      "group": "Over-Voltage Protection Command",
+      "description": "Reads whether the generator turns an output off when it finds too high a voltage from outside there.",
+      "pattern": "VOLTPRT",
+      "set": {
+        "wire": "VOLTPRT",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it can take that protection away. Set it under Utility > OverVoltage Protection"
+      },
+      "query": {
+        "wire": "VOLTPRT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": {"VOLTPRT?": "SDG PG02_E05C p. 86"}}
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": "<channel>:WVDT",
+      "page": "91",
+      "group": "Arb Data Command",
+      "description": "Writes a waveform into the generator's memory.",
+      "pattern": "C<n>:WVDT",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because Beamfind doesn't store waveforms on this generator, and an upload has blocked one"
+    },
+    {
+      "id": "waveform.read",
+      "header": "WVDT?",
+      "page": "91",
+      "group": "Arb Data Command",
+      "description": "Reads a stored waveform's data.",
+      "pattern": "WVDT",
+      "refused": "never sent because Beamfind doesn't use this generator's stored waveforms"
+    },
+    {
+      "refused": "never sent because it can cut the link. Set the network under Utility > Interface",
+      "commands": [
+        "SYSTem:COMMunicate:LAN:IPADdress",
+        "SYSTem:COMMunicate:LAN:SMASk",
+        "SYSTem:COMMunicate:LAN:GATeway"
+      ]
+    },
+    {
+      "id": "harmonics",
+      "header": "<channel>:HARMonic",
+      "page": "130",
+      "group": "Harmonic Command",
+      "description": "Reads whether harmonics are added to a sine. They go above the amplitude that's set. With another waveform the generator may not answer.",
+      "pattern": "C<n>:HARM",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:HARM",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because harmonics go above the amplitude that's set. Turn them off under Waveforms > Sine > Harmonic"
+      },
+      "query": {
+        "wire": "C{n}:HARM?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "internal": "without a sine the generator may not answer. <unit>_status asks when it can",
+        "manual_by_profile": {
+          "sdg2000x, sdg1000x": {"C1:HARM?": "SDG PG02_E05C p. 131", "C2:HARM?": "SDG PG02_E05C p. 131"}
+        }
+      }
+    },
+    {
+      "id": "combine",
+      "header": "<channel>:CoMBiNe",
+      "page": "131",
+      "group": "Waveform Combining Command",
+      "description": "Reads whether a channel's output carries both channels' signals together.",
+      "pattern": "C<n>:CMBN",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:CMBN",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it puts both channels' signals on one output. Set it under Utility > Output Setup > Wave Combine, with the outputs off"
+      },
+      "query": {
+        "wire": "C{n}:CMBN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:CMBN?", "C2:CMBN?"]}
+      }
+    },
+    {
+      "id": "phase.mode",
+      "header": "MODE",
+      "page": "132",
+      "group": "Mode Select Command",
+      "description": "Reads the phase mode. In the phase-locked one, a new frequency on one channel starts both waveforms again (SDG2000X user manual p. 124).",
+      "pattern": "MODE",
+      "set": {
+        "wire": "MODE",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes how both channels run. Set it under Utility > Mode"
+      },
+      "query": {
+        "wire": "MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["MODE?"]}
+      }
+    },
+    {
+      "id": "cascade",
+      "header": "CASCADE",
+      "page": "133",
+      "group": "Multi-Device Sync",
+      "description": "Runs several generators together, one of them leading. SDG2000X only.",
+      "pattern": "CASCADE",
+      "refused": "never sent because another generator would then lead this one. Set it at the generator, with the outputs off"
+    }
+  ]
+}

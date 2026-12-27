@@ -579,12 +579,12 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
         self._check_channel(channel)
-        return self.output_state(ctx.query("output.state", {"x": 1}))
+        return self.output_state(ctx.query("output.state", {"x": 1}), channel)
 
-    def output_entry(self, entry_id: str) -> str | None:
+    def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
         return "CH1" if entry_id == "output.state" else None
 
-    def output_state(self, reply: str) -> OutputState:
+    def output_state(self, reply: str, channel: str) -> OutputState:
         # Programmer p. 2-34. On the bench 0 meant off, also in DC.
         return {"0": "off", "1": "on"}.get(reply.strip(_SPACE), "unknown")
 

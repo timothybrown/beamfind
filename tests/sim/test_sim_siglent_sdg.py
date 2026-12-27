@@ -1,0 +1,138 @@
+"""The simulated Siglent SDG, against the guide, the data sheets and what owners have
+measured (``SIM_ASSUMPTIONS``)."""
+
+import pytest
+from conftest import FakeClock
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
+
+
+class Bench:
+    def __init__(self, model="SDG2042X", **how):
+        self.clock = FakeClock()
+        self.sim = SimSiglentSDG(model, clock=self.clock.monotonic, **how)
+        times = {"clock": self.clock.monotonic, "sleep": self.clock.sleep}
+        self.port = SimKernelPort(self.sim, **times)
+
+    def tell(self, *settings):
+        """Each right behind the one before."""
+        for text in settings:
+            self.port.write(text.encode())
+
+    def ask(self, text):
+        self.tell(text)
+        return self.port.read(1024).decode().removesuffix("\n")
+
+    def on(self):
+        return [name for name, channel in self.sim.channels.items() if channel.on]
+
+
+@pytest.mark.parametrize(
+    "first,runs",
+    [
+        ("C1:BSWV FRQ,2000", 0.045),
+        ("C1:BSWV WVTP,RAMP", 0.110),  # which ends its modulation
+        ("C1:OUTP ON", 0.260),
+        ("C2:OUTP OFF", 0.260),
+        ("C1:OUTP LOAD,50", 0.005),
+    ],
+)
+@pytest.mark.parametrize("between", ["nothing", "a question", "time"])
+def test_a_setting_in_a_hurry_is_lost_a_turn_off_too(first, runs, between):
+    for loses in (True, False):
+        b = Bench()
+        b.sim.loses = loses
+        b.sim.panel_set("CH1", on=True, mode=AM)
+        began = b.clock.now
+        b.tell(first)
+        if between == "a question":
+            assert b.ask("*OPC?") == "1"
+            assert runs <= b.clock.now - began <= runs + 0.02
+        else:
+            b.clock.sleep(runs - 0.001 if between == "nothing" else runs)
+        b.tell("C1:OUTP OFF")
+        lost = loses and between == "nothing"
+        assert [e.detail for e in b.sim.log if e.kind == "lost"] == [
+            "C1:OUTP OFF"
+        ] * lost
+        assert b.ask("C1:OUTP?").startswith(f"C1:OUTP {'ON' if lost else 'OFF'},")
+
+
+@pytest.mark.parametrize(
+    "model,settings,shown",
+    [
+        ("SDG2042X", "BSWV AMP,30", "FRQ,1000HZ AMP,20V OFST,0V HLEV,10V LLEV,-10V"),
+        ("SDG2042X", "BSWV OFST,20", "AMP,4V OFST,8V HLEV,10V LLEV,6V"),
+        ("SDG2042X", "BSWV HLEV,-5", "AMP,0.002V HLEV,-1.998V LLEV,-2V"),
+        ("SDG2042X", "BSWV LLEV,-15", "AMP,12V OFST,-4V HLEV,2V LLEV,-10V"),
+        ("SDG2042X", "BSWV FRQ,100000000", "FRQ,40000000HZ"),
+        ("SDG2122X", "BSWV FRQ,100000000", "FRQ,100000000HZ"),
+        # The amplitude halves above a frequency, and doesn't come back below it.
+        ("SDG2042X", "BSWV AMP,20/BSWV FRQ,20000000", "AMP,20V"),
+        ("SDG2042X", "BSWV AMP,20/BSWV FRQ,21000000/BSWV FRQ,1000", "AMP,10V"),
+        ("SDG1032X", "BSWV AMP,20/BSWV FRQ,10000000", "AMP,20V"),
+        ("SDG1032X", "BSWV AMP,20/BSWV FRQ,11000000", "FRQ,11000000HZ AMP,10V"),
+        ("SDG2042X", "BSWV FRQ,5000000/BSWV WVTP,RAMP", "FRQ,1000000HZ SYM,50"),
+        ("SDG1062X", "BSWV FRQ,5000000/BSWV WVTP,RAMP", "FRQ,500000HZ"),
+        # At a load it shows what that load gets.
+        ("SDG2042X", "OUTP LOAD,50", "AMP,2V OFST,0V HLEV,1V LLEV,-1V AMPDBM,0dBm"),
+        ("SDG2042X", "OUTP LOAD,50/BSWV AMP,30/OUTP LOAD,HZ", "AMP,20V"),
+        ("SDG2042X", "OUTP LOAD,0/BSWV AMP,30", "AMP,10V HLEV,5V"),
+        ("SDG2042X", "BSWV WVTP,DC/BSWV OFST,12/OUTP LOAD,50", "WVTP,DC OFST,5V"),
+        ("SDG2042X", "BSWV WVTP,PULSE/BSWV RISE,0.000000001", "RISE,8.4e-09S DLY,0"),
+        ("SDG1032X", "BSWV WVTP,PULSE/BSWV WIDTH,0.00000001", "WIDTH,3.26e-08"),
+        ("SDG2042X", "BSWV DUTY,20/BSWV WVTP,SQUARE", "DUTY,50"),  # not for a sine
+    ],
+)
+def test_it_clips_without_a_word_and_what_was_clipped_stays(model, settings, shown):
+    b = Bench(model)
+    b.sim.loses = False
+    b.tell(*(f"C1:{setting}" for setting in settings.split("/")))
+    answer = b.ask("C1:BSWV?")
+    for part in shown.split():
+        assert f",{part}," in f",{answer.partition(' ')[2]},", answer
+    assert not {e.kind for e in b.sim.log} - {"set", "change", "ask"}
+    assert b.ask("C2:BSWV?").startswith(
+        "C2:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V"
+    )
+
+
+def test_what_moves_an_output_or_a_setting_without_a_command_for_it():
+    b = Bench()
+    b.sim.panel_track()
+    b.tell("C1:OUTP ON")
+    assert b.on() == ["CH1", "CH2"] and b.ask("COUP?") == "COUP TRACE,ON"
+    b.sim.panel_output("CH1")
+    assert b.on() == []
+    b.sim.panel_track(False)
+    b.sim.panel_output("CH2")
+    b.sim.coupled = frozenset({"frequency"})
+    b.tell("C2:BSWV FRQ,2000")
+    assert b.ask("C1:BSWV?").startswith("C1:BSWV WVTP,SINE,FRQ,2000HZ")
+    assert b.on() == ["CH2"]
+    b.sim.overload("CH2")
+    assert b.on() == []
+    b.sim.panel_set("CH1", on=True, combined=True)
+    b.tell("C1:OUTP LOAD,50")
+    assert b.ask("C2:OUTP?") == "C2:OUTP OFF,LOAD,50,PLRT,NOR"
+    for power_on, load in (("LAST", "50"), ("DEFAULT", "HZ")):
+        b.sim.power_on = power_on
+        b.sim.panel_set("CH1", on=True)
+        b.sim.mains(False)
+        assert b.sim.gone and b.on() == []
+        b.sim.mains(True)
+        b.port = SimKernelPort(b.sim, clock=b.clock.monotonic, sleep=b.clock.sleep)
+        assert b.ask("C1:OUTP?") == f"C1:OUTP OFF,LOAD,{load},PLRT,NOR"
+    # What blocks the USB link, until it's opened again.
+    b.sim.panel_set("CH1", shape="SQUARE")
+    settings = "C1:BSWV FRQ,1e+06", "C1:BSWV FRQ,1000,AMP,2"
+    for text in ("C1:HARM?", "SYST:ERR?", *settings):
+        b.tell(text)
+        assert b.sim.stalled is (text in settings)
+        with pytest.raises(TimeoutError):
+            b.port.read(1024)
+        with pytest.raises(BrokenPipeError):
+            b.tell("C1:OUTP OFF")
+        b.port = SimKernelPort(b.sim, clock=b.clock.monotonic, sleep=b.clock.sleep)
+        assert b.ask("*OPC?") == "1"

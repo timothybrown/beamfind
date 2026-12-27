@@ -1642,7 +1642,8 @@ class Driver:
         return []
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Observe a successful catalog query, including direct queries. No I/O."""
+        """Observe a successful catalog query, including direct queries. ``ctx.asked`` has
+        its arguments. No I/O."""
 
     def on_connect(self, ctx: SequenceContext) -> None:
         """A connection generation's protective set-up, once per generation (Task 12).

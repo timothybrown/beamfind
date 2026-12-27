@@ -1,7 +1,9 @@
 """The normalized operations a family supplies to the generator sequences."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from decimal import Decimal
+from typing import Any
 
 from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
@@ -16,12 +18,14 @@ class GeneratorHooks(ABC):
         """On or off as read, else unknown. Never infer it from other state."""
 
     @abstractmethod
-    def output_entry(self, entry_id: str) -> str | None:
-        """The channel whose output a query of this catalog entry reads, if any."""
+    def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
+        """The channel whose output a query of this catalog entry reads, if any. One entry
+        can read every channel, by its ``args``."""
 
     @abstractmethod
-    def output_state(self, reply: str) -> OutputState:
-        """An output query's reply as on or off, else unknown."""
+    def output_state(self, reply: str, channel: str) -> OutputState:
+        """The reply to a query of this channel's output as on or off, else unknown. A
+        reply that names another channel is unknown."""
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
@@ -34,6 +38,17 @@ class GeneratorHooks(ABC):
     @abstractmethod
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         """Include the display basis and a null for each unread setting."""
+
+    def peaks_unknown(self, settings: Settings) -> str | None:
+        """Why ``settings`` don't bound the signal, in a sentence, or None. For a family
+        with a mode or a waveform that can go past the levels it shows."""
+        return None
+
+    def coupling(self, ctx: SequenceContext) -> str | None:
+        """What makes a change of one channel reach another one now, in one sentence that
+        also says how to end it, or None. If it can't be read, say that. The status shows
+        it. A family whose channels are always independent keeps this default."""
+        return None
 
     @abstractmethod
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
@@ -91,7 +106,9 @@ class GeneratorHooks(ABC):
     def set_vpp(self, ctx: SequenceContext, channel: str) -> None: ...
 
     @abstractmethod
-    def panel_locked(self, ctx: SequenceContext) -> bool | None: ...
+    def panel_locked(self, ctx: SequenceContext) -> bool | None:
+        """Whether the panel is locked, or None if that couldn't be read. None as well for
+        a family that sets ``locks_panel`` to False."""
 
     @abstractmethod
     def release_panel(self, ctx: SequenceContext) -> None: ...

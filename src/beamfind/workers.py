@@ -751,6 +751,8 @@ class SequenceContext:
         self._worker_io = 0
         # Inside optional_io(): the commands sent there, else None.
         self._optional: list[tuple[str, dict | None]] | None = None
+        # The arguments of the question whose reply the driver observes now.
+        self.asked: Mapping[str, Any] = {}
 
     @property
     def transport(self) -> Transport | None:
@@ -1293,7 +1295,7 @@ class SequenceContext:
         self._check_identity(form, "query")
         text = self._render(form, args)
         self._check_verified(form, text, entry_id)
-        return self._read(entry_id, text, form, deadline_s)
+        return self._read(entry_id, text, form, deadline_s, args)
 
     def listen(self, contract: ReplyContract) -> bytes:
         """The next message of an instrument that sends one unasked, on a transport that
@@ -1457,7 +1459,7 @@ class SequenceContext:
         text = self._render(form, parsed.args)
         if parsed.kind == "query":
             self._check_verified(form, text, entry.id)
-            return self._read(entry.id, text, form)
+            return self._read(entry.id, text, form, args=parsed.args)
         self._check_set_cited(form, text, entry.id)
         self._before_write(form, text, entry.id, parsed.args)
         self._transact(text, kind="set", form=form, expect=self._set_reply(form))
@@ -1546,7 +1548,12 @@ class SequenceContext:
         )
 
     def _read(
-        self, entry_id: str, text: str, form: Form, deadline_s: float | None = None
+        self,
+        entry_id: str,
+        text: str,
+        form: Form,
+        deadline_s: float | None = None,
+        args: Mapping | None = None,
     ) -> str:
         """Send a query and read its reply (``deadline_s`` as for ``query``). An
         ``*IDN?`` read that fails once sent, however it fails, leaves the connection
@@ -1568,10 +1575,13 @@ class SequenceContext:
                 self._worker._unidentify()
             raise
         assert reply is not None
-        return self._query_reply(entry_id, reply)
+        return self._query_reply(entry_id, reply, args)
 
-    def _query_reply(self, entry_id: str, reply: bytes) -> str:
+    def _query_reply(
+        self, entry_id: str, reply: bytes, args: Mapping | None = None
+    ) -> str:
         text = reply.decode("latin-1")
+        self.asked = args or {}
         if entry_id == IDN_ENTRY:
             self._worker._observe_identity(self, text)
         self._worker._driver.observe_reply(self, entry_id, text)

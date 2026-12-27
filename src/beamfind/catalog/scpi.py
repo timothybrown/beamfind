@@ -4,9 +4,10 @@
 2230. It finds the entry and form a text names and checks its arguments; the callers
 apply ``internal`` and ``refuse_when`` (``refusal``). ``render`` writes what is sent.
 
-Numbers are plain decimals, quantized to six places and sent in fixed point, unless
-their argument is marked ``nr3``: then they may have an exponent, and are rounded to
-seven significant digits and sent in NR3 (``4.000000E-09``). Either way the limits are
+Numbers are plain decimals, quantized to six places, or as many as their argument's
+``places``, and sent in fixed point, unless their argument is marked ``nr3``: then they
+may have an exponent, and are rounded to seven significant digits and sent in NR3
+(``4.000000E-09``). Either way the limits are
 checked on the rounded value, the one sent, so parse and render agree.
 
 A raw form (the scope's learn string) renders as its text itself, after its own
@@ -18,6 +19,7 @@ import difflib
 import math
 import re
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -89,9 +91,9 @@ class CommandRefused(Exception):
         self.internal: str | None = None
 
 
-def quantize(value: float) -> float:
-    """Rounded to 6 decimals. Adding 0.0 turns a negative zero into zero."""
-    return round(value, 6) + 0.0
+def quantize(value: float, places: int | None = None) -> float:
+    """Rounded to 6 decimals, or ``places``. Adding 0.0 turns a negative zero into zero."""
+    return round(value, places or 6) + 0.0
 
 
 def quantize_nr3(value: float) -> float:
@@ -287,11 +289,17 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
 
 
 def _split_glued(catalog: Catalog, body: str) -> tuple[str, str, str] | None:
-    """A command and the value glued to it by a colon, if the catalog has such a set."""
-    parts = body.rpartition(":")
-    glued = [e.pattern for e in catalog.entries if e.set is not None and e.set.glued]
-    found = any(match_header(pattern, parts[0]) is not None for pattern in glued)
-    return parts if found else None
+    """A command and the value glued to it, if the catalog has such a set: what stands
+    behind the last colon, or all that stands behind the first comma."""
+    for parts in (body.rpartition(":"), body.partition(",")):
+        for entry in catalog.entries if parts[1] else ():
+            if (
+                entry.set is not None
+                and entry.set.glued == parts[1]
+                and match_header(entry.pattern, parts[0]) is not None
+            ):
+                return parts
+    return None
 
 
 def _index_spelling(header: str) -> re.Pattern[str]:
@@ -387,6 +395,8 @@ def _value(arg: Argument, text: str) -> Any:
                 raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
             _check_range(arg, value)
             return value
+        case ArgType.NUMBER if text.upper() in arg.words:
+            return text.upper()
         case ArgType.NUMBER:
             unit = f" in {arg.unit}" if arg.unit else ""
             if not _NUMBER.fullmatch(text):
@@ -394,7 +404,7 @@ def _value(arg: Argument, text: str) -> Any:
                     f"{arg.name}: {_shown(text)!r} isn't a plain decimal number{unit}: no MAX, MIN,"
                     " DEF, UP, DOWN, suffixes or exponents"
                 )
-            value = quantize(float(text))
+            value = quantize(float(text), arg.places)
             if not math.isfinite(value):
                 raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
             _check_range(arg, value)
@@ -446,7 +456,8 @@ def _value(arg: Argument, text: str) -> Any:
 
 def _check_range(arg: Argument, value: float) -> None:
     unit = f" {arg.unit}" if arg.unit else ""
-    shown, limit = (render_nr3, _nr3_limit) if _is_nr3(arg) else (_decimal, _decimal)
+    plain = partial(_decimal, places=arg.places)
+    shown, limit = (render_nr3, _nr3_limit) if _is_nr3(arg) else (plain, plain)
     if arg.min is not None and value < arg.min:
         raise CommandRefused(
             f"{arg.name}: {shown(value)}{unit} is below the minimum, {limit(arg.min)}{unit}"
@@ -475,9 +486,9 @@ def _is_nr3(arg: Argument) -> bool:
     return arg.nr3 and not arg.safety
 
 
-def _decimal(value: float) -> str:
+def _decimal(value: float, places: int | None = None) -> str:
     """Quantized, in fixed decimal, with trailing zeros trimmed."""
-    return f"{quantize(value):.6f}".rstrip("0").rstrip(".")
+    return f"{quantize(value, places):.{places or 6}f}".rstrip("0").rstrip(".")
 
 
 def render_nr3(value: float) -> str:
@@ -506,10 +517,15 @@ def _infix_text(form: Form, name: str, value: object) -> str:
 
 def _render_value(arg: Argument, value: object) -> str:
     match arg.type:
+        case ArgType.NUMBER if isinstance(value, str) and value in arg.words:
+            text = value
         case ArgType.NUMBER if isinstance(value, int | float) and not isinstance(
             value, bool
         ):
-            text = render_nr3(_float(arg, value)) if _is_nr3(arg) else _decimal(value)
+            if _is_nr3(arg):
+                text = render_nr3(_float(arg, value))
+            else:
+                text = _decimal(value, arg.places)
             if arg.decimals is not None:
                 text = f"{quantize(value):.{arg.decimals}f}"
                 if float(text) != quantize(value):
