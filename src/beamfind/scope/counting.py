@@ -581,7 +581,7 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
         digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
         In one call, set a group's threshold there or with level_v, not both.
         Probe ratio is attenuation (10 for a 10× probe). position_div moves a
-        trace up (to 4 divisions) or down (to -4), so that channels don't
+        trace up or down (by 4 divisions, TDS more), so that channels don't
         overlap. A new recording has less room on that side before it's cut off.
         The first change in a lease saves the setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.

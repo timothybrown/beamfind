@@ -257,6 +257,7 @@ class TekTDS2000(TekTDSScope):
         run_s=2.0,
         scale_moves_level=True,
         probe_ratios=(1, 10, 20, 50, 100, 500, 1000),  # PM p. 2-56
+        position_div=1000,  # at 2 mV a division, and less at others (PM p. 2-55)
     )
 
     @staticmethod

@@ -219,6 +219,7 @@ class TekTDS(TekTDSScope):
         run_s=2.0,  # 1.28 s, of 31 times
         scale_moves_level=True,  # bench
         has_50_ohms=True,
+        position_div=5,  # TDS PM p. 2-74
     )
 
     @staticmethod

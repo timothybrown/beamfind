@@ -602,12 +602,25 @@ async def test_the_counter_goes_on_and_off_and_comes_back(bench):
             sim.counted = 2.0
             name = (await call("read", what="counter"))["counter"]["name"]
             assert name == (await call("status"))["counter"]
-        # Nor one from between two changes
-        for name in ("frequency", "period", "frequency"):
-            await call("configure", counter=name)
-            sim.counted = 7.0 if name == "period" else sim.counted
-            if name == "frequency":
+
+        # Nor one from between two changes, by a command of its own too
+        async def direct(command):
+            args = {"instrument": "scope", "command": command}
+            assert not (await call.client.call_tool("command_set", args)).is_error
+
+        for name in ("frequency", "period", "frequency", "PERiod", "FREquency"):
+            if name.islower():
+                await call("configure", counter=name)
+            else:
+                await direct(f"COUNt MODe:{name}")
+            assert sim.settings["COUNt MODe"].lower() == name.lower()
+            if name.lower() == "period":
+                sim.counted = 7.0
+            else:
                 await call("read", fails=True, what="counter")
+        sim.counted = 2.0
+        await direct("CH2 VOLts:0.1")  # which has nothing to do with it
+        assert (await call("read", what="counter"))["counter"]["value"] == 2
         # Without that option nothing else of the call goes out.
         show = sim._show
         sim._show = lambda head, only: show(head if head != "CTT" else "?", only)

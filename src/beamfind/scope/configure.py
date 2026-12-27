@@ -53,7 +53,7 @@ class ChannelIn(ImpedanceIn):
     volts_per_div: Number | None = Field(None, gt=0)
     offset_v: Number | None = None
     position_div: Number | None = Field(
-        None, ge=-4, le=4, description="Divisions above the centre of the screen"
+        None, description="Divisions above the centre of the screen"
     )
     coupling: Literal["ac", "dc", "gnd"] | None = None
     probe_ratio: Number | None = Field(None, gt=0)
@@ -498,6 +498,11 @@ def check_request(
             raise ToolError(
                 f"{ch}'s bandwidth limit must be one of {', '.join(caps.bw_limits)}",
                 unit=unit,
+            )
+        most = caps.position_div
+        if change.position_div is not None and abs(change.position_div) > most:
+            raise ToolError(
+                f"{ch}'s position_div must be from -{most} to {most}", unit=unit
             )
         if change.impedance is not None and not caps.has_50_ohms:
             raise ToolError(

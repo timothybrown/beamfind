@@ -247,6 +247,10 @@ class TekAFG3000(TekAFGFamily):
                 order = [next(first) if name in ends else name for name in order]
             if len(past) == 2:  # the old shape takes the new ends, but not the reverse
                 order.sort(key=lambda name: name not in ends)
+        pulse = changes.get("shape", current["shape"]) == "pulse"
+        ends = current["burst"] and self._ends_burst(changes.keys(), changes)
+        if ends and not pulse:  # whose limit is the same in a burst
+            order.sort(key=lambda name: name == "frequency")
         order.sort(key=lambda n: n not in _MODE_SHAPES or changes[n] is not False)
         return order
 
@@ -256,6 +260,10 @@ class TekAFG3000(TekAFGFamily):
         self, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
         after, asked = _After(settings | changes), changes.keys()
+        if "shape" in asked and "frequency" not in asked and settings["frequency"]:
+            # A new shape brings the frequency down to its own highest (PM p. 2-53).
+            highest = self._highest(changes["shape"])
+            after["frequency"] = min(settings["frequency"], highest)
         try:
             for rule in (
                 self._shape_problem,
@@ -294,6 +302,13 @@ class TekAFG3000(TekAFGFamily):
             return False
         return after["shape"] in _MODE_SHAPES[mode]
 
+    @staticmethod
+    def _ends_burst(asked: AbstractSet[str], after: Settings) -> bool:
+        """Whether another mode is turned on, which ends a burst. Not a sweep: it has no use
+        for the frequency, and may not take one."""
+        others = asked & (_MODE_SHAPES.keys() - {"burst", "sweep"})
+        return "burst" not in asked and any(after[mode] for mode in others)
+
     def _frequency_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
         """TR pp. 6 to 8 and 15. No manual gives a range for the FSK hop, and TR says that
         a sweep's depends on the shape, so both get the shape's."""
@@ -314,6 +329,7 @@ class TekAFG3000(TekAFGFamily):
             low = Decimal("0.001" if shape in ("pulse", *_STORED) else "0.000001")
             high = Decimal(str(self._highest(shape)))
             burst = name == "frequency" and after["burst"]
+            burst = burst and not self._ends_burst(asked, after)
             if burst and shape in ("sine", *_STORED):
                 high /= 2  # TR p. 8
             if not low <= hz <= high:

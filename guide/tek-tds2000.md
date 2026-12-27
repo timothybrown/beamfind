@@ -16,7 +16,7 @@ These small Tektronix scopes are reached over the USB port on their back. Claude
 ## If you know the MSO2000
 
 - **A record always has 2,500 points,** 250 a division (PM p. 2-113).
-- **Channels have no offset.** `position_div` moves a trace, and the volts stay right.
+- **Channels have no offset.** `position_div` moves a trace, and the volts stay right. It goes from ±10 divisions at 5 V a division and at 200 mV to ±1,000 at 2 mV, with a 1x probe (PM p. 2-55). Beamfind refuses only more than 1,000, so compare `accepted` with what was asked.
 - **Set the probe's ratio yourself.** The scope can't tell. `probe_ratio` takes 1, 10, 20, 50, 100, 500 or 1000 (PM p. 2-56). If it's wrong, all volts are wrong by that factor. A new ratio also changes the volts a division and the trigger's level, and the result says to what.
 - **`timebase.delay_s` is how long after the trigger the middle of the record is.** It's always on, and 0 has the trigger in the middle.
 - **Averages** are 4, 16, 64 or 128 (PM p. 2-42), and the holdoff is 500 ns to 10 s (PM p. 2-196).

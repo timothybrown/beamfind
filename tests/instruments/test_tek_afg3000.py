@@ -81,6 +81,21 @@ BURST = {"burst": True}
             {"burst": False, "frequency": 2e7},
             "FREQ 20000000",
         ),
+        # Another mode ends the burst, and with it the burst's lower limit.
+        (BURST, {"frequency": 2e7}, {"frequency": 2e7, "am": True}, None),
+        (
+            PULSE | BURST,
+            {"pulse_width": 5e-6},
+            {"frequency": 1e5, "pulse_width": 5e-6, "pwm": True},
+            None,
+        ),
+        # A pulse's highest frequency is lower, so its period gets longer.
+        (
+            {"frequency": 25e6},
+            PULSE | {"pulse_width": 52e-9},
+            PULSE | {"pulse_width": 40e-9},
+            None,
+        ),
         (
             BURST | {"shape": "edit"},
             {"frequency": 6.3e6},
