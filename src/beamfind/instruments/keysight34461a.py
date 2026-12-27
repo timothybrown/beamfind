@@ -22,24 +22,15 @@ from typing import Any, ClassVar
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._no_current import (
-    _VALUE,
     ConfigureArgs,
     ConfigureResult,
     Function,
-    NoCurrentMeter,
     StatusResult,
+    TruevoltLike,
     _number,
-    _switch,
 )
 from beamfind.instruments.base import CallContext, Identity, IdentitySequence, tool
-from beamfind.meter.types import (
-    MeterConfiguration,
-    MeterModelRow,
-    ReadArgs,
-    Reading,
-    ReadResult,
-    StatusArgs,
-)
+from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
@@ -85,7 +76,7 @@ NOT_GIVEN_BACK = (
 )
 
 
-class Keysight34461A(NoCurrentMeter):
+class Keysight34461A(TruevoltLike):
     model = "keysight34461a"
     # VXI-11 is on from the factory (p. 403).
     # untested: k34461a-network
@@ -126,7 +117,6 @@ class Keysight34461A(NoCurrentMeter):
         " newer USB ID, 2a8d:1301.",
     }
     not_given_back = NOT_GIVEN_BACK
-    last_reading_step = 'read with mode "latest" gives the last reading'
     diode_open = "5 V across the diode test"  # p. 244. p. 78 says 5 V.
     pulse = "3.3 V"  # p. 457
     jack_conducts = "may still conduct to LO, whatever the meter shows"  # p. 18
@@ -171,24 +161,6 @@ class Keysight34461A(NoCurrentMeter):
 
     # What its base asks for
 
-    def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
-        scaled = _switch(ctx.query("scaling"))
-        if not scaled:
-            return {"scaling": "off" if scaled is False else None}
-        names = {"DB": "dB", "DBM": "dBm"}
-        kind = names.get(ctx.query("scaling.function").strip())
-        waits = kind != "dBm" and _switch(ctx.query("scaling.auto"))
-        return {"scaling": kind, "scaling_waits": waits}
-
-    def _null(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
-        if kind.null is None:
-            return {"null": False}
-        now: dict[str, Any] = {"null": _switch(ctx.query(f"{kind.null}.null"))}
-        if now["null"]:
-            now["null_value"] = _number(ctx.query(f"{kind.null}.null.value"))
-            now["null_waits"] = _switch(ctx.query(f"{kind.null}.null.auto"))
-        return now
-
     def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
         chosen = _number(ctx.query(f"{kind.ranges}.terminals"))
         amps = {3.0: "3A", 10.0: "10A"}.get(chosen)
@@ -200,36 +172,6 @@ class Keysight34461A(NoCurrentMeter):
             "range": 10.0 if fixed else None,
             "autorange": False if fixed else None,
         }
-
-    def read_sample(
-        self,
-        ctx: SequenceContext,
-        before: MeterConfiguration,
-        latest: bool,
-        index: int,
-        wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
-        """``latest`` is the meter's last measurement (p. 252), in current too."""
-        if not latest:
-            return super().read_sample(ctx, before, latest, index, wall)
-        now = self._seen
-        assert now is not None
-        reply = ctx.query("data.last")
-        read_at = wall()
-        match = _VALUE.fullmatch(reply.strip())
-        if match is None:
-            ctx.poison(f"{reply!r} isn't one reading")
-        reading = self._reading(
-            now,
-            match[1],
-            unit=match[2],
-            range_code=None,
-            read_at=read_at,
-            acquisition="latest",
-            may_be_arbitrarily_old=True,
-            sample_index=index,
-        )
-        return [reading], before
 
     # The tools
 

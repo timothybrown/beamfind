@@ -512,7 +512,10 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
             driver = entry.driver
             unit = entry.name
             break
-    models = [row.idn_model for row in drivers[driver].rows_for_pid(node.pid)]
+    # Two makes' or two kinds' drivers can list the same IDs, and only its answer tells.
+    claim = dict.fromkeys(drivers.values()) if unit is None else (drivers[driver],)
+    rows = (row for cls in claim for row in cls.rows_for_pid(node.pid))
+    models = list(dict.fromkeys(row.idn_model for row in rows))
     unusable = said is not None and said.outcome == "not_usable"
     request = _support_request(node, said) if unusable else None
     return scanned(driver=driver, models=models, unit=unit, support_request=request)
