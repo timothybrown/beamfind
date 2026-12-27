@@ -1,5 +1,4 @@
-"""Rigol's DG1022Z, DG1032Z and DG1062Z generators. Nobody on the project owns one, and
-nobody can choose this driver yet.
+"""Rigol's DG1022Z, DG1032Z and DG1062Z generators. Nobody on the project owns one.
 
 Every command is from Rigol's DG1000Z Programming Guide, PGB09106-1110 (PG). What holds at
 the panel, and the figures, are from the DG1000Z User's Guide (UG).
@@ -195,6 +194,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         "whether it takes a turn-off right behind a new waveform, and whether one stops an"
         " output that's gated"
     )
+    bench_sheet = "rigol-dg1000z"
     settings = _SETTINGS
     words = _WORDS
     high_z = "INF"

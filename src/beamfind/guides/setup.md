@@ -242,8 +242,9 @@ stop bit, no flow control.
 
 ## Generator
 
-The first points are a Tektronix's. A Siglent SDG has two channels and no Trigger Out: use its
-own part below, with what's said here about `load`, the limits, their preview and the timer.
+The first points are a Tektronix's. A Siglent SDG and a Rigol DG1000Z have two channels and no
+Trigger Out: use their own parts below, with what's said here about `load`, the limits, their
+preview and the timer.
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
   to 3.5 V even with CH1 off.** Connect it only to an input that can take 3.5 V.
@@ -293,6 +294,31 @@ UM0202X-E02C.
   load setting (UM p. 14).
 - `guide/siglent-sdg.md` has the rest.
 
+### Rigol DG1000Z (`rigol_dg1000z`)
+
+A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-1110.
+
+- **Say first that we haven't tested this driver on a real generator yet,** its turn-off
+  included. Step 5's `unconfirmed` question is about that.
+- Its network port or USB: let the user choose. See "On a network port of its own".
+- Give `high`, `low` and `load` for `CH1` and for `CH2`. `load` is `high_z` or whole ohms. For an
+  unused channel suggest 0.5 V and −0.5 V at `high_z`.
+- `wiring` needs `CH1` and `CH2`, and asks for three sockets on the back: `SYNC1` and `SYNC2`, each
+  channel's Sync/Ext Mod/Trig/FSK, and `CLOCK_OUT`, which is 10MHz In/Out. **All three can be live
+  with the outputs off,** and Beamfind doesn't switch them. Connect them only to inputs that can
+  take 5 V.
+- **Ask whether a PA1011 amplifier is connected.** Beamfind can't see one. It makes up to ten times
+  the levels, up to about 12 V, and with an offset of its own it can give 12 V while both outputs
+  are off (UG pp. 2-109 and 2-111). So have it in `wiring`, choose limits that fit it, and tell the
+  user to switch it off by itself.
+- **Have the user check these,** or Beamfind sets nothing: tracking and coupling off under Utility >
+  Coupling Set, and under Utility > Channel Set > Output Set the mode on Normal and the range on
+  Auto, for each channel (UG pp. 2-88 and 2-90 to 2-93).
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, if the keys do nothing,
+  press Help once, briefly, which gives the panel back (UG p. 1-9). Then press a channel's Output key
+  only if it's lit. It toggles (UG p. 1-6).
+- `guide/rigol-dg1000z.md` has the rest.
+
 ## Scope
 
 It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
@@ -334,12 +360,13 @@ Guide*, 34401-90004). Before the call:
 
 For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
 module, a Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, a Siglent
-SDG2000X or SDG1000X, or a Rigol DP800, for which you propose USB first (its section says
-why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user
+SDG2000X or SDG1000X, a Rigol DG1000Z, or a Rigol DP800, for which you propose USB first (its
+section says why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user
 which one they want, since only one can be in the bench file. For the network, ask for the
 instrument's own IPv4 address, from its network menu (an AFG's: Utility, I/O Interface,
 Ethernet. A Siglent SDG's: Utility, page 2, Interface. There LAN State has to be On, and LAN
-Setup has the address and DHCP, which is off from the factory). It should be a fixed one.
+Setup has the address and DHCP, which is off from the factory. A Rigol DG1000Z's: Utility, I/O
+Config, LAN). It should be a fixed one.
 Tell them that everybody on that network can operate it too, and turn an output on,
 without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with
 `sends` and `note` from the driver's row in `supported` that connects by network. If

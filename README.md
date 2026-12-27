@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind supports too, since version 0.5.0.</em>
 </p>
 
-Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter, or an instrument's own port, so far for one meter, the MSO/DPO2000 and DHO800 scopes, the Tektronix and Siglent generators and the Rigol supplies. Either has to speak VXI-11. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter, or an instrument's own port, so far for one meter, the MSO/DPO2000 and DHO800 scopes, the Tektronix, Siglent and Rigol generators and the Rigol supplies. Either has to speak VXI-11. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -48,6 +48,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | Counter | [HP 5335A](guide/counter.md) with Option 040, from its manual, behind a GPIB adapter that speaks VXI-11 | HP 5335A, through our own adapter: frequency, period, totals and trigger levels on input A, at 1 MΩ and 50 Ω, and frequency on input B |
 | Generator | Tektronix AFG2021 and AFG3021B, by USB, [their own network port or GPIB](guide/generator.md#over-your-network-or-gpib). An AFG2021 has the last two only with option GL | AFG2021 over USB, firmware 1.1.9, but not its panel or a stuck USB link. Nobody has tried a generator over the network or GPIB. Not tested yet: the [AFG3021B](bench-sheets/generator.md) |
 | Generator | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md), both channels, by their own network port or USB, from Siglent's programming guide: sine, square, ramp, pulse and DC, without modulation, sweep, burst or stored waveforms | Not tested yet. [Run its test](bench-sheets/siglent-sdg.md) |
+| Generator | [Rigol DG1022Z, DG1032Z and DG1062Z](guide/rigol-dg1000z.md), both channels, by their own network port or USB, from Rigol's programming guide: sine, square, ramp, pulse and DC, without modulation, sweep, burst or stored waveforms | Not tested yet. [Run its test](bench-sheets/rigol-dg1000z.md) |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, up to 60 V and 1.5 A |
 
 **Not tested yet?** Where the last column says so, we wrote the driver from the maker's manual and haven't tried it on a real one. We still have some questions about how some of these work, and most of their pages name the biggest. **If something's off, please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its [bench test](bench-sheets/README.md) with your Claude,** so that we can improve the driver. Beamfind asks you before it uses such a driver.
@@ -148,8 +149,8 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 **To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). A supply with Output Recall on turns its outputs back on when its power returns. For a load, disconnecting its source is surest. What can catch you out:
 
 - **A meter:** `bench_safe` skips it, and its power switch may not open a current path, so isolate the circuit from its sources.
-- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The two sockets on the back of a Siglent SDG can stay live too.
-- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [Keithley](guide/supply.md) or [Rigol](guide/rigol-dp800.md) supply, [Tektronix](guide/generator.md) or [Siglent](guide/siglent-sdg.md) generator or [load](guide/load.md) first.
+- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z can stay live too.
+- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [Keithley](guide/supply.md) or [Rigol](guide/rigol-dp800.md) supply, [Tektronix](guide/generator.md), [Siglent](guide/siglent-sdg.md) or [Rigol](guide/rigol-dg1000z.md) generator or [load](guide/load.md) first.
 
 ## Contributing
 
@@ -160,6 +161,6 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 ## More
 
 - **Guides:** [safety](guide/safety.md), [install and update](guide/install.md), [bench file](guide/bench-file.md), [simulator and testing](guide/simulator.md)
-- **By instrument:** [Keithley supply](guide/supply.md), [Rigol supply](guide/rigol-dp800.md), [HP and Agilent supply](guide/hp66xx.md), [Korad supply](guide/korad-ka3005p.md), [scope](guide/scope.md), [TDS 540C, 754C and 784C](guide/tek-tds.md), [small TDS and TBS scopes](guide/tek-tds2000.md), [Rigol DS1000Z](guide/rigol-ds1000z.md), [Rigol DHO800 and DHO900](guide/rigol-dho800.md), [Siglent SDS800X HD](guide/siglent-sds800x-hd.md), [analog 2465B](guide/tek-2465b.md), [meter](guide/meter.md), [counter](guide/counter.md), [generator](guide/generator.md), [Siglent SDG](guide/siglent-sdg.md), [load](guide/load.md)
+- **By instrument:** [Keithley supply](guide/supply.md), [Rigol supply](guide/rigol-dp800.md), [HP and Agilent supply](guide/hp66xx.md), [Korad supply](guide/korad-ka3005p.md), [scope](guide/scope.md), [TDS 540C, 754C and 784C](guide/tek-tds.md), [small TDS and TBS scopes](guide/tek-tds2000.md), [Rigol DS1000Z](guide/rigol-ds1000z.md), [Rigol DHO800 and DHO900](guide/rigol-dho800.md), [Siglent SDS800X HD](guide/siglent-sds800x-hd.md), [analog 2465B](guide/tek-2465b.md), [meter](guide/meter.md), [counter](guide/counter.md), [generator](guide/generator.md), [Siglent SDG](guide/siglent-sdg.md), [Rigol DG1000Z](guide/rigol-dg1000z.md), [load](guide/load.md)
 
 **License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Siglent, Tektronix, Fluke, HP, Agilent, Keysight, OWON, Korad, RND and Tenma are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.

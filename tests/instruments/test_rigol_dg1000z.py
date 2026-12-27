@@ -1,6 +1,5 @@
-"""Rigol's DG1000Z generators over their simulator, on the Siglent's bench, since nobody can
-choose the driver yet. The generator check judges every test, each channel by a log in its
-own words (``dg1000z_log``)."""
+"""Rigol's DG1000Z generators over their simulator, on the Siglent's bench. The generator
+check judges every test, each channel by a log in its own words (``dg1000z_log``)."""
 
 import re
 from functools import partial
@@ -8,9 +7,7 @@ from functools import partial
 import pytest
 from dg1000z_log import DG1000ZLog
 
-from beamfind import app as app_module
-from beamfind.instruments._rigol_dg1000z import RigolDG1000Z
-from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
 from beamfind.sim.rigol_dg1000z import MODELS, SimRigolDG1000Z
 from tests.instruments import test_siglent_sdg as siglent
 from tests.instruments.test_siglent_sdg_set import approved, of, sent, turned_on
@@ -21,8 +18,6 @@ LEVELS, WAVE = {"low": -2.5, "high": 2.5}, b":SOUR1:FUNC SQU"
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
-    drivers = load_drivers(None) | {RigolDG1000Z.model: RigolDG1000Z}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     own = {"BENCH": siglent.BENCH.replace("siglent_sdg", RigolDG1000Z.model)}
     own |= {"SDGLog": DG1000ZLog, "SimSiglentSDG": SimRigolDG1000Z}
     for name, value in own.items():
