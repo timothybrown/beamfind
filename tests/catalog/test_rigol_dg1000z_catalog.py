@@ -41,7 +41,8 @@ def test_only_questions_go_out_directly_and_each_command_has_its_page_and_channe
                 form = (got := parse(catalog, text)).form
                 assert (render(form, got.args), form.effect.name) == (text, effect)
                 status = classify(catalog, got.entry, got.kind, form, manual=True)[0]
-                assert (status == "executable") is (effect == "PASSIVE"), text
+                alone = effect == "PASSIVE" and ask != ":OUTPut{}?"  # not all of it
+                assert (status == "executable") is alone, text
                 pages[form.cited_as(text)] = f"DG1000Z PG p. 2-{page}"
                 (sim := SimRigolDG1000Z()).handle(text.encode())
                 assert sim.log[-1].kind != "unknown", text

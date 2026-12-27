@@ -661,9 +661,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             # Move the end in the direction of travel first. This leaves
             # the wider intermediate swing, even at the minimum amplitude.
             total = Decimal(str(changes["high"])) + Decimal(str(changes["low"]))
-            if total < 2 * Decimal(str(old)):
-                order.remove("low")
-                order.insert(order.index("high"), "low")
+            first = "low" if total < 2 * Decimal(str(old)) else None
+            if first := self.first_end(changes, current.settings) or first:
+                order.remove(first)
+                order.insert(order.index("low" if first == "high" else "high"), first)
         if {"amplitude", "offset"} <= changes.keys():
             requested, present = changes["amplitude"], current.settings["amplitude"]
             offset_first = requested > present
@@ -808,7 +809,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 if name == "shape" and rest:
                     self.require_range(rest, current, "Only the shape was set.")
                     order += self._off_order(rest, current)
-            notes = list(found)
+            notes = [*found, *self.moved_since(changes, current.settings)]
             # The one rule every check uses: the peaks as the generator displays
             # them, at its resolution. What was sent may have digits the
             # display doesn't show; the turn-on judges the display, and so
@@ -2294,6 +2295,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 problem = (
                     f"{listed(sorted(unexpected))} moved unexpectedly after {name}"
                 )
+            elif later := self.moved_since(
+                {n: changes[n] for n in sent}, current.settings
+            ):
+                problem = " ".join(later).removesuffix(".")
             if problem is not None:
                 raise ToolError(
                     f"{problem}. Nothing more was sent.",

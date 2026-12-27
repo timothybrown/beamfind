@@ -245,6 +245,16 @@ class TwoChannelGenerator(GeneratorDriver):
         near = row.hz_near if name == "frequency" else 6 * 10**-row.digits
         return isclose(actual, value, rel_tol=near, abs_tol=1e-12)
 
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        units = dict.fromkeys(SWING, " V") | {"amplitude": " Vpp"}
+        return [
+            f"{name} reads {settings[name]:.7g}{units.get(name, '')} now, not"
+            f" {value:.7g}{units.get(name, '')}: a later setting moved it."
+            for name, value in sent.items()
+            if isinstance(settings.get(name), int | float)
+            and not self.setting_matches(name, value, settings)
+        ]
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
@@ -274,17 +284,24 @@ class TwoChannelGenerator(GeneratorDriver):
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
-        """A width that's kept while the frequency goes up could fill the period."""
+        """A width that's kept while the frequency goes up could fill the period, and a duty
+        cycle that's kept could leave next to nothing."""
         if found := [name for name in self.off_only if name in changes]:
             return (
                 f"Turn {channel} off to change its {listed(found)}, or leave that out to"
                 " change the rest."
             )
         up = changes.get("frequency", 0.0) > (settings.get("frequency") or 0.0)
-        if up and "pulse_duty" in changes and settings.get("pulse_hold") != "duty":
+        kept = settings.get("pulse_hold") == "duty"
+        if up and not kept and "pulse_duty" in changes:
             return (
                 "In between, the pulse could be high almost all the time. Give pulse_width"
                 f" in place of pulse_duty, or turn {channel} off first."
+            )
+        if up and kept and "pulse_width" in changes:
+            return (
+                "In between, the pulse could be too short. Give pulse_duty in place of"
+                f" pulse_width, or turn {channel} off first."
             )
         return None
 
@@ -381,7 +398,8 @@ class TwoChannelGenerator(GeneratorDriver):
         period = 1 / hz
         duty, kept = after.get("pulse_duty"), after.get("pulse_hold") == "duty"
         kept = kept and duty is not None and "pulse_width" not in asked
-        if "pulse_duty" in asked or ("frequency" in asked and kept):
+        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
+        if by_duty:
             width = period * duty / 100
         least = row.shortest_pulse(edges) * (1 - 1e-6)
         gap = row.shortest_gap(edges, period) * (1 - 1e-6)
@@ -393,7 +411,8 @@ class TwoChannelGenerator(GeneratorDriver):
                 needs = f"it and the gap behind it take at least {least:.6g} s each"
             return (
                 f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
-                f" these edges {needs}. Give a pulse_width that fits."
+                f" these edges {needs}. Give a"
+                f" {'pulse_duty' if by_duty and kept else 'pulse_width'} that fits."
             )
         # untested: sdg-pulse-gap
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):

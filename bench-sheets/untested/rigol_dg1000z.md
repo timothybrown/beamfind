@@ -101,3 +101,10 @@
 - **What isn't known:** Where the offset goes. By the guide it stays (PG p. 2-58, UG p. 2-87). Siglent's manual says the same of its generators, and one owner measured on an SDG2042X that it turns over too.
 - **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp with an offset of 0.5 V.
 - **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way. Either way the point on the page goes.
+
+## dg1000z-align-phase
+
+- **What we do:** After each phase that Beamfind sets, the result says that it's only certain between CH1 and CH2 once somebody presses Align Phase at the generator. Beamfind doesn't send that command, since it starts both outputs' waveforms anew.
+- **What isn't known:** Whether a phase that a program sets holds between the channels by itself. By the guide, two sines of the same frequency at 0° and 180° may stand otherwise on a scope until the key is pressed (UG p. 2-9).
+- **What settles it:** No step yet. A scope on both channels, two sines of 1 kHz and 0.5 Vpp, both on, then a phase of 180° on CH2. Do they stand opposite each other, each of ten times?
+- **If it turns out fine:** If they always do, take the note out of `write_setting`.
