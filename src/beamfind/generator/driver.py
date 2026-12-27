@@ -523,9 +523,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if output == "off":
             return
         unit = self.unit.name
-        way = f"{unit}_set_live" if output == "on" else f"{unit}_status"
+        way = f"Use {unit}_set_live." if output == "on" else f"Use {unit}_status."
+        if output == "unknown":
+            way = self.unknown_because(channel) or way
         raise ToolError(
-            f"{channel} is {output}. Use {way}.",
+            f"{channel} is {output}. {way}",
             unit=unit,
             next_step=f"Use {unit}_configure for signal settings while off.",
         )
@@ -595,6 +597,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         load = current.declared_load
         change_load = current.settings["load"] != load
         change_unit = current.settings["unit"] != "Vpp"
+        if (change_load or change_unit) and current.output != "off":
+            self._require_live(channel, {"load": load}, current)
         if change_load:
             ctx.check_cancelled()
             self._forget(ctx, channel)
@@ -1702,6 +1706,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if current.output == "on":
             return f"{channel} is on: {unit}_set_live changes a live signal"
         if current.output != "off":
+            if why := self.unknown_because(channel):
+                return f"{channel}'s output is unknown. {why}"
             return f"{channel}'s output is unknown: {unit}_status reads it"
         settings = current.settings
         if (why := self.peaks_unknown(settings)) is not None:
