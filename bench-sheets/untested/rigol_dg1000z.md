@@ -46,7 +46,7 @@
 
 ## dg1000z-off-gap
 
-- **What we do:** A stop of both channels sends CH2's OFF 0.3 s after CH1's. The notice says that we aren't sure whether a turn-off gets through right behind a new waveform.
+- **What we do:** A stop of both channels sends CH2's OFF 0.4 s after CH1's, and asks nothing before that. One owner's DG1022Z gave no answer for 0.35 s after a new waveform, so a question in that time costs the connection. The notice says that we aren't sure whether a turn-off gets through right behind a new waveform.
 - **What isn't known:** Whether an OFF can get lost. One owner's Siglent lost settings that came right behind another one. Nobody has said that of a DG1000Z, and nobody has tried an OFF right behind a new waveform.
 - **What settles it:** No step yet. It takes a small program, with nothing but a scope connected. Each of these goes out without a pause in between, ten times from the same start:
   - With both on, `:OUTP1 OFF` and `:OUTP2 OFF`, then half a second later `:OUTP1?` and `:OUTP2?`: are both off?

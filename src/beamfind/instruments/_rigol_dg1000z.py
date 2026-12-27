@@ -211,8 +211,10 @@ class RigolDG1000Z(TwoChannelGenerator):
         " turns the output off, Beamfind sees that it's off, but not why."
     )
     locks_panel = False  # its lock is refused in the catalog
+    # An owner's gave no answer for 0.35 s after a new waveform. So a stop of both channels
+    # right behind one asks its first question once that's over.
     # untested: dg1000z-off-gap
-    off_gap_s = 0.3
+    off_gap_s = 0.4
     # untested: dg1000z-pause-before-on
     settle_s = 0.5
     identity_sequence = IdentitySequence()
