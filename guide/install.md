@@ -153,7 +153,9 @@ For a **Korad KA3005P supply** or one of its kin, plug its USB cable in, or a US
 
 For a **Rigol DS1000Z scope**, plug its USB cable in. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Whether a recording is new is a best guess on this scope, and each result says so. [Its page](rigol-ds1000z.md) has the rest.
 
-For a **Siglent SDS800X HD scope**, plug its USB cable in. The same goes for it as for the Rigol, and [its page](siglent-sds800x-hd.md) has the rest.
+For a **Rigol DHO800 or DHO900 scope**, plug its USB cable in, or tell Claude the IPv4 address of its network port. The same goes for it as for the DS1000Z, and [its page](rigol-dho800.md) has the rest.
+
+For a **Siglent SDS800X HD scope**, plug its USB cable in. The same goes for it as for the Rigols, and [its page](siglent-sds800x-hd.md) has the rest.
 
 For a **Siglent SDG2000X or SDG1000X generator**, connect its network port and tell Claude its IPv4 address: [here's where to find it](siglent-sdg.md#connect-it). USB works too, but owners have had trouble with it on Linux. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Read [how to stop it](siglent-sdg.md#read-this-first) first, and find its two Output keys.
 

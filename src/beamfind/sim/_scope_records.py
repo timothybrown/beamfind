@@ -113,6 +113,7 @@ class ScopeSettings:
     """What follows from a scope's settings. ``inputs`` are its channels' names."""
 
     inputs: ClassVar[tuple[str, ...]]
+    divisions: ClassVar[int]  # across the screen
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -183,6 +184,7 @@ class Acquisition:
     whole: bool = False
     pieces: tuple[Piece, ...] = ()
     kind: ClassVar[type] = np.uint8  # of a code
+    ends: ClassVar[tuple[int, int]] = 0, 255  # what's beyond them reads as one of them
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -722,6 +724,24 @@ class RecordingScope:
         """A command that does what a key does."""
         self._none(args)
         getattr(self, method)()
+
+    # --- The screen ---------------------------------------------------------------
+
+    def _shown(self, record: Acquisition, name: str, points: np.ndarray) -> np.ndarray:
+        """The record as the screen draws it, by the settings of now, with 100 points a
+        division."""
+        now, then, (lowest, highest) = self.settings, record.settings, record.ends
+        t = now.time_offset + (points / 100 - now.divisions / 2) * now.time_scale
+        at = np.rint((t - then.start_s) * then.rate).astype(int)
+        inside = (at >= 0) & (at < then.points)
+        step, origin, reference = now.channel(name).numbers(own=False)
+        kept = record.at(name, at)
+        volts = record.volts(name, kept)
+        codes = np.clip(np.rint(volts / step) + origin + reference, lowest, highest)
+        if then.channel(name).numbers(own=False) == (step, origin, reference):
+            cut_off = (kept == lowest) | (kept == highest)
+            codes = np.where(cut_off, kept, codes)
+        return np.where(inside, codes, 0).astype(record.kind)
 
     # --- The panel and the power switch -------------------------------------------
 

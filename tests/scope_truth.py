@@ -104,7 +104,8 @@ def _is_from(claimed: ClaimedChannel, read: Read) -> bool:
 def _times(name: str, claimed: ClaimedChannel, read: Read) -> list[str]:
     if read.screen:
         step = read.settings.time_scale / 100
-        start = read.settings.time_offset - 6 * read.settings.time_scale
+        now = read.settings
+        start = now.time_offset - now.divisions / 2 * now.time_scale
     else:
         step, start = 1 / read.record.settings.rate, read.record.settings.start_s
     first_off = claimed.start_s - start - (claimed.first - 1) * step

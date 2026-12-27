@@ -287,6 +287,10 @@ class UsbtmcTransport(Transport):
     (``bar_class_requests``) it sends no class control request at all.
     """
 
+    # The most bytes that one read asks for, where the family's link says so
+    # (``Usbtmc.max_request``). None: as many as the reply may still have.
+    max_request: int | None = None
+
     def __init__(
         self,
         open_port: Callable[[], KernelPort],
@@ -512,7 +516,7 @@ class UsbtmcTransport(Transport):
 
     def _read_transfer(self, port: KernelPort, data: bytearray, size: int) -> bool:
         """Issue one request, append the transfer and report EOM."""
-        chunk = port.read(size)
+        chunk = port.read(min(size, self.max_request or size))
         if not chunk:
             detail = "zero-length read: an empty transfer, or a late reply"
             raise self._ambiguous("read", detail)
