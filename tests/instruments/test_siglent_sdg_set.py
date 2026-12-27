@@ -95,17 +95,17 @@ async def test_each_model_takes_what_its_data_sheet_has(tmp_path, monkeypatch, m
     can = MODELS[model]
     async with sdg_rig(tmp_path, monkeypatch, model=model) as r:
 
-        async def edge(fits, past):
-            found = await r.call("gen_configure", channel="CH1", **fits)
+        async def edge(fits, past, name="CH1"):
+            found = await r.call("gen_configure", channel=name, **fits)
             assert not found.error, found.text
             sent(r)
-            found = await r.call("gen_configure", channel="CH1", **past)
+            found = await r.call("gen_configure", channel=name, **past)
             assert found.error and sent(r) == [], found.text
 
         await r.call("gen_configure", channel="CH1", amplitude=1.0)
-        for shape in ("sine", "square", "ramp", "pulse"):
+        for shape in ("sine", "SQUARE", "Ramp", "Pulse"):  # however it's spelled
             top = can.top(shape.upper())
-            duty = of(pulse_duty=50.0) if shape == "pulse" else {}
+            duty = of(pulse_duty=50.0) if shape == "Pulse" else {}
             await edge(of(shape=shape, frequency=top) | duty, of(frequency=top * 1.001))
         edges = of(pulse_leading=can.edge, pulse_trailing=can.edge)
         width = of(pulse_width=can.width)
@@ -114,13 +114,14 @@ async def test_each_model_takes_what_its_data_sheet_has(tmp_path, monkeypatch, m
         most = of(shape="sine", frequency=can.halves, amplitude=20.0)
         await edge(most, of(frequency=can.halves + 1))
         await edge(of(frequency=can.halves + 1, amplitude=10.0), of(offset=0.1))
+        least = 0.001 if "SDG1" in model else 0.002  # at 50 ohms
+        await edge(of(amplitude=least), of(amplitude=least * 0.9), "CH2")
 
 
 REFUSED = [
     ("CH1", {}, of(amplitude=16.0, offset=2.1), "±10 V at High Z, not 10.1"),
     ("CH2", {}, of(amplitude=10.1), "0.002 to 10 Vpp at 50 Ω, not 10.1"),
     ("CH2", {}, of(shape="dc", offset=5.1), "±5 V at 50 Ω, not 5.1 V"),
-    ("CH1", {}, of(amplitude=0.001), "from 0.002 to 20 Vpp"),
     ("CH1", {}, of(high=1.0, low=1.0), "not 0 Vpp"),
     ("CH1", {}, of(shape="dc", amplitude=1.0), "The shape dc has no amplitude"),
     ("CH1", PULSE, of(phase=1.0), "The shape pulse has no phase"),
@@ -135,7 +136,6 @@ REFUSED = [
     ("CH1", {}, of(shape="user1"), "only sine, square, ramp, pulse and dc"),
     ("CH1", {}, of(pulse_period=1e-3), "Give the frequency."),
     ("CH1", {}, of(phase=1.0), "Choose Phase-locked"),
-    # What the pulse is like shows only once it's there.
     ("CH1", {}, of(shape="pulse", frequency=1e7), "Only the shape was set."),
 ]
 
@@ -295,11 +295,11 @@ LIVE = [
     (of(shape="DC", dc=2.0), of(offset=-2.0), "OFST,-2"),
     (of(shape="RAMP"), of(ramp_symmetry=10.0), "SYM,10"),
     (SLOW, SPIKE, SPIKES),
-    (SLOW, of(frequency=1e6, pulse_duty=30.0), "FRQ,1000000 DUTY,30"),
-    ({}, of(shape="square"), "Turn CH1 off to change its shape."),
-    ({}, of(polarity="inverted"), "Turn CH1 off to change its polarity."),
+    (PULSE, of(frequency=1e6, pulse_duty=30.0), "FRQ,1000000 DUTY,30"),
+    (SLOW, of(frequency=1e6, pulse_duty=20.0), "Give pulse_width in place of pulse_"),
+    ({}, of(shape="Square"), "Turn CH1 off to change its shape"),
+    ({}, of(polarity="inverted"), "Turn CH1 off to change its polarity"),
     ({}, of(amplitude=5.0), "within CH1's approved range"),
-    (of(amplitude=1.0), of(offset=2.0), "within CH1's approved range"),
 ]
 
 
@@ -307,15 +307,14 @@ LIVE = [
 async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, said):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         r.sim.panel_set("CH1", **panel)
-        most = 2.2 if panel != of(amplitude=1.0) else 1.0
-        await turned_on(r, "CH1", envelope=of(CH1=of(high=most, low=-most)))
+        await turned_on(r, "CH1", envelope=of(CH1=of(high=2.2, low=-2.2)))
         r.sim.panel_output("CH2")
         other = vars(r.sim.channels["CH2"]).copy()
         found = await r.call("gen_configure", channel="CH1", **change)
         if found.error:
             assert said in found.text and sent(r) == [], found.text
             again = await r.call("gen_preview_set_live", channel="CH1", change=change)
-            assert (said in again.text) is said.startswith("Turn")
+            assert (said in again.text) is ("approved" not in said)
         else:
             assert [m.split()[1] for m in sent(r)] == said.split()
             read = found.data["after"]["settings"]

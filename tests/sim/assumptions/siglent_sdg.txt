@@ -57,7 +57,8 @@ What's too high: it takes the nearest that it can do and says nothing (A, B and 
 amplitude goes to 20 Vpp and to twice what the offset leaves of 10 V, and above 20 MHz, or
 10 MHz on an SDG1000X, both halve (DS p. 9, and A for the formulas). An amplitude that was
 clipped there stays when the frequency goes down again (A). The high and the low level each
-keep the other one, 2 mV apart at least. Not yet settled on the bench.
+keep the other one, 2 mV apart at least, as A's showed at every load. An SDG1000X takes half of that at 50 ohms (DS
+p. 9). Not yet settled on the bench.
 
 The other limits: the highest frequency of each waveform, the shortest pulse and the shortest
 edge (DS pp. 7 and 8), a load from 50 ohms to 100 kohm in whole ohms (UM p. 107, and A), a

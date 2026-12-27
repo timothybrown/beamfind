@@ -133,9 +133,11 @@ class SDGRow(GeneratorModelRow):
     may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
 
     def minimum_amplitude(self, load: Load) -> float:
-        """DS p. 9. At 50 ohms too, where it could be half of that: an owner's SDG2042X
-        showed no less at any load."""
-        return 0.002
+        """DS p. 9 halves the 2 mVpp at 50 ohms. An owner's SDG2042X showed no less than 2
+        at any load, so its series keeps that."""
+        if self.profile == "sdg2000x":
+            return 0.002
+        return at_load(self, 0.002, "high_z", load)
 
     def load_problem(self, load: float) -> str | None:
         """An owner's SDG2042X cut the rest off."""

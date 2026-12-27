@@ -42,8 +42,8 @@ Origin = Literal["remote", "panel", "generator"]
 
 @dataclass(frozen=True)
 class _Model:
-    """The highest sine, square, ramp and pulse, where the levels halve, the shortest pulse
-    and the shortest edge."""
+    """The highest sine, square, ramp and pulse, where the levels halve, the shortest pulse,
+    the shortest edge, and whether the least amplitude stays 2 mVpp at a load."""
 
     sine: float
     square: float = 25e6
@@ -52,13 +52,14 @@ class _Model:
     halves: float = 20e6
     width: float = 16.3e-9
     edge: float = 8.4e-9
+    least_stays: bool = True
     firmware: str = "2.01.01.38R4"
 
     def top(self, shape: str) -> float:
         return {"ARB": 20e6}.get(shape) or getattr(self, shape.lower(), self.sine)
 
 
-_SMALL = (500e3, 12.5e6, 10e6, 32.6e-9, 16.8e-9, "1.01.01.33R1")
+_SMALL = (500e3, 12.5e6, 10e6, 32.6e-9, 16.8e-9, False, "1.01.01.33R1")
 MODELS = {
     "SDG2042X": _Model(40e6),
     "SDG2082X": _Model(80e6),
@@ -336,7 +337,9 @@ class SimSiglentSDG:
 
     def _level(self, channel: Channel, key: str, volts: float) -> None:
         peak, half = self._peak(channel), channel.amplitude / 2
-        least = 0.002 / self._part(channel)
+        least = 0.002
+        if MODELS[self.model].least_stays:
+            least /= self._part(channel)
         low, high = channel.offset - half, channel.offset + half
         if channel.shape == "DC":
             channel.dc = _clip(volts, -10, 10)
