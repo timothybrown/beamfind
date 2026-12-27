@@ -48,21 +48,21 @@
 
 - **What we do:** The prompt and the status say that the keys go on working while Beamfind uses the supply, and how to unlock them. A stop that fails sends the person to the keys first, then to the power switch.
 - **What isn't known:** Whether they do. QS has no word of a remote mode, and says only that the lock makes every key invalid (p. 21).
-- **What settles it:** The sheet, step 7.
+- **What settles it:** The sheet, step 8.
 - **If it turns out fine:** Keep the sentence. If not, say what was seen in `keys_return` and `BY_HAND`.
 
 ## spd-trip-unknown
 
 - **What we do:** If an output doesn't come on, `stays_off` names the over-current shutoff as a guess. If the status goes on saying "on" after a trip, Beamfind calls the output on.
 - **What isn't known:** What the status says after a trip. QS says only that the output is closed (p. 12).
-- **What settles it:** The sheet, step 10.
+- **What settles it:** The sheet, step 11.
 - **If it turns out fine:** Say what the status does then. If a trip can be told, block a turn-on on it.
 
 ## spd-power-on
 
 - **What we do:** The page says that nobody knows it, and that a person looks at the lights first. The pretend supply starts with every output off.
 - **What isn't known:** Whether outputs come back on after a power cut. QS says only that the supply starts with its default settings (p. 3).
-- **What settles it:** The sheet, step 9.
+- **What settles it:** The sheet, step 10.
 - **If it turns out fine:** Say on the page what was seen.
 
 ## spd-usb-only

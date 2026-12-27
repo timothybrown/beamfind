@@ -44,8 +44,8 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 - **Ask:** "Is every On/Off light off? Does the screen show Ser, Para, a timer or a lock?" **Write down** the volts and amps that are set, to put back at the end, and the `amps` of both outputs. <!-- untested: spd-volts-witness -->
 - **If not:** if an output is on, **Stop**. If the first read of CH1 fails, write that down and end the sheet here: that's worth sending.
 
-**2. Set them.** `psu_configure(channel="CH1", volts=5, amps=0.5)`, then the same with `volts=3.33, amps=0.12`. Then CH2, with the same four numbers.
-- **Expect:** each result gives the same numbers back. <!-- untested: spd-steps -->
+**2. Set them.** `psu_configure(channel="CH1", volts=5, amps=0.5)`, then the same with `volts=3.333, amps=0.123`, then with `volts=3.33, amps=0.12`. Then CH2, with the same numbers.
+- **Expect:** each result gives the same numbers back. Only an SPD3303X-E says that 3.333 and 0.123 went down to 3.33 and 0.12. <!-- untested: spd-steps -->
 - **Ask:** "Does the screen show 3.33 V and 0.12 A for both?"
 
 ## Part 2: does off mean off?
@@ -67,7 +67,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 **5. CH3.** The meter goes on CH3. The person turns CH3 on at its own On/Off key. Then `psu_output_off()`.
 - **Ask:** "Did CH3's light go out? What does the meter show?" <!-- untested: spd-ch3-off --> **Expect:** out, near 0 V, and CH3 under `cannot_switch`.
 
-**6. Series and parallel, with everything off.** The person presses **Ser**. `psu_status(full=true)`, then `command_query(instrument="psu", command="SYSTem:STATus?")`, then `psu_configure(channel="CH1", volts=1)`. Then the same with **Para**, and then back to neither.
+**6. Series and parallel, with everything off.** The person presses **Ser**. `psu_status(full=true)`, then `command_query(instrument="psu", command="SYSTem:STATus?")`, then `psu_configure(channel="CH1", volts=3.33)`, which is what CH1 is set to already. Then the same with **Para**. Then back to neither, and only `psu_status(full=true)`: set nothing then.
 - **Expect:** `movers` says that series or parallel mode is on, and the setting is refused. **Write down** both status words. <!-- untested: spd-independent-only -->
 - **Ask, at the end:** "Is neither lit now, and is every output off?"
 
