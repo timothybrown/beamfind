@@ -177,6 +177,7 @@ TURN_ONS = [
     (of(shape="DC", dc=5.0, load=50), None, of(CH1=(5, 5))),
     (None, of(amplitude=6.0, offset=2.0), of(CH2=(-0.5, 2.5))),
     (None, of(shape="DC", dc=-10.0, load=75), of(CH2=(-5, -5))),
+    (of(amplitude=0.2, offset=4.16334e-17), None, of(CH1=(-0.1, 0.1))),
     (TURNED, of(load=50), of(CH1=(-2, 2), CH2=(-1, 1))),
     (PULSE, FAST, of(CH1=(-2, 2), CH2=(-2.5, 2.5))),
 ]
@@ -195,6 +196,7 @@ async def test_turn_on_with_the_levels_that_the_load_gets(
         shown = {name: (p["low"], p["high"]) for name, p in found.data["peaks"].items()}
         assert shown == {name: pytest.approx(p, abs=2e-4) for name, p in peaks.items()}
         assert "Only Beamfind limits" in found.text and "shape and" not in found.text
+        assert "00000" not in str(found.data["arguments"]["expect"]), found.text
         r.tap.received.clear()
         await r.call("gen_output_on", **found.data["arguments"])
         # Each is read on before the next one goes out.

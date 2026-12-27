@@ -325,6 +325,8 @@ class SiglentSDG(GeneratorDriver):
             if found is None:
                 return nothing
             settings[name] = float(found[1])
+            if unit == "V":  # an owner's had leftovers such as 2.22045e-16
+                settings[name] = round(settings[name], 9) + 0.0
         if shape == "DC":  # it has no swing
             return settings | {"amplitude": 0.0}
         if "phase" in settings:
