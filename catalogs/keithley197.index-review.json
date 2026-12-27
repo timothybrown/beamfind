@@ -1,0 +1,14 @@
+{
+  "alphabetical": 15,
+  "group_tables": 15,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from the pages of the Model 1973 interface manual, 1973-901-01 Rev C (Table 4-3 on p. 4-5, and pp. 4-4 to 4-10), and checked for the 175 against the Model 1753 interface manual, 1753-901-01 Rev E (Table 3-8 on p. 3-9, and pp. 3-10 to 3-14).",
+    "scope": "Only the codes that Beamfind sends are listed. The ones that calibrate the meter and store that (V and L, pp. 4-12 to 4-14) are left out on purpose, and so are K, M, Y, B, G1 and T2 to T5."
+  }
+}
