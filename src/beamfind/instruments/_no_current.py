@@ -10,7 +10,8 @@ somebody can still choose current between the answer and the command. The settin
 read again after each measurement, and one during which they changed isn't given.
 
 Each family has its own catalog, with the same IDs, and its own tools. The attributes and
-abstract methods of ``NoCurrentMeter`` say what differs. It knows only fresh readings. The
+abstract methods of ``NoCurrentMeter`` say what differs. It knows only fresh readings.
+``TruevoltLike`` adds what the 34461A shares with meters that took over its commands. The
 pages here are the Truevolt guide's (see ``keysight34461a.py``).
 """
 
@@ -767,3 +768,58 @@ class NoCurrentMeter(MeterDriver):
             stopped=stopped and stopped.strip(),
             notes=[f"An error from before this call: {error}" for error in found],
         )
+
+
+class TruevoltLike(NoCurrentMeter):
+    """One that speaks as the 34461A does: a null of its own for each function, dB and dBm
+    by ``CALCulate:SCALe``, and ``DATA:LAST?``, which gives the last reading's unit too."""
+
+    last_reading_step = 'read with mode "latest" gives the last reading'
+
+    def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
+        scaled = _switch(ctx.query("scaling"))
+        if not scaled:
+            return {"scaling": "off" if scaled is False else None}
+        names = {"DB": "dB", "DBM": "dBm"}
+        kind = names.get(ctx.query("scaling.function").strip())
+        waits = kind != "dBm" and _switch(ctx.query("scaling.auto"))
+        return {"scaling": kind, "scaling_waits": waits}
+
+    def _null(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
+        if kind.null is None:
+            return {"null": False}
+        now: dict[str, Any] = {"null": _switch(ctx.query(f"{kind.null}.null"))}
+        if now["null"]:
+            now["null_value"] = _number(ctx.query(f"{kind.null}.null.value"))
+            now["null_waits"] = _switch(ctx.query(f"{kind.null}.null.auto"))
+        return now
+
+    def read_sample(
+        self,
+        ctx: SequenceContext,
+        before: MeterConfiguration,
+        latest: bool,
+        index: int,
+        wall: Callable[[], float],
+    ) -> tuple[list[Reading], MeterConfiguration]:
+        """``latest`` is the meter's last measurement (p. 252), in current too."""
+        if not latest:
+            return super().read_sample(ctx, before, latest, index, wall)
+        now = self._seen
+        assert now is not None
+        reply = ctx.query("data.last")
+        read_at = wall()
+        match = _VALUE.fullmatch(reply.strip())
+        if match is None:
+            ctx.poison(f"{reply!r} isn't one reading")
+        reading = self._reading(
+            now,
+            match[1],
+            unit=match[2],
+            range_code=None,
+            read_at=read_at,
+            acquisition="latest",
+            may_be_arbitrarily_old=True,
+            sample_index=index,
+        )
+        return [reading], before
