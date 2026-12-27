@@ -1,6 +1,7 @@
 """The service with one simulated Siglent SPD3303X on USB, and a person at the bench."""
 
 import contextlib
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from functools import cache
@@ -105,6 +106,13 @@ class SPDRig(Rig):
     @property
     def texts(self):
         return [text for _, text in self.sent]
+
+    def queued(self):
+        """Wait until the other session's stop is in the queue, where the driver looks for it.
+        ``stop_behind`` goes on once it's accepted, which is a little sooner."""
+        until = time.monotonic() + 10
+        while self.worker._turn_off_waiting() is None and time.monotonic() < until:
+            time.sleep(0.001)
 
     async def turn_on(self, *channels, timer_s=60.0):
         found = await self.call(

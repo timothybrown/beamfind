@@ -98,6 +98,8 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
             assert (await r.call("psu_status")).error
         if before == "a stop of CH1":
             waiting = r.stop_behind(stop, "MEASure:VOLTage? CH1")
+            ask = r.act
+            r.act = lambda: (ask(), r.queued())
             await r.call("psu_output_off", channels=["CH1"])
         elif before in ("a setting", "the pause behind a setting"):
             place = "at once" if before == "a setting" else "pause"
