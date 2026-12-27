@@ -100,8 +100,9 @@ _INSTEAD: Final = {
 # With what on the levels that it shows aren't the signal's peaks.
 _OUTPUT_SET = "Utility > Channel Set > Output Set"
 _NOT_PEAKS: Final = {
-    "modulation": "modulation is on, and AM goes past the levels that are shown. Turn it"
-    " off with the generator's Mod key.",
+    # untested: dg1000z-am-refused
+    "modulation": "modulation is on, and AM may go past the levels that are shown. Turn"
+    " it off with the generator's Mod key.",
     "sweep": "a sweep is on, which Beamfind doesn't work out yet. Turn it off with the"
     " generator's Sweep key.",
     "burst": "a burst is on, which Beamfind doesn't work out yet. Turn it off with the"

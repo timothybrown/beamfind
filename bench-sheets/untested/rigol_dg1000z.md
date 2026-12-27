@@ -37,6 +37,13 @@
 - **What settles it:** The sheet, step 15, for a sine of 0.5 Vpp from 9 to 11 MHz and back. No step yet for 30 MHz, which takes a DG1062Z.
 - **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`, and the half sentence off the page.
 
+## dg1000z-am-refused
+
+- **What we do:** While a modulation is on, a channel's peaks count as unknown, since AM may go past the levels that are shown. Beamfind sets nothing on it and doesn't turn it on.
+- **What isn't known:** How high AM goes. By the guide the signal is half as high as set at a depth of 0 %, and as high as set at 100 %. Above that, the guide only says that it stays inside 10 Vpp at 50 Ω (UG p. 2-37). Nobody has measured it on a DG1000Z, and two owners of a Siglent contradict each other.
+- **What settles it:** The sheet, step 18, for 1 Vpp with AM at 50, 100 and 120 %.
+- **If it turns out fine:** If AM never went past what's set, say so in the refusal, in place of "may go past". It stays until Beamfind works out modulated signals. That would take the kind of modulation and its depth, and the highest that was measured.
+
 ## dg1000z-new-waveform
 
 - **What we do:** After a new waveform Beamfind waits half a second before it asks anything.

@@ -8,7 +8,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **You may be the first to try this.** Beamfind's commands for these generators come from Rigol's guide, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the two Output keys the whole time.** In doubt, use the power switch.
 
-**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, and an output that's inverted or gated. USB if you like.
+**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, an output that's inverted or gated, and how high AM goes. USB if you like.
 
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
@@ -183,12 +183,19 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **If the person has a signal of 3.3 to 5 V:** they connect it to **CH1/Sync/Ext Mod/Trig/FSK** on the back, switched off. **Ask:** "What does the scope show with it off, and with it on? And with the polarity at **Pos**, off and on?" The key stays dark throughout. **Take that cable off before the mode goes back to Normal:** the socket is an output then.
 - Ask the person to set the mode back to **Normal**. Wait 15 seconds, then `gen_status()`. **Expect:** both `off`. **Ask:** "Are both keys dark, and is the scope at 0 V?"
 
+**18. How high AM goes.** Both off. By Rigol's guide it's as high as set at a depth of 100 %, and the guide doesn't say how high above that (UG p. 2-37). <!-- untested: dg1000z-am-refused -->
+- **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
+- **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, and sets **AM Depth** to 50 % and **AM Freq** to 100 Hz.
+- **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that modulation is on.
+- **Ask:** "Press CH1's Output key. With the scope at 0.5 V and 5 ms a division: from how many volts to how many does the signal go?" Then the same with a depth of 100 %, and of 120 %. What's set is −0.5 V to +0.5 V. More than that isn't a failure: it's what we want to know.
+- **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?" Ask the person to switch the modulation off again.
+
 ## Part 7: over USB, if you like
 
-**18. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
+**19. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. Rigol's guide has `1ab1` and `0642`.
 
-**19. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
+**20. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Then `gen_output_off()`. If that fails too, use the Output keys, unplug the cable and plug it in again, and call it once more.
 
