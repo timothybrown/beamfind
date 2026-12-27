@@ -122,7 +122,7 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         out = await call(
             "configure",
             channels={
-                "CH1": {"probe_ratio": 100, "volts_per_div": 5, "position_div": 1.234},
+                "CH1": {"probe_ratio": 100, "volts_per_div": 5, "position_div": 6.234},
                 "CH2": {"enabled": True, "bandwidth_limit": "20mhz", "coupling": "ac"},
             },
             timebase={"seconds_per_div": 2e-6, "delay_s": 5e-6},
@@ -140,7 +140,7 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
             }.items()
         }
         assert accepted == {
-            "CH1": {"probe_ratio": 100, "volts_per_div": 5, "position_div": 1.24},
+            "CH1": {"probe_ratio": 100, "volts_per_div": 5, "position_div": 6.24},
             "CH2": {"enabled": True, "bandwidth_limit": "20mhz", "coupling": "ac"},
             "timebase": {"seconds_per_div": 2.5e-6, "delay_s": 5e-6},
             "trigger": {
@@ -160,6 +160,7 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
     "args,why",
     [
         ({"channels": {"CH1": {"offset_v": 0}}}, "position_div moves its trace"),
+        ({"channels": {"CH1": {"position_div": 1001}}}, "from -1000 to 1000"),
         (
             {"channels": {"CH1": {"probe_ratio": 5}}},
             "one of 1, 10, 20, 50, 100, 500, 1000",

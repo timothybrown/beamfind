@@ -127,7 +127,7 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         out = await call(
             "configure",
             channels={
-                "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": 1.234},
+                "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": -4.766},
                 "CH2": {"enabled": True, "bandwidth_limit": "250mhz", "coupling": "ac"},
             },
             timebase={
@@ -149,7 +149,7 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
             }.items()
         }
         assert accepted == {
-            "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": 1.24},
+            "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": -4.76},
             "CH2": {"enabled": True, "bandwidth_limit": "250mhz", "coupling": "ac"},
             # The scope changed both without an error. The length is what Average can have.
             "timebase": {

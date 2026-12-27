@@ -285,6 +285,7 @@ class ScopeCapabilities:
     - ``probe_ratios``: the only probe ratios that the scope takes, ascending. Empty for one
       that takes any.
     - ``has_50_ohms``: whether a channel's input can be switched to 50 ohms.
+    - ``position_div``: how many divisions a trace can be moved, up or down.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -302,6 +303,7 @@ class ScopeCapabilities:
     scale_moves_level: bool = False
     probe_ratios: tuple[int, ...] = ()
     has_50_ohms: bool = False
+    position_div: int = 4
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():

@@ -38,6 +38,7 @@ The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 | `acquisition.averages` | Any number from 2 to 10,000 (PM p. 2-51) |
 
 - **A record is as long as its points.** There are 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen. The scope's Fit to Screen squeezes a long record onto the screen. Beamfind refuses a new recording while it's on.
+- **`position_div` goes from -5 to 5** (PM p. 2-74).
 - **A new scale moves the trigger level a little.** On the bench 248 mV became 238 mV. The result says so. Give the level in the same call or a later one.
 
 ## Fast signals
