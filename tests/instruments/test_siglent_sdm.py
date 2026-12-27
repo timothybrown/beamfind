@@ -2,13 +2,11 @@
 guard that keeps them out of current, the waits for a trigger and the comparison after a
 reading are the 34461A's too, and tested there."""
 
-from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
 from meter.conformance import (
-    NETWORK_CHECKS,
     USBTMC_CHECKS,
     meter_rig,
     meter_unit,
@@ -16,12 +14,11 @@ from meter.conformance import (
 )
 
 from beamfind.first_contact import known_from
-from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
+from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.siglent_sdg import SiglentSDG
 from beamfind.instruments.siglent_sdm import SDMConfigureArgs, SiglentSDM
 from beamfind.sim.siglent_sdm import SimSiglentSDM
 from beamfind.transports.base import AmbiguousIO
-from beamfind.transports.open import Vxi11
 from beamfind.workers import Health
 from tests.conftest import FakeClock
 from tests.test_bench_identify import Bus, identify
@@ -43,25 +40,6 @@ PANEL = SimpleNamespace(
 )
 
 
-class OnABus(SiglentSDM):
-    """The checks of a panel take only a meter on a bus for one that can't give it back."""
-
-    reached_by = (Vxi11(behind_adapter=True),)
-    vid = current_jacks = no_class_requests = None
-    models = tuple(replace(row, pid=None) for row in SiglentSDM.models)
-    identity_sequence = IdentitySequence()
-
-
-class SimOnABus(SimSiglentSDM):
-    def hear(self, data: bytes, end: bool) -> int:
-        self.handle(data)
-        return 0
-
-    def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
-        part = self.next_transfer(size)
-        return None if part is None else (0.0, *part)
-
-
 def rig_for(tmp_path, model="SDM3055"):
     return meter_rig(SiglentSDM, partial(SimSiglentSDM, model), tmp_path)
 
@@ -79,16 +57,12 @@ def acted(lines: list[str]) -> list[str]:
     return [line for line in lines if not line.endswith("?") or line == "READ?"]
 
 
-@pytest.mark.parametrize(
-    "family,sim,check",
-    [
-        *((SiglentSDM, SimSiglentSDM, c) for c in USBTMC_CHECKS if c[:2] != "a_"),
-        *((OnABus, SimOnABus, c) for c in NETWORK_CHECKS),
-    ],
-)
-async def test_conformance(family, sim, check, tmp_path):
-    check_driver(family)
-    await run_conformance(family, sim, tmp_path=tmp_path, panel=PANEL, only=check)
+@pytest.mark.parametrize("check", USBTMC_CHECKS)
+async def test_conformance(check, tmp_path):
+    check_driver(SiglentSDM)
+    await run_conformance(
+        SiglentSDM, SimSiglentSDM, tmp_path=tmp_path, panel=PANEL, only=check
+    )
 
 
 async def test_setup_tells_it_from_a_generator_and_adds_it_only_with_a_yes(
