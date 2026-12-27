@@ -285,7 +285,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Nobody has tried this driver on a real 34401A.** It was written from the manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. Claude adds it with you, [behind an adapter](guide/bench-file.md#an-instrument-behind-a-network-adapter) or [on a serial cable](guide/bench-file.md#an-hp-34401a-on-a-serial-cable). To help get it confirmed, run its [bench sheet](bench-sheets/meter34401a.md).
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a) says why, and has the input's limits.
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a) says why, and has the input's limits. <!-- untested: hp34401a-no-current -->
 - **Over GPIB its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back. Over RS-232 Beamfind does after each call, but not in current or while a session holds the meter.
 - **Never use its RS-232 port if the meter was changed to give pass/fail signals there:** [it can be damaged](guide/meter.md#its-rs-232-port).
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
