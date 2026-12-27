@@ -78,9 +78,19 @@ DC has an offset of its own (A). A pulse's delay changes the phase on a real one
 isn't modelled. Not yet settled on the bench.
 untested: sdg-shape-off-only
 
-Modes: a modulation, a sweep or a burst is set at the panel only. While one is on, its answer
-has STATE,ON, its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind
+Modes: a modulation or a burst is set at the panel only. While a mode is on, its answer has
+STATE,ON, its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind
 behind STATE, as A read. Else it's only STATE,OFF. Not yet settled on the bench.
+
+Sweep: what's sent of it while it's off is thrown away without a word, as B found. A's took
+it, so this is the harder side. It comes on with the settings that it had last (A), and
+sending STATE,OFF ends any mode (A). It takes a sine, a square and a ramp (UM p. 70 has
+stored waveforms too). The start and the stop can't pass each other, the stop ends at the
+waveform's highest frequency, and the time goes from 1 ms to 500 s (A, and DS p. 11). The plain
+frequency reads as the middle of the two, and a new one moves both (A, and C for the first).
+Guess: the stop decides whether the levels halve. With an outside source the answer has EDGE
+in place of TRMD (A), and with newer = True a centre, a span and more, as C's. MTRIG starts
+one if its source is MAN (PG p. 26). Not yet settled on the bench.
 
 Harmonics: set at the panel only. HARM? has them, with a comma too many in front on D's, as in
 PG p. 131, and without on C's. Here the comma comes with newer = True. BSWV? doesn't show

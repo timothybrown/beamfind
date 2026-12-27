@@ -7,6 +7,8 @@ from conftest import FakeClock
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
 
+ON = "SWWV STATE,ON"
+
 
 class Bench:
     def __init__(self, model="SDG2042X", **how):
@@ -83,6 +85,13 @@ def test_a_setting_in_a_hurry_is_lost_a_turn_off_too(first, runs, between):
         ("SDG2042X", "BSWV WVTP,PULSE/BSWV RISE,0.000000001", "RISE,8.4e-09S DLY,0"),
         ("SDG1032X", "BSWV WVTP,PULSE/BSWV WIDTH,0.00000001", "WIDTH,3.26e-08"),
         ("SDG2042X", "BSWV DUTY,20/BSWV WVTP,SQUARE", "DUTY,50"),  # not for a sine
+        # A sweep's middle is the frequency, and its stop counts for the levels.
+        ("SDG2042X", "SWWV STATE,ON/SWWV START,9000", "FRQ,1500HZ"),
+        ("SDG2042X", "SWWV STATE,ON/SWWV STOP,9/BSWV FRQ,700", "FRQ,700HZ"),
+        ("SDG2042X", "BSWV AMP,20/SWWV STATE,ON/SWWV STOP,30000000", "AMP,10V"),
+        ("SDG2042X", "BSWV FRQ,2000/SWWV STOP,9000", "FRQ,2000HZ"),
+        ("SDG2042X", "SWWV STOP,9000/SWWV STATE,ON", "FRQ,1000HZ"),
+        ("SDG2042X", f"{ON}/SWWV STOP,9000/BSWV WVTP,RAMP/{ON}", "FRQ,4750HZ"),
     ],
 )
 def test_it_clips_without_a_word_and_what_was_clipped_stays(model, settings, shown):
@@ -92,7 +101,7 @@ def test_it_clips_without_a_word_and_what_was_clipped_stays(model, settings, sho
     answer = b.ask("C1:BSWV?")
     for part in shown.split():
         assert f",{part}," in f",{answer.partition(' ')[2]},", answer
-    assert not {e.kind for e in b.sim.log} - {"set", "change", "ask"}
+    assert not {e.kind for e in b.sim.log} - {"set", "change", "ask", "ignored"}
     assert b.ask("C2:BSWV?").startswith(
         "C2:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V"
     )

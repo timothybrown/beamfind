@@ -69,7 +69,7 @@ MODELS = {
 }
 # What the question for each kind of mode has behind STATE,ON.
 AM = ("MDWV", "AM,MDSP,SINE,SRC,INT,FRQ,100HZ,DEPTH,120")
-SWEEP = ("SWWV", "TIME,1S,STOP,1500HZ,START,500HZ,TRSR,INT,TRMD,OFF,SWMD,LINE,DIR,UP")
+SWEEP = ("SWWV", "")  # its settings are the channel's own
 BURST = ("BTWV", "PRD,0.01S,STPS,0,TRSR,EXT,TIME,1,DLAY,6.04e-07S,GATE_NCYC,NCYC")
 
 
@@ -95,13 +95,24 @@ class Channel:
     mode: tuple[str, str] | None = None
     harmonics: bool = False
     combined: bool = False
+    sweep_start: float = 500.0
+    sweep_stop: float = 1500.0
+    sweep_time: float = 1.0
+    sweep_spacing: str = "LINE"
+    sweep_direction: str = "UP"
+    sweep_source: str = "INT"
+    sweeps: int = 0  # that a program started one by one
+
+    @property
+    def highest(self) -> float:
+        return self.sweep_stop if self.mode == SWEEP else self.frequency
 
 
 @dataclass(frozen=True)
 class SimEvent:
     """One entry of the log. Kinds: ``set`` and ``ask`` (taken), ``lost`` (a setting that
-    came too soon), ``unknown`` (it does nothing and gets no answer), ``stuck`` (it blocks
-    the USB link), ``power`` and ``change``."""
+    came too soon), ``ignored`` (of a sweep that's off), ``unknown`` (it does nothing and gets
+    no answer), ``stuck`` (it blocks the USB link), ``power`` and ``change``."""
 
     t: float
     origin: Origin
@@ -238,8 +249,22 @@ class SimSiglentSDG:
                 said += ",HARMDBC,-20dBc,HARMPHASE,0"
             said = "," * self.newer + said
         elif channel.mode and channel.mode[0] == what:
-            said = f"STATE,ON,{channel.mode[1]},CARR,{self._wave(channel)}"
+            own = self._swept(channel) if what == "SWWV" else channel.mode[1]
+            said = f"STATE,ON,{own},CARR,{self._wave(channel)}"
         return f"{header} {said}"
+
+    def _swept(self, channel: Channel) -> str:
+        start, stop = channel.sweep_start, channel.sweep_stop
+        said = f"TIME,{_shown(channel.sweep_time, 'S')}"
+        said += f",STOP,{_shown(stop, 'HZ')},START,{_shown(start, 'HZ')}"
+        if self.newer:
+            said += f",CENTER,{_shown((start + stop) / 2, 'HZ')}"
+            said += f",SPAN,{_shown(stop - start, 'HZ')}"
+        said += f",TRSR,{channel.sweep_source}"
+        said += ",TRMD,OFF" * (channel.sweep_source != "EXT")
+        said += f",SWMD,{channel.sweep_spacing},DIR,{channel.sweep_direction}"
+        said += ",EDGE,RISE" * (channel.sweep_source == "EXT")
+        return said + ",SYM,8479648.0242402,IDLE_FREQ,START_FREQ" * self.newer
 
     def _coupling(self) -> str:
         if self.tracking:
@@ -288,7 +313,7 @@ class SimSiglentSDG:
 
     def _take(self, text: str) -> float:
         """Carry a setting out, and say how long it runs."""
-        found = re.fullmatch(r"C([12]):(OUTP|BSWV) (\w+)(?:,([^,]+))?", text)
+        found = re.fullmatch(r"C([12]):(OUTP|BSWV|SWWV) (\w+)(?:,([^,]+))?", text)
         exponent = re.search(r",[+-]?[\d.]+[eE]", text)
         if exponent or (found is None and text.count(",") > 1):
             self._note("stuck", text)
@@ -296,6 +321,9 @@ class SimSiglentSDG:
             return 0.0
         name = f"CH{found[1]}" if found else ""
         after = replace(self.channels[name]) if found else None
+        if found and found[2] == "SWWV" and found[3] != "STATE" and after.mode != SWEEP:
+            self._note("ignored", text)
+            return WAVE_S
         runs = after and self._set(after, *found.group(2, 3, 4))
         self._note("set" if runs else "unknown", text)
         if runs:
@@ -318,6 +346,8 @@ class SimSiglentSDG:
                 channel.inverted = value == "INVT"
                 return LOAD_S
             return None
+        if header == "SWWV":
+            return self._sweep(channel, key, value, number)
         if key == "WVTP" and value in _SHAPES:
             ran, channel.mode, channel.shape = channel.mode, None, value
             self._fit(channel)
@@ -327,6 +357,10 @@ class SimSiglentSDG:
         if key in _SHAPES[channel.shape][0].split():
             if key == "DUTY" and channel.shape == "PULSE":
                 channel.width = number / 100 / channel.frequency
+            elif key == "FRQ" and channel.mode == SWEEP:  # which moves with it
+                half = (channel.sweep_stop - channel.sweep_start) / 2
+                half = min(half, number - 1e-6)
+                channel.sweep_start, channel.sweep_stop = number - half, number + half
             elif key in _NAMES:
                 setattr(channel, _NAMES[key], number)
             else:
@@ -334,8 +368,34 @@ class SimSiglentSDG:
             self._fit(channel)
         return WAVE_S
 
+    def _sweep(
+        self, channel: Channel, key: str, value: str | None, number: float | None
+    ) -> float | None:
+        """A part of one that's on, or its switch, which leaves the rest as it was."""
+        top, words = self.models[self.model].top(channel.shape), {"SWMD": "LINE LOG"}
+        words |= {"DIR": "UP DOWN", "TRSR": "INT EXT MAN", "STATE": "ON OFF"}
+        if key in words and value in words[key].split():
+            if key == "STATE":
+                swept = value == "ON" and channel.shape in ("SINE", "SQUARE", "RAMP")
+                channel.mode = SWEEP if swept else None
+            name = {"SWMD": "spacing", "DIR": "direction", "TRSR": "source"}.get(key)
+            if name is not None:
+                setattr(channel, f"sweep_{name}", value)
+        elif key == "START" and number is not None:
+            channel.sweep_start = _clip(number, 1e-6, channel.sweep_stop)
+        elif key == "STOP" and number is not None:
+            channel.sweep_stop = _clip(number, channel.sweep_start, top)
+        elif key == "TIME" and number is not None:
+            channel.sweep_time = _clip(number, 0.001, 500)
+        elif key == "MTRIG" and value is None:
+            channel.sweeps += channel.sweep_source == "MAN"
+        else:
+            return None
+        self._fit(channel)
+        return MODE_S if key == "STATE" else WAVE_S
+
     def _peak(self, channel: Channel) -> float:
-        return 5.0 if channel.frequency > self.models[self.model].halves else 10.0
+        return 5.0 if channel.highest > self.models[self.model].halves else 10.0
 
     def _level(self, channel: Channel, key: str, volts: float) -> None:
         peak, half = self._peak(channel), channel.amplitude / 2
@@ -359,7 +419,12 @@ class SimSiglentSDG:
     def _fit(self, channel: Channel) -> None:
         """Clip what it can't do, or no longer can with a new waveform or frequency."""
         model = self.models[self.model]
-        channel.frequency = _clip(channel.frequency, 1e-6, model.top(channel.shape))
+        top = model.top(channel.shape)
+        channel.sweep_stop = min(channel.sweep_stop, top)
+        channel.sweep_start = min(channel.sweep_start, channel.sweep_stop)
+        if channel.mode == SWEEP:
+            channel.frequency = (channel.sweep_start + channel.sweep_stop) / 2
+        channel.frequency = _clip(channel.frequency, 1e-6, top)
         period, peak = 1 / channel.frequency, self._peak(channel)
         channel.offset = _clip(channel.offset, -peak, peak)
         most = 2 * (peak - abs(channel.offset))
