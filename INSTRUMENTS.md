@@ -198,6 +198,20 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
 
+### Rigol DHO800 and DHO900 (`rigol_dho800` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `DHO802`, `DHO804` | 2, 4 | 70 MHz | `1ab1:044d` | — |
+| `DHO812`, `DHO814` | 2, 4 | 100 MHz | The same | — |
+| `DHO914` | 4 | 125 MHz | The same | — |
+| `DHO924` | 4 | 250 MHz | The same | — |
+
+**We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you, over USB or its own network port, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-dho800.md) says what it can do, and the [bench sheet](bench-sheets/scope-dho800.md) would confirm it.
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory.
+
 ### Siglent SDS800X HD (`siglent_sds` driver)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |

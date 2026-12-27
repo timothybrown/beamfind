@@ -153,7 +153,9 @@ For a **Korad KA3005P supply** or one of its kin, plug its USB cable in, or a US
 
 For a **Rigol DS1000Z scope**, plug its USB cable in. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Whether a recording is new is a best guess on this scope, and each result says so. [Its page](rigol-ds1000z.md) has the rest.
 
-For a **Siglent SDS800X HD scope**, plug its USB cable in. The same goes for it as for the Rigol, and [its page](siglent-sds800x-hd.md) has the rest.
+For a **Rigol DHO800 or DHO900 scope**, plug its USB cable in, or tell Claude the IPv4 address of its network port. The same goes for it as for the DS1000Z, and [its page](rigol-dho800.md) has the rest.
+
+For a **Siglent SDS800X HD scope**, plug its USB cable in. The same goes for it as for the Rigols, and [its page](siglent-sds800x-hd.md) has the rest.
 
 For a **Keysight 34461A**, plug its USB cable straight in: it needs no serial cable. Or connect its network port, and tell Claude the IPv4 address from its network menu. Claude Code then asks you before Beamfind connects. Its driver is written from Keysight's manual, and nobody has tried it on a real one. Claude asks whether you accept that. Look which current jack holds a lead, front and rear, and what's on the rear VM Comp connector. Beamfind doesn't measure current with it ([why](meter.md#the-keysight-34461a)).
 

@@ -10,8 +10,8 @@ from scope_bench import scope_bench, scope_unit
 from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
-from beamfind.instruments._rigol_dho800 import SET_TO_NORMAL, RigolDHO800
 from beamfind.instruments.base import ToolError, check_driver
+from beamfind.instruments.rigol_dho800 import SET_TO_NORMAL, RigolDHO800
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_dho800 import Answers, SimRigolDHO800
 

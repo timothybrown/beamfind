@@ -1,8 +1,7 @@
 """Rigol's DHO800 and DHO900 oscilloscopes: the DHO802, 804, 812, 814, 914 and 924.
 
 Nobody on the project owns one. Every command is from Rigol's DHO800/DHO900 Programming
-Guide PGA39106-1110 (DHO PG), and what owners have published is marked as theirs. The
-file's name begins with an underscore, so the loader doesn't offer the driver yet.
+Guide PGA39106-1110 (DHO PG), and what owners have published is marked as theirs.
 
 It reads the 1000 points of the screen and never the scope's memory, which came under
 another channel's name for one owner. No measurement of the scope's own is asked for:

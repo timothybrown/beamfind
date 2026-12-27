@@ -272,9 +272,10 @@ stop bit, no flow control.
 ## Scope
 
 It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
-`bench_safe` (user manual 077-0724-00, p. 38), and so does the test signal of a Rigol DS1000Z or
-a Siglent SDS800X HD. On those two it's a best guess whether a recording is new: say so once,
-and point to `guide/rigol-ds1000z.md` or `guide/siglent-sds800x-hd.md`.
+`bench_safe` (user manual 077-0724-00, p. 38), and so does the test signal of a Rigol DS1000Z,
+DHO800 or DHO900 or a Siglent SDS800X HD. On those it's a best guess whether a recording is new:
+say so once, and point to `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md` or
+`guide/siglent-sds800x-hd.md`.
 
 ## On a serial port: a meter, a load or a Korad supply
 
@@ -308,7 +309,8 @@ Guide*, 34401-90004). Before the call:
 ## On a network port of its own
 
 For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module, an AFG3021B, an AFG2021 with option GL, or a Rigol DP800, for which you propose
+module, a Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, or a Rigol
+DP800, for which you propose
 USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a
 network adapter". Ask the user which one they want, since only one can be in the bench
 file. For the network, ask for the instrument's own IPv4 address, from its network menu
