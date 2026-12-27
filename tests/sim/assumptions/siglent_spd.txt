@@ -15,16 +15,19 @@ An OUTPut too soon: A sent two OFFs in quick succession. CH2 stayed on, with its
 and the status word said that it was off. Guess: every OUTPut that comes too soon does that,
 an ON and one for CH3 too: only what the supply takes the output for changes. The other
 side: it obeys at any speed. Not yet settled on the bench.
+untested: spd-off-caveat
 
 How soon is too soon: the tips ask for 10 to 100 ms behind each command, and wait 2 s behind
 an OUTPut. For A 100 ms failed at times and 300 ms seemed fine. Guess: 0.3 s behind anything
 that gets no answer, and 0.1 s behind an answer. What came before in that time counts too,
 also with a question in between. A setting or a question can come at any time, which is the
 easier guess. Not yet settled on the bench.
+untested: spd-pauses
 
 The same again: guess: an OUTPut for what the supply already takes the output for does
 nothing. So one OFF that came too soon can't be mended by another OFF, only by an ON first
 or by the key. The other side: it acts. Not yet settled on the bench.
+untested: spd-pauses
 
 A line feed: the tips end each command with one, in an example over USB. B's supply ignored
 an OUTPut with a line feed behind it, and took one without. Guess: over USB it's taken, the
@@ -43,11 +46,13 @@ letters. The other side: always four, as QS prints it (p. 30). Not yet settled o
 Series in the status: QS has no word for it (p. 31). Guess: both mode bits are set, as
 another owner read, and as the guide of RS PRO's RSPD3303X has it. The other side: neither is.
 Not yet settled on the bench.
+untested: spd-independent-only
 
 CH3: it's switched as the others are (QS p. 29), it gives 2.5, 3.3 or 5 V by a switch at the
 front and 3.2 A (QS p. 13), and no answer is about it: neither the status (QS p. 31) nor the
 measuring commands name it (QS p. 28). Guess: the switch acts at once, also while the output
 is on. Not yet settled on the bench.
+untested: spd-ch3-off
 
 A trip: with the over-current shutoff on, the output is closed once its current reaches the
 set level, and only the panel can set that (QS p. 12). Guess: each of CH1 and CH2 has its own
@@ -56,10 +61,13 @@ level, and it trips at once. Not yet settled on the bench.
 After a trip: guess: the status still says on, and nothing else tells. An OUTPut ON then does
 nothing until an OFF, by The same again. The other side: the status says off. Not yet settled
 on the bench.
+untested: spd-trip-unknown
 
 Falling volts: with nothing connected an output that was at 32 V is down to 0.5 V after a
 second, by a guess. A load empties it faster in proportion. A rise is at once, and it takes in
 no current of its own, so a battery holds it up. Not yet settled on the bench.
+untested: spd-volts-fall
+untested: spd-volts-witness
 
 Measuring CH1: QS gives MEASure:VOLTage? CH1 as its example (p. 28). Guess: it's answered.
 The other side: MEASure with CH1 gets no answer, as B found over the network. Not yet settled
@@ -69,6 +77,7 @@ Numbers: three decimals in each answer (QS pp. 28 and 29). The steps are 1 mV an
 X and 10 mV and 10 mA on the X-E, by Siglent's data sheet, which wasn't at hand for its page.
 Guess: a setting between two steps is rounded, and what's measured has the same steps. Not yet
 settled on the bench.
+untested: spd-steps
 
 Too high: CH1 and CH2 go up to 32 V and 3.2 A (QS p. 12). Guess: a setting above that is
 ignored without a sign. Not yet settled on the bench.
@@ -102,14 +111,17 @@ stays on as the last step left it. Not yet settled on the bench.
 The keys: each output has its own key, and one key switches all (QS p. 5). Guess: they work
 while a program talks to it, an output's key goes by its light, which shows what the output
 does, and the one for all turns them off if any is on. Not yet settled on the bench.
+untested: spd-keys
 
 Locked keys: a long press makes all keys invalid, and another one ends that (QS p. 21). Guess:
 commands still work, and so do CH3's switch and the power switch. Not yet settled on the
 bench.
+untested: spd-keys
 
 Power switch: the supply starts with its default settings (QS p. 3). Guess: every output is
 off, at 0 V and 3.2 A, and it answers at once, which are the easier guesses. Whether outputs
 come back on is said nowhere. Not yet settled on the bench.
+untested: spd-power-on
 
 The cable: guess: without it the outputs stay as they are, and an answer that nobody has read
 is lost. Not yet settled on the bench.

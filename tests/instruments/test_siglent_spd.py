@@ -1,0 +1,312 @@
+"""Siglent's SPD3303X on the supply class, over its simulator. The supply check judges every
+test that uses ``spd_rig``, from a log in its own words (``spd_log``)."""
+
+import contextlib
+import random
+import re
+from functools import partial
+from itertools import pairwise
+from types import SimpleNamespace
+
+import pytest
+from supply_check import RATED
+
+from beamfind.first_contact import AnswerRefused, first_contact
+from beamfind.instruments._siglent_spd import CH3, OFF_CAVEAT, Said, SiglentSPD, judged
+from beamfind.instruments.base import ToolError
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.korad_ka import NOTHING, Load
+from beamfind.sim.siglent_spd import Sides, SimSiglentSPD
+from beamfind.transports.open import Usbtmc
+from tests.conftest import FakeClock
+from tests.instruments.spd_play import BATTERY, Player, any_supply
+from tests.instruments.spd_rig import spd_rig
+
+pytestmark = pytest.mark.anyio
+LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
+
+
+@pytest.mark.parametrize(
+    "output,answers,live,why",
+    [
+        ("CH1", (0x04, 0.0, 0.0, 0x04), "off", None),
+        ("CH1", (0x05, 0.499, -0.009, 0x04), "off", None),  # at its current limit
+        ("CH1", (0x24, 0.0, 0.0, 0x24), "off", None),  # and CH2 is on
+        ("CH2", (0x24, 5.0, 0.0, 0x26), "on", None),
+        ("CH1", (0x14, 0.0, 0.0, 0x14), "on", None),  # set to 0 V, or after a trip
+        ("CH1", (0x04, 5.0, 0.0, 0x04), "unknown", "off, but it measures 5.000 V"),
+        ("CH1", (0x04, 0.5, 0.0, 0x04), "unknown", "such as a battery"),
+        ("CH1", (0x04, -12.1, 0.0, 0x04), "unknown", "such as a battery"),
+        ("CH1", (0x04, 0.0, 0.01, 0x04), "unknown", "0.010 A"),
+        ("CH2", (0x24, 0.0, 0.0, 0x04), "unknown", "0x24 and 0x4, which don't agree"),
+        ("CH2", (0x04, 0.0, 0.0, 0x24), "unknown", "don't agree on CH2"),
+        # In series and in parallel CH1 drives both, whatever CH2's own bit says.
+        ("CH2", (0x1C, 0.0, 0.0, 0x1C), "unknown", "CH2 counts as on with it"),
+        ("CH2", (0x18, 0.0, 0.0, 0x18), "unknown", "CH2 counts as on with it"),
+        ("CH2", (0x0C, 0.0, 0.0, 0x0C), "off", None),
+    ],
+)
+def test_only_answers_that_agree_say_off(output, answers, live, why):
+    found, reason = judged(Said(*answers), int(output[2:]) - 1)
+    assert found == live and (reason is None if why is None else why in reason), reason
+
+
+async def turned_on(r, volts=5, amps=0.5):
+    for channel in ("CH1", "CH2"):
+        found = await r.call("psu_configure", channel=channel, volts=volts, amps=amps)
+        assert not found.error, found.text
+    found = await r.turn_on("CH1", "CH2", timer_s="none")
+    assert found.data["outputs"] == {"CH1": "on", "CH2": "on"}, found.text
+    r.sent.clear()
+
+
+ALL = "CH1 CH2 CH3"
+
+
+@pytest.mark.parametrize(
+    "stop,named,before,goes",
+    [
+        ("bench_safe", None, None, ALL),
+        ("psu_output_off", None, None, ALL),
+        ("psu_output_off", ["CH1"], None, "CH1"),
+        ("psu_output_off", ["CH2"], None, "CH2"),
+        ("psu_output_off", None, "a lost answer", ALL),
+        # By another session, in the middle of a call.
+        ("psu_output_off", None, "a setting", ALL),
+        ("bench_safe", None, "the pause behind a setting", ALL),
+        ("bench_safe", None, "a stop of CH1", f"CH1 {ALL} {ALL}"),
+        ("psu_output_off", ["CH2"], "series", f"CH2 {ALL}"),  # CH1 drives both
+        ("psu_output_off", ["CH1"], "a battery", f"CH1 {ALL}"),
+        ("psu_output_off", None, "locked keys", ALL),
+    ],
+)
+async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
+    tmp_path, monkeypatch, stop, named, before, goes
+):
+    """CH3's last, and only if it's a stop of both others. The volts still fall then."""
+    async with spd_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r, volts=14)
+        r.sim.panel_output("CH3")
+        if before == "a battery":
+            r.sim.connect("CH1", BATTERY)
+        elif before == "series":
+            r.sim.panel_mode("series")
+        elif before == "locked keys":
+            r.sim.panel_lock()
+        elif before == "a lost answer":
+            r.lose = ["MEASure:VOLTage? CH1"]
+            assert (await r.call("psu_status")).error
+        if before == "a stop of CH1":
+            waiting = r.stop_behind(stop, "MEASure:VOLTage? CH1")
+            await r.call("psu_output_off", channels=["CH1"])
+        elif before in ("a setting", "the pause behind a setting"):
+            place = "at once" if before == "a setting" else "pause"
+            waiting = r.stop_behind(stop, "CH1:VOLTage 9", place=place)
+            given = {"channel": "CH1", "expect_before": {"volts": 14.0, "amps": 0.5}}
+            await r.call("psu_set_live", **given, timer_s=60.0, volts=9, amps=0.6)
+            assert "CH1:CURRent 0.6" not in r.texts
+        else:
+            found = await r.call(stop, **({} if named is None else {"channels": named}))
+            waiting = None
+        if waiting:
+            [(asked, call)] = waiting
+            found = await call
+            off = next(
+                at for at, text in r.sent if at > asked and text == "OUTPut CH2,OFF"
+            )
+            assert off - asked < 1.5  # it doesn't wait for volts that still fall
+        offs = [text[7:10] for text in r.texts if text.endswith(",OFF")]
+        assert offs == goes.split(), r.texts
+        # Each has its pause: 0.3 s behind anything that gets no answer.
+        for (at, first), (then, second) in pairwise(r.sent):
+            if "OUTPut" in second:
+                assert then - at >= (0.119 if "?" in first else 0.299), (first, second)
+        reads = {n: "off" if n in offs else "on" for n in ("CH1", "CH2")}
+        assert r.sim.live() == {"CH1", "CH2", "CH3"} - {*offs} and found.took < 12
+        report = found.data.get("units", {}).get("psu", found.data)
+        assert report["cannot_switch"] == [CH3] and OFF_CAVEAT in report["notes"]
+        held, said = before == "a battery", " ".join(report["notes"])
+        assert report["outputs"] == reads | ({"CH1": "unknown"} if held else {})
+        assert ("such as a battery. Press the key of each output" in said) is held, said
+
+
+@pytest.mark.parametrize(
+    "mode,sides,says",
+    [
+        ("series", {}, "Series or parallel mode is on"),
+        ("series", {"series": 0}, "Series or parallel mode couldn't be read"),
+        ("parallel", {}, "Series or parallel mode is on"),
+        ("timer", {}, "CH2's timer is on"),
+    ],
+)
+async def test_what_can_move_an_output_blocks_a_setting_and_an_on_and_no_stop(
+    tmp_path, monkeypatch, mode, sides, says
+):
+    """Also if somebody turns it on after Beamfind has looked for it."""
+    async with spd_rig(tmp_path, monkeypatch, sides=Sides(**sides)) as r:
+
+        def press():
+            if mode == "timer":
+                return r.sim.panel_timer("CH2", (9, 1, 500))
+            return r.sim.panel_mode(mode)
+
+        def quiet():
+            sets = [text for text in r.texts if "?" not in text]
+            r.sent.clear()
+            return not sets
+
+        def let_go():
+            r.sim.panel_timer("CH2")
+            r.sim.panel_mode("independent")
+
+        await turned_on(r)
+        change = partial(r.call, "psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
+        r.behind, r.act = ["MEASure:CURRent? CH1"], press
+        found = await change()
+        assert found.error and "isn't off any more" in found.text and quiet()
+        found = await change()
+        assert found.error and says in found.text and quiet(), found.text
+        assert not (await r.call("psu_output_off")).error and r.sim.live() == set()
+        let_go()
+        given = {"channel": "CH1", "volts": 4.0}
+        found = await r.call("psu_preview_output_on", channels=["CH1"], timer_s=60.0)
+        turn_on = partial(r.call, "psu_output_on", **found.data["arguments"])
+        r.sent.clear()
+        for call, looks in (
+            (partial(r.call, "psu_configure", **given), 1),
+            (turn_on, 2),  # in the last look, after the Yes
+        ):
+            r.behind, r.act = ["MEASure:CURRent? CH1"] * looks, press
+            found = await call()
+            assert found.error and "isn't off any more" in found.text, found.text
+            assert quiet()
+            found = await call()
+            assert found.error and says in found.text and quiet(), found.text
+            let_go()
+        assert r.sim.live() == set() and not (await turn_on()).error
+        # And CH3's ON never goes out, in an approved turn-on either.
+        assert (await r.call("psu_preview_output_on", channels=["CH3"])).error
+        switch = r.app.catalogs["psu"].entry("output.state").set
+        monkeypatch.setattr(r.driver, "energizing", True)
+        passed = []
+        for state in (False, True):
+            with contextlib.suppress(ToolError):
+                r.driver.check_wire(switch, {"channel": "CH3", "state": state})
+                passed.append(state)
+        assert passed == [False]
+
+
+async def test_an_answer_that_is_not_one_is_never_a_value(tmp_path, monkeypatch):
+    async with spd_rig(tmp_path, monkeypatch) as r:
+        await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
+        await r.call("psu_configure", channel="CH2", volts=3.3, amps=0.1)
+        r.sim.connect("CH1", Load(20))
+        r.sim.connect("CH2", Load(20))
+        # Each output's own, also where both are read before either is said.
+        measured = (await r.turn_on("CH2", "CH1")).data["measured"]
+        nothing = {"watts": None}
+        assert measured["CH1"] == nothing | {
+            "volts": 5,
+            "amps": 0.25,
+            "regulation": "CV",
+        }
+        assert measured["CH2"] == nothing | {
+            "volts": 2,
+            "amps": 0.1,
+            "regulation": "CC",
+        }
+        whole = {"output": "on", "volts_set": 5.0, "amps_set": 0.5} | measured["CH1"]
+        lost = dict.fromkeys(("volts", "amps", "regulation")) | {"output": "unknown"}
+        for odd, gone in (
+            (None, {}),
+            ("SYSTem:STATus?", lost),
+            ("MEASure:VOLTage? CH1", lost),
+            ("MEASure:CURRent? CH1", lost),
+            ("CH1:VOLTage?", {"volts_set": None}),
+        ):
+            r.odd = [odd]
+            found = await r.call("psu_status")
+            assert found.data["outputs"]["CH1"] == whole | gone, (odd, found.text)
+            answered = re.findall(r"answered ([^\"]+) with '7;7'", found.text)
+            assert {*answered} == {odd} - {None}
+            assert found.data["outputs"]["CH2"]["output"] == "on"
+        # With an odd one in a stop none counts, and it starts again on a new connection.
+        r.odd = ["MEASure:VOLTage? CH2"]
+        r.sent.clear()
+        assert not (await r.call("psu_output_off")).error
+        assert "OUTPut CH1,OFF" in r.texts[r.texts.index("*IDN?") :]
+        # One that never comes is a fault, and nothing goes out behind it.
+        r.lose = ["CH1:CURRent?"]
+        assert (await r.call("psu_status")).error and r.texts[-1] == "CH1:CURRent?"
+        assert (await r.call("psu_output_off")).data["outputs"]["CH1"] == "off"
+        # One that never measures CH1 still gets every OFF, and none is called off by it.
+        r.sim.panel_output("CH1")
+        r.sim.sides = Sides(measures_ch1=False)
+        r.sent.clear()
+        found = await r.call("psu_output_off")
+        assert found.error or found.data["outputs"]["CH1"] == "unknown", found.text
+        assert r.sim.live() == set() and "OUTPut CH3,OFF" in r.texts
+        r.sim.sides = Sides()
+        assert not (await r.call("psu_output_off")).error
+
+
+@pytest.mark.parametrize(
+    "name,says",
+    [
+        ("Siglent Technologies, SPD3303X, 1234567, 1.01.01.02.05,V3.0", None),
+        ("Siglent Technologies,SPD3303X-E,1234567,1.01.01.02.05,V3.0", None),
+        ("Siglent Technologies,SPD3303X,1234567,,", "firmware"),
+        ("Siglent Technologies,SPD3303X,1234567", "not the four fields"),
+        (
+            "Siglent,SPD3303C,1234567,1.01.01.02",
+            "the SPD3303C, since its status has another form",
+        ),
+        (
+            "Siglent Technologies,SPD1168X,1234567,2.1,V1",
+            "the SPD1168X, since it has one output",
+        ),
+        (
+            "Siglent Technologies,SPD1305X,1234567,2.1,V1",
+            "the SPD1305X, since it has one output",
+        ),
+        ("RS PRO,RSPD3303X,1234567,1.01,V3.0", "nobody has compared the two"),
+        ("ACME,SPD3303X,1234567,1.01,V3.0", "maker: expected 'Siglent Technologies'"),
+        ("STMicroelectronics,Demo,1234567,1.01", "isn't one this driver lists"),
+    ],
+)
+def test_who_it_is_and_who_is_refused_by_name(name, says):
+    clock = FakeClock()
+    sim = SimSiglentSPD(clock=clock.monotonic)
+    sim._reply = lambda text: name
+    times = {"clock": clock.monotonic, "sleep": clock.sleep}
+    port = SimKernelPort(sim, **times)
+    [link] = SiglentSPD.reached_by
+    assert type(link) is Usbtmc
+    link = link.over(SiglentSPD, None, lambda: port, **times)
+    ask = partial(first_contact, [SiglentSPD], lambda: link, clock=clock.monotonic)
+    if says is not None:
+        with pytest.raises(AnswerRefused, match=says):
+            ask(audit=lambda *sent: None)
+    else:
+        found = ask(audit=lambda *sent: None).identity
+        assert (found.serial, found.firmware) == ("1234567", "1.01.01.02.05-V3.0")
+        rated = SiglentSPD.rated(SimpleNamespace(row=found.row), "CH2")
+        assert (rated.volts, rated.amps) == RATED[found.row.idn_model]["CH2"]
+        assert rated.volts_step == rated.amps_step == sim_step(found.row.idn_model)
+    assert port.writes == [b"*IDN?\n"] and port.clear_calls == port.stb_calls == 0
+
+
+def sim_step(model):
+    return SimSiglentSPD(model, clock=lambda: 0).step
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("link", ["good", "bad"])
+async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, link, seed):
+    """Whatever Claude, a person and the link do, in any order. The supply check judges it."""
+    rnd = random.Random(f"{link}{seed}")
+    async with spd_rig(tmp_path, monkeypatch, **any_supply(rnd)) as r:
+        player = Player(r, rnd, link)
+        await player.play()
+        await player.end()
+        assert r.sim.loads["CH1"] == NOTHING
