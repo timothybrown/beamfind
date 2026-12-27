@@ -16,6 +16,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus scopes | 15 min | 40 min | A probe |
+| [scope-sds800xhd.md](scope-sds800xhd.md) | Siglent SDS802X HD, 804X HD, 812X HD, 814X HD, 822X HD and 824X HD scopes | 15 min | 40 min | A probe |
 | [scope-2465b.md](scope-2465b.md) | Tektronix 2445B, 2455B, 2465B and 2467B scopes with Option 10, behind a network adapter | 20 min | 40 min | A generator, a BNC cable |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
 | [meter34461a.md](meter34461a.md) | Keysight 34461A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |

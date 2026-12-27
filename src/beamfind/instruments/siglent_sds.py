@@ -95,6 +95,7 @@ _DEPTH = re.compile(r"(\d+(?:\.\d+)?)([KMG]?)")
 _DIGITS = re.compile(r"CUST(?:OM)?,(\d+)")  # its other words have 7 and 14
 
 DIVISIONS = 10  # p. 1037
+FASTEST = 2e9  # samples a second, with one channel on
 DIGITS = 7  # what a number needs to read back as it was sent
 # Owners lost commands for up to 0.5 s after a new time base.
 AFTER_TIMEBASE_S = 0.6
@@ -471,8 +472,8 @@ class SiglentSDS(UncountedScope):
     def scope_details(
         self, ctx: SequenceContext, trigger: TriggerSettings
     ) -> ScopeDetails:
-        """The next recording has as many points as the rate gives over the screen, and no more
-        than the depth. ``zoom`` stays unread if another mode does, so that nothing is taken for a
+        """The next recording has as many points as the highest rate gives over the screen, or
+        fewer, and no more than the depth. A stopped scope's rate may be its old one. ``zoom`` stays unread if another mode does, so that nothing is taken for a
         plain recording that may not be one."""
         coupling = noise = None
         if trigger.type == "edge":
@@ -494,8 +495,8 @@ class SiglentSDS(UncountedScope):
         rate = self._above_0(ctx, "acquire.rate")
         scale = self._above_0(ctx, "timebase.scale")
         coming = self._depth(ctx)
-        if None not in (coming, rate, scale):  # a stopped scope may give its old rate
-            coming = min(coming, round(rate * scale * DIVISIONS))
+        if coming is not None and scale is not None:
+            coming = min(coming, round(FASTEST * scale * DIVISIONS))
         return ScopeDetails(
             sample_rate_hz=rate,
             time_mode=self._word(ctx, "acquire.mode", _TIME_MODES),
@@ -597,7 +598,7 @@ class SiglentSDS(UncountedScope):
             raise Turned(NO_RECORDING)
         self._ask_for(ctx, n, points)
         before = self._about(ctx, ch)
-        with ctx.busy(60, f"reading {ch}'s points"):
+        with ctx.busy(70, f"reading {ch}'s points"):
             self._check_on(ctx, ch)
             reply = ctx.query_bytes("waveform.data")
         # An owner's scope locked its panel at a read.
@@ -636,7 +637,7 @@ class SiglentSDS(UncountedScope):
         # P. 1036, as the same owner found it. The table on p. 1032 has it otherwise. If the
         # preamble's delay isn't the middle's time, say so.
         if offset_s is not None and abs(said.delay_s - offset_s) > said.step_s / 2:
-            ctx.note(TIMES)
+            self.doubt(TIMES)
         import numpy as np
 
         kept: dict[str, Any] = {

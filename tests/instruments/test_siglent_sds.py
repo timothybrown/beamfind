@@ -8,8 +8,8 @@ from scope_bench import scope_bench, scope_unit
 from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
-from beamfind.instruments._siglent_sds import CACHE, TIMES, SiglentSDS
 from beamfind.instruments.base import ToolError
+from beamfind.instruments.siglent_sds import CACHE, TIMES, SiglentSDS
 from beamfind.scope.uncounted import RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
@@ -204,6 +204,8 @@ async def test_a_recording_is_called_new_only_if_it_is(
             w for w in judged(app, sim, out, began) if not also or also not in w
         ] == []
         assert (RAN_ON in out["notes"]) is (also is not None)
+        kept = await call("capture_info", capture_id=out["capture_id"])
+        assert (RAN_ON in str(kept)) is (also is not None)
         by = {"trigger": "trigger or Force key", "force": "forced by Beamfind"}
         assert out["trigger"] == by.get(found, "not known")
         assert (out["recording"] == "new") is (found in by)
@@ -319,8 +321,9 @@ async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why)
             assert await call("scope_capture", channels=["CH2"], if_no_trigger="force")
             sim.panel_set(depth=10_000)  # and what it holds is long
             assert await call("scope_capture", if_no_trigger="force")
-            # Many points allowed, and few taken. Then few allowed, and the rate is old.
-            sim.panel_set(depth=10_000_000, time_scale=1e-6)
-            assert await call("scope_capture", if_no_trigger="force")
-            sim.panel_set(depth=10_000, time_scale=1e-3)
+            # Many allowed, and the rate is still that of few.
+            sim.panel_set(depth=10_000_000)
+            assert "each channel has 10,000,000" in await call("scope_arm", fails=True)
+            # Many allowed, and few taken in so short a time.
+            sim.panel_set(time_scale=1e-6)
             assert await call("scope_capture", if_no_trigger="force")

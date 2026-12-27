@@ -514,17 +514,7 @@
       "description": "Channel <n>'s input impedance: ONEMeg for 1 megohm or FIFTy for 50 ohm. Not every model has both.",
       "pattern": "CHANnel<n>:IMPedance",
       "infixes": {"n": [1, 4]},
-      "set": {
-        "wire": ":CHANnel{n}:IMPedance",
-        "effect": "CONFIGURE",
-        "refused": "never sent because 50 ohm loads the circuit, and too much voltage can damage a 50 ohm input. Change it at the scope's panel"
-      },
-      "query": {
-        "wire": ":CHANnel{n}:IMPedance?",
-        "effect": "PASSIVE",
-        "reply": "line",
-        "refused": "never sent because this scope has only 1 megohm inputs, and may not answer. A lost answer costs the connection"
-      }
+      "refused": "never sent because this scope has only 1 megohm inputs, and may not answer. 50 ohm would load the circuit, and too much voltage can damage such an input"
     },
     {
       "id": "timebase.scale",
@@ -1031,7 +1021,7 @@
         "wire": ":WAVeform:DATA?",
         "effect": "PASSIVE",
         "reply": "binary",
-        "deadline_s": 30.0,
+        "deadline_s": 60.0,
         "max_bytes": 2500013,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"sds800xhd": [":WAVeform:DATA?"]}

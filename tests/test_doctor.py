@@ -25,6 +25,7 @@ from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
+from beamfind.instruments.siglent_sds import SiglentSDS
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
@@ -250,6 +251,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         Keysight34461A,
         RigolDP800,
         RigolDS1000Z,
+        SiglentSDS,
         TekAFGFamily,
         TekAFG3000,
         TekMSO2000Family,

@@ -481,6 +481,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     bytes_a_point: ClassVar[int] = 1
     most_points: ClassVar[int | None] = None
     _armed: _Reference | None = None
+    _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
     @classmethod
     def check_class(cls) -> None:
@@ -847,9 +848,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         timeout_s = args.timeout_s or 10.0
 
         def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
+            self._doubts = ()
             if not new:
                 return self._screen(ctx, args.channels, *keep)
             reference = self._reference(ctx, args.channels, call.session.token)
+            self._doubts = ()
             self.single(ctx)
             wait = max(timeout_s, reference.before_s + 0.5)
             forced = self._triggers(ctx, reference, wait, args.if_no_trigger, stop=True)
@@ -897,7 +900,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         <instrument>_capture's: read the notes first."""
 
         def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
-            armed = self._armed
+            armed, self._doubts = self._armed, ()
             if armed is None:
                 why = "nothing is armed, or a setting or a new recording ended it"
             elif armed.owner != (call.session.token, ctx.unit.generation):
@@ -1027,7 +1030,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self.force(ctx)
             self.sleep(fills)
             if self.poll_running(ctx):  # some may run on after it
-                ctx.note(RAN_ON)
+                self.doubt(RAN_ON)
             self._halt(ctx)
             return True
         if stop:
@@ -1039,6 +1042,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             next_step="check the trigger's source and level, or ask for"
             ' if_no_trigger="force"',
         )
+
+    def doubt(self, text: str) -> None:
+        """Say with the result, and keep with the recording, why its numbers may be wrong."""
+        self._doubts = tuple(dict.fromkeys((*self._doubts, text)))
 
     def _stopped_for(self, ctx: SequenceContext, holds: float, wait: float) -> bool:
         end, since = ctx.clock() + wait, None
@@ -1178,7 +1185,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 first += [UNTRIED, points_are, LEFT_STOPPED]
             if by == "triggered":
                 first.append(BY_TRIGGER)
-            notes = [*first, *left_out, *moments]
+            notes = [*first, *self._doubts, *left_out, *moments]
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
             if before.acquisition.mode == "average":
