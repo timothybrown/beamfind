@@ -178,6 +178,17 @@ class Keithley197(KeithleyX):
         " factory for a 197 and 24 for a 175. If Beamfind says that it doesn't ask the address"
         " again by itself, ask it again with bench_identify_network, which the user approves"
     )
+    rel_key = "REL"
+    wait_s = 5.0
+    if_silent = (
+        "Have the user check that it's on, on line power, since its interface doesn't work from"
+        " the battery, that its cable is in, and that its address is the one in the bench"
+        " file's link. If another program left it waiting for a trigger, switching it off and"
+        " on ends that"
+    )
+    if_it_stands_still = (
+        "The next measure call tries again, or the user switches it off and on."
+    )
     # The function, the range, REL, how a reply ends, the trigger, the logger on a 197, two
     # masks for service requests and the last character of a reply (Figure 4-1, p. 4-7; 1753
     # p. 3-12).
@@ -218,6 +229,7 @@ class Keithley197(KeithleyX):
             settings.append(f"R{code}")
         if args.rel is not None:
             settings.append("Z0")
+        settings.append("G0")
         # Another function has a baseline of its own, or none.
         rel = args.rel
         if rel is None and same:
