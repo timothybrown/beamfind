@@ -16,6 +16,11 @@ class GeneratorHooks(ABC):
     # Seconds between one channel's first OFF of a stop and the next one's, for a family
     # that can lose one that comes too soon after another. The first waits for nothing.
     off_gap_s = 0.0
+    # Whether each waveform comes with values of its own, so that what else a change asks
+    # for can only be judged and put in order once the new waveform has been read.
+    waveform_first = False
+    # What nobody but the user can know about a live output, in the approval's words.
+    approval_caveat: str | None = None
 
     @abstractmethod
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
@@ -48,10 +53,17 @@ class GeneratorHooks(ABC):
         with a mode or a waveform that can go past the levels it shows."""
         return None
 
+    def unseen(self, channel: str, settings: Settings) -> str | None:
+        """What this instrument can't say about ``settings`` though more could come out than
+        they show, in a sentence that names the channel, or None. The status and each
+        approval say it, and the peaks still count as known."""
+        return None
+
     def coupling(self, ctx: SequenceContext) -> str | None:
         """What makes a change of one channel reach another one now, in one sentence that
         also says how to end it, or None. If it can't be read, say that. The status shows
-        it. A family whose channels are always independent keeps this default."""
+        it, and nothing is set or turned on meanwhile. A family whose channels are always
+        independent keeps this default."""
         return None
 
     @abstractmethod
@@ -66,8 +78,8 @@ class GeneratorHooks(ABC):
 
     def frequency_ceiling(self, shape: Setting) -> float | None:
         """The highest frequency, in Hz, the generator takes for ``shape`` (as
-        configure names it) where the bench has shown one below the catalog's
-        own bound, else None. A request past it is refused before any write."""
+        configure names it) where the bench or a data sheet gives one below the
+        catalog's own bound, else None. A request past it is refused before any write."""
         return None
 
     def range_problem(
@@ -78,6 +90,14 @@ class GeneratorHooks(ABC):
         ranges that depend on other settings, where nobody has seen the generator refuse a
         value outside them. Nothing of a change it objects to is sent. A family
         that leaves that to the generator keeps this default."""
+        return None
+
+    def live_problem(
+        self, channel: str, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """Why ``changes`` can't be made on top of ``settings`` while the channel is on, in
+        a sentence that also says what to do, or None. Nothing of such a change is sent. A
+        family that can change everything live keeps this default."""
         return None
 
     @abstractmethod

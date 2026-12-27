@@ -1,0 +1,144 @@
+# Siglent SDG sheet
+
+For the person at the bench, and the Claude Code session that runs the steps with them.
+
+> **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
+
+**For:** a Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X or SDG1062X. No step sets more than 1 Vpp or 0.5 V DC.
+
+**You may be the first to try this.** Beamfind's commands for these generators come from Siglent's guide, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the two Output keys the whole time.** In doubt, use the power switch.
+
+**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, and USB if you like.
+
+| | Parts | Time | Approval prompts |
+|---|---|---|---:|
+| **Short version** | 1 to 3 | About 15 minutes | 1 |
+| **Full sheet** | 1 to 5 | About 30 minutes | 3 |
+| **Over USB** | 6 | About 15 minutes more | 3 |
+
+The short version is worth sending by itself.
+
+## What you need
+
+- The generator, already in Beamfind's bench file, by its network port. If it isn't there, type `/mcp__beamfind__setup` first.
+- **Bench limits of −1 V to +1 V or wider for both channels, with the load `high_z`.** Step 1 checks.
+- **A scope** with two inputs at 1 MΩ, and two BNC cables. Set its probe factor to 1X. No 50 Ω terminator anywhere.
+
+## Wiring
+
+**Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. Nothing on Aux In/Out and 10 MHz In/Out on the back: they can be live with both outputs off.
+
+## How to stop
+
+**Say "stop" at any time.** Claude calls `gen_output_off()` first and asks questions afterwards.
+
+**At the panel:** if a channel's Output key is lit, press it once, briefly. It toggles: a key that's dark turns its channel on. Not sure? Use the power switch.
+
+**If something looks wrong,** stop it, end the sheet there, and send what you have.
+
+## Rules for Claude
+
+The rules in the [generator sheet](generator.md#rules-for-claude) hold here too, with `gen` for `afg` and two channels. Also:
+
+- **After every turn-on and turn-off, ask for both Output keys and the scope before you say what Beamfind read.** If one of them says on while Beamfind says off, that's a **Stop**, and the most useful thing this sheet can find.
+- **Two channels:** unless the step expects it, one that's on or reads `unknown` is a **Stop**.
+- **If Beamfind can't make sense of an answer,** its note quotes the command and the answer. Write both down, without the serial number.
+
+---
+
+## Part 1: read it, with both outputs off
+
+**1. Read everything.** `bench_status()`, then `bench_reserve(instruments=["gen"], minutes=120, purpose="Bench sheet", label="Siglent SDG sheet")`, then `gen_status()`.
+- **Expect:** the model and firmware, and CH1 and CH2 both `off`. `limits` covers −1 V to +1 V at High Z for both. No note quotes an answer that Beamfind couldn't make sense of, and no notice says that the channels depend on each other.
+- **Ask:** "Are both Output keys dark? What waveform, frequency, amplitude, offset and load does the screen show for each channel?" **Write down** both channels' `settings`, to put back at the end.
+- **If not:**
+  - A channel is on: **Stop**.
+  - The channels depend on each other, or a mode such as AM or a sweep is on: ask the person to write down how it's set, and to switch it off at the panel. Then read again.
+  - The first call fails, and says that `gen` may not know a question: write that down, call `gen_output_off()`, and read again. From then on each approval says that harmonics can't be read, so the person checks **Waveforms**, **Sine**, **Harmonic** on the screen first.
+  - An answer that Beamfind couldn't make sense of: write it down, and end the sheet here. That's worth sending.
+
+**2. The Output keys.** Nothing is connected.
+- **Ask:** "Press CH1's Output key once, briefly. Is it lit now?" Then `gen_status()`. **Expect:** CH1 `on`, CH2 `off`.
+- **Ask:** "Press it once more. Is it dark?" Then `gen_status()`. **Expect:** both `off`. Then the same with CH2.
+- **If not:** if a key does nothing, **Note it**, and use the power switch as your stop for the rest of the sheet.
+
+## Part 2: set it, with both outputs off
+
+**3. Two signals.** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`, then `gen_configure(channel="CH2", shape="square", frequency=2000, high=0.5, low=0)`.
+- **Expect:** each `after` has the values of the call, `output` is `off`, and `unexpected` is empty.
+- **Ask, after each:** "What does the screen show for that channel?" The load should say High Z.
+
+**4. A pulse, then DC.** `gen_configure(channel="CH2", shape="pulse", frequency=10000, pulse_width=0.00002, high=0.5, low=0)`, then `gen_configure(channel="CH2", shape="dc", offset=0.5)`.
+- **Expect and ask:** as in step 3.
+
+**5. More than it can do.** `gen_configure(channel="CH1", amplitude=16, offset=3)`
+- **Expect:** **Refused**, since the peaks would reach 11 V.
+- **Ask:** "Does the screen still show 1 Vpp and 0 V for CH1?"
+
+## Part 3: both on, both off
+
+**Now connect the scope,** with both keys dark.
+
+**6. Both on. Prompt.** `gen_preview_output_on(channels=["CH1", "CH2"], timer_s=300)`, then `gen_output_on` with its `arguments`.
+- **Before the call, ask:** "The prompt should name CH1 with a 1 kHz sine of 1 Vpp, inside −0.55 V to +0.55 V, and CH2 with 0.5 V DC, inside +0.45 V to +0.55 V, each with a timer of 300 seconds. Is anything unclear in it?"
+- **Expect:** both `on`.
+- **Ask:** "Are both keys lit? What does the scope show on each input?" It should be 1 V peak to peak, and 0.5 V DC.
+- **If not:** twice or half the voltage means that the load doesn't match the wiring, on the generator or on the scope: **Stop**. So is one channel that stayed off: write down what the result says about it.
+
+**7. Both off, without naming them.** `gen_output_off()`
+- **Expect:** both `off`.
+- **Ask:** "Are both keys dark? Is the scope at 0 V on both inputs, the DC one too?"
+- **If not:** **Stop**, starting at the keys.
+
+**That's the short version.** To finish here, go to [Put it back](#put-it-back).
+
+## Part 4: one by one, the timer and `bench_safe`
+
+**8. Both on again, and a live change. Prompt.** As step 6. Then `gen_configure(channel="CH1", amplitude=0.8)` and `gen_configure(channel="CH1", shape="square")`.
+- **Expect:** the first one goes without an approval prompt, and CH1 stays on. The second one is **Refused**: the shape changes only while the channel is off.
+- **Ask:** "What does the scope show on input 1? Did it jump or drop out in between?" It should be a sine of 0.8 V peak to peak.
+
+**9. CH1 off, and CH2 stays.** `gen_output_off(channels=["CH1"])`
+- **Expect:** CH1 `off`, CH2 `on`.
+- **Ask:** "Is CH1's key dark and CH2's lit? Is input 2 still at 0.5 V?"
+
+**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a no, use `gen_output_off()`. Then `bench_safe()`.
+- **Expect:** both channels `off`.
+- **Ask:** "Are both keys dark?"
+
+**11. The timer. Prompt.** As step 6, with `timer_s=60`. Then don't touch anything.
+- **Expect:** both go off by themselves after about a minute. `gen_status()` then says `off` for both.
+- **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
+- **If not:** `gen_output_off()`, and **Stop** if a key is still lit.
+
+## Part 5: tracking
+
+**12. Tracking on, and Beamfind holds back.** Both off. Ask the person to press **Utility**, **CH Copy Coupling**, and to switch **Track** on. **CH2 can come on by itself in this part.** Only the scope may be connected.
+- **Then:** `gen_status()`. **Expect:** a notice that the channels depend on each other, with tracking named.
+- **Then:** `gen_configure(channel="CH1", amplitude=0.5)`. **Expect:** **Refused**, with the same reason.
+- **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says why.
+
+**13. Does CH2 switch along?** Nobody has told us, so this is one of the most useful answers.
+- **Ask:** "Press CH1's Output key once. Which keys are lit now? What does the scope show on each input?"
+- **Then:** `gen_status()`, and compare. Then `gen_output_off(channels=["CH1"])`. **Ask:** "Which keys are lit now?"
+- **Then:** `gen_output_off()`. **Expect:** both `off`, though tracking is on. **Ask:** "Are both keys dark?"
+- Ask the person to switch **Track** off again.
+
+## Part 6: over USB, if you like
+
+Owners have had trouble with this port on Linux, so a sheet that stops here tells us a lot. **If a call gets no answer, use the Output keys, not Claude.**
+
+**14. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
+- **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed.
+
+**15. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 6 and 7.
+- **Expect:** as there, and no call fails.
+- **If not:** write down which call failed and what it said. Unplug the cable and plug it in again, then `gen_output_off()`. If that fails too, switch the generator off and on.
+
+## Put it back
+
+1. `gen_output_off()`, and both keys are dark. Take the scope off.
+2. `gen_configure` with each channel's settings from step 1. If a channel had a mode on, the person sets that at the panel. So is a load that wasn't High Z.
+3. `gen_status()`: both `off`, and the settings match step 1. Then `bench_release(instruments=["gen"])`.
+4. If you did part 6 and want the network port back, Claude changes the entry again.
+5. Fill in the form in [result.md](result.md) and call `bench_report`. Say in it which part you got to, and whether it was the network port or USB.

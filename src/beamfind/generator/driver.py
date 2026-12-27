@@ -306,10 +306,28 @@ class GeneratorDriver(GeneratorHooks, Driver):
             f"{unit}: {GRANT_TIMER_NOTE.format(listed(self.can_fail))}",
         ]
 
-    def _notes(self, *terms: Any, change: bool = False) -> list[str]:
-        """``approval_notes`` of this generator, by the link that it has."""
+    def _unseen(self, currents: Mapping[str, ChannelStatus]) -> list[str]:
+        said = (self.unseen(ch, c.settings) for ch, c in currents.items())
+        return [line for line in said if line]
+
+    def _require_shown(
+        self, ctx: SequenceContext, currents: Mapping[str, ChannelStatus], tool: str
+    ) -> None:
+        """An armed call shows the user no notes, whenever its grant was approved."""
+        if ctx.authority.route == "arming" and self._unseen(currents):
+            raise ToolError(
+                f"Use {self.unit.name}_{tool} without the grant, so that you see what"
+                " Beamfind can't read.",
+                unit=self.unit.name,
+            )
+
+    def _notes(self, currents: Any, *terms: Any, change: bool = False) -> list[str]:
+        """``approval_notes`` of this generator, by the link that it has, and what
+        ``currents`` can't say."""
         link = listed(self.can_fail)
-        return approval_notes(*terms, self.always_live(), change=change, link=link)
+        lines = approval_notes(*terms, self.always_live(), change=change, link=link)
+        lines += self._unseen(currents)
+        return [*lines, *([self.approval_caveat] if self.approval_caveat else [])]
 
     def on_connect(self, ctx: SequenceContext) -> None:
         # The worker has already confirmed the identity on this connection.
@@ -444,7 +462,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         for ch, current in channels.items():
             channels[ch] = self._shown_covered(ctx, ch, current, arming)
-        notices = [*ctx.unit.notices, *self.limit_notices()]
+        notices = [*ctx.unit.notices, *self.limit_notices(), *self._unseen(channels)]
         if (coupled := self.coupling(ctx)) is not None:
             notices.append(coupled)
         if (
@@ -528,9 +546,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 for key in ("load", "shape", "amplitude", "offset")
             )
         ):
-            raise ToolError(
-                f"The signal peaks are unknown. Check {self.unit.name}_status."
-            )
+            raise self._peaks_unknown(settings)
         for mode in current.external_inputs:
             if (
                 changes.get(mode) is True
@@ -571,6 +587,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self, ctx: SequenceContext, channel: str, current: ChannelStatus
     ) -> ChannelStatus:
         """Only these two changes are safe without an output reading."""
+        if self.peaks_unknown(current.settings) is not None:
+            raise self._peaks_unknown(current.settings)
         load = current.declared_load
         change_load = current.settings["load"] != load
         change_unit = current.settings["unit"] != "Vpp"
@@ -600,8 +618,29 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 next_step=f"Check {self.unit.name}_status.",
             )
         if current.peaks is None:
+            raise self._peaks_unknown(current.settings)
+
+    def _peaks_unknown(self, settings: Settings) -> ToolError:
+        """In the family's own words, if it has any for these settings."""
+        why = self.peaks_unknown(settings) or "The signal peaks are unknown."
+        return ToolError(f"{why} Check {self.unit.name}_status.")
+
+    def _require_independent(self, ctx: SequenceContext) -> None:
+        """Before the first write of a call that sets a channel or turns one on."""
+        if (coupled := self.coupling(ctx)) is not None:
             raise ToolError(
-                f"The signal peaks are unknown. Check {self.unit.name}_status."
+                f"{coupled} Nothing was sent.",
+                unit=self.unit.name,
+                next_step=f"After that, check {self.unit.name}_status.",
+            )
+
+    def _require_live(
+        self, channel: str, changes: dict[str, Setting], current: ChannelStatus
+    ) -> None:
+        problem = self.live_problem(channel, changes, current.settings)
+        if problem is not None:
+            raise ToolError(
+                f"{problem} None of these settings was sent.", unit=self.unit.name
             )
 
     def _off_order(
@@ -664,15 +703,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
 
     def require_range(
-        self, changes: dict[str, Setting], current: ChannelStatus
+        self,
+        changes: dict[str, Setting],
+        current: ChannelStatus,
+        sent: str = "None of these settings was sent.",
     ) -> None:
         """Refuse what the family's ``range_problem`` objects to, before any of it is
         sent."""
         problem = self.range_problem(changes, current.settings)
         if problem is not None:
-            raise ToolError(
-                f"{problem} None of these settings was sent.", unit=self.unit.name
-            )
+            raise ToolError(f"{problem} {sent}", unit=self.unit.name)
 
     def _configure(
         self,
@@ -684,6 +724,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         row = self._configured_row(self.unit)
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             self._read_others(ctx, [channel])
+            self._require_independent(ctx)
             before = self._channel(ctx, channel)
             self._require_frequency(changes, before.settings)
             if changes and before.output != "off":
@@ -704,7 +745,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             }
             side_effects = moved & {"amplitude", "offset", "high", "low"}
             unexpected = moved - side_effects
-            order = self._off_order(changes, current)
+            rest = {
+                name: value
+                for name, value in changes.items()
+                if self.waveform_first and "shape" in changes and name != "shape"
+            }
+            order = ["shape"] if rest else self._off_order(changes, current)
             # The display can hide which end goes first at the smallest swing.
             # Either order keeps every step between the old and new ends, so
             # one the generator refused, changing nothing, is tried the other way.
@@ -753,6 +799,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f"{name} did not read back as requested. Sent {value!r}, "
                         f"read {current.settings[name]!r}. Check {self.unit.name}_status."
                     )
+                if name == "shape" and rest:
+                    self.require_range(rest, current, "Only the shape was set.")
+                    order += self._off_order(rest, current)
             notes = list(found)
             # The one rule every check uses: the peaks as the generator displays
             # them, at its resolution. What was sent may have digits the
@@ -1307,7 +1356,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _waveforms(self) -> WaveformHooks:
         if not isinstance(self, WaveformHooks):
-            raise ToolError("Waveform memory is unavailable on this generator.")
+            unit = self.unit.name
+            raise ToolError(
+                "Waveform memory is unavailable on this generator. Choose one of its own"
+                f" shapes with {unit}_configure."
+            )
         return self
 
     def _check_edit_memory(self, ctx: SequenceContext) -> None:
@@ -1641,6 +1694,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if current.output != "off":
             return f"{channel}'s output is unknown: {unit}_status reads it"
         settings = current.settings
+        if (why := self.peaks_unknown(settings)) is not None:
+            return f"{channel}: {why}"
         if settings["load"] != current.declared_load or settings["unit"] != "Vpp":
             return (
                 f"{channel}'s display isn't the declared"
@@ -1820,6 +1875,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         currents = {ch: self._channel(ctx, ch) for ch in channels}
         notes: list[str] = []
         blocked: list[str] = []
+        if (coupled := self.coupling(ctx)) is not None:
+            blocked.append(coupled)
         clips, timer_s = self._preview_terms(call, channels, args, notes, blocked)
         envelopes: dict[str, LevelRange] = {}
         expect: dict[str, str] = {}
@@ -1862,7 +1919,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 envelope=envelopes,
                 timer_s=timer_s,
                 expect=expect,
-                notes=self._notes(row, levels, loads, timer_s),
+                notes=self._notes(currents, row, levels, loads, timer_s),
             )
         return PreviewOnResult(
             arguments=arguments, blocked=blocked, peaks=shown, notes=notes
@@ -1951,6 +2008,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self.write_sequence(ctx) as found,
         ):
             self._read_others(ctx, channels)
+            self._require_independent(ctx)
             currents: dict[str, ChannelStatus] = {}
             for channel in channels:
                 current = self._channel(ctx, channel)
@@ -1996,8 +2054,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 "expect",
                 "preview_output_on",
             )
-            notes = self._notes(row, envelopes, loads, args.timer_s)
+            notes = self._notes(currents, row, envelopes, loads, args.timer_s)
             self._check_copied(args.notes, notes, "notes", "preview_output_on")
+            self._require_shown(ctx, currents, "output_on")
             identity = ctx.unit.identity
             assert identity is not None
             # The one clock reading: the obligation's deadline, the cover's
@@ -2019,6 +2078,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             change.commit(plan, detail, values)
             # Until read on, each channel is unknown.
             self._record(ctx, dict.fromkeys(channels, "unknown"))
+            readings: dict[str, OutputState] = {}
             for channel in channels:
                 if stop := change.stop_line(*TIMER_GONE):
                     break
@@ -2028,6 +2088,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 except NotSent as error:  # the port or the adapter refused it
                     sent.remove(channel)
                     stop = f"{error}."
+                    break
+                # Read before the next one, which goes out only if this one came on.
+                readings[channel] = self.output_now(ctx, channel)
+                if readings[channel] != "on":
+                    stop = f"{channel} didn't read on after its ON."
                     break
             timed_out = stop in TIMER_GONE  # any other reason is a sentence of its own
             if not sent:
@@ -2044,8 +2109,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         else f"{unit}_preview_output_on proposes a new call.",
                     )
                 )
-            readings = {ch: self.output_now(ctx, ch) for ch in channels}
-            on = [ch for ch in channels if readings[ch] == "on"]
+            for channel in channels:
+                if channel not in readings:
+                    readings[channel] = self.output_now(ctx, channel)
+            on = [ch for ch in sent if readings[ch] == "on"]
             status = "done" if on == channels else "unknown"
             change.outcome(status, {"outputs": readings})
             for channel in on:
@@ -2283,6 +2350,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         current = self._live_start(ctx, channel, before)
         bound = self._covered_bound(channel, cover, current)
         shown_before = self._shown_covered(ctx, channel, before, arming)
+        self._require_live(channel, changes, current)
         self.require_range(changes, current)
         order = self._live_order(current, changes, bound)
         if order is None:
@@ -2360,6 +2428,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         within the limits and under a grant also the grant, so a write may bring
         an outside signal straight inside but never leave one outside. Refuses a
         new envelope outside the limits or not containing the new peaks."""
+        self._require_live(channel, change, current)
         self._require_frequency(change, current.settings)
         self.require_range(change, current)
         row = self._configured_row(self.unit)
@@ -2444,6 +2513,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self.write_sequence(ctx) as found,
             ):
                 self._read_others(ctx, [channel])
+                self._require_independent(ctx)
                 before = self._channel(ctx, channel)
                 self._require_on(channel, before.output)
                 shown_before = self._shown_covered(ctx, channel, before, arming)
@@ -2465,10 +2535,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         next_step=f"{unit}_preview_set_live prepares it again.",
                     )
                 envelope = Levels(args.envelope.low, args.envelope.high)
-                notes = self._notes(
-                    row, {channel: envelope}, {channel: load}, args.timer_s, change=True
-                )
+                terms = {channel: current}, row, {channel: envelope}, {channel: load}
+                notes = self._notes(*terms, args.timer_s, change=True)
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
+                self._require_shown(ctx, {channel: current}, "set_live")
                 grant = (
                     self._armed_range(ctx, channel, arming)
                     if ctx.authority.route == "arming"
@@ -2612,6 +2682,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         current = self._channel(ctx, channel)
         notes: list[str] = []
         blocked: list[str] = []
+        if (coupled := self.coupling(ctx)) is not None:
+            blocked.append(coupled)
         clips, timer_s = self._preview_terms(call, [channel], args, notes, blocked)
         clip = clips.get(channel)
         new = None
@@ -2649,15 +2721,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if problem := self._timer_problem():
                 blocked.append(problem)
             if not blocked and envelope is not None:
+                terms = {channel: current}, row, {channel: envelope}, {channel: load}
                 arguments = SetLiveArgs(
                     channel=channel,
                     change=SignalChange.model_validate(change),
                     before=describe(row, current.settings, current.nominal_peaks, load),
                     envelope=LevelRange(high=envelope.high, low=envelope.low),
                     timer_s=timer_s,
-                    notes=self._notes(
-                        row, {channel: envelope}, {channel: load}, timer_s, change=True
-                    ),
+                    notes=self._notes(*terms, timer_s, change=True),
                 )
         return PreviewSetLiveResult(
             arguments=arguments, blocked=blocked, peaks=new, notes=notes
@@ -2699,6 +2770,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         under this session's cover, from a signal inside it."""
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             self._read_others(ctx, [channel])
+            self._require_independent(ctx)
             before = self._channel(ctx, channel)
             if before.output != "off":
                 cover = self._require_cover(ctx, channel, before.output, arming)

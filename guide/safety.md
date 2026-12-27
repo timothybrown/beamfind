@@ -155,6 +155,7 @@ These are the rules the project is developed under. Adapt them to your bench.
 - **On a Rigol supply**, use the power switch if you're unsure. Otherwise follow the [panel stop instructions](rigol-dp800.md#read-this-first). Its On/Off keys toggle.
 - **On a Korad supply**, use its [power button](korad-ka3005p.md#read-this-first). Its keys may be locked.
 - **On the AFG2021**, follow the [panel stop instructions](generator.md#read-this-first). Treat Trigger Out as live even with CH1 off.
+- **On a Siglent SDG**, use the power switch if you're unsure. Otherwise follow the [panel stop instructions](siglent-sdg.md#read-this-first). Its Output keys toggle.
 - **On an OWON load**, follow the [panel stop instructions](load.md#read-this-first). SHIFT, then On/Off, locks a panel that's unlocked. If you're unsure, disconnect the source.
 - **Limit the source as well as the load.** More current can flow before [the load shuts itself off](load.md#if-the-load-shuts-itself-off).
 - **Keep the load's cable in its USB port.** That port reports no serial number, so Beamfind finds the load by where it's plugged in. It opens whatever has the same USB IDs there and asks who it is. If you move the cable, [change `usb_port`](bench-file.md#load-limits-and-usb-port).
