@@ -240,6 +240,27 @@ stop bit, no flow control.
 - **Stopping it at the panel:** its power button, which always works. Its other keys can be
   locked while Beamfind uses it.
 
+### Siglent SPD3303X and SPD3303X-E (`siglent_spd`)
+
+Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
+
+- **Say first that we haven't tested this driver on a real supply, and that nobody has compared
+  its "off" with a meter yet.** After a turn-off, the user looks at the lights of its output keys
+  or a meter.
+- Give `volts` and `amps` for `CH1` and `CH2`, up to 32 V and 3.2 A. `supply_volts_cap` and
+  `supply_amps_cap` aren't possible.
+- **Ask what's on CH3 too, and put it in `wiring`.** Beamfind can't read CH3 and never turns it
+  on, but a stop of the whole supply turns it off.
+- **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
+  more, keeps that from reading off. Once the output's timer has run out, Beamfind sends all three
+  outputs an OFF every 10 seconds, until the battery is off.
+- **Have the user see that Ser, Para and the supply's own timers are off.** With one of them on,
+  Beamfind sets nothing and turns nothing on.
+- **Beamfind runs its timer.** An output stays on if the computer, the service or the cable fails.
+- **Stopping it at the panel:** if unsure, or if a lock shows on the screen, use the power switch.
+  Otherwise press the On/Off key below the number of each output whose light is on, and only
+  those. It toggles. Don't use All On/Off: it can turn everything on (QS p. 5).
+
 ## Generator
 
 The first points are a Tektronix's. A Siglent SDG and a Rigol DG1000Z have two channels and no
@@ -358,24 +379,25 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module, a Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, a Siglent
-SDG2000X or SDG1000X, a Rigol DG1000Z, or a Rigol DP800, for which you propose USB first (its
-section says why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user
-which one they want, since only one can be in the bench file. For the network, ask for the
-instrument's own IPv4 address, from its network menu (an AFG's: Utility, I/O Interface,
-Ethernet. A Siglent SDG's: Utility, page 2, Interface. There LAN State has to be On, and LAN
-Setup has the address and DHCP, which is off from the factory. A Rigol DG1000Z's: Utility, I/O
-Config, LAN). It should be a fixed one.
-Tell them that everybody on that network can operate it too, and turn an output on,
-without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with
-`sends` and `note` from the driver's row in `supported` that connects by network. If
-nothing comes, follow `reason`. Each call needs another approval.
+For now that's a Keysight 34461A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
+MSO/DPO2000 or 2000B with a DPO2CONN module, a Rigol DHO800 or DHO900, an AFG3021B, an
+AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, a Rigol DG1000Z, or a Rigol
+DP800, for which you propose USB first (its section says why). All have USB too, and the
+AFGs GPIB: see "Behind a network adapter". Ask the user which one they want, since only
+one can be in the bench file. For the network, ask for the instrument's own IPv4 address,
+from its network menu (an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's:
+Utility, page 2, Interface. There LAN State has to be On, and LAN Setup has the address
+and DHCP, which is off from the factory. A Siglent SDM's: Utility, I/O Config, LAN
+Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN). It should be a fixed one. Tell
+them that everybody on that network can operate it too, and turn an output on, without a
+password and without Beamfind's prompts. Then call `bench_identify_network` without
+`link`, with `sends` and `note` from the driver's row in `supported` that connects by
+network. If nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter,
-an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 197, 175,
+195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
@@ -390,6 +412,11 @@ the network or the bus, so ask the user for:
     port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
+  - A Keithley 197, 197A, 175 or 175A has it on small switches at the back, marked 1, 2, 4, 8
+    and 16, which add up: 20 from the factory, or 24 on a 175. The last one has to be at
+    ADDRESSABLE. It reads them only as it's switched on, and it has to run on line power. A
+    195 or 195A shows it as it's switched on, or after PRGM and 3, and ENT leaves it as it
+    is: 16 from the factory. With 40 or 41 it only talks.
   - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
@@ -415,7 +442,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
-  For an HP 3456A it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+  For an HP 3456A or a Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -424,9 +451,10 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 ## Meter
 
-A Keysight 34461A connects by USB or its own network port, and an HP 34401A through a
-network adapter or on a serial cable. Their points are at the end of this section. The
-others are for any other meter on a serial cable.
+A Keysight 34461A and a Siglent SDM connect by USB or their own network port, an HP 34401A
+through a network adapter or on a serial cable, and the old Keithleys through a network
+adapter. Their points are at the end of this section. The others are for any other meter on
+a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
@@ -460,6 +488,25 @@ For a Keysight 34461A (`keysight34461a`):
 - Beamfind never selects current on it. In current it sends no setting and starts no
   measurement, so have the user choose another function at the panel first.
 
+For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC or SDM3065X-SC:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that.
+- **Before the first call, have the user switch its second display (Dual) off.** Beamfind can't
+  see that display. If it shows current, a setting can disturb the circuit in the amps jack.
+- Propose its network port for an SDM3045X. By USB, Beamfind knows only the IDs of some SDM3055
+  and SDM3065X. **`f4ec:ee38` is also the ID of some Siglent generators,** so `bench_scan` names
+  both, and `bench_identify` tells which it is.
+- `current_jack` is `10A` or `none`: it has one amps jack (I), so have the user look.
+- `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a pulse
+  after each measurement,** so ask what's connected to it.
+- Beamfind never selects current on it, as with the 34461A. On an -SC it gives only the status
+  while the scanner card is on, so have the user switch that off.
+- **Its display stands still after any call, so it can show an old value.** Only its Shift key
+  gives the panel back. Tell the user, and call `bench_release` before they use the panel.
+- An SDM3055X-E or SDM3055A isn't supported yet: see the last section.
+- `guide/siglent-sdm.md` has the rest.
+
 For an HP 34401A (`hp34401a`), once "On a serial port" or "Behind a network adapter" has found
 it:
 
@@ -474,6 +521,22 @@ it:
   call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
   comes back after each call, but not in current or while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
+
+For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
+"Behind a network adapter" has found it:
+
+- **Say first that we haven't tested these drivers on a real meter yet.** Step 5's
+  `unconfirmed` question is about that.
+- The meter gives its model number and no serial number or firmware. A 197A should say 197,
+  and a 175A 175.
+- `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.
+- **On a 197A or 175A, have the user check that the CALIBRATION switch at the back is on
+  DISABLED.**
+- Beamfind never puts one into current. There it only listens.
+- **The question put the meter in remote,** and nobody has checked yet whether its keys work
+  then. If they don't, switching it off and on gives them back. That puts a 195A in DC volts,
+  so ask first what's on its amps jack.
+- `guide/keithley-197-195.md` has the rest.
 
 ## Load
 

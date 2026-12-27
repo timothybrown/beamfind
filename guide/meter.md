@@ -1,6 +1,6 @@
 # Using the meter
 
-This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own.
+This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own. **[Siglent's SDM3045X, SDM3055 and SDM3065X](siglent-sdm.md) and [Keithley's 197, 175, 195 and 195A](keithley-197-195.md) have pages of their own.**
 
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings, fuses and the effect of opening or closing the circuit. Isolate and discharge the circuit before resistance, continuity or diode tests. These settings pass measuring current without needing marked approval.
 

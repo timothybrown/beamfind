@@ -48,7 +48,9 @@ Stored readings: every setting clears them (p. 252). Page 99 says that a range d
 Only the last one is kept here. Not yet settled on the bench.
 
 Last reading: DATA:LAST? gives a number and a unit, or 9.91E37 with a unit if there is
-none (p. 252). Guess: the units other than VDC. Not yet settled on the bench.
+none (p. 252). Guess: the units other than VDC, none for a ratio, and the function's own
+unit also with dB or dBm on. Not yet settled on the bench.
+untested: k34461a-last-unit
 
 READ?: it clears the stored readings, measures and answers once every reading is done (p.
 202). With an external or bus trigger, or a count without end, it never answers here (pp.

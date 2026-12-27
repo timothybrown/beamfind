@@ -249,10 +249,9 @@ def _claims(drivers_dir: Path) -> dict[tuple[str, str], bool]:
     reset that device's USB link."""
     claims: dict[tuple[str, str], bool] = {}
     for cls in dict.fromkeys(load_drivers(drivers_dir).values()):
-        if cls.vid is None:
-            continue
-        for pid in cls.pids():
-            ids = (cls.vid.lower(), pid)
+        for pair in cls.usb_ids():
+            vid, _, pid = pair.partition(":")
+            ids = (vid, pid)
             claims[ids] = claims.get(ids, False) or cls.reauthorize_on_quarantine
     return claims
 

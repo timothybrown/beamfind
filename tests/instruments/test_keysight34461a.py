@@ -370,7 +370,7 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
         ("FRES", {}, 5e6, "ok", 5e6, "ohm", ""),
         ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
-        ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),
+        ("CONT", {}, 9.9e37, "overload", None, "ohm", "fixed 1 kohm range"),
         ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
         ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", "the one connected"),
         (
@@ -407,6 +407,47 @@ async def test_what_a_number_means(
         assert (
             "when the last reading was taken" in notes(await rig.status())
         ) is shifted
+
+
+@pytest.mark.parametrize(
+    "function,scaling,reply,validity",
+    [
+        ("VOLT", None, "+5.0E+00 VDC", "ok"),
+        ("VOLT", None, "+9.91000000E+37", "no_data"),
+        ("VOLT", "DBM", "+2.2E+00 DBM", "ok"),
+        ("CURR", None, "+2.0E-02 ADC", "ok"),
+        ("TEMP", None, "+2.1E+01 C", "ok"),
+        ("VOLT:RAT", None, "+1.0E+00", "ok"),
+        ("VOLT", "DBM", "+2.2E+00 VDC", None),  # is that dBm or volts?
+        (
+            "VOLT",
+            None,
+            "+4.7E+01 OHM",
+            None,
+        ),  # from after somebody changed the function
+        ("VOLT", None, "+0.0E+00 NO DATA", None),
+        ("VOLT", None, "+5.0E+00 VDC,+6.0E+00 VDC", None),
+        ("CURR:AC", None, "+5.0E+00 VDC", None),
+    ],
+)
+async def test_the_last_reading_counts_only_in_a_unit_that_fits(
+    tmp_path, function, scaling, reply, validity
+):
+    async with rig_for(tmp_path) as rig:
+        sim = rig.sim
+        sim.function, sim.values["CALC:SCAL"] = function, scaling is not None
+        sim.garbled = {"DATA:LAST": reply}
+        rig.driver.forget()
+        if validity is not None:
+            [reading] = (await rig.read(mode="latest")).readings
+            assert reading.validity == validity
+            assert (reading.unit or "") == reply.partition(" ")[2]
+            return
+        with pytest.raises(ToolError, match="isn't a reading in") as refused:
+            await rig.read(mode="latest")
+        fresh = 'mode "fresh"' in refused.value.next_step
+        assert fresh is not sim.current and rig.health is Health.OK
+        assert "READ?" not in rig.lines
 
 
 async def test_the_panel_is_given_back_unless_held_or_in_current(tmp_path):

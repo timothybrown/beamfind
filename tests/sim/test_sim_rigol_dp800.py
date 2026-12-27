@@ -520,6 +520,7 @@ PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
         ("korad_ka", {}),  # its sheets have no chapters
         ("siglent_sds", {}),  # nor has its guide
         ("rigol_dho800", {}),  # nor this one
+        ("siglent_spd", {}),  # nor its quick start
     ],
 )
 def test_every_assumption_cites_a_page_or_says_it_is_a_guess(simulator, pages):

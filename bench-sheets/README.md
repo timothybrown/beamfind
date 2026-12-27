@@ -13,6 +13,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
 | [hp66xx.md](hp66xx.md) | HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C, behind a network adapter | 15 min | 35 min | A 10 Ω resistor that takes 5 W |
 | [korad-ka3005p.md](korad-ka3005p.md) | Korad KA3003P, KA3005P and KA6003P, RND 320-KA3005P, Tenma 72-2535 and 72-2540 | 15 min | 35 min | A multimeter |
+| [siglent-spd3303x.md](siglent-spd3303x.md) | Siglent SPD3303X and SPD3303X-E | 15 min | 45 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus scopes | 15 min | 40 min | A probe |
@@ -21,8 +22,10 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope-2465b.md](scope-2465b.md) | Tektronix 2445B, 2455B, 2465B and 2467B scopes with Option 10, behind a network adapter | 20 min | 40 min | A generator, a BNC cable |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
 | [meter34461a.md](meter34461a.md) | Keysight 34461A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
+| [meter-sdm.md](meter-sdm.md) | Siglent SDM3045X, SDM3055 and SDM3065X, also with a scanner card | 15 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter34401a.md](meter34401a.md) | HP 34401A, behind a network adapter or on a serial cable | 20 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor, an LED; for part 4 a second meter |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A supply or a battery, clip leads, a 1 kΩ resistor |
+| [meter-keithley.md](meter-keithley.md) | Keithley 197, 197A, 175, 175A, 195 and 195A, behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor |
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [siglent-sdg.md](siglent-sdg.md) | Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X generators | 15 min | 40 min | A scope, two BNC cables |

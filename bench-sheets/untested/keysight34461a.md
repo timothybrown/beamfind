@@ -30,6 +30,13 @@
 - **What settles it:** The sheet, step 1, over USB: with another ID the meter isn't found. For an older Agilent one, what `bench_scan` shows.
 - **If it turns out fine:** Take "Its USB ID is inferred" out of INSTRUMENTS.md, and the comment on `ROWS`. To use the older one, the driver has to take a second maker's ID.
 
+## k34461a-last-unit
+
+- **What we do:** Beamfind gives the meter's last reading (`latest`) only if its unit is one that we'd expect for the function, or dB or dBm with those on. Otherwise it refuses it and says to take a fresh one.
+- **What isn't known:** How the meter spells its units. The guide shows only `VDC` (p. 252). We also don't know what it gives with dB or dBm on: if that's still volts, `latest` is refused then.
+- **What settles it:** The sheet, step 3.
+- **If it turns out fine:** Cut `_LAST_UNITS` in `_no_current.py` down to what a real one gave, once the other meter's list has settled it too.
+
 ## k34461a-network
 
 - **What we do:** The meter's own network port is marked as not tried, and the page says that this way is from the manual.
