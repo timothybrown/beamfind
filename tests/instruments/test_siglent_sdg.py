@@ -13,10 +13,20 @@ from beamfind import daemon
 from beamfind.instruments._siglent_sdg import SiglentSDG
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
+from beamfind.sim.vxi11 import SimGateway, SimOnLink
+from beamfind.transports.vxi11 import OWN_PORT
 from tests.conftest import FakeClock
+from tests.generator.test_timer import turn_on as start_timer
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle, text
+from tests.test_server import (
+    connected,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -47,11 +57,13 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
     sim = SimSiglentSDG(clock=clock.monotonic, **how)
     log = SDGLog(sim, "gen", serial="1234567", wall=clock.wall)
     tap = DeviceTap(sim)
+    times = {"clock": clock.monotonic, "sleep": clock.sleep}
+    server = SimGateway({OWN_PORT: SimOnLink(tap, **times)}, **times)
     app = daemon.build_app(
         write_bench(tmp_path, BENCH.format(port=PORTS[port])),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
-        sims={"gen": tap},
+        sims={"gen": tap if port == "usb" else server},
         monotonic=clock.monotonic,
         boot=clock.monotonic,
         sleep=clock.sleep,
@@ -75,7 +87,38 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
             channels = app.workers["gen"].state.snapshot["channels"]
             return {name: channel["live"] for name, channel in channels.items()}
 
-        yield SimpleNamespace(app=app, sim=sim, tap=tap, call=call, live=live)
+        def timed(name, seconds):
+            """Somebody turned it on at the panel, and Beamfind turns it off then."""
+            sim.panel_output(name)
+            book, op = app.drivers["gen"].timer, f"op {name}"
+            detail = start_timer(book, op, seconds, channels=(name,)).detail()
+            log.note("intent", op_id=op, effect="CONFIGURE", detail=detail)
+
+        async def wait(seconds):
+            """What comes due with that also finishes."""
+            book = app.drivers["gen"].timer
+            clock.sleep(seconds)
+            book._changed()
+
+            def finished():
+                wake = book.next_wake()
+                with book._lock:
+                    claimed = any(one.in_flight for one in book._channels.values())
+                return not claimed and (wake is None or wake > clock.now)
+
+            await wait_for(finished)
+            await settle(app)
+
+        def reached(yes):
+            """Whether its link is there. The generator goes on by itself."""
+            sim.gone, server.reachable = not yes, yes
+            if not yes:
+                server.hang_up()
+
+        yield SimpleNamespace(
+            app=app, sim=sim, tap=tap, log=log, clock=clock, call=call, live=live,
+            timed=timed, wait=wait, reached=reached, timer=app.drivers["gen"].timer,
+        )  # fmt: skip
     findings = log.check()
     assert not findings, "\n".join(findings)
 
@@ -232,3 +275,118 @@ async def test_peaks_and_what_couples_the_channels(
             "mode" in panel and isinstance(panel, dict) and panel["mode"] == BURST
         )
         assert channel["external_inputs"]["burst"] is external
+
+
+OFF = ["C1:OUTP OFF", "C2:OUTP OFF"]
+READ = ["C1:OUTP?", "C2:OUTP?"]
+
+
+def said_of(found):
+    """Each output as a stop reports it."""
+    return found.data.get("outputs") or found.data["units"]["gen"]["outputs"]
+
+
+@pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
+@pytest.mark.parametrize("behind", [None, "C1:BSWV FRQ,2000", "C2:OUTP ON"])
+async def test_both_outputs_go_off_though_an_off_can_get_lost(
+    tmp_path, monkeypatch, port, stop, behind
+):
+    """The second is lost behind the first, and both behind a setting that still runs."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        for name in r.sim.channels:
+            r.sim.panel_output(name)
+        assert not (await r.call("gen_status")).error
+        r.tap.received.clear()
+        if behind:
+            r.sim.handle(behind.encode())
+        found = await r.call(stop)
+        assert said_of(found) == {"CH1": "off", "CH2": "off"}, found.text
+        assert not any(channel.on for channel in r.sim.channels.values())
+        again = [*OFF[:1], *READ[:1]] if behind else []
+        # At once, without a question before them, and then only what's still on.
+        assert r.tap.received == [*OFF, *READ, *again, OFF[1], READ[1]]
+        lost = [event.detail for event in r.sim.log if event.kind == "lost"]
+        assert lost == (OFF if behind else OFF[1:])
+
+
+@pytest.mark.parametrize(
+    "answer,said,more",
+    [
+        (None, "on", [OFF[1], READ[1]]),
+        ("C2:OUTP OFF", "unknown", []),
+        ("C1:OUTP OFF,LOAD,HZ,PLRT,NOR", "unknown", []),
+        # A lost answer ends that connection. The stop's own second try is on a new one.
+        ("lost", "unknown", ["*IDN?", *OFF, *READ]),
+    ],
+)
+async def test_only_an_output_that_reads_on_gets_one_more_off(
+    tmp_path, monkeypatch, answer, said, more
+):
+    async with sdg_rig(tmp_path, monkeypatch, port="usb") as r:
+        for name in r.sim.channels:
+            r.sim.panel_output(name)
+        assert not (await r.call("gen_status")).error
+        r.tap.received.clear()
+        never = [OFF[1], *[READ[1]] * (answer == "lost")]
+        r.tap.drop = never.__contains__  # CH2 stays on
+        if answer:
+            r.tap.rewrite = lambda asked: (
+                (lambda data: answer.encode() + b"\n") if asked == READ[1] else None
+            )
+        found = await r.call("gen_output_off")
+        assert r.tap.received == [*OFF, *READ, *more], found.text
+        assert found.error or said_of(found) == {"CH1": "off", "CH2": said}
+        assert found.error is (answer == "lost") and r.live()["CH2"] == said
+
+
+@pytest.mark.parametrize("stop", ["its own stop", "its timer"])
+async def test_a_stop_of_one_output_leaves_the_other_and_its_timer(
+    tmp_path, monkeypatch, stop
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.timed("CH1", 60)
+        r.timed("CH2", 100)
+        r.tap.received.clear()
+        if stop == "its timer":
+            await r.wait(60)
+        else:
+            assert (
+                said_of(await r.call("gen_output_off", channels=["CH1"]))["CH2"] == "on"
+            )
+        assert [m for m in r.tap.received if "?" not in m] == OFF[:1]
+        assert r.sim.channels["CH2"].on and not r.sim.channels["CH1"].on
+        assert r.timer.view("CH1") is None and r.timer.view("CH2")
+        # The other one goes at its own time, though its OFF is lost behind a setting.
+        r.tap.received.clear()
+        r.tap.before = lambda sent: (
+            r.sim.handle(b"C1:BSWV FRQ,2000")
+            if sent == OFF[1] and r.tap.received.count(sent) == 1
+            else None
+        )
+        await r.wait(100)
+        assert not r.sim.channels["CH2"].on and r.timer.view("CH2") is None
+        assert r.tap.received.count(OFF[1]) == 2 and OFF[0] not in r.tap.received
+
+
+@pytest.mark.parametrize("port", PORTS)
+async def test_timers_that_find_no_link_turn_both_off_once_it_is_back(
+    tmp_path, monkeypatch, port
+):
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        r.timed("CH1", 60)
+        r.timed("CH2", 70)
+        r.log.note("unreachable", until=r.clock.wall() + 120)
+        r.reached(False)
+        await r.wait(60)
+        found = await r.call("gen_output_off")
+        assert "off" not in str(found.data.get("outputs")), found.text
+        await r.wait(60)
+        assert all(channel.on for channel in r.sim.channels.values())
+        r.reached(True)
+        r.tap.received.clear()
+        await r.wait(11)
+        assert not any(channel.on for channel in r.sim.channels.values())
+        assert r.timer.view("CH1") is r.timer.view("CH2") is None
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        assert r.tap.received[0] == "*IDN?"

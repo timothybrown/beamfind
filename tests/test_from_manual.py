@@ -349,6 +349,9 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
 ):
     pattern, cleared, read = LINKS[link]
     sent = what_it_sends(pattern, stop)
+    # Where CH2 ignores its OFF and reads on, it gets one more and is read again.
+    if stop != "timer" and (read == OFF_ON or link.startswith("garbles")):
+        sent[-1:] = [OFF[1], OUTPUTS[1], ERRORS]
     async with acme_bench(tmp_path, monkeypatch, cls=STOPS[stop]) as b:
         b.sim.output_on = b.sim.second_on = True
         timer = b.driver.timer

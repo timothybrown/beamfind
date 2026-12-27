@@ -1048,7 +1048,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> SafeReport:
         """Every Beamfind turn-off. A poisoned link is cleared first, and on
         the emergency route the identity is checked before any write. Then
-        OFF goes to each channel, and every output is read afresh. Once this
+        OFF goes to each channel, and every output is read afresh. One of these
+        channels that still reads on gets OFF once more and is read again. Once this
         sequence runs, no lease, drain, quarantine or reading stops it. Nothing
         here waits on the disk before an OFF."""
         # Any turn-off, by any route, ends the covers on its channels.
@@ -1083,20 +1084,37 @@ class GeneratorDriver(GeneratorHooks, Driver):
         verified = False
         readings: dict[str, OutputState] = {}
         read = lost = False
+
+        def send(ch: str) -> None:
+            readings[ch] = "unknown"  # until it's read after this
+            if book is not None:
+                marks[ch] = book.before_off(ch)
+            with sending():
+                self.send_off(ctx, ch)
+
+        def was_read(ch: str) -> None:
+            nonlocal verified
+            if book is not None and ch in marks and readings[ch] == "off":
+                book.verified_off(ch, marks[ch])
+                verified = True
+
         try:
             with self.write_sequence(ctx, turning_off=True) as found:
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 for ch in channels:
-                    if book is not None:
-                        marks[ch] = book.before_off(ch)
-                    with sending():
-                        self.send_off(ctx, ch)
+                    send(ch)
                 try:
                     for ch in self.unit.limits:
                         readings[ch] = self.output_now(ctx, ch)
-                        if book is not None and ch in marks and readings[ch] == "off":
-                            book.verified_off(ch, marks[ch])
-                            verified = True
+                        was_read(ch)
+                    # A generator can lose an OFF that comes while it still carries out
+                    # something else. The reading has waited for that, so this one can't
+                    # get lost the same way, nor behind the next channel's.
+                    for ch in channels:
+                        if readings[ch] == "on":
+                            send(ch)
+                            readings[ch] = self.output_now(ctx, ch)
+                            was_read(ch)
                 finally:
                     self._record(ctx, readings, whole=True)
                 read = True
