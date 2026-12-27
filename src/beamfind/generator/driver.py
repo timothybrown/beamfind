@@ -1186,6 +1186,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
         return report.outputs.get(channel, "unknown")
 
+    def _first_off(
+        self, ctx: SequenceContext, channel: str, wait: bool, sending: Callable
+    ) -> None:
+        """The book's ``first_off``. The channel is unknown until ``turn_off_channel``
+        reads it."""
+        self._end_covers([channel])
+        self._record(ctx, {channel: "unknown"})
+        if wait and self.off_gap_s:
+            self.sleep(self.off_gap_s)
+        sending()
+        self.send_off(ctx, channel)
+
     def service_timer(self) -> TimerHooks:
         """A generator's outputs have a service timer, which every turn-on and
         live change arms: the App makes its book at start-up (``_new_timer``),
@@ -1235,6 +1247,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             on_change=on_change,
             on_update=lambda: output_readings.refresh_timers(state, self.timer),
         )
+        self.timer.first_off = self._first_off
         return self.timer
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:

@@ -14,6 +14,7 @@ from beamfind.instruments._siglent_sdg import SiglentSDG
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
+from beamfind.transports.base import NotSent
 from beamfind.transports.vxi11 import OWN_PORT
 from tests.conftest import FakeClock
 from tests.generator.test_timer import turn_on as start_timer
@@ -319,27 +320,82 @@ def no_answers(r):
     r.tap.drop = lambda sent: sent.endswith("?")
 
 
+def one_lost_answer(r):
+    left = [READ[0]]
+    r.tap.drop = lambda sent: sent in left and not left.remove(sent)
+
+
 def odd_answers(r):
     """With one more thing in them, as newer firmware once added POWERON_STATE."""
     r.tap.rewrite = lambda sent: lambda data: data.replace(b",PLRT", b",NEW,1,PLRT")
 
 
+def no_first_off(r):
+    """The port takes nothing of CH1's first OFF."""
+    driver, left = r.app.drivers["gen"], ["CH1"]
+    send_off = driver.send_off
+
+    def refused(ctx, channel):
+        if channel in left:
+            left.remove(channel)
+            raise NotSent("another program has the port")
+        send_off(ctx, channel)
+
+    driver.send_off = refused
+
+
+def lost_link(r):
+    """In the pause behind CH1's first OFF, for as long as the test says."""
+    r.app.drivers["gen"].sleep = lambda seconds: r.reached(False)
+
+
+def deaf_ch2(r):
+    r.tap.drop = lambda sent: sent == OFF[1]
+
+
+FAULTS = [no_answers, one_lost_answer, odd_answers, no_first_off, lost_link, deaf_ch2]
+
+
 @pytest.mark.parametrize("port", PORTS)
-@pytest.mark.parametrize("fault", [no_answers, odd_answers])
-@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
-async def test_ch2_goes_off_though_no_answer_says_what_is_on(
+@pytest.mark.parametrize(
+    "stop,fault",
+    [(stop, fault) for stop in ("gen_output_off", "bench_safe") for fault in FAULTS[:3]]
+    + [("both timers", fault) for fault in FAULTS],
+)
+async def test_ch2_goes_off_whatever_happens_to_ch1(
     tmp_path, monkeypatch, port, stop, fault
 ):
-    """A second OFF goes only to one that reads on, so the first mustn't get lost."""
+    """A second OFF goes only to one that reads on, so the first mustn't get lost. Only
+    its own reading then ends a channel's timer."""
     async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
         for name in r.sim.channels:
-            r.sim.panel_output(name)
+            r.timed(name, 60)
         assert not (await r.call("gen_status")).error
         fault(r)
-        found = await r.call(stop)
-        assert found.error or set(said_of(found).values()) == {"unknown"}, found.text
+        began = r.clock.now + 60 * (stop == "both timers")
+        if stop == "both timers":
+            await r.wait(60)
+        else:
+            await r.call(stop)
+        if fault in (lost_link, deaf_ch2):  # what CH1 reads says nothing of CH2
+            assert r.sim.channels["CH2"].on and r.timer.view("CH2")
+            r.app.drivers["gen"].sleep, r.tap.drop = r.clock.sleep, None
+            r.tap.received.clear()
+            r.reached(True)
+            began = r.clock.now + 11
+            await r.wait(11)
+            assert next(sent for sent in r.tap.received if "OFF" in sent) == OFF[1]
         assert not any(channel.on for channel in r.sim.channels.values())
+        [went] = [e.t for e in r.sim.log if e.new is False and e.channel == "CH2"]
+        assert went < began + 1
+        if fault in (no_answers, odd_answers):
+            assert r.live() == {"CH1": "unknown", "CH2": "unknown"}
+            assert r.timer.view("CH1") and r.timer.view("CH2")
         r.tap.drop = r.tap.rewrite = None
+        for seconds in (60, 11):  # the first stop on a new link ends no timer
+            await r.wait(seconds)
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        assert r.timer.view("CH1") is r.timer.view("CH2") is None
 
 
 @pytest.mark.parametrize(
