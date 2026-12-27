@@ -4,6 +4,8 @@ An electronic load makes no voltage, but with its input on it draws current from
 
 These tools drive the four constant modes of an OWON OEL15, OEL30 or OEL60. [INSTRUMENTS.md](../INSTRUMENTS.md#owon-oel-owon_oel-driver) lists the models and what isn't supported.
 
+**A BK Precision 8500 or an ITECH IT8500+ has [a page of its own](bk-8500.md). Read it before you plug in a cable:** an ordinary RS-232 cable can damage one. They have the same tools, but another way to stop them at the panel, and at some of their limits they hold and go on drawing. Where this page tells how a load behaves, it's the OWON.
+
 - The **setting** (`setpoint`) is what the load aims for. A weak source may not reach it.
 - A **shutoff setting** (`max_volts`, `max_amps` and a power limit) is what makes the load turn itself off.
 - The **bench limit** is the most Beamfind lets you approve.

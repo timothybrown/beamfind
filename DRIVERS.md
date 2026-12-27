@@ -210,6 +210,10 @@ For other names the bench file can use, declare a tuple of unique driver names i
 - `src/beamfind/instruments/siglent_sdg.py` defines `SiglentSDG(GeneratorDriver)`, model
   `siglent_sdg`, written from Siglent's guide. It's the first generator with two channels, which can
   depend on each other (`coupling`), and it can lose a command that comes too soon (`off_gap_s`).
+- `src/beamfind/instruments/bk_8500.py` defines `BK8500(FramedLoad)`, model `bk_8500`, and
+  `itech_it8500.py` beside it `ITECHIT8500(FramedLoad)`, model `itech_it8500`. `FramedLoad` is what
+  the loads that speak in frames of 26 bytes share. They say who they are to `X6A?` in place of
+  `*IDN?`, and at some of their own limits they only hold (`holds`).
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every family

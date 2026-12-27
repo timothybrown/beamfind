@@ -32,7 +32,7 @@ CH3 = "nothing"
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer. **A Keysight 34461A** connects by USB, so it takes none of the cable and line fields: `driver = "keysight34461a"`, `usb_serial`, `instrument_serial`, `current_jack` as `"3A"`, `"10A"` or `"none"`, `unconfirmed = true`, and a wiring table with `volts`, `current` and `vm_comp`, the rear connector that [pulses after each measurement](meter.md#the-keysight-34461a).
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. A Rigol DS1000Z has `driver = "rigol_ds1000z"`, a DHO800 or DHO900 `driver = "rigol_dho800"`, and a Siglent SDS800X HD `driver = "siglent_sds"`. All three need `unconfirmed = true`. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits). A Siglent SDG2000X or SDG1000X has [an entry of its own kind](#a-siglent-sdg).
-- **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port).
+- **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port). A BK Precision 8500 or ITECH IT8500+ has [an entry of its own kind](#a-bk-8500-or-itech-it8500).
 - **Rigol supply.** A DP832, DP822 or DP821 has [an entry of its own kind](#limits-for-a-rigol-dp800).
 - **Korad supply.** A [Korad KA3005P or one of its kin](korad-ka3005p.md) has `driver = "korad_ka"` and needs `unconfirmed = true`. It has the cable and line fields of a meter, with `usb_port` in place of `usb_serial`, since two of these supplies can have the same number there: 9600 baud, 8 data bits, no parity, 1 stop bit, no flow control. An older one has its name in place of `instrument_serial`, such as `"KORAD/KA3005P/V2.0"`, and only one with that name can be in the file. Its limits are `volts` and `amps` for `CH1`.
 - **HP or Agilent 66xx supply.** It's [behind a network adapter](#an-instrument-behind-a-network-adapter), with `limits` and `wiring` for its one output, `CH1`. **With a battery on it, leave `supply_volts_cap` out:** [its page](hp66xx.md#with-a-battery-on-it) says why.
@@ -126,6 +126,37 @@ INPUT = "supply CH1"
 - `watts` is the same for power.
 
 Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
+
+## A BK 8500 or ITECH IT8500+
+
+**Look at [its page](bk-8500.md#read-this-first) before you plug in a cable:** an ordinary RS-232 cable can damage it. The entry is like the OWON's above, with these differences:
+
+```toml
+[units.load]
+driver = "bk_8500"              # or "itech_it8500"
+usb_port = "1-2"                # the USB port that its adapter is plugged in to
+usb_vid = "067b"                # these two are the adapter's, from bench_scan
+usb_pid = "2303"
+instrument_serial = "1234567"   # the load's own serial number
+baud = 9600                     # as in the load's menu
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+unconfirmed = true              # nobody has confirmed it yet, and you accept that
+wiring_date = 2026-12-27        # the date you checked the wiring below
+
+[units.load.limits]
+INPUT = { volts = 6, amps = 0.5, watts = 3 }
+
+[units.load.wiring]
+INPUT = "supply CH1"
+```
+
+- **If the adapter has a USB serial number,** the entry has `usb_serial` in place of `usb_port`. Claude puts in whichever it has.
+- **`baud`** is 4800, 9600, 19200 or 38400. The other four line settings are always these.
+- **The limits** bound what you can approve, as for the OWON. **They don't all make the load shut off:** a BK holds at its amps and watts and goes on drawing, and an ITECH at its watts. So limit the source too.
+- **`unconfirmed = true`** has to be there until somebody has [confirmed your model and firmware](safety.md#an-instrument-that-nobody-has-confirmed).
 
 ## Limits for a Rigol DP800
 

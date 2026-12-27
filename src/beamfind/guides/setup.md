@@ -10,6 +10,10 @@ Lead the user through this in order, in plain words. Ask only what Beamfind can'
 
 ## Add the instruments
 
+**First ask whether one of them is a BK Precision 8500 or an ITECH IT8500+ load.** If so,
+nobody plugs a cable into it before you've gone through the cable with them: see "BK
+Precision 8500 and ITECH IT8500+". An ordinary RS-232 cable can damage it.
+
 **1. Look.** Call `bench_status` and `bench_file_read`, and compare the two. Tell the
 user about waiting edits and file errors. If the file changed on disk, leave it for the
 user to resolve.
@@ -450,6 +454,9 @@ it:
 
 ## Load
 
+The first points are an OWON's. A BK Precision 8500 or ITECH IT8500+ has its own part below,
+with what's said here about the source, the limits, their preview and the timer.
+
 - First ask for the model on its front panel. An OEL85, such as the OEL8511, isn't
   supported yet: stop, and see the last section.
 - It needs a USB-C data cable from its **front** port, not the rear one. Other devices
@@ -481,6 +488,45 @@ it:
   and draws again when the source returns. Otherwise press SHIFT, then On/Off, only if
   the lock icon shows. Then press On/Off once, only if the screen shows ON. It toggles
   (same manual, pp. 5 and 17).
+
+### BK Precision 8500 and ITECH IT8500+ (`bk_8500`, `itech_it8500`)
+
+A BK 8500, 8502, 8510, 8512, 8514, 8518, 8520, 8522, 8524 or 8526, which isn't the newer 8500B,
+or an ITECH from IT8511+ to IT8516C+. M is BK's *8500 Series DC Electronic Loads* user manual,
+version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
+
+- **Ask about the cable before anything is plugged in.** The socket on its back looks like RS-232
+  but has TTL levels, and an ordinary RS-232 cable can damage the load (M p. 46, U p. 65). It has
+  to be the maker's own adapter: IT-E132B for a BK, IT-E122 for an ITECH over USB. Only an
+  IT8513B+, IT8514B+, IT8514C+ or IT8516C+ has real RS-232, and USB too. **If the user isn't sure
+  what the cable is, stop there.**
+- **Say that nobody has tried this driver on a real load,** its turn-off included. Step 5's
+  `unconfirmed` question is about that.
+- **Nothing is connected to its input** until it has been added and checked.
+- **Have the user set these at the load.** You can't read any of them:
+  - **So that it doesn't come up with its input on after a power cut:** on a BK, INPUT RECALL off,
+    under Shift and 0, CONFIG (M p. 12). On an ITECH, POWER-ON at RST, under Shift and 8 (U p. 23).
+  - On a BK, parity NONE and address 0 (M pp. 13 and 49). On an ITECH, PROTOCOL at FRAME, address 0
+    and RUNMODE at NORMAL (U p. 24).
+  - The load's own timer off: LOAD ON TIMER (M p. 14), or TIMER under Shift and 9 (U p. 25).
+- Give `baud` as in its menu: 4800, 9600, 19200 or 38400. An ITECH has 9600 from the factory (U
+  p. 67). `data_bits` is 8, `parity` `none`, `stop_bits` 1 and `flow_control` `none`, always. It has
+  no `other_speeds`: each call asks once, at one speed.
+- **For step 4,** a BK shows its serial number if Shift is held during SYSTEM SELFTEST, and then the
+  arrow keys (M p. 70). An ITECH shows it with Shift and 7 (U p. 14).
+- **At its limits it doesn't always shut off.** A BK shuts off only above its volts. At its amps and
+  watts it holds and goes on drawing (M pp. 43 and 44). An ITECH shuts off at volts and amps, and
+  holds at its watts (U pp. 41 and 42). So the source needs a current limit of its own.
+- **Each turn-on leaves the load's own limits low.** Its panel then takes no higher setting until
+  the user sets them again (M pp. 13, 43 and 72).
+- **An ITECH, before its first turn-on, with nothing connected:** have the user switch A-LIMIT on,
+  under Shift and 9, PROTECT, and set A-LIM POIN to 3.000 A and A-LIM DELAY to 3 s (U p. 25). Then
+  call `load_status`. **If it doesn't say 3 A and 3 s, turn nothing on,** and help the user send
+  that as a report. Nobody has checked the unit of that shutoff yet.
+- **Stopping it at the panel:** if unsure, disconnect the source. Otherwise, if it shows Rmt, press
+  Shift and Local on a BK (M p. 50), or Local on an ITECH (U p. 19). Then press On/Off once, only if
+  the display doesn't show OFF. It toggles.
+- `guide/bk-8500.md` has the rest.
 
 ## Later changes
 
