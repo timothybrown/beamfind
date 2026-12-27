@@ -258,7 +258,7 @@ class Keithley195(KeithleyX):
     # untested: keithley195-word
     word_form = re.compile(
         r"195A? ?(?P<trigger>[0-7])(?P<function>[0-6])(?P<range>[0-7])[01]..(?P<rate>\d)."
-        r"(?P<relative>[01])..(?P<multiplex>[017]).[0-5][01](?P<filter>[0-3])"
+        r"(?P<relative>[01])..(?P<multiplex>[017]).[0-5](?P<source>[01])(?P<filter>[0-3])"
         r"[0-?]{2}",
         re.DOTALL,
     )
@@ -340,7 +340,7 @@ class Keithley195(KeithleyX):
 
         def chosen(word: re.Match[str]) -> bool:
             now = _said(word)
-            return now | asked == now and word["trigger"] == "1"
+            return now | asked == now and word["trigger"] + word["source"] == "10"
 
         def fits(after: re.Match[str], heard: list[Heard]) -> bool:
             now, letters = _said(after), _LETTERS[args.function]

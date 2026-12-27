@@ -205,6 +205,7 @@ WRONG = {
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
     "another function before Z1": {1: panel(function=ACV)},
+    "stored readings": {1: lambda b: setattr(b.meter, "source", 1)},
     "a baseline over the range": {1: panel(DCV=1500.0)},
     "a baseline that never came": {2: lambda b: b.meter.sends.append(None)},
     "a baseline and a lost reply": {
