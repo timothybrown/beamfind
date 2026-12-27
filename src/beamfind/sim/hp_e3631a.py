@@ -39,7 +39,8 @@ CC, CV = 1, 2  # pp. 114, 121
 OFF_VOLTS, OFF_AMPS = 0.5, 0.05  # under 0.6 V and 60 mA, the wrong way round (p. 96)
 LONGEST_DELAY_S = 3600  # p. 101
 QUEUE = 20  # p. 103
-BUFFER, HELD = 100, 10  # characters it takes in, and while its own DTR is down (p. 74)
+BUFFER = 100  # characters that it takes in (p. 74)
+FACTORY = 9600, 8, "none", 2  # baud, data bits, parity and stop bits (p. 72)
 ERRORS = {
     -104: "Data type error",
     -108: "Parameter not allowed",
@@ -156,7 +157,7 @@ class SimE3631A:
         self.reply_delay_s = 0.05  # p. 187, and twice that for a measurement
         self.gone = False
         self.errors: list[int] = []
-        self.places: dict[int, State] = {}
+        self.places = {place: State() for place in (1, 2, 3)}  # as delivered (p. 58)
         self._log: list[SimEvent] = []
         self._origin: Origin = "power"
         self._when = clock()
@@ -173,8 +174,9 @@ class SimE3631A:
             self.pending = {"volts": {}, "amps": {}}
         self.coupled: tuple[str, ...] = ()
         self.armed = self.remote = False
-        self._due: float | None = None  # when a trigger that waits will act
-        self._moves: tuple[str, ...] = ()  # and on which outputs
+        self._moves: tuple[str, ...] = ()  # the outputs that the next trigger is for
+        # Each trigger that waits: when it acts, and the levels that it sets.
+        self._waiting: list[tuple[float, list[tuple[str, str, Decimal]]]] = []
         self.errors.clear()
         self._replies.clear()
         self._message = b""
@@ -214,9 +216,11 @@ class SimE3631A:
     def _acting(self, origin: Origin) -> Iterator[None]:
         """A trigger that's due acts first, by itself and at its own time."""
         with self._lock:
-            if self._due is not None and self._due <= self.clock():
-                self._origin, self._when, self._due = "supply", self._due, None
-                self._fire()
+            while self._waiting and self._waiting[0][0] <= self.clock():
+                self._origin = "supply"
+                self._when, levels = self._waiting.pop(0)
+                for level in levels:
+                    self._set_level(*level)
             self._origin, self._when = origin, self.clock()
             yield
 
@@ -235,13 +239,6 @@ class SimE3631A:
         self._set(setting, value, name)
         if setting == "volts" and self._now.tracking and name in PAIR:
             self._set(setting, -value, PAIR[name])
-
-    def _fire(self) -> None:
-        """What's stored for each output becomes its setting, and stays stored."""
-        for name in self._moves:
-            for setting, levels in self.pending.items():
-                if name in levels:
-                    self._set_level(setting, name, levels[name])
 
     # The panel, whose keys work once Local was pressed (p. 14)
 
@@ -272,13 +269,16 @@ class SimE3631A:
             self._track(not self._now.tracking)
 
     def store(self, place: int) -> None:
+        assert place in self.places
         with self._at_panel():
             self.places[place] = deepcopy(self._now)
 
     def recall(self, place: int) -> None:
-        """A place that nobody stored in has the state after a reset (p. 105)."""
+        """Tracking comes back too, and ends a coupling that it can't be on with."""
         with self._at_panel():
-            kept = deepcopy(self.places.get(place, State()))
+            kept = deepcopy(self.places[place])
+            if kept.tracking and set(PAIR) <= set(self.coupled):
+                self.coupled = ()
             for setting, value in vars(kept).items():
                 if isinstance(value, dict):
                     for name, level in value.items():
@@ -353,7 +353,7 @@ class SimE3631A:
     def _run(self, header: str, query: bool, rest: str) -> str | None:
         for pattern, forms, first in _COMMANDS:
             if (found := pattern.fullmatch(header)) and (name := forms[query]):
-                if not self.remote and name != "_s_remote":
+                if not self.remote and first != (True,):  # all but SYST:REM
                     break
                 takes = name in _NAMED if query else name not in _BARE
                 if rest and not takes:
@@ -429,17 +429,28 @@ class SimE3631A:
 
     def _s_initiate(self) -> None:
         """At once with IMM, whatever the delay, or ready for ``*TRG`` (p. 101)."""
-        chosen = {self._now.selected, *self.coupled}
-        self._moves = tuple(name for name in NAMES if name in chosen)
+        chosen = self._now.selected
+        self._moves = self.coupled if chosen in self.coupled else (chosen,)
         self.armed = self._now.source == "BUS"
         if not self.armed:
-            self._due = self.clock()
+            self._trigger(0)
 
     def _s_trigger(self) -> None:
         if not self.armed or self._now.source != "BUS":
             raise _Refused(-211)
         self.armed = False
-        self._due = self.clock() + float(self._now.delay)
+        self._trigger(float(self._now.delay))
+
+    def _trigger(self, delay_s: float) -> None:
+        """It takes the levels that are stored now, and leaves the others that wait."""
+        taken = [
+            (setting, name, levels[name])
+            for name in self._moves
+            for setting, levels in self.pending.items()
+            if name in levels
+        ]
+        self._waiting.append((self.clock() + delay_s, taken))
+        self._waiting.sort(key=lambda each: each[0])
 
     def _s_remote(self, on: bool) -> None:
         if self.by_bus:
@@ -476,7 +487,8 @@ class SimE3631A:
 
     def _q_measured(self, which: int, text: str | None = None) -> str:
         name = self._one_of(_OUTPUTS, text or self._now.selected)
-        return _nr3(round(self._measured(name)[which], 6))
+        step = float(RATINGS[name][3 + which])  # the same as for setting (p. 187)
+        return _nr3(round(self._measured(name)[which] / step) * step)
 
     def _q_regulates(self, number: str) -> str:
         if number not in ("1", "2", "3"):
@@ -491,10 +503,16 @@ class SimE3631A:
         return "1995.0"
 
 
+def _line(settings: LineSettings) -> tuple[int, int, str, int]:
+    return settings.baud, settings.data_bits, settings.parity, settings.stop_bits
+
+
 class SimLineE3631A(SimE3631A):
     """The same on RS-232. It takes nothing but ``SYST:REM`` until it's in remote, and sends
     a character only while the computer's DTR is up. ``computer_ready`` moves that line,
-    which an opening of the port raises."""
+    which an opening of the port raises.
+
+    ``held`` is how many characters it still takes in while it answers, up to 10 (p. 74)."""
 
     by_bus = False
 
@@ -505,11 +523,13 @@ class SimLineE3631A(SimE3631A):
         clock: Callable[[], float] = time.monotonic,
         line_settings: LineSettings | None = None,
     ) -> None:
-        self.line_settings = line_settings  # None takes any
+        # As set at its panel, or as delivered. The stop bits are always two (p. 72).
+        self.line = (*_line(line_settings)[:3], 2) if line_settings else FACTORY
+        self.held = 0
         self._up = False
         self._going = b""  # the answer that's on its way out
         self._next_at = 0.0  # when its next character goes
-        self._gone_out = b""
+        self._sent: list[tuple[float, int]] = []  # each character with its time
         super().__init__(identity=identity, clock=clock)
 
     def _wake(self) -> None:
@@ -521,37 +541,37 @@ class SimLineE3631A(SimE3631A):
 
     def computer_ready(self, up: bool) -> None:
         with self._acting("server"):
-            self._move()
+            self._move(self.clock())
             self._up = up
             self._next_at = max(self._next_at, self.clock())
 
     def line_settings_match(self, settings: LineSettings) -> bool:
-        return self.line_settings in (None, settings)
+        return _line(settings) == self.line
 
     def output(self, now: float, settings: LineSettings) -> bytes:
         with self._acting("server"):
-            self._move()
-            out, self._gone_out = self._gone_out, b""
-            return out
+            self._move(now)
+            out = bytes(character for at, character in self._sent if at <= now)
+            self._sent = [each for each in self._sent if each[0] > now]
+            return out if self.line_settings_match(settings) else b""
 
     def receive_bytes(self, data: bytes, now: float) -> None:
         with self._acting("server"):
-            self._move()
+            self._move(now)
             for part in data.splitlines(keepends=True):
-                room = (HELD if self._going else BUFFER) - len(self._message)
+                room = (self.held if self._going else BUFFER) - len(self._message)
                 self._message += part[: max(0, room)]
                 if len(part) > room:
                     self._queue(521)
-                self._move()
+                self._move(now)
 
-    def _move(self) -> None:
+    def _move(self, now: float) -> None:
         """Send what's due by now, and take the next message once the answer is out."""
-        baud = self.line_settings.baud if self.line_settings else 9600
         while True:
-            while self._going and self._up and self._next_at <= self.clock():
-                self._gone_out += self._going[:1]
+            while self._going and self._up and self._next_at <= now:
+                self._sent.append((self._next_at, self._going[0]))
                 self._going = self._going[1:]
-                self._next_at += 11 / baud  # p. 72
+                self._next_at += 11 / self.line[0]  # p. 72
             if self._going or b"\n" not in self._message:
                 return
             line, _, self._message = self._message.partition(b"\n")
