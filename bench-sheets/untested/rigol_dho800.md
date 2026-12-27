@@ -9,6 +9,13 @@
 - **What settles it:** The sheet, steps 9 to 13, and "A Stop in the wait" after the report.
 - **If it turns out fine:** Take the first half of the doubt out of `unsure` and off the page, and for this scope the first sentence of `UNTRIED` in `scope/uncounted.py`. The comparison stays: nothing that the scope says could take its place.
 
+## dho800-read-twice
+
+- **What we do:** Before a new recording Beamfind reads the forced one twice, and calls nothing new if the two reads differ.
+- **What isn't known:** Whether a stopped scope always gives the same points for one recording.
+- **What settles it:** The sheet, step 9: "different points for one recording" is what the note says if it doesn't.
+- **If it turns out fine:** Read it once: take `steady` out of `_reference` and `_judge` in `scope/uncounted.py`.
+
 ## dho800-usb-reads
 
 - **What we do:** Over USB Beamfind asks for 16,384 bytes at a time at most. The notice and the page say that we aren't sure how well the scope holds up there.

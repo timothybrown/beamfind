@@ -132,6 +132,7 @@ gives the word and not the number. Not yet settled on the bench.
 A new depth on a stopped scope: guess: it waits for the next start, and until then the
 depth and the rate read as before. It could also count at once, or be ignored without an
 error (stopped_depth). The guide doesn't say. Not yet settled on the bench.
+untested: ds1000z-stopped-length
 
 Single: :SINGle does what the key does, and so does a sweep of SINGle, which then reads
 SING (DS1000Z PG pp. 2-3, 2-164). The scope waits for one trigger and stops. Guess: the
@@ -143,6 +144,7 @@ the rest, each for exactly the time its points take. A trigger before the first 
 full doesn't count, and neither does a force. It could count, and what's missing in
 front would be older (early_trigger). A real scope may take longer, and could miss an
 event in that time. Not yet settled on the bench.
+untested: ds1000z-new-recording
 
 A run: with AUTO there's always a picture, and NORMal keeps the old one until the next
 trigger (DS1000Z PG p. 2-164). Guess: AUTO triggers itself after a wait of 0.1 s, and
@@ -170,6 +172,7 @@ A status that's late: guess: after a stopped scope starts, it still reads STOP f
 (stale_s), the time that a Tektronix showed its old state for. Owners have published 0.1
 to 0.2 s. After a stop it's current, though it could keep its last word (late_stop_s).
 The position isn't late. Not yet settled on the bench.
+untested: ds1000z-waits
 
 Trigger position: -2 when there's no trigger, -1 when it lies outside the memory, and
 otherwise its place there (DS1000Z PG p. 2-166). Guess: a place is a point's number as a
@@ -200,6 +203,7 @@ the old record's, or -2 (stopped_position), and the memory overwritten as far as
 wait got, or empty (stopped_memory). The wait fills the memory round and round from
 point 1, so an overwritten one can join two laps. In a run, a Stop during the wait
 leaves the last whole record. Not yet settled on the bench.
+untested: ds1000z-new-recording
 
 Stop after the trigger: guess: the memory holds the new points as far as they came, and
 behind them what was there before. The position is the new one, and the status reads
@@ -238,11 +242,13 @@ settled on the bench.
 Points that aren't there: guess: a RAW read beyond the record, of too many points, on a
 running scope or with nothing in the memory gets no reply and queues an error. It could
 get an empty block (missing_points). Not yet settled on the bench.
+untested: ds1000z-no-answer
 
 A channel that wasn't on: guess: a RAW read of one that the record doesn't have gets no
 reply. It could get an empty block, the points of an older record that has it, or noise
 with an increment of 7.76 V, which an owner has published (missing_channel). One that
 was switched off since then can still be read. Not yet settled on the bench.
+untested: ds1000z-no-answer
 
 Codes and volts: a volt is (code - YORigin - YREFerence) x YINCrement (DS1000Z PG p.
 2-226). On the screen that's 25 codes a division, with 127 in the middle (pp. 2-228,
@@ -254,11 +260,13 @@ has 122, with an increment that isn't a scale divided by 25. An owner has publis
 0.0209375, -72 and 121 for RAW where the screen had 0.02, -76 and 127. Guess: a RAW code
 is worth 1.03 to 1.05 screen codes, by the scale's first digit, which gives both. RAW
 could also have the screen's numbers (raw_numbers). Not yet settled on the bench.
+untested: ds1000z-screen-only
 
 Time origin in RAW: the guide says that :WAVeform:XORigin? is the time of the memory's
 first point (DS1000Z PG p. 2-227). Owners have published 0, and the screen's own. Guess:
 0, so that no driver relies on it. The other two are settings (raw_origin). Not yet
 settled on the bench.
+untested: ds1000z-screen-only
 
 Numbers after a change: in RAW, the voltage step and origin depend on the record's scale
 and on the one of now (DS1000Z PG p. 2-228), and the guide doesn't say how. Guess: they

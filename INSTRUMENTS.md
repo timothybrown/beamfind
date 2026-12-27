@@ -196,7 +196,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 **We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-ds1000z.md) says what it can do, and the [bench sheet](bench-sheets/scope-ds1000z.md) would confirm it.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
+- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
 
 ### Rigol DHO800 and DHO900 (`rigol_dho800` driver)
 
