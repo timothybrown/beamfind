@@ -13,8 +13,8 @@ import math
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, ClassVar
 
 MAKER = "Keysight Technologies"
 OVERLOAD, NO_DATA = 9.9e37, 9.91e37
@@ -141,7 +141,7 @@ def _short(word: str) -> str:
     return word[:3] if word[3] in "AEIOU" else word[:4]
 
 
-def _header(text: str) -> str:
+def _header(text: str, shared: Mapping[str, str] = _SHARED) -> str:
     """The shortest spelling of a header, with each optional node left out."""
     if text.startswith("*"):
         return text.upper()
@@ -153,9 +153,9 @@ def _header(text: str) -> str:
     if words[0] in ("VOLT", "CURR") and "DC" in words:
         words.remove("DC")
     header = ":".join(words)
-    for shared, name in _SHARED.items():
-        if header.startswith(shared):
-            return header.replace(shared, name, 1)
+    for other, name in shared.items():
+        if header.startswith(other):
+            return header.replace(other, name, 1)
     return header
 
 
@@ -173,14 +173,22 @@ class Sim34461A:
     panel measures by itself while it's local. ``garbled`` replaces the reply to a
     header, and ``lost`` is a header whose next reply never comes."""
 
+    # What a meter that took over its commands has otherwise.
+    settings: Mapping[str, tuple[Any, tuple]] = SETTINGS
+    keeps: ClassVar[Mapping[str, tuple[str | None, str | None]]] = _KEEPS
+    shared: ClassVar[Mapping[str, str]] = _SHARED
+    units: ClassVar[Mapping[str, str]] = UNITS
+
     def __init__(
         self, clock: Callable[[], float] = time.monotonic, serial: str = "1234567"
     ) -> None:
         self.clock = clock
         self.identity = f"{MAKER},34461A,{serial},A.03.03-03.15-03.03-00.52-04-01"
-        self.values: dict[str, Any] = {k: start for k, (start, _) in SETTINGS.items()}
+        self.values: dict[str, Any] = {
+            k: start for k, (start, _) in self.settings.items()
+        }
         self.function = "VOLT"
-        self.signal: dict[str, float] = dict.fromkeys(_KEEPS, 0.0)
+        self.signal: dict[str, float] = dict.fromkeys(self.keeps, 0.0)
         self.rear, self.running = False, True
         self.remote = False
         self.last: float | None = None
@@ -249,7 +257,8 @@ class Sim34461A:
                 self._out.clear()
                 self._error(-410, "Query INTERRUPTED")
             typed, _, argument = text.partition(" ")
-            header, asks = _header(typed.removesuffix("?")), typed.endswith("?")
+            header = _header(typed.removesuffix("?"), self.shared)
+            asks = typed.endswith("?")
             try:
                 if not asks:
                     self._set(header, argument, text)
@@ -313,13 +322,13 @@ class Sim34461A:
                 self._touch(text)
             self.local()
         elif header == "FUNC":
-            name = _header(argument.strip("\"'"))
-            if name not in _KEEPS or argument[:1] not in ("'", '"'):
+            name = _header(argument.strip("\"'"), self.shared)
+            if name not in self.keeps or argument[:1] not in ("'", '"'):
                 raise self._refuse(-224, "Illegal parameter value")
             if self.current or name.startswith("CURR"):
                 self._touch(text)
             self._select(name)
-        elif header not in SETTINGS:
+        elif header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         else:
             if self.current or header.startswith("CURR"):
@@ -327,7 +336,7 @@ class Sim34461A:
             self._store(header, argument.strip())
 
     def _store(self, header: str, argument: str) -> None:
-        takes = SETTINGS[header][1]
+        takes = self.settings[header][1]
         if header == "TRIG:COUN" and _short(argument) == "INF":
             value: Any = OVERLOAD
         elif takes == _SWITCH:
@@ -341,7 +350,7 @@ class Sim34461A:
             raise self._refuse(-224, "Illegal parameter value")
         self.values[header] = value
         # A value of one's own ends the automatic choice, and null begins with one.
-        if f"{header}:AUTO" in SETTINGS:
+        if f"{header}:AUTO" in self.settings:
             self.values[f"{header}:AUTO"] = False
         if header.endswith(":NULL") and value:
             self.values[f"{header}:VAL:AUTO"] = True
@@ -381,10 +390,10 @@ class Sim34461A:
         if header == "DATA:POIN":
             return f"{int(self.last is not None):+d}", 0
         if header == "DATA:LAST":
-            unit = UNITS.get(self.function, "")
+            unit = self.units.get(self.function, "")
             value = NO_DATA if self.last is None else self.last
             return f"{_shown(float(value))} {unit}".strip(), 0
-        if header not in SETTINGS:
+        if header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         if header == "TRIG:DEL" and self.values["TRIG:DEL:AUTO"]:
             return _shown(self._delay()), 0
@@ -397,7 +406,7 @@ class Sim34461A:
         name = "VOLT" if self.function == "VOLT:RAT" else self.function
         if name not in _DELAYS:  # AC current has a filter of its own, 20 Hz here
             return {"FREQ": 1.0, "PER": 1.0, "CURR:AC": 0.25}.get(name, 0.0)
-        group = _KEEPS[name][0]
+        group = self.keeps[name][0]
         limit, cycles = self.values[f"{group}:RANG"], self.values[f"{group}:NPLC"]
         column = 2 if cycles >= 1 else 1 if cycles >= 0.2 else 0
         return next(d[column] for top, d in _DELAYS[name].items() if limit <= top)
@@ -407,12 +416,12 @@ class Sim34461A:
     def _measure(self) -> float:
         """One reading, with the range, null and scaling it's given with."""
         value = self.signal[self.function]
-        group, null = _KEEPS[self.function]
+        group, null = self.keeps[self.function]
         self.pulses += 1
         if self.function == "DIOD":
             return OVERLOAD if value > 5.05 else value
         if group is not None and self.function not in ("FREQ", "PER"):
-            ranges = SETTINGS[f"{group}:RANG"][1]
+            ranges = self.settings[f"{group}:RANG"][1]
             if self.values[f"{group}:RANG:AUTO"]:
                 fits = (r for r in ranges if abs(value) <= 1.2 * r)
                 self.values[f"{group}:RANG"] = next(fits, ranges[-1])
@@ -447,7 +456,7 @@ class Sim34461A:
         if values["TRIG:SOUR"] != "IMM" or values["TRIG:COUN"] == OVERLOAD:
             return "", math.inf
         count = int(values["TRIG:COUN"]) * values["SAMP:COUN"]
-        group = _KEEPS[self.function][0]
+        group = self.keeps[self.function][0]
         cycles = values.get(f"{group}:NPLC", 0.0)
         each = 2 * cycles / 50 + (0 if values["TRIG:DEL:AUTO"] else values["TRIG:DEL"])
         readings = [self._measure() for _ in range(min(count, 1000))]
