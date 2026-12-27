@@ -81,6 +81,7 @@ _SOURCES |= {"LINE": "line", "EX": "external", "EX5": "external/5"}
 _TYPE = re.compile("[A-Z][A-Z0-9]*")  # p. 734 has 24 of them
 _STATUS = {word.upper(): word for word in ("Arm", "Ready", "Auto", "Trig'd", "Stop")}
 _STATUS["ROLL"] = "Roll"  # p. 733
+_STATUS["FSTOP"] = "FStop"  # not in the guide: another program takes it for stopped
 _SEND = {
     "slope": {"rising": "RISing", "falling": "FALLing", "either": "ALTernate"},
     "mode": {"auto": "AUTO", "normal": "NORMal"},
@@ -520,7 +521,7 @@ class SiglentSDS(UncountedScope):
         return self._word(ctx, "trigger.status", _STATUS)
 
     def says_stopped(self, word: str) -> bool:
-        return word == "Stop"  # p. 731
+        return word in ("Stop", "FStop")  # p. 731
 
     def _acquires(self, ctx: SequenceContext) -> tuple[str | None, str]:
         """The type, and the number that two of them come with (p. 55)."""

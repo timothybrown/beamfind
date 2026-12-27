@@ -94,8 +94,10 @@ Status words: Arm, Ready, Auto, Trig'd, Stop and Roll (SDS PG p. 733), of which 
 explains four. Guess: Arm is the part before the trigger. Not yet settled on the bench.
 
 A force: FTRIG takes a recording without a trigger (SDS PG p. 731). Guess: only once the
-scope waits, and the mode reads FTRIG after it and the scope stops. It could also run on
-in the mode from before the Single (after_force). Not yet settled on the bench.
+scope waits, and the mode reads FTRIG after it and the scope stops. Its status could then
+be FStop, which the guide doesn't have, and which a program that others use takes for
+stopped. Or it could run on in the mode from before the Single (after_force). Not yet
+settled on the bench.
 
 A Stop while a Single waits: two owners found nothing in the memory then. The old
 recording could also be there again (stopped_memory). The guide doesn't say (SDS PG p.

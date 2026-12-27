@@ -128,6 +128,7 @@ def stop(sim):
         ({"numbers_follow": "record", "cut_off": "screen"}, {}, None, "trigger"),
         ({}, {"cache": "ON", "order": "MSB", "points": 7}, None, "trigger"),
         ({}, {"older": True}, None, "trigger"),
+        ({"after_force": "FStop"}, {"signal": STEP}, None, "force"),
         ({"after_force": "runs on"}, {}, None, "trigger"),
         ({"after_force": "runs on"}, {"signal": STEP}, None, "force"),
         ({}, {"unlock": "lost"}, None, "trigger"),
