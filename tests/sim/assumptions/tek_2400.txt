@@ -58,6 +58,7 @@ With a VAR knob out of its detent a reading is a ratio: five divisions are 100 p
 readout says so, with RATIO. For the A sweep ASEcdiv is then a value between the steps, and for a
 channel VARiable isn't 0. Settled on the bench (2026-12-25). Guess: in place of a frequency it's
 degrees, 360 for five divisions.
+untested: tek-2465b-degrees
 
 A measurement takes 3 to 11 s, for each kind the longest that was seen, and up to 90 s with
 MINFreq at HZ10 (p. 6-28), which nobody has tried. Meanwhile the reply doesn't come, and short
