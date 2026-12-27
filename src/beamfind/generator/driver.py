@@ -614,7 +614,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise ToolError(
                 f"{coupled} Nothing was sent.",
                 unit=self.unit.name,
-                next_step=f"Check {self.unit.name}_status once that's off.",
+                next_step=f"After that, check {self.unit.name}_status.",
             )
 
     def _require_off_for(self, channel: str, changes: Mapping[str, Setting]) -> None:

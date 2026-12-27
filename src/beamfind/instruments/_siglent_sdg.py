@@ -363,7 +363,9 @@ class SiglentSDG(GeneratorDriver):
             if state is None:
                 return f"The peaks aren't known, since {name} couldn't be read."
             if state:
-                return f"The peaks aren't known: {what}. Turn it off at the generator."
+                return (
+                    f"The peaks aren't known: {what}. Turn that off at the generator."
+                )
         if str(settings["shape"]).upper() in _NO_PEAKS:
             return (
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
@@ -470,8 +472,8 @@ class SiglentSDG(GeneratorDriver):
                 "pulse_hold": "A pulse keeps its width when the frequency changes.",
             }.get(
                 name,
-                "It has no modulation, sweep, burst or noise from Beamfind. Set that at its"
-                " panel, and turn the output on there too.",
+                "It leaves modulation, sweep, burst and noise to the panel. Set that there,"
+                " and turn the output on there too.",
             )
             raise ToolError(f"Beamfind can't set {name} on this generator. {instead}")
         entry, argument = _SETTINGS[name]
@@ -644,8 +646,9 @@ class SiglentSDG(GeneratorDriver):
     def _pulse_problem(
         self, changes: dict[str, Setting], after: Settings
     ) -> str | None:
-        """DS pp. 7 and 8 for the shortest pulse and edge. An owner's SDG2042X kept a pulse
-        and its gap as long as half of both whole edges, and a delay inside one period."""
+        """DS pp. 7 and 8 for the shortest pulse and edge. An owner's SDG2042X kept the gap
+        behind a pulse as long as half of both whole edges, and a delay inside one period.
+        The pulse itself gets the gap's limit here."""
         asked, row = changes.keys(), self._sdg
         if {"pulse_width", "pulse_duty"} <= asked:
             return (
@@ -665,6 +668,7 @@ class SiglentSDG(GeneratorDriver):
             return (
                 f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
                 f" these edges it and the gap behind it take at least {least:.6g} s each."
+                " Give a pulse_width or pulse_duty that fits."
             )
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
             return f"The pulse's delay can be up to one period, {period:.6g} s."

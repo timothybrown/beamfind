@@ -11,8 +11,7 @@ from tests.instruments.test_siglent_sdg import OFF, sdg_rig
 pytestmark = pytest.mark.anyio
 
 
-def of(**values):
-    return values
+of = dict  # the settings that somebody asks for, or finds
 
 
 def sent(r):
@@ -38,16 +37,17 @@ async def turned_on(r, *channels, **given):
 
 
 FAST = of(frequency=40e6, amplitude=10.0)
-SLOW = of(shape="PULSE")
+SLOW, TURNED, UP = of(shape="PULSE"), of(inverted=True), of(offset=1.0)
 PULSE = of(shape="PULSE", frequency=1e7, width=5e-8)
 SPIKE = of(frequency=1e6, pulse_width=1e-7, pulse_trailing=1e-8)
 SPIKES = "WIDTH,0.0000001 FRQ,1000000 FALL,0.00000001"
 DC = of(shape="DC", dc=-3.0, load=50, amplitude=20.0)
 LOGIC = of(shape="square", high=3.3, low=0.0)
 LOGICS = "LOAD,HZ WVTP,SQUARE HLEV,3.3 LLEV,0"
-TURNED, UP = of(inverted=True), of(offset=1.0)
+EDGY, SHORTER = PULSE | of(rise=2e-8), "RISE,0.00000001 WIDTH,0.00000002"
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
+    ("CH1", {}, of(amplitude=12.345702), "AMP,12.345702", {}),  # it shows six digits
     # What it holds is for the open output, twice what 50 ohms get.
     ("CH2", {}, of(amplitude=10.0), "LOAD,50 AMP,10", of(amplitude=20)),
     ("CH2", of(load=75), of(offset=1.0), "LOAD,50 OFST,1", of(offset=2)),
@@ -63,7 +63,7 @@ SETTINGS = [
     ("CH1", {}, of(shape="ramp", ramp_symmetry=0.0), "WVTP,RAMP SYM,0", {}),
     ("CH1", {}, of(shape="pulse") | SPIKE, f"WVTP,PULSE {SPIKES}", {}),
     ("CH1", PULSE, of(frequency=1.0, pulse_width=0.5), "FRQ,1 WIDTH,0.5", {}),
-    ("CH1", PULSE, of(pulse_leading=1e-8), "RISE,0.00000001", of(rise=1e-8)),
+    ("CH1", EDGY, of(pulse_width=2e-8, pulse_leading=1e-8), SHORTER, of(rise=1e-8)),
     ("CH1", PULSE, of(pulse_delay=1e-9), "DLY,0.000000001", of(delay=1e-9)),
     ("CH1", SLOW, of(frequency=25e6, pulse_duty=50.0), "FRQ,25000000 DUTY,50", {}),
     ("CH1", TURNED, of(offset=1.0, polarity="normal"), "PLRT,NOR OFST,1", {}),
@@ -91,9 +91,7 @@ async def test_settings_go_out_one_by_one_and_read_back(
 
 
 @pytest.mark.parametrize("model", MODELS)
-async def test_each_model_takes_what_its_data_sheet_gives_and_no_more(
-    tmp_path, monkeypatch, model
-):
+async def test_each_model_takes_what_its_data_sheet_has(tmp_path, monkeypatch, model):
     can = MODELS[model]
     async with sdg_rig(tmp_path, monkeypatch, model=model) as r:
 
@@ -133,7 +131,7 @@ REFUSED = [
     ("CH1", PULSE, of(pulse_delay=1.1e-7), "up to one period"),
     ("CH1", TURNED, UP, "can't have an offset here"),
     ("CH1", TURNED, of(shape="dc"), "can't have an offset here"),
-    ("CH1", {}, of(am=True), "can't set am on this generator. It has no mod"),
+    ("CH1", {}, of(am=True), "can't set am on this generator. It leaves mod"),
     ("CH1", {}, of(shape="user1"), "only sine, square, ramp, pulse and dc"),
     ("CH1", {}, of(pulse_period=1e-3), "Give the frequency."),
     ("CH1", {}, of(phase=1.0), "Choose Phase-locked"),
@@ -196,18 +194,14 @@ async def test_turn_on_with_the_levels_that_the_load_gets(
         found = await r.call("gen_preview_output_on", channels=list(peaks), timer_s=60)
         shown = {name: (p["low"], p["high"]) for name, p in found.data["peaks"].items()}
         assert shown == {name: pytest.approx(p, abs=2e-4) for name, p in peaks.items()}
-        notes = " ".join(found.data["arguments"]["notes"])
-        assert "Only Beamfind limits" in notes and "shape and" not in notes
+        assert "Only Beamfind limits" in found.text and "shape and" not in found.text
         r.tap.received.clear()
         await r.call("gen_output_on", **found.data["arguments"])
         # Each is read on before the next one goes out.
         ons = [f"C{name[2]}:OUTP{what}" for name in peaks for what in (" ON", "?")]
         assert r.tap.received[r.tap.received.index(ons[0]) :] == ons
         assert {name for name, ch in r.sim.channels.items() if ch.on} == set(peaks)
-        if end == "stop":
-            assert not (await r.call("gen_output_off")).error
-        else:
-            await r.wait(60)
+        await (r.call("gen_output_off") if end == "stop" else r.wait(60))
         assert not any(channel.on for channel in r.sim.channels.values())
 
 
@@ -242,9 +236,7 @@ async def test_a_change_since_the_preview_stops_it(tmp_path, monkeypatch, since)
 
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("how", [*COUPLED, *FOUND], ids=str)
-async def test_nothing_is_set_while_a_channel_isnt_what_it_shows(
-    tmp_path, monkeypatch, how, live
-):
+async def test_what_is_found_on_stops_every_setting(tmp_path, monkeypatch, how, live):
     """Also not the load, which the panel changed here. A turn-off asks for none of it."""
     async with sdg_rig(tmp_path, monkeypatch) as r:
         change = of(channel="CH1", change=of(amplitude=3.0))
@@ -312,9 +304,7 @@ LIVE = [
 
 
 @pytest.mark.parametrize("panel,change,said", LIVE)
-async def test_live_changes_stay_inside_the_approval(
-    tmp_path, monkeypatch, panel, change, said
-):
+async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, said):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         r.sim.panel_set("CH1", **panel)
         most = 2.2 if panel != of(amplitude=1.0) else 1.0
@@ -350,11 +340,8 @@ async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeyp
         found = await r.call("gen_set_live", **given)
         assert not found.error and sent(r) == ["C1:BSWV AMP,12"], found.text
         # Above 20 MHz it would halve that without a word.
-        change["change"] = of(frequency=30e6)
-        for tool, given in (
-            ("configure", change["change"]),
-            ("preview_set_live", change),
-        ):
+        fast = of(frequency=30e6)
+        for tool, given in (("configure", fast), ("preview_set_live", of(change=fast))):
             found = await r.call(f"gen_{tool}", **of(channel="CH1") | given)
             assert "at High Z above 20 MHz" in found.text and sent(r) == [], found.text
         assert not (await r.call("gen_configure", channel="CH2", offset=0.1)).error

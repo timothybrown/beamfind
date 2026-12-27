@@ -1,6 +1,6 @@
-"""The generator class's own checks on Siglent's SDG driver, as if it had one channel, since
-they were written for one."""
+"""The generator class's own checks on Siglent's SDG driver, as if it had one channel."""
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -14,14 +14,14 @@ from beamfind.transports.usbtmc import UsbtmcTransport
 from tests.generator.conformance import CHECKS, run_conformance
 from tests.instruments.test_tek_afg import ADAPTER
 
-# What they take for granted that it hasn't got: waveform memory, a panel lock, an error list,
-# a trigger, an external source, other units, a level with a question of its own, an answer
-# of 256 bytes, a grant (``tests/test_from_manual.py``) and a link that a clear helps. The
-# approval's own words, and stops after a lost answer, are in the SDG's other tests.
-NOT_HERE = ("arb_", "waveform_routes", "panel_lock", "not_checked", "lost_a", "trigger")
-NOT_HERE += ("external", "display_basis", "could_not_read", "on_or_unknown", "orders_w")
-NOT_HERE += ("naming_the_way", "failed_output_read", "grant", "quarantine", "clear")
-NOT_HERE += ("jammed", "envelope_expect")
+# What the others take for granted: waveform memory, a panel lock, an error list, a trigger,
+# an external source, other units, a question for each level, an answer of 256 bytes, a grant
+# and a link that a clear helps. Stops after a lost answer are in the SDG's other tests.
+NOT_HERE = re.compile(
+    "arb_|waveform_routes|panel_lock|not_checked|lost_a|trigger|external|display_basis"
+    "|could_not_read|naming_the_way|orders_w|failed_output_read|grant_notes"
+    "|inside_the_grant|quarantine|clear|jammed|envelope_expect"
+)
 
 
 class OneChannel(SiglentSDG):
@@ -44,9 +44,7 @@ class Sim(SimSiglentSDG):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "check", [c for c in CHECKS if not any(n in c for n in NOT_HERE)]
-)
+@pytest.mark.parametrize("check", [c for c in CHECKS if not NOT_HERE.search(c)])
 async def test_conformance(check, tmp_path, monkeypatch):
     drivers = load_drivers(None) | {OneChannel.model: OneChannel}
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
@@ -54,7 +52,7 @@ async def test_conformance(check, tmp_path, monkeypatch):
         ADAPTER, family=OneChannel, make_sim=Sim, transport=UsbtmcTransport,
         output="C1:OUTP?", off="C1:OUTP OFF", on="C1:OUTP ON", errors="",
         frequency_after=1e6, entry={"unconfirmed": True}, lock=lambda sim: None,
-        turn_on=lambda sim: sim.panel_output("CH1"),
+        **dict.fromkeys(("turn_on", "turn_off"), lambda sim: sim.panel_output("CH1")),
         is_on=lambda sim: sim.channels["CH1"].on,
         jam_link=lambda rig: setattr(rig.sim, "gone", True),
     )  # fmt: skip
