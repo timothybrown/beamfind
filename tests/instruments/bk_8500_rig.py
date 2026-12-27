@@ -132,7 +132,8 @@ class BKTap(Tap):
                 flags = {"reversed": 1, "trip": 2, "hot": 0x10, "trips": 0x12}.get(
                     name, 0
                 )
-                fields = 5000, round(amps * 10000), round(amps * 5000)
+                volts = 5700 if name == "high" else 5000
+                fields = volts, round(amps * 10000), round(amps * 5000)
                 data[:12] = b"".join(field.to_bytes(4, "little") for field in fields)
                 data[13:15] = bytes((flags, 0))
         elif code in (0x29, 0x57, 0x5E, 0x83, 0x85) and name in _CHOICE:

@@ -21,7 +21,9 @@ set is always answered by a status frame, 0x12 (M p. 47), so ``send`` reads that
 returns. 0x80 is done. Any other known status means that the load took nothing
 (``FrameRefused``), and a question can get one too. All else is a lost reply, never a
 number: no answer, a wrong first byte, length or sum, another address, the answer to
-another command, or a status that no manual has. It poisons the link as on any other.
+another command, or a status that no manual has. It poisons the link as on any other. But
+a whole, good answer to another command beside the right one only came late, so it's set
+aside (``take_unsolicited``).
 
 **The address** sent is 0, the factory's (M p. 49, F p. 7). M calls the address optional
 (p. 47), and F says that nothing gets through with a wrong one (p. 7). So a load set to
@@ -34,7 +36,6 @@ from typing import Any
 
 from beamfind.transports.base import (
     AmbiguousIO,
-    ContractViolation,
     InstrumentRefused,
     ReplyContract,
     ReplyKind,
@@ -89,6 +90,10 @@ class FrameRefused(InstrumentRefused):
         )
 
 
+class TwoAnswers(AmbiguousIO):
+    """Two whole, good answers to one command, one of them an old one. A lost reply too."""
+
+
 def frame(command: str) -> bytes:
     """The frame for a command's text, or ValueError for any other text."""
     found = _COMMAND.fullmatch(command)
@@ -141,26 +146,49 @@ class BK8500Transport(LineTransport):
         return frame(command)
 
     def _data(self, contract: ReplyContract, deadline: float) -> bytes:
-        """The data of the one whole frame that answers the last command."""
-        try:
-            reply = super().receive(contract, deadline)
-        except ContractViolation as error:  # more bytes than one frame has
-            raise self._broken(str(error)) from error
-        start, address, answers = reply[:3]
-        asked = int(self._command[1:3], 16)
-        if start != START:
-            raise self._broken(f"it begins with 0x{start:02X}")
-        if sum(reply[:-1]) % 256 != reply[-1]:
-            raise self._broken("its checksum is wrong")
-        if address != ADDRESS:
-            raise self._broken(f"it's from address {address}")
-        if answers == STATUS and reply[3] in REFUSALS:
-            raise FrameRefused(self._command, reply[3])
-        if answers != (asked if self._command.endswith("?") else STATUS):
-            raise self._broken(f"it answers command 0x{answers:02X}")
-        return reply[3:-1]
+        """The data of the one whole frame that answers the last command. Silence ends it.
+        Whole, good answers to other commands around it are old ones."""
+        port = self._usable()
+        end = min(deadline, self._clock() + contract.deadline_s)
+        self.poison(f"reading the reply to {self._command!r} broke off")
+        expected = int(self._command[1:3], 16) if self._command[-1] == "?" else STATUS
+        answer = got = b""
+        while True:
+            while not answer and len(got) < FRAME_BYTES:
+                got += self._until(port, end, len(got))
+            while len(got) < FRAME_BYTES and (more := self._read(port, self._quiet())):
+                got += more
+                if self._clock() > end:
+                    raise self._broken("it went on for too long")
+            if not got:
+                break
+            whole, got = got[:FRAME_BYTES], got[FRAME_BYTES:]
+            start, address, answers = whole[:3].ljust(3, b"\0")
+            if start != START:
+                raise self._broken(f"it begins with 0x{start:02X}")
+            if len(whole) < FRAME_BYTES or sum(whole[:-1]) % 256 != whole[-1]:
+                raise self._broken("its checksum is wrong")
+            if address != ADDRESS:
+                raise self._broken(f"it's from address {address}")
+            if answers != expected and not (answers == STATUS and whole[3] in REFUSALS):
+                self._keep(whole)
+            elif answer:
+                raise self._broken("a second one came", TwoAnswers)
+            else:
+                answer = whole
+        self._next_send = self._last_byte + self._framing.after_reply_s
+        self.poisoned = False
+        if answer[2] == STATUS and answer[3] in REFUSALS:
+            raise FrameRefused(self._command, answer[3])
+        return answer[3:-1]
 
-    def _broken(self, detail: str) -> AmbiguousIO:
+    def _quiet(self) -> float:
+        """Until when no byte may come for it to be silence."""
+        return self._clock() + self._framing.quiet_s
+
+    def _broken(
+        self, detail: str, kind: type[AmbiguousIO] = AmbiguousIO
+    ) -> AmbiguousIO:
         """A frame that can't be this command's answer: a lost reply."""
         self.poison(f"the reply to {self._command!r} was no answer: {detail}")
-        return self._lost(detail)
+        return kind("read", self._command, detail)

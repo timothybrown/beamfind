@@ -34,6 +34,11 @@ class LoadHooks(ABC):
     # Whether only the input's reply shows that the panel was taken back. A turn-on then
     # reads the input once more right before it goes out.
     looks_last: ClassVar[bool] = False
+    # Whether an old answer can come late enough to pass for a new one. A stop that saw one
+    # then runs once more.
+    answers_late: ClassVar[bool] = False
+    # How long a status or a change may take in all, in seconds.
+    call_s: ClassVar[float] = 10.0
     # What the class is sending that the family otherwise refuses: the trip levels, or
     # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
     energizing: Literal["levels", "input"] | None = None
@@ -65,6 +70,10 @@ class LoadHooks(ABC):
 
     def why_unknown(self, reply: str) -> str | None:
         """Why that reply says neither on nor off, and what to do, if it shows that."""
+        return None
+
+    def beside(self, ctx: SequenceContext, reply: str) -> Measurements | None:
+        """The readings and trip flags that this reply about the input has too, if any."""
         return None
 
     def check_query_reply(

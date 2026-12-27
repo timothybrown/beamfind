@@ -40,6 +40,7 @@ from beamfind.transports.bk_8500 import (
     FRAME_BYTES,
     LINE_FRAMING,
     BK8500Transport,
+    TwoAnswers,
 )
 from beamfind.transports.open import Serial
 from beamfind.words import listed
@@ -142,12 +143,17 @@ class FramedLoad(LoadDriver):
     off_lag_s = 1.5  # a guess
     cc_margin_steps = 1
     limits_first = True  # its limits cap its settings (M pp. 13, 43 and 72)
+    answers_late = True
     looks_last = True  # nobody says that it answers less in local
+    call_s = 20.0  # a status has 16 questions, and each may take 0.8 s and more
     panel_way = ""  # how to turn the input off at the panel
     amps_setting = "amps"  # which of its settings is the level for amps
 
     # The sequence whose last set the load refused, and how it said so.
     _refused = None
+    # Whether a stop's question got two answers, so that it doesn't know which is right.
+    _two = False
+    _helped = None  # the stop that went on after that
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         return self.line_problem(
@@ -207,13 +213,41 @@ class FramedLoad(LoadDriver):
         reply = self._ask_for(ctx, entry)
         return 0xFF if reply is None else bytes.fromhex(reply)[0]
 
+    def _stopping(self, ctx: SequenceContext) -> bool:
+        return self._framing is ctx and self._purpose == "stop"
+
+    def _settled(self, ctx: SequenceContext) -> bool:
+        """After two answers to one command. A stop goes on, once, when the line is silent and
+        the load has said who it is, as after any lost answer. Nothing else does."""
+        if not self._stopping(ctx) or self._helped is ctx:
+            return False
+        self._helped = ctx
+        ctx.clear()
+        self.read_identity(ctx)
+        return True
+
+    def _state(self, ctx: SequenceContext) -> str | None:
+        """The answer to 0x5F, for the input or for the readings. Without one the input is
+        unknown, and no approval stands."""
+        reply = None
+        try:
+            reply = self._ask_for(ctx, STATE)
+        except TwoAnswers:
+            if not self._settled(ctx):
+                raise
+            self._two = True
+        finally:
+            if reply is None:
+                self._record(ctx, "unknown")
+        return reply
+
     def read_input(self, ctx: SequenceContext) -> str | None:
         """Behind a stop's OFF a current gets a second look, since the reading can lag."""
-        reply = self._ask_for(ctx, STATE)
-        stopping = self._framing is ctx and self._purpose == "stop"
-        if stopping and reply is not None and self._draws_while_off(state_in(reply)):
+        reply = self._state(ctx)
+        current = reply is not None and self._draws_while_off(state_in(reply))
+        if current and self._stopping(ctx):
             self.sleep(SECOND_LOOK_S)
-            reply = self._ask_for(ctx, STATE)
+            reply = self._state(ctx)
         return reply
 
     def reads_input(self, entry_id: str) -> bool:
@@ -252,6 +286,9 @@ class FramedLoad(LoadDriver):
         """The quantities whose warning means that it holds, and hasn't tripped."""
         return self.holds
 
+    def beside(self, ctx: SequenceContext, reply: str) -> Measurements | None:
+        return self._sample(ctx, reply)
+
     def _sample(self, ctx: SequenceContext, reply: str) -> Measurements:
         """At a limit where it holds it hasn't tripped. Reversed volts are no reading of the
         source, and without one no turn-on goes out."""
@@ -280,7 +317,7 @@ class FramedLoad(LoadDriver):
         return Measurements(volts, said.amps, said.watts, flags, holding)
 
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
-        if (reply := self._ask_for(ctx, STATE)) is None:
+        if (reply := self._state(ctx)) is None:
             return None
         if state_in(reply).warnings & REVERSED:
             ctx.note(
@@ -335,6 +372,7 @@ class FramedLoad(LoadDriver):
         take = getattr(ctx.transport, "take_unsolicited", None)
         strays = [text for _, text in take()] if take is not None else []
         whole = any(len(bytes.fromhex(text)) >= FRAME_BYTES for text in strays)
+        whole, self._two = whole or self._two, False
         return [f"The load sent {text} unasked." for text in strays], whole
 
     def restarted(self, transport: Transport) -> bool:
@@ -367,7 +405,12 @@ class FramedLoad(LoadDriver):
         """What it did is for the reading behind this to say. A refusal mustn't end a stop,
         with the input on or the panel locked."""
         try:
-            ctx.send(entry, {"state": state})
+            try:
+                ctx.send(entry, {"state": state})
+            except TwoAnswers:
+                if not self._settled(ctx):
+                    raise
+                ctx.send(entry, {"state": state})
         except InstrumentRefused as error:
             ctx.note(f"T{str(error)[1:]}.")
 

@@ -12,6 +12,8 @@ the check calls a finding.
 - **An answer from local** is the OWON's empty line, about the input. The flags still count.
 - **Flags:** the load holds at its amps and watts, so those are no trips. The check has no
   word for too hot, so that goes in as the volts' trip.
+- **An old answer** to another command has no words, since the link sets it aside. If the
+  driver took one for a new one, the check would know of no such answer.
 - **A set's answer** has no words if it was done, and is ``ERR`` if it was refused. In local
   the load takes none, which the check knows as one that it drops.
 """
@@ -118,13 +120,14 @@ class BKLog(LoadLog):
 
     def watch_port(self, port: Any) -> None:
         write, read = port.write, port.read
-        came = b""
+        came, answers = b"", 0
         self.note("open")
 
         def write_(data: bytes) -> int:
-            nonlocal came
-            came = b""
-            text = f"{self.words(as_text(bytes(data)))}\n"
+            nonlocal came, answers
+            sent = as_text(bytes(data))
+            came, answers = b"", data[2] if sent.endswith("?") else 0x12
+            text = f"{self.words(sent)}\n"
             self.note("write", text=text, state=self.state())
             return write(data)
 
@@ -134,8 +137,15 @@ class BKLog(LoadLog):
             nonlocal came
             data = read(size)
             came += data
-            if data and len(came) == FRAME_BYTES and sum(came[:-1]) % 256 == came[-1]:
-                for question, says in answers_in_its_words(came, itech=self.itech):
+            while len(came) >= FRAME_BYTES:
+                whole, came = came[:FRAME_BYTES], came[FRAME_BYTES:]
+                its = whole[2] == answers or (whole[2], whole[3] != 0x80) == (
+                    0x12,
+                    True,
+                )
+                if not its or sum(whole[:-1]) % 256 != whole[-1]:
+                    continue
+                for question, says in answers_in_its_words(whole, itech=self.itech):
                     if question is not None:
                         text = f"{question}\n"
                         self.note("write", text=text, state=self.state())

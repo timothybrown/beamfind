@@ -77,6 +77,7 @@ from beamfind.load.limits import (
     _exact,
     bound,
     checked_setpoint,
+    held_to,
     level_problems,
     limit_line,
     matches,
@@ -229,6 +230,8 @@ class LoadDriver(LoadHooks, Driver):
     _purpose: Purpose = "query"
     _entered = False
     _checked: OutputState | None = None
+    # What the latest reply about the input had beside it (``beside``).
+    _beside: Measurements | None = None
     _direct_query = False
     # The stop under way (``_turn_off``): whether Beamfind had left the load in remote,
     # and whether the stop found a takeover that it hasn't reported yet.
@@ -609,6 +612,9 @@ class LoadDriver(LoadHooks, Driver):
         if self.reads_input(entry_id):
             why = self.why_unknown(reply)
             self._record(ctx, self.input_state(reply), reason=why)
+            self._beside = self.beside(ctx, reply)
+            if self._beside and (warned := trips_in(self._beside.trip_flags)):
+                self._record_trips(ctx, dict.fromkeys(warned, True))
         if self._framing is ctx and self._purpose in ("query", "stop"):
             self.observe_protection(ctx, entry_id, reply)
         if self._framing is ctx and self._direct_query:
@@ -1073,21 +1079,25 @@ class LoadDriver(LoadHooks, Driver):
         try:
             if self._was_held:
                 self._look_first(ctx)
-            self._record(ctx, "unknown")
-            with self._sequence(ctx, "stop"):
-                send_off()
-                self._heard_reply(ctx)  # what came before the turn-off
-                live, local = self._ask(ctx)
-                if local:
-                    self._unreported = True
-                    self._enter(ctx)
+            for last in (False, True) if self.answers_late else (True,):
+                self._record(ctx, "unknown")
+                with self._sequence(ctx, "stop"):
                     send_off()
-                    live, _ = self._ask(ctx)
-                readings = self.read_measurements(ctx)
-                live = self._last_read(ctx)
+                    self._heard_reply(ctx)  # what came before the turn-off
+                    live, local = self._ask(ctx)
+                    if local:
+                        self._unreported = True
+                        self._enter(ctx)
+                        send_off()
+                        live, _ = self._ask(ctx)
+                    readings = self.read_measurements(ctx)
+                    live = self._last_read(ctx)
+                doubtful = self._heard_reply(ctx)
+                if last or not doubtful:
+                    break
         finally:
             self._report_found(ctx)  # if the link failed before end_write could
-        if self._heard_reply(ctx):
+        if doubtful:
             live = "unknown"
             self._record(ctx, live)
         if live == "off":
@@ -1301,7 +1311,7 @@ class LoadDriver(LoadHooks, Driver):
             label=f"{unit}_status",
             authority=call.authority,
             writes=False,
-            deadline_s=10,
+            deadline_s=self.call_s,
         )
 
     # Settings. Each is read back in the sequence that sends it.
@@ -1416,7 +1426,7 @@ class LoadDriver(LoadHooks, Driver):
         row = self._rated()
         for quantity in QUANTITIES:
             wanted, level = getattr(approved, quantity), found[quantity]
-            if not level or not matches(wanted, level, step_of(row, quantity)):
+            if not level or not held_to(wanted, level, step_of(row, quantity)):
                 reads = "unknown" if level is None else with_symbol(quantity, level)
                 return (
                     f"The {_KINDS[quantity]} shutoff setting reads {reads}, not the"
@@ -1601,6 +1611,9 @@ class LoadDriver(LoadHooks, Driver):
             with ctx.optional_io([]):
                 surprise = self._surprise(ctx, approved)
                 live, local = self._ask(ctx)
+                warned = trips_in(self._beside.trip_flags) if self._beside else []
+                if warned and surprise is None:
+                    surprise = f"The load reported {high(warned)}."
         except TurnOffFirst:
             raise ToolError(
                 "A turn-off is waiting. No setting was sent.", next_step=AFTER_STOP
@@ -1644,6 +1657,7 @@ class LoadDriver(LoadHooks, Driver):
                 sample = self.read_measurements(ctx)
                 tripped = self._note_trips(ctx, sample)
                 live, local = self._ask(ctx)
+                tripped = tripped or self._note_trips(ctx, self._beside)
                 if tripped:
                     live, local = self._wait_for_off(ctx, live, local)
         except TurnOffFirst:
@@ -1654,7 +1668,8 @@ class LoadDriver(LoadHooks, Driver):
         if self._heard_reply(ctx):
             live = "unknown"
             self._record(ctx, live)
-        if live == "on" and not tripped:
+        # A reading that failed can have ended the cover, though the input reads on.
+        if live == "on" and not tripped and INPUT in self._cover_book().covers:
             self._note_holding(ctx, sample, self._last_levels)
             return live
         self._end_cover()
@@ -1728,7 +1743,7 @@ class LoadDriver(LoadHooks, Driver):
             label=f"{unit}_configure",
             authority=call.authority,
             writes=True,
-            deadline_s=10,
+            deadline_s=self.call_s,
         )
 
     # Turning on
@@ -1873,8 +1888,8 @@ class LoadDriver(LoadHooks, Driver):
                     levels = self._read_back_levels(ctx, on.levels)
                 else:
                     levels = self._write_levels(ctx, on.levels)
-                if self.looks_last and (live := self._ask(ctx)[0]) != "off":
-                    raise ToolError(f"{INPUT} read {live} right before it.")
+                if self.looks_last:
+                    self._look_last(ctx, on.levels)
                 # The paced writes since the commit took a while. ``optional_io`` adds
                 # one more check, for a turn-off that is waiting or a stop that ran.
                 why = change.stop_line(
@@ -1883,6 +1898,7 @@ class LoadDriver(LoadHooks, Driver):
                     SEND_WAIT_S,
                 )
                 if not why:
+                    self._record(ctx, "unknown")  # it may be on from here
                     sending = True
                     self._send_on(ctx)
                     return levels
@@ -1909,6 +1925,18 @@ class LoadDriver(LoadHooks, Driver):
             what += self._read_after_failure(ctx, what)
         change.outcome("failed", {"reason": why, "sent": sent})
         return FailedRaise(ToolError(what, unit=self.unit.name, next_step=next_step))
+
+    def _look_last(self, ctx: SequenceContext, levels: Levels) -> None:
+        """The input right before the turn-on, and by the same reply what else would have
+        refused it before the commit."""
+        live, _ = self._ask(ctx)
+        if live != "off":
+            raise ToolError(f"{INPUT} read {live} right before it.")
+        if sample := self._beside:
+            problem = shutoff_problem(sample.trip_flags)
+            problem = problem or source_problem(self._rated(), levels, sample.volts)
+            if problem:
+                raise ToolError(problem)
 
     def _read_after_failure(self, ctx: SequenceContext, what: str) -> str:
         """The input has been unknown since the commit. Read it once, so that an

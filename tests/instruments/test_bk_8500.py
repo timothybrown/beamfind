@@ -12,6 +12,7 @@ from beamfind.config import ChannelLimit
 from beamfind.instruments._bk_8500 import BK8500
 from beamfind.instruments._itech_it8500 import ITECHIT8500
 from beamfind.instruments.base import ToolError
+from beamfind.sim import bk_8500
 from tests.instruments.bk_8500_rig import ADAPTER, INPUT, ITECH, MEASURE, use_bk
 from tests.load.conformance import CHECKS, load_rig, run_conformance
 from tests.test_server import settle, text, wait_for
@@ -139,12 +140,30 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
             await r.submit(
                 lambda ctx: ctx.send("current.shutoff.state", {"state": 1}), writes=True
             )
-        # Its readings say more about the input than the answer before them.
+        # One that holds a little more than it was told isn't turned on.
+        await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.5}})
+        call = await r.arguments(mode="cc", setpoint=0.1)
+        for more, says in (
+            ({"CURR:PROT": 0.1104}, "reads 0.1104 A, not the approved"),
+            ({"VOLT:PROT": 5.495}, ""),
+        ):
+            r.tap.after["X26 500"] = lambda sim, more=more: sim.settings.update(more)
+            found = await r.tool("load_input_on", **call)
+            assert found.is_error is bool(says) and says in text(found), text(found)
+        await r.tool("load_input_off")
+        # Its readings say more about the input than the answer before them. And from the
+        # moment that it goes on, nobody is told that it's off.
         call = await r.arguments(mode="cc", setpoint=0.5)
-        came_off = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}
-        r.tap.after[ADAPTER.on] = lambda sim: r.tap.answers.update(came_off)
+        came_off, told = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}, []
+
+        def went_on(sim):
+            told.append(r.live)
+            r.tap.answers.update(came_off)
+
+        r.tap.after[ADAPTER.on] = went_on
         found = (await r.tool("load_input_on", **call)).structured_content
         assert found["outputs"] == {"INPUT": "off"} == {"INPUT": r.live}
+        assert told == ["unknown"]
         r.tap.answers = {}
         assert (await r.tool("load_status")).structured_content["cover"] is None
 
@@ -234,6 +253,7 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
             ({INPUT: [b"<still>", None]}, "off"),  # its readings were behind
             ({INPUT: [b"<off>"], MEASURE: [b"<on>"]}, "on"),  # it came on again
             ({INPUT: [b"<off>"], MEASURE: [b"<still>"]}, "unknown"),
+            ({INPUT: [b"<off>"], MEASURE: [b"<no>"]}, "unknown"),
             ({"X20 1": [b"<no>"]}, "unknown"),  # the OFF goes out all the same
         ):
             r.tap.answers = answers
@@ -248,6 +268,82 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
         assert (says, in_its_words("X55 0")) == ("OFF at 1.2 A", "X55 0")
 
 
+@pytest.mark.parametrize("stop", STOPS)
+async def test_an_old_or_slow_answer_holds_up_no_call(tmp_path, monkeypatch, stop):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        for late in range(95, 215, 4):  # the answer comes at any point of the next call
+            await r.input_on()
+            monkeypatch.setattr(bk_8500, "LATE_S", late / 100)
+            r.sim.spoil_next_reply("late")
+            assert (await r.tool("load_status")).is_error
+            r.mark()
+            found = await r.tool(stop)
+            assert ADAPTER.off in r.sent, (late, text(found))
+            assert r.live == "off" and not r.sim.input_on, (late, text(found))
+            r.clock.sleep(3)
+            await r.tool("load_status")  # which may still meet the old answer
+        # Each answer still comes in its time, and a whole call needs a lot of them.
+        monkeypatch.setattr(bk_8500, "THINK_S", 0.65)
+        await r.input_on()
+        for name, asked in (
+            ("load_status", {}),
+            ("load_configure", {"setpoint": 0.05}),
+        ):
+            found = await r.tool(name, **asked)
+            assert not found.is_error and r.live == "on", text(found)
+        assert not (await r.tool(stop)).is_error and r.live == "off"
+
+
+@pytest.mark.parametrize(
+    "tool,answers,does",
+    [
+        ("load_status", {MEASURE: [b"<no>"]}, None),
+        ("load_configure", {MEASURE: [b"<no>"]}, None),
+        ("load_configure", {INPUT: [None, b"<hot>"]}, None),  # its last look
+        ("load_configure", {INPUT: [b"<hot>", None], MEASURE: [None]}, None),
+        ("load_configure", {MEASURE: [None, b"<no>"]}, "changes"),
+        ("load_configure", {INPUT: [None, None, b"<hot>"]}, "changes"),
+        ("load_status", {}, lambda sim: sim.settings.update({"CURR:PROT": 0.1104})),
+    ],
+    ids=[
+        "unread",
+        "in a change",
+        "warns",
+        "warned",
+        "behind it",
+        "warns after",
+        "level",
+    ],
+)
+async def test_an_approval_ends_with_what_it_rests_on(
+    tmp_path, monkeypatch, tool, answers, does
+):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        await r.input_on()
+        r.tap.answers, asked = {what: [*said] for what, said in answers.items()}, {}
+        if tool == "load_configure":
+            asked = {"setpoint": 0.05}
+        r.mark()
+        found = await r.tool(tool, **asked)
+        assert ("X2A 500" in r.sent) is (does == "changes"), text(found)
+        assert not asked or "approval" in text(found), text(found)
+        assert ("temperature" in text(found)) is (
+            b"<hot>" in answers.get(INPUT, [])[1:]
+        )
+        r.tap.answers = {}
+        if callable(does):
+            does(r.sim)
+        r.mark()
+        refused = await r.tool("load_configure", setpoint=0.08)
+        assert refused.is_error and "X2A 800" not in r.sent, text(refused)
+        assert not (await r.tool("load_input_off")).is_error
+
+
+@pytest.mark.parametrize("last", [False, True])
 @pytest.mark.parametrize(
     "answer,why,note",
     [
@@ -262,22 +358,32 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
             "source's voltage couldn't be read",
             "reversed voltage. Switch the",
         ),
+        ("high", "The source reads 5.7 V", ""),
     ],
 )
-async def test_no_turn_on_while_it_warns(tmp_path, monkeypatch, answer, why, note):
+async def test_no_turn_on_while_it_warns(
+    tmp_path, monkeypatch, answer, why, note, last
+):
+    """Before anything is sent, and by the last answer before the "on"."""
     use_bk(monkeypatch)
     async with load_rig(ADAPTER, tmp_path) as r:
         r.sim.set_source(5, 2)
         call = await r.arguments()
-        r.tap.answers[MEASURE] = [f"<{answer}>".encode()]
+        says = [f"<{answer}>".encode()]
+        if last:
+            say = lambda sim: r.tap.answers.update({INPUT: says})
+            r.tap.after["X27?"] = say
+        else:
+            r.tap.answers[MEASURE] = says
         refused = await r.tool("load_input_on", **call)
         assert refused.is_error and why in text(refused), text(refused)
-        assert ADAPTER.on not in r.sent and not r.app.journal.operations()
+        done = [op["status"] for op in r.app.journal.operations()]
+        assert ADAPTER.on not in r.sent and done == ["failed"] * last
         status = (await r.tool("load_status")).structured_content
         assert note in " ".join(status["notes"] + status["notices"]), status
         r.tap.answers.clear()
         status = (await r.tool("load_status")).structured_content
-        assert note not in " ".join(status["notes"] + status["notices"]), status
+        assert not note or note not in " ".join(status["notes"] + status["notices"])
         await r.input_on()
 
 
