@@ -99,7 +99,8 @@ _SPELT = [(_header(pattern), key) for key, pattern in _COMMANDS.items()]
 @dataclass
 class RigolChannel(Channel):
     """``load`` is None for High Z, and ``mode`` is MOD, SWE or BURS. While it's ``gated``,
-    ``gate`` alone decides whether the signal gets out: that's the signal at the back."""
+    only ``gate`` decides whether the signal gets out, which is the level at the back. With
+    a ``negative`` gate it does while that's low, so also with nothing connected there."""
 
     amplitude: float = 5.0
     width: float = 500e-6
@@ -109,6 +110,7 @@ class RigolChannel(Channel):
     held: bool = False
     gated: bool = False
     gate: bool = False
+    negative: bool = False
     summed: bool = False
 
 
@@ -148,7 +150,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
         """The signal that a channel gives now, or None for none, whatever it answers."""
         with self._lock:
             now, channel = self.clock(), self.channels[name]
-            out = channel.gate if channel.gated else channel.on
+            opened = channel.gate != channel.negative
+            out = opened if channel.gated else channel.on
             if not out or now < self._dropped.get(name, 0.0):
                 return None
             until, old = self._old.get(name, (0.0, channel))
@@ -277,12 +280,13 @@ class SimRigolDG1000Z(SimSiglentSDG):
         amplitude, offset = channel.amplitude, channel.offset
         channel.phase = _clip(channel.phase, 0, 360)
         super()._fit(channel)
-        # Here the amplitude goes first, and the offset gets what that leaves.
+        # Here the amplitude goes first. An offset that no longer fits goes to the upper
+        # limit, one below zero too.
         steps = 20.0, 10.0, 5.0
         top = steps[(channel.frequency > 10e6) + (channel.frequency > 30e6)]
         channel.amplitude = min(amplitude, top)
         most = self._peak(channel) - channel.amplitude / 2
-        channel.offset = _clip(offset, -most, most)
+        channel.offset = offset if abs(offset) <= most + 1e-9 else most
         channel.duty = _clip(channel.duty, 0.01, 99.99)
         if channel.shape == "PULSE":
             channel.width = min(channel.width, 1 / channel.frequency - 32e-9)

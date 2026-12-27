@@ -89,6 +89,7 @@ from beamfind.instruments.base import (
     check_kept,
     equipment_class,
     inherits,
+    live_in,
     own_methods,
     tool,
     tool_effects,
@@ -406,9 +407,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return ChannelStatus(
             output=output,
             timer=self.timer.view(channel) if self.timer else None,
-            output_reason="The output state could not be read."
-            if output == "unknown"
-            else None,
+            output_reason=None
+            if output != "unknown"
+            else self.unknown_because(channel) or "The output state could not be read.",
             settings=settings,
             external_inputs=self.external_inputs(settings),
             declared_load=bounds.load,
@@ -904,6 +905,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self._end_covers([channel])
             self._forget(ctx, channel)
             raise
+        if reading != live_in(ctx.unit.snapshot, channel):
+            self._record(ctx, {channel: reading})  # it took more than that one reply
         if reading != "on":
             self._end_covers([channel])
         return reading
@@ -1211,6 +1214,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 ch: (
                     f"{live}, read after the turn-off"
                     if live != "unknown"
+                    else f"unknown after the turn-off: {why}"
+                    if (why := self.unknown_because(ch))
                     else "unknown: the output couldn't be read after the turn-off"
                 )
                 for ch, live in readings.items()
@@ -2000,7 +2005,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Read every channel off, set the display basis back, read the whole
         signal, check the envelope and the server's text, commit, record the
         timer and the unknown state, then send ON and read it back. Nothing the
-        call asks for is sent before the commit."""
+        call asks for is sent before the commit. With ``settle_s`` that wait comes first,
+        so nothing read before it counts, and no setting is sent after it."""
         row = self._configured_row(self.unit)
         unit = self.unit.name
         channels = list(args.channels)
@@ -2012,13 +2018,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.report_writes_on_error(),
             self.write_sequence(ctx) as found,
         ):
+            if self.settle_s:
+                self.sleep(self.settle_s)
             self._read_others(ctx, channels)
             self._require_independent(ctx)
             currents: dict[str, ChannelStatus] = {}
             for channel in channels:
                 current = self._channel(ctx, channel)
                 self.require_off(channel, current.output)
-                current = self.display_basis(ctx, channel, current)
+                if not self.settle_s:
+                    current = self.display_basis(ctx, channel, current)
                 self.require_off(channel, current.output)
                 self.require_basis(current)
                 self._require_no_external(channel, current)
