@@ -53,7 +53,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.scope.capture import _distinct
 from beamfind.scope.captures import CaptureStaging, CaptureStore
-from beamfind.scope.configure import ConfigureOut, Number, Setting
+from beamfind.scope.configure import ConfigureOut, Number, Setting, check_models
 from beamfind.scope.driver import (
     DigitalScope,
     ScopeModelRow,
@@ -656,6 +656,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         with them. After an error, look at what it says was changed."""
 
         def check(row: ScopeModelRow | None) -> None:
+            source = {args.trigger.source} - {None, "line"}
+            check_models(self, row, channels=(*args.channels, *source))
             for ch, asked in args.channels.items():
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
                 taken = ratio in ratios
@@ -884,12 +886,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             reference = self._reference(ctx, args.channels, call.session.token)
             self._doubts = ()
             self.single(ctx)
-            wait = max(timeout_s, reference.before_s + 0.5)
-            forced = self._triggers(ctx, reference, wait, args.if_no_trigger, stop=True)
+            forced = self._triggers(
+                ctx, reference, timeout_s, args.if_no_trigger, stop=True
+            )
             return self._screen(ctx, reference.channels, *keep, (reference, forced))
 
         most = SCREEN_S + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
-        return await self._keeping(call, take, "capture", most)
+        return await self._keeping(call, take, "capture", most, args.channels)
 
     @tool(name="arm", title="Arm the scope", effect=Effect.CONFIGURE)
     async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
@@ -919,7 +922,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
         most = READING_S + 4 * LONGEST_S
         return await self.sequence_call(
-            call, wait, label="arm", deadline_s=most, writes=True
+            call,
+            wait,
+            label="arm",
+            deadline_s=most,
+            writes=True,
+            before_framing=self._channels_check(args.channels or []),
         )
 
     @tool(name="fetch", title="Fetch an armed recording", effect=Effect.CONFIGURE)
@@ -939,15 +947,21 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 forced = self._triggers(
                     ctx, armed, args.timeout_s, args.if_no_trigger, stop=False
                 )
-                self._armed = None
                 out = self._screen(ctx, armed.channels, *keep, (armed, forced))
+                # Only now, so that a fetch that failed can be tried again.
+                self._armed = None
                 if out.recording == "new" and not forced:
                     out.notes.append(
                         "The trigger came after the arm. What caused it isn't known."
                     )
                 return out
+            unit = self.unit.name
             raise ToolError(
-                why, unit=self.unit.name, next_step=f"use {self.unit.name}_arm first"
+                why,
+                unit=unit,
+                next_step="a recording may still be on the scope: to see it, use"
+                f' {unit}_capture with record="on_screen". Use {unit}_arm only after that,'
+                " since it replaces what the scope holds",
             )
 
         most = SCREEN_S + args.timeout_s + 4 * LONGEST_S
@@ -959,6 +973,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         take: Callable[[SequenceContext, _Keep], ScreenOut],
         label: str,
         deadline_s: float,
+        channels: list[Channel] | None = None,
     ) -> ScreenOut:
         unit = self.unit.name
         store = call.app.capture_store
@@ -975,7 +990,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 ) from error
 
         return await self.sequence_call(
-            call, kept, label=label, deadline_s=deadline_s, writes=True
+            call,
+            kept,
+            label=label,
+            deadline_s=deadline_s,
+            writes=True,
+            before_framing=self._channels_check(channels or []),
         )
 
     # A new recording
@@ -987,19 +1007,24 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         screen without that may lack a channel, or there may be nothing at all, and asking
         for it would cost the connection."""
         now = self._status(ctx)
-        wanted = self._wanted(now, asked, now._next)
+        wanted = self._wanted(now, asked, now._next, "can have up to")
         time = now.timebase
         half = (
             (time.seconds_per_div or math.inf) * self.capabilities.record_divisions / 2
         )
         before_s = max(0.0, half - (time.offset_s or 0.0))
         after_s = max(0.0, half + (time.offset_s or 0.0))
-        if time.mode == "roll" or before_s + after_s > LONGEST_S:
+        # untested: dho800-average
+        # untested: ds1000z-average
+        average = now.acquisition.mode == "average"
+        if time.mode == "roll" or average or before_s + after_s > LONGEST_S:
             raise ToolError(
                 "can't take a new recording: "
                 + (
                     "the scope is in roll mode"
                     if time.mode == "roll"
+                    else "the scope is in average mode"
+                    if average
                     else f"it would take {before_s + after_s:g} s, and Beamfind waits"
                     f" for {LONGEST_S:g} s at most"
                 ),
@@ -1057,11 +1082,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """Wait until the scope has stopped and stays so, since a scope can show its old
         state for a while, or stop in the middle. Whether Beamfind forced it. ToolError if
         nothing triggered: then the scope is stopped, or goes on waiting. An arm ends with
-        the force."""
+        the force. With ``stop`` the Single has just gone out, so ``timeout_s`` begins once
+        the part before the trigger is full."""
         holds = max(FOLLOWS_S, reference.before_s + reference.after_s)
         # One that triggered in time still has to fill, and its status can be late.
         fills = reference.after_s + FOLLOWS_S
-        if self._stopped_for(ctx, holds, timeout_s + fills):
+        first = reference.before_s if stop else 0.0
+        if self._stopped_for(ctx, holds, first + timeout_s + fills):
             return False
         if if_no_trigger == "force":
             self._armed = None
@@ -1125,10 +1152,15 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         return None
 
     def _wanted(
-        self, now: ScreenStatus, asked: list[Channel] | None, points: int | None
+        self,
+        now: ScreenStatus,
+        asked: list[Channel] | None,
+        points: int | None,
+        has: str,
     ) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
-        or a unit, or could get no answer."""
+        or a unit, or could get no answer. ``points`` is what each channel ``has``, or for
+        the next recording the most that it can have."""
         time = now.timebase
         if time.mode not in ("yt", "roll") or time.zoom is not False:
             what = (
@@ -1171,7 +1203,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 )
             if points * len(wanted) > self.most_points:
                 raise ToolError(
-                    f"each channel has {points:,} points, and Beamfind reads"
+                    f"each channel {has} {points:,} points, and Beamfind reads"
                     f" {self.most_points:,} at most, of all channels together",
                     unit=self.unit.name,
                     next_step="set a shorter record_length, or name fewer channels",
@@ -1189,7 +1221,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """``single`` is what a new recording is compared with, and whether it was
         forced."""
         before = self._status(ctx)
-        wanted = self._wanted(before, asked, before._held)
+        wanted = self._wanted(before, asked, before._held, "has")
         most = self.bytes_a_point * (before._held or 0)
         store.check_space((64 * 1024 + most) * len(wanted))
         taken = self.services.wall()

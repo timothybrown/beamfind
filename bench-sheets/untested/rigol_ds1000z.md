@@ -16,6 +16,13 @@
 - **What settles it:** The sheet, step 8.
 - **If it turns out fine:** Read it once: take `steady` out of `_reference` and `_judge` in `scope/uncounted.py`. That's one of three reads less for each recording.
 
+## ds1000z-average
+
+- **What we do:** With average on, Beamfind refuses a new recording, and the page says why. What's on the screen can still be read.
+- **What isn't known:** Whether the scope begins a new average with each Single. If it goes on with the old one, a new recording would be a mix of the one that Beamfind forced and the real one.
+- **What settles it:** No step yet, since Beamfind refuses it. It takes a program of its own: average 16 on a flat line, a Single and a force, then a Single that one step triggers. The step has its full height if the average began anew.
+- **If it turns out fine:** Take `average` out of `_reference` in `scope/uncounted.py`, and the sentence off the page.
+
 ## ds1000z-waits
 
 - **What we do:** Beamfind believes that the scope has stopped only once it has said so for 2 s. So a recording takes about 4 s at least.

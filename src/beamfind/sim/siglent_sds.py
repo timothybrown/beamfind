@@ -57,8 +57,8 @@ class Answers:
     - ``nothing_there``: a read with no record gets the ``words`` in front of a block and
       no block, or a block of ``zero`` length.
     - ``stale_s``: how long the status still reads Stop after it starts.
-    - ``after_force``: the mode then reads ``FTRIG`` and the scope stops, or it ``runs
-      on`` in the mode from before the Single.
+    - ``after_force``: the mode then reads ``FTRIG`` and the scope stops, which its status
+      may call ``FStop``, or it ``runs on`` in the mode from before the Single.
     - ``length_in``: the number in front of the points counts ``points`` or ``bytes``.
     - ``line_feeds``: how many follow a block.
     - ``deaf_s``: how long after a new time base every setting is lost.
@@ -83,7 +83,7 @@ class Answers:
     stopped_memory: Literal["nothing", "old"] = "nothing"
     nothing_there: Literal["words", "zero"] = "words"
     stale_s: float = 1.4
-    after_force: Literal["FTRIG", "runs on"] = "FTRIG"
+    after_force: Literal["FTRIG", "FStop", "runs on"] = "FTRIG"
     length_in: Literal["points", "bytes"] = "points"
     line_feeds: int = 2
     deaf_s: float = 0.5
@@ -501,7 +501,8 @@ class SimSiglentSDS(RecordingScope):
         self._none(args)
         run = self._run
         if run is None or self._t < self._stale_until:
-            return "Stop"
+            forced = self._forced and self.answers.after_force == "FStop"
+            return "FStop" if forced else "Stop"
         if self.settings.time_mode == "ROLL":
             return "Roll"
         if run.triggered is not None or self._t < run.began:
