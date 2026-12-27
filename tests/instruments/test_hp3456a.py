@@ -268,7 +268,12 @@ async def test_after_a_lost_reply_the_next_call_connects_and_drops_the_old_readi
     async with bench(tmp_path) as b:
         await b.read()
         connection = b.state.generation
-        b.server.spoil = lambda answer: None
+
+        def after_the_link(answer):
+            b.server.spoil = lambda answer: None
+            return answer
+
+        b.server.spoil = after_the_link
         assert "ambiguous read" in text(await b.read())
         assert b.state.health is Health.ABSENT
         b.clock.sleep(5)

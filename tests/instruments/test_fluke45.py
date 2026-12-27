@@ -2559,6 +2559,56 @@ async def test_a_rate_goes_beside_a_secondary_current_entry(tmp_path):
         assert result.stopped is None
 
 
+@pytest.mark.parametrize("connected", [False, True])
+async def test_rel_is_said_on_every_reading_and_in_the_status(tmp_path, connected):
+    """REL pressed at the panel, before the service starts or after: with 24 V as its
+    base the meter shows 0 at 24 V, which mustn't look like a dead circuit."""
+    async with meter_rig(FAMILY, make_sim, tmp_path, initialize=connected) as rig:
+        rig.sim.set_input("volts_dc", 24.0)
+        rig.clock.sleep(10)
+        rig.sim.turn("modifier", "REL")
+        if not connected:
+            await rig.initialize()
+        said = "REL is on: the meter takes {} off each reading".format
+        for _ in range(2):
+            assert said("a stored value") in (await rig.read()).summary()
+        assert said("24") in " ".join((await rig.status()).notes)
+        # Changed at the panel right after a sample was taken: that one isn't given.
+        for turned in ("RELCLR", "REL"):
+            rig.after_reply(
+                "measure.display",
+                lambda n, t=turned: n == 3 and rig.sim.turn("modifier", t),
+            )
+            burst = await rig.read(mode="burst", count=5)
+            assert burst.partial and "modifiers" in burst.reason, burst
+            assert [bool(r.not_the_input) for r in burst.readings] == (
+                [turned == "RELCLR"] * 2
+            )
+
+
+@pytest.mark.parametrize(
+    ("asked", "form", "unit", "said"),
+    [
+        ({"db": "db"}, 1, "dBm", "in dBm, not in volts."),
+        ({"db": "power", "db_ref": 3}, 1, "W", "in W, not in volts."),
+        ({"db": "db"}, 2, "dBm", "The unit isn't sure: the meter's reply said VDC."),
+        ({"minmax": "min"}, 1, "VDC", "the lowest reading so far"),
+        ({"minmax": "max"}, 1, "VDC", "the highest reading so far"),
+        ({"hold": True}, 1, "VDC", "the last held reading"),
+        ({}, 1, None, "couldn't be read"),
+    ],
+)
+async def test_a_modified_reading_names_its_modifier(tmp_path, asked, form, unit, said):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("format", form)
+        if asked:
+            await rig.configure(**asked)
+        else:
+            rig.sim._queries["MOD?"] = lambda t: "?"
+        [reading] = (await rig.read()).readings
+        assert (reading.unit, said in (reading.not_the_input or "")) == (unit, True)
+
+
 async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         await rig.configure(db="db")

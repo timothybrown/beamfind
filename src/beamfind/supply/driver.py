@@ -82,6 +82,7 @@ from beamfind.supply.limits import (
     unlimited,
 )
 from beamfind.supply.types import (
+    DEFAULT_TIMER_S,
     MIN_TIMER_S,
     ConfigureArgs,
     ConfigureResult,
@@ -897,7 +898,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         reason."""
         channels, timer_s = self._named(args.channels), args.timer_s
         if timer_s is None:
-            timer_s = max(MIN_TIMER_S, float(self.unit.timer_default_s))
+            timer_s = max(
+                MIN_TIMER_S, float(self.unit.timer_default_s or DEFAULT_TIMER_S)
+            )
         return await self._submit(
             call,
             "preview_output_on",

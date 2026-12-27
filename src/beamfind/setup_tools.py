@@ -2126,7 +2126,11 @@ class UnitFields(ToolInput):
         ),
     )
     fixture_revision: StrictInt | None = None
-    timer_default_s: StrictInt | None = None
+    timer_default_s: StrictInt | None = Field(
+        None,
+        description="The timer a turn-on's preview proposes, in seconds. Use null in"
+        " before if the entry has none.",
+    )
     wiring_date: Annotated[date, BeforeValidator(_iso_date)] | None = Field(
         None, description="When the wiring was declared, as YYYY-MM-DD"
     )
@@ -2403,6 +2407,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(ADAPTER_REFUSAL)
     if "link" in named and _has_outputs(app, unit):
         raise ToolError(LINK_REFUSAL)
+    if "timer_default_s" in after:  # an entry may have none
+        before.setdefault("timer_default_s", None)
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -3143,13 +3149,8 @@ def _change_lines(
     """One line for each value the edit changed, a table's by its key."""
     was = {} if old is None else old.model_dump(exclude={"name"})
     now = {} if new is None else new.model_dump(exclude={"name"})
-    # The default stands in every new entry, but means nothing without outputs.
-    untimed = old is None and new is not None and not new.limits
-    untimed = untimed and "timer_default_s" not in new.model_fields_set
     lines = []
     for name in _FIELDS:
-        if name == "timer_default_s" and untimed:
-            continue
         if name == "limits" and limits:
             for line in limits:
                 a, b = ("(absent)", line) if old is None else (line, "(absent)")

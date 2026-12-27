@@ -70,7 +70,7 @@ Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview
 
 ## The generator timer
 
-**Beamfind runs this timer in software.** For `afg_output_on` or `afg_set_live`, choose `timer_s` from 1 to 60,000 seconds. The countdown starts just before Beamfind commits the call, so the time left after the write can be shorter. The preview normally suggests 600 seconds. Only a direct prompt can approve `"none"`, which leaves you responsible for turning CH1 off. Check the deadline and time left in `afg_status`.
+**Beamfind runs this timer in software.** For `afg_output_on` or `afg_set_live`, choose `timer_s` from 1 to 60,000 seconds. The countdown starts just before Beamfind commits the call, so the time left after the write can be shorter. The preview suggests the bench file's `timer_default_s`, or 600 seconds if it gives none. Only a direct prompt can approve `"none"`, which leaves you responsible for turning CH1 off. Check the deadline and time left in `afg_status`.
 
 Sleep counts toward the deadline, but Beamfind cannot switch off CH1 while the lab machine sleeps, the service is stopped or its link to the generator is lost. **CH1 can stay on past the deadline.** Beamfind tries an overdue stop when it can run again. If it cannot confirm off, it retries after 10 seconds or on reconnection. After a restart it reconstructs pending timers from the journal and saved turn-off records using the recorded wall-clock deadlines. A clock change can affect the restored time. Check for notices if those records could not be read. If the timer itself stops unexpectedly, a notice says so, and Beamfind refuses every turn-on and `afg_set_live`, even with `"none"`, until `bench_restart`. `afg_output_off` and `bench_safe` still work.
 

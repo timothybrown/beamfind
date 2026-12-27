@@ -151,10 +151,10 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         assert accepted == {
             "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": 1.24},
             "CH2": {"enabled": True, "bandwidth_limit": "250mhz", "coupling": "ac"},
-            # The scope changed both without an error.
+            # The scope changed both without an error. The length is what Average can have.
             "timebase": {
                 "seconds_per_div": 12.5e-9,
-                "record_length": 250_000,
+                "record_length": 50_000,
                 "trigger_percent": 20,
             },
             "trigger": {

@@ -1057,6 +1057,9 @@ class Fluke45Family(CurrentPathMeter):
                 "With the secondary display off, the meter's expected refusal of"
                 " Beamfind's FUNC2? sets ESR bit 4 (16)."
             )
+        why = _modified(state.modifiers, state.rel_base, None)[1]
+        if why:
+            ctx.note(f"The primary display now: {why}")
         if state.trigger in (4, 5):
             key = "Choose trigger type 2 or 3 at the panel (DMM4020 p. 4-10)."
         elif state.trigger not in TRIGGER_TYPES:
@@ -1226,7 +1229,11 @@ class Fluke45Family(CurrentPathMeter):
             value, unit, validity = values[n]
             if may_be_old or validity == "no_data" or side.range_code != prior_range:
                 side = side.model_copy(update={"range_code": None})
-            if unit is None and state.format == 1 and validity != "no_data":
+            why = None
+            if display == "primary" and validity == "ok":
+                unit, why = _modified(state.modifiers, None, unit)
+            known = display == "secondary" or state.modifiers is not None
+            if unit is None and known and state.format == 1 and validity != "no_data":
                 unit = _implied_unit(ctx.unit.profile, side.function)
             readings.append(
                 Reading(
@@ -1244,6 +1251,7 @@ class Fluke45Family(CurrentPathMeter):
                     if side.function == "OHMS"
                     else None,
                     modifiers=state.modifiers,
+                    not_the_input=why,
                     resolution=_resolution(ctx.unit.identity, state, side),
                 )
             )
@@ -2537,6 +2545,7 @@ def _sampling_reference(
         else before.secondary,
         rate=before.rate or observed.rate,
         trigger=before.trigger or observed.trigger,
+        modifiers=observed.modifiers if before.modifiers is None else before.modifiers,
     )
 
 
@@ -2562,10 +2571,10 @@ def _differences(
         differ("range", old.primary.range_code, new.primary.range_code)
     differ("rate", old.rate, new.rate)
     differ("trigger", old.trigger, new.trigger)
+    differ("modifiers", old.modifiers, new.modifiers)
     if sampling:
         return found
     for name in (
-        "modifiers",
         "format",
         "hold_threshold",
         "db_ref",
@@ -2607,6 +2616,44 @@ def _implied_unit(profile: str | None, function: str | None) -> str | None:
     if function == "FREQ":
         return "HZ"
     return function
+
+
+def _modified(
+    modifiers: int | None, base: float | None, unit: str | None
+) -> tuple[str | None, str | None]:
+    """The primary display's unit under these modifiers, and what makes its number
+    something else than the input, if anything (DMM4020 pp. 3-18 to 3-21 and 4-19 to
+    4-21, Fluke 45 pp. 5-23 to 5-25). They leave the secondary display alone."""
+    if modifiers is None:
+        return None, (
+            "Whether REL, dB, MIN MAX or Touch Hold is on couldn't be read, so this may"
+            " not be the input's own value."
+        )
+    why = []
+    if modifiers & (DB | DBPOWER):
+        sent, (word, unit) = (
+            unit,
+            ("dB", "dBm") if modifiers & DB else ("dB power", "W"),
+        )
+        why.append(f"{word} is on: the number is in {unit}, not in volts.")
+        if sent not in (None, unit.upper()):
+            why.append(f"The unit isn't sure: the meter's reply said {sent}.")
+    if modifiers & REL:
+        off = "a stored value" if base is None else f"{base:g}"
+        why.append(
+            f"REL is on: the meter takes {off} off each reading, so 0 doesn't mean that"
+            " the input is dead."
+        )
+    if modifiers & MINMAX:
+        which = {MIN: "lowest", MAX: "highest"}.get(
+            modifiers & MINMAX, "lowest or highest"
+        )
+        why.append(
+            f"MIN MAX is on: it's the {which} reading so far, not the input now."
+        )
+    if modifiers & HOLD:
+        why.append("Touch Hold is on: it's the last held reading, not the input now.")
+    return unit, " ".join(why) or None
 
 
 # Powers of ten giving one count in base units, by range code from 1.

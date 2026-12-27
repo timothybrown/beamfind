@@ -231,7 +231,8 @@ class UnitConfig(_Model):
     # literal, such as 2026-12-09, loads as a date.
     wiring_date: date
     # Proposed as timer_s by the preview, so it must be a value output_on accepts.
-    timer_default_s: int = Field(3600, ge=1, le=60000, strict=True)
+    # None: the class proposes its own.
+    timer_default_s: int | None = Field(None, ge=1, le=60000, strict=True)
     # A serial unit's cable and line settings (SERIAL_FIELDS); None for a USBTMC
     # unit. The IDs are the cable's, as sysfs shows them, not the instrument's.
     usb_vid: UsbId | None = None

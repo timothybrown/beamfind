@@ -240,10 +240,10 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
   Check the `shown` lines with the user. Copy them exactly into `shown` in
   `bench_file_edit`, with the same driver and limits in `after`. If either changes,
   preview again.
-- **Beamfind runs its timer,** normally 600 s. It can turn CH1 off only while the
-  service runs, the computer is awake and the link to it is up. Have the user check with
-  `~/.local/bin/beamfind doctor` on the lab machine that the service keeps running after
-  they log out (lingering).
+- **Beamfind runs its timer,** 600 s unless you give `timer_default_s`. It can turn CH1
+  off only while the service runs, the computer is awake and the link to it is up. Have
+  the user check with `~/.local/bin/beamfind doctor` on the lab machine that the service
+  keeps running after they log out (lingering).
 - **Stopping it at the panel:** if unsure, use the power switch, which stops both
   outputs. Otherwise press Cancel twice if the panel is locked, then Channel On/Off only
   if CH1 shows on. It toggles (same manual, pp. 23 and 33). Trigger Out stays live.

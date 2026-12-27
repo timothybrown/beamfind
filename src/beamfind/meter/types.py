@@ -51,7 +51,8 @@ class Reading(_Record):
     received the reply. For ``no_data``, it marks when the read attempt ended or Beamfind
     skipped the sample.
     ``measured_at`` is the wall time the meter took the measurement, where the
-    family can tell, else None."""
+    family can tell, else None. ``not_the_input`` says why the number isn't the input's
+    own, such as REL being on."""
 
     display: Display
     function: str | None
@@ -67,6 +68,7 @@ class Reading(_Record):
     sample_index: int  # from 1, shared by the two displays in the same reply
     wire_mode_as_sent: WireMode | None = None
     modifiers: int | None = None
+    not_the_input: str | None = Field(default=None, exclude_if=lambda why: why is None)
     resolution: float | None = None
 
     @model_validator(mode="after")
@@ -172,6 +174,8 @@ def _last_reading(reading: Reading) -> str:
     if reading.value is not None:
         value = f"{reading.value} {reading.unit or '(scale unknown)'}"
     text = f" Last {reading.display} reading: {value}."
+    if reading.not_the_input:
+        text += f" {reading.not_the_input}"
     if reading.may_be_arbitrarily_old:
         text += " This value may be arbitrarily old."
     return text

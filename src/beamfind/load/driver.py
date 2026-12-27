@@ -1987,7 +1987,9 @@ class LoadDriver(LoadHooks, Driver):
         blocked: list[str],
     ) -> tuple[ChannelLimit | None, float | str]:
         """What a grant leaves for the proposal: its volts and amps, and its time."""
-        timer_s = DEFAULT_TIMER_S if args.timer_s is None else args.timer_s
+        timer_s = args.timer_s
+        if timer_s is None:
+            timer_s = max(MIN_TIMER_S, self.unit.timer_default_s or DEFAULT_TIMER_S)
         grant = self._session_grant(call)
         if grant is None:
             notes.append(

@@ -1355,8 +1355,7 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
         )
         safe = await c.call_tool("bench_safe")
         check_stop(sim, safe, "bench_safe")
-    default = app.config.units["supply"].timer_default_s
-    assert alone.structured_content["timer_s"] == default == 3600
+    assert alone.structured_content["timer_s"] == 3600
     assert plan["timer_s"] == 240
     assert any("arming grant" in note for note in plan["notes"]), plan["notes"]
     assert not on.is_error, text(on)

@@ -129,7 +129,7 @@ Beamfind doesn't watch the load between calls. Call `load_status` and check `tri
 
 ## The load's timer
 
-**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. The preview suggests 600. It starts before Beamfind sets the load up, which takes a second or two, sometimes longer. Time asleep counts toward it. Only a direct prompt can approve `"none"`, which leaves you to turn the input off.
+**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. The preview suggests the bench file's `timer_default_s`, or 600 if it gives none. It starts before Beamfind sets the load up, which takes a second or two, sometimes longer. Time asleep counts toward it. Only a direct prompt can approve `"none"`, which leaves you to turn the input off.
 
 **The load can draw past its deadline.** Beamfind can't turn it off after a crash, while the lab machine sleeps or while the USB link is down. It tries again every 10 seconds, when the load reconnects and after a restart. If the timer itself stops, or can't be restored after a restart, a notice says so, as for [the generator's](generator.md#the-generator-timer). Turn the input off yourself then.
 
