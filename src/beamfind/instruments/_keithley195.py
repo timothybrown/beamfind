@@ -206,6 +206,10 @@ def _said(word: re.Match[str]) -> dict[str, str | float | bool | None]:
     }
 
 
+def _takes_s(digits: float, average: int, filtered: int) -> float:
+    return _SAMPLE_S[digits] * average * filtered
+
+
 def _row(model: str) -> KeithleyRow:
     return KeithleyRow(
         idn_maker=MAKER,
@@ -279,7 +283,10 @@ class Keithley195(KeithleyX):
 
     def look_first(self, ctx: SequenceContext) -> None:
         """The guard of the module docstring."""
-        function = _FUNCTIONS[int(self._word(ctx)["function"])]
+        self._refuse_current(self._word(ctx))
+
+    def _refuse_current(self, word: re.Match[str]) -> None:
+        function = _FUNCTIONS[int(word["function"])]
         if function not in ("VDC", "VAC", "OHMS"):
             kind = "temperature" if function == "TEMPERATURE" else "current"
             raise ToolError(
@@ -320,13 +327,14 @@ class Keithley195(KeithleyX):
             "G4",
         ]
 
+        def chosen(word: re.Match[str]) -> bool:
+            now = _said(word)
+            return now | asked == now and word["trigger"] == "1"
+
         def fits(after: re.Match[str], heard: list[Heard]) -> bool:
-            now = _said(after)
-            letters = _LETTERS[args.function]
+            now, letters = _said(after), _LETTERS[args.function]
             return (
-                now | asked == now
-                and rel in (None, now["relative"])
-                and after["trigger"] == "1"  # so the whole string was taken (p. 4-14)
+                rel in (None, now["relative"])
                 and all(one.letters == letters for one in heard)
                 and all(
                     one.relative is now["relative"]
@@ -340,6 +348,7 @@ class Keithley195(KeithleyX):
             settings,
             args.count,
             wall,
+            chosen,
             fits,
             baseline=bool(args.rel),
             range_code=ranges.index(args.range) or None,
@@ -383,8 +392,7 @@ class Keithley195(KeithleyX):
         reading is given. The meter's REMOTE light stays on afterwards, and nobody has checked
         yet whether its keys work then.
         A call takes about 2 s, and 1 s more after a change of function. The filter makes each
-        reading take 1 to 8 s, and what would take longer is refused. No new reading begins
-        after 45 s. Check validity, partial, reason and notes before using a value."""
+        reading take 1 to 8 s, and what would take longer is refused. No new reading begins after 45 s. Check validity, partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _RANGES[args.function]
 
         def refuse(what: str, step: str) -> None:
@@ -401,7 +409,7 @@ class Keithley195(KeithleyX):
                 f" {args.average}.",
                 "use an average of 1, 2, 4 or 8, with 4.5 digits also 16, and with 3.5 only 1",
             )
-        takes_s = _SAMPLE_S[args.digits] * args.average * (64 if args.filter else 1)
+        takes_s = _takes_s(args.digits, args.average, 64 if args.filter else 1)
         if takes_s > LONGEST_S:
             refuse(
                 f"With the filter that takes about {takes_s:.0f} s for each reading, which is"

@@ -134,7 +134,7 @@ DB = 20 * 0.28705  # 1.5 V against 0.7746 V
         ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
         ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
         ("197", {"range": 3}, {"db": False}, "G0T1X", (NEW, "V")),  # it's off already
-        ("197", {}, {"rel": True}, "Z0G0T1X|Z1X", (0, "V")),
+        ("197", {}, {"rel": True}, "Z0G0T1X|U0X|Z1X", (0, "V")),
         ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
         ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
         ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
@@ -204,6 +204,7 @@ WRONG = {
     "silence": {2: lambda b: b.meter.sends.append(None)},
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
+    "another function before Z1": {1: panel(function=ACV)},
     "a baseline over the range": {1: panel(DCV=1500.0)},
     "a baseline that never came": {2: lambda b: b.meter.sends.append(None)},
     "a baseline and a lost reply": {
@@ -220,8 +221,11 @@ SAYS = {
 }
 
 
-@pytest.mark.parametrize("model", ["197", "195A"])
-@pytest.mark.parametrize("what", WRONG)
+@pytest.mark.parametrize(
+    ("what", "model"),
+    [(what, "195A") for what in WRONG]
+    + [(what, "197") for what in WRONG if what != "stored readings"],
+)
 async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_again(
     tmp_path, monkeypatch, what, model
 ):
@@ -241,7 +245,9 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
 
         b.meter.say = goes_wrong
         baseline = "a baseline" in what
-        failed = await b.call("measure", **asked, **({"rel": True} if baseline else {}))
+        failed = await b.call(
+            "measure", **asked, **({"rel": True} if baseline or "Z1" in what else {})
+        )
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
         lost = "a lost reply" in what
@@ -249,6 +255,7 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         assert (f"{key} is off again" in text(failed)) is (baseline and not lost)
         assert (f"{key} may still be on" in text(failed)) is (baseline and lost)
         assert lost or not baseline or b.meter.baseline is None
+        assert (b"Z1X\n" in b.meter.written) is baseline
         assert ("couldn't make the meter measure by itself" in text(failed)) is lost
         assert (b.meter.trigger == 0 and b.meter.running) is not lost
         b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None

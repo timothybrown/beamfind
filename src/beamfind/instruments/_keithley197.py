@@ -235,13 +235,17 @@ class Keithley197(KeithleyX):
         if rel is None and same:
             rel = before["relative"] == "1"
 
+        def chosen(word: re.Match[str]) -> bool:
+            return (
+                code in (None, word["range"])
+                and word["trigger"] == "1"
+                and _FUNCTIONS[word["function"]] == wanted
+            )
+
         def fits(after: re.Match[str], heard: list[Heard]) -> bool:
             on = after["relative"] == "1"
             return (
                 rel in (None, on)
-                and code in (None, after["range"])
-                and after["trigger"] == "1"
-                and _FUNCTIONS[after["function"]] == wanted
                 and all(one.letters == wanted for one in heard)
                 and all(one.relative is on for one in heard if one.value is not None)
             )
@@ -251,6 +255,7 @@ class Keithley197(KeithleyX):
             settings,
             args.count,
             wall,
+            chosen,
             fits,
             baseline=bool(args.rel),
             range_code=int(code or 0) or None,

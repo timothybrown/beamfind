@@ -307,6 +307,7 @@ class KeithleyX(MeterDriver):
         settings: list[str],
         count: int,
         wall: Callable[[], float],
+        chosen: Callable[[re.Match[str]], bool],
         fits: Callable[[re.Match[str], list[Heard]], bool],
         *,
         baseline: bool = False,
@@ -314,10 +315,22 @@ class KeithleyX(MeterDriver):
         settles_s: float = ONE_S,
         hint: str = "",
     ) -> tuple[ReadResult, re.Match[str]]:
-        """``count`` readings in these settings, and the status word after them. ``fits``
-        says whether that is what was asked for and each reading fits it, and ``hint`` what
-        else may be wrong if not. With ``baseline``, what the input has now becomes the
-        baseline first."""
+        """``count`` readings in these settings, and the status word after them. ``chosen``
+        says whether a word has the settings that were asked for, ``fits`` whether each
+        reading and the baseline go with it too, and ``hint`` what else may be wrong if not.
+        With ``baseline``, what the input has now becomes the baseline first."""
+
+        def check(right: bool) -> None:
+            if not right:
+                raise ToolError(
+                    f"{self.unit.name}'s settings weren't the ones that were asked for all"
+                    " the time, so its readings aren't given.",
+                    unit=self.unit.name,
+                    next_step="have the user leave its panel alone during the call, then call"
+                    " again. If that goes on, it doesn't take one of the codes, which"
+                    f" bench_log has{hint}",
+                )
+
         heard: list[Heard] = []
 
         def sample(
@@ -337,20 +350,13 @@ class KeithleyX(MeterDriver):
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
             self._hear(ctx)
-            if baseline:
+            if baseline:  # and not in another function, whose own would be lost
+                check(chosen(self._word(ctx)))
                 self._store_baseline(ctx)
             ctx.check_cancelled()
             taken = take_readings(self, ctx, self._burst(ctx, count), wall, sample)
             after = self._word(ctx)
-            if not fits(after, heard):
-                raise ToolError(
-                    f"{self.unit.name}'s settings weren't the ones that were asked for all"
-                    " the time, so its readings aren't given.",
-                    unit=self.unit.name,
-                    next_step="have the user leave its panel alone during the call, then call"
-                    " again. If that goes on, it doesn't take one of the codes, which"
-                    f" bench_log has{hint}",
-                )
+            check(chosen(after) and fits(after, heard))
             return taken, after
         except BaseException:
             self.last_sample = []  # nobody may be shown what wasn't given
@@ -366,8 +372,8 @@ class KeithleyX(MeterDriver):
     def _store_baseline(self, ctx: SequenceContext) -> None:
         """REL on, with what the input has now as its baseline: the next reading is stored,
         and comes with a Z. One that was done before Z1 came can stand before it. If none
-        can be stored, REL goes off again, or a later input would become the baseline."""
-        self.look_first(ctx)
+        can be stored, REL goes off again, or a later input would become the baseline.
+        The word right before it has shown a function that may be set."""
         stored = off = False
         try:
             self._string(ctx, "Z1")

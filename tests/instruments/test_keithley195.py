@@ -108,8 +108,8 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
         assert "ZERO may still be on" not in text(refused)
         if isinstance(when, str):
             return
-        assert when == 3 or "in current, where Beamfind only listens" in text(refused)
-        b.meter.say = say
+        assert when or "in current, where Beamfind only listens" in text(refused)
+        b.meter.say, b.meter.sends = say, []
         status = (await b.call("status")).structured_content
         assert status["function"] == ("ADC" if function == DCA else "AAC")
         [_, last] = (await b.call("read")).structured_content["readings"]
