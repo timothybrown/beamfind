@@ -188,7 +188,7 @@ An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`,
 - **The adapter has to answer `*IDN?` by itself,** as the device `inst0`, with four fields.
 - **Give the adapter a fixed address,** in your router or on the adapter. If another device gets the address, Beamfind refuses it.
 - **No USB field, line setting or `instrument_serial`** goes with these. Two entries can't have the same `address` and `link`.
-- **Keep each instrument in the file once,** by USB, by its own port or here. Two entries would each have limits of their own. Setup notices one that's here twice if its serial number can show it, and otherwise says which entry might be the same. By hand, look yourself.
+- **Keep each instrument in the file once,** by USB, by its own port or here. Two entries would each have limits of their own. Setup notices one that's here twice if its serial number can show it, and otherwise often says which entry might be the same. By hand, look yourself.
 - **Beamfind stays connected to the adapter** while it runs, but opens the instrument only for as long as a call takes, with the adapter's lock if it has one. In between, other programs can use the bus. If one of them has it when you call, the call says that it's in use and sends nothing: close the other program or wait, then call again. Only a turn-off goes on trying.
 
 **You can also write it by hand,** for instance if the instrument can't be heard during setup, or the adapter gives no serial number but 0. Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand). If you don't know the adapter's serial number, write any word there: the refusal shows the whole reply.
