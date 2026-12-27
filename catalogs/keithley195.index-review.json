@@ -1,0 +1,14 @@
+{
+  "alphabetical": 31,
+  "group_tables": 31,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from the pages of the Model 195A instruction manual, 195A-901-01 Rev F (Table 4-11 on pp. 4-15 and 4-16, and pp. 4-16 to 4-24), and checked for the 195 against its own, 195-901-01 Rev C (Table 4-11 on pp. 4-15 and 4-16, and pp. 4-14 to 4-22).",
+    "scope": "Only the codes that Beamfind sends are listed. Left out on purpose: current and temperature (F3 to F6), a key press (H), the calibration and its storage (V and L1), and J, D, Q, B1, A, W, K, M, Y, P2, P3 and the other triggers and formats."
+  }
+}

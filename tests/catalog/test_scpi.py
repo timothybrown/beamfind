@@ -98,6 +98,16 @@ def test_query_and_set_forms(cat):
     )
     assert parse(cat, "VOLT 5").kind == "set"
     assert "no set form" in refused(cat, "INST:COM").reason
+    # A program code can be a question without a mark, if only the driver sends it.
+    unmarked = v.model_dump(mode="json") | {"pattern": "U0X", "set": None}
+    unmarked["query"] |= {"wire": "U0X", "internal": "a test"}
+    data = mini_data() | {"entries": [unmarked]}
+    assert parse(Catalog.model_validate(data), "u0x").kind == "query"
+    for wrong in ({"internal": None}, {"wire": "READ"}):  # the second lost its mark
+        entry = unmarked | {"query": unmarked["query"] | wrong}
+        entry["pattern"] = wrong.get("wire", "U0X")
+        with pytest.raises(ValidationError, match="nothing tells it from a setting"):
+            Catalog.model_validate(data | {"entries": [entry]})
 
 
 @pytest.mark.parametrize(

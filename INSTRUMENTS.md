@@ -316,6 +316,26 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. Nobody has checked ohms, AC, overload or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
 
+### Keithley 197 and 175 (`keithley197` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| 197, 197A with the Model 1973 or 1972 interface | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in every function, and range, REL and dB in volts and ohms, from its manual | — |
+| 175, 175A with the Model 1753 interface | The same | The same | — |
+
+### Keithley 195 and 195A (`keithley195` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| 195, 195A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO in volts and ohms, from its manual | — |
+
+**We haven't tested either driver on a real meter yet.** Their commands come from Keithley's manuals. We aren't sure yet whether each reading that Beamfind orders is a new one, and whether the meter's keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
+
+- **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
+- **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.
+- **These meters give no serial number and no firmware,** so one report confirms a model on all of them.
+- **Not supported:** the 197's data logger, the 195A's buffer and temperature, and the 192, 193, 196 and 199.
+
 ## Counters
 
 ### HP 5335A (`hp5335a` driver)

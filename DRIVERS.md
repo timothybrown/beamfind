@@ -301,7 +301,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
-own `read_sample` for that.
+own `read_sample` for that. `keithley197.py` and `keithley195.py` share `_keithley_x.py`: a status word in the
+place of `*IDN?`, strings of codes that `X` runs, and an order that the status word after it has to confirm. The 195A
+can measure current, so its driver looks at the function right before each string.
 
 A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
 
@@ -792,7 +794,8 @@ but its link is open only while a call runs, there's no clear, and after a lost 
 **If its manual has another question for that,** such as `ID?`, declare `IdentitySequence(question="ID?")`, give the
 catalog's `common.idn` the same wire, and read the reply in `identity_fields`: maker, model, `none` if it has no serial
 number, and a firmware of at most 40 characters without a comma. Read another maker's reply too, so that a stranger
-is asked only once. The adapter still gets `*IDN?`, and the instrument never does.
+is asked only once. A question from before SCPI may have no `?`, such as `U0X`: its pattern is that program code, and
+the form is `internal`. The adapter still gets `*IDN?`, and the instrument never does.
 `tests/test_identity_question.py` has an example. The project's safety rules name each such family.
 
 **If it doesn't,** `src/beamfind/instruments/hp3456a.py` is the example, and the rest of this section is for you.
