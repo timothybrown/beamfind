@@ -200,7 +200,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
   what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
-  `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
+  `rigol_ds1000z`, for a scope that can't show that a recording is new. Most of it is in
+  `_rigol_scope.py`, which Rigol's families share. The class
   (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands. `siglent_sds.py`
   beside it defines `SiglentSDS`, model `siglent_sds`, which gives the scope's own samples.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
