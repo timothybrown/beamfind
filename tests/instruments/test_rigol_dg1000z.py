@@ -189,13 +189,22 @@ async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change,
         assert not [e for e in r.sim.log if e.kind in ("lost", "unheard")]
 
 
-@pytest.mark.parametrize("model", MODELS)
-async def test_each_waveform_goes_to_its_highest_frequency_and_amplitude(rig, model):
+TOPS = [*((model, 50) for model in MODELS), *(("DG1062Z", n) for n in (75, 600, 1))]
+
+
+@pytest.mark.parametrize("model,ohms", TOPS)
+async def test_each_waveform_goes_to_its_highest_frequency_and_levels(
+    rig, monkeypatch, model, ohms
+):
+    old, part = 'high = 2.5, low = "none", load = 50', ohms / (ohms + 50)
+    new = siglent.BENCH.replace(old, f'high = "none", low = "none", load = {ohms}')
+    monkeypatch.setattr(siglent, "BENCH", new)
     narrow = of(pulse_duty=40.0, pulse_leading=1e-8, pulse_trailing=1e-8)
     async with rig(model=model) as r:
         for shape in ("sine", "square", "ramp", "pulse"):
             top = MODELS[model].top(shape.upper())
-            most = 10.0 / (1 + (top > 10e6)) / (1 + (top > 30e6))  # at 50 ohms
+            most = 20.0 * part / (1 + (top > 10e6)) / (1 + (top > 30e6))
+            most = int(most * 1000) / 1000  # none that it would round up
             fits = of(shape=shape, frequency=top, amplitude=most)
             fits |= narrow if shape == "pulse" else {}
             found = await r.call("gen_configure", channel="CH2", **fits)
@@ -204,6 +213,16 @@ async def test_each_waveform_goes_to_its_highest_frequency_and_amplitude(rig, mo
             for past in (of(frequency=top * 1.001), of(amplitude=most * 1.01)):
                 found = await r.call("gen_configure", channel="CH2", **past)
                 assert found.error and not sent(r), found.text
+        for highest in (
+            of(shape="sine", frequency=1e3, amplitude=20.0 * part),
+            of(shape="dc", offset=-10.0 * part),
+        ):
+            found = await r.call("gen_configure", channel="CH2", **highest)
+            assert not found.error, found.text
+            for held in ({}, of(amplitude=20.0, dc=-10.0)):  # which it needn't round
+                r.sim.panel_set("CH2", **held)
+                await turned_on(r, "CH2")
+                await r.call("gen_output_off")
 
 
 JUMPS = "once to -10 V on the way to -5 V. Turn CH1 off, set it, and turn it on again."

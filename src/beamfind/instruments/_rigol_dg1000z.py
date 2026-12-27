@@ -128,6 +128,8 @@ class DG1000ZRow(TwoChannelRow):
     may_change: ClassVar[str] = "frequency, phase, symmetry and pulse settings"
     digits: ClassVar[int] = 7
     hz_near: ClassVar[float] = 6e-7
+    # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
+    odd_load_v: ClassVar[str] = "0.0001"
     steps_halve_peak: ClassVar[bool] = False  # UG p. 5-3
 
     def minimum_amplitude(self, load: Load) -> float:
