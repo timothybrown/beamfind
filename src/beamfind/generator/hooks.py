@@ -36,6 +36,11 @@ class GeneratorHooks(ABC):
         """The reply to a query of this channel's output as on or off, else unknown. A
         reply that names another channel is unknown."""
 
+    def unknown_because(self, channel: str) -> str | None:
+        """Why the channel last read unknown although the generator answered, in sentences
+        that also say how to end that, or None. The status and a stop's result say it."""
+        return None
+
     @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         """Send the channel's turn-off, and nothing else."""
