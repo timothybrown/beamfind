@@ -134,13 +134,15 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
     tmp_path, monkeypatch, model, panel, asked, sent, expected
 ):
     """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
-    Its baseline is an old one too, and Z1 alone would leave it."""
+    Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
+    read comes before all of them."""
     async with bench(tmp_path, monkeypatch, model) as b:
         if {"rel", "db"} & {*asked}:  # which has volts alone
             b.meter.hear(b"Z1X\n", True)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
         written = len(b.meter.written)
+        b.meter.sends = [b.meter._word().encode()]  # so U0X's own answer waits
         result = await b.call("measure", **asked)
         messages = [m.decode().strip() for m in b.meter.written[written:]]
         if sent is None:

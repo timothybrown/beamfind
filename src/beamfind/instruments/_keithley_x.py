@@ -319,7 +319,7 @@ class KeithleyX(MeterDriver):
             self._send(ctx, *settings, "G0", "T1")
             # untested: keithley-first-after-t1
             self.sleep(ONE_S)
-            self._listen(ctx)
+            self._hear(ctx)
             if baseline:
                 # untested: keithley-rel-baseline
                 self._send(ctx, "Z1")
