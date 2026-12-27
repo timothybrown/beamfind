@@ -8,7 +8,7 @@ from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
 from beamfind.limits import ChannelPolicy
 from beamfind.load.limits import INPUT, limit_warnings
-from beamfind.load.types import Measurements, Mode
+from beamfind.load.types import MODES, Measurements, Mode
 from beamfind.transports.base import Transport
 from beamfind.workers import SequenceContext
 
@@ -26,6 +26,14 @@ class LoadHooks(ABC):
     # The quantities at whose shutoff setting the load only holds: it draws no more than
     # that, stays on, and never shuts off for it.
     holds: ClassVar[frozenset[str]] = frozenset()
+    # The modes in which its manual says that it holds at its amps, if it does.
+    amps_hold_in: ClassVar[frozenset[Mode]] = frozenset(MODES)
+    # Whether the load takes no setting above its own shutoff settings. A turn-on then
+    # sends those first.
+    limits_first: ClassVar[bool] = False
+    # Whether only the input's reply shows that the panel was taken back. A turn-on then
+    # reads the input once more right before it goes out.
+    looks_last: ClassVar[bool] = False
     # What the class is sending that the family otherwise refuses: the trip levels, or
     # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
     energizing: Literal["levels", "input"] | None = None
@@ -54,6 +62,10 @@ class LoadHooks(ABC):
     @abstractmethod
     def input_state(self, reply: str) -> OutputState:
         """That reply as on or off, else unknown."""
+
+    def why_unknown(self, reply: str) -> str | None:
+        """Why that reply says neither on nor off, and what to do, if it shows that."""
+        return None
 
     def check_query_reply(
         self, entry_id: str, reply: str, checked: OutputState | None
@@ -135,7 +147,8 @@ class LoadHooks(ABC):
 
     @abstractmethod
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
-        """The readings and trip flags. None for an unreadable reply or field."""
+        """The readings and trip flags. None for an unreadable reply or field. Its reply
+        can have the input too, and is then the latest reading of it."""
 
     @abstractmethod
     def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:

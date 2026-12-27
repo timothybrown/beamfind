@@ -32,7 +32,7 @@ from beamfind.load.limits import (
     rating_problems,
     with_symbol,
 )
-from beamfind.load.types import TRIPS, Mode
+from beamfind.load.types import MODES, TRIPS, Mode
 from beamfind.words import listed
 
 # The timer a preview proposes when none is asked for.
@@ -57,8 +57,15 @@ COVER_REASONS: Final = CoverReasons(
     grant_ended="the grant behind the turn-on has ended",
 )
 
-# What each of the load's warnings is about, in the words that people read.
-_HIGH: Final = {"ovp": "voltage", "ocp": "current", "opp": "power"}
+# What each of the load's warnings is about, in the words that people read. Each load has
+# the first three (``TRIPS``), and some have more.
+_HIGH: Final = {
+    "ovp": "voltage",
+    "ocp": "current",
+    "opp": "power",
+    "otp": "temperature",
+}
+WARNINGS: Final = tuple(_HIGH)
 
 
 def _decimal(value: float) -> Decimal:
@@ -259,15 +266,21 @@ def shutoff_problem(flags: Mapping[str, bool | None]) -> str | None:
 
 
 def _shuts_off(
-    levels: Levels, at_level: Collection[str], holds: Collection[str]
+    levels: Levels,
+    at_level: Collection[str],
+    holds: Collection[str],
+    amps_hold: bool,
 ) -> str:
     """What makes the load shut off: reaching a setting, or only passing it. And where
-    it doesn't, but holds."""
+    it doesn't, but holds. Without ``amps_hold`` nobody says that it holds at its amps in
+    this mode."""
     reached, passed, held = [], [], []
+    unsaid = "amps" in holds and not amps_hold
     for quantity in ("amps", "volts", "watts"):
         shown = with_symbol(quantity, getattr(levels, quantity))
         if quantity in holds:
-            held.append(shown)
+            if not (unsaid and quantity == "amps"):
+                held.append(shown)
         else:
             (reached if quantity in at_level else passed).append(shown)
     parts = [f"at {listed(reached, 'or')}"] if reached else []
@@ -278,6 +291,11 @@ def _shuts_off(
         says += (
             f" At {listed(held, 'or')} it doesn't shut off: it holds there, and goes on"
             " drawing."
+        )
+    if unsaid:
+        says += (
+            f" Its manual doesn't say that it holds at {with_symbol('amps', levels.amps)}"
+            " in this mode, so more can flow."
         )
     return says
 
@@ -355,13 +373,14 @@ def input_on_notes(
     trip_time: str,
     at_level: Collection[str],
     holds: Collection[str] = (),
+    amps_hold_in: Collection[Mode] = MODES,
 ) -> list[str]:
     """The lines a turn-on is approved with, in the prompt's order: the most important
     first. ``allowed`` is what a live change is checked against."""
     return [
         _turns_on(mode, setpoint),
         *_may_set(mode, allowed),
-        _shuts_off(levels, at_level, holds),
+        _shuts_off(levels, at_level, holds, mode in amps_hold_in),
         f"Shutoff can take {trip_time}.",
         "Current can go higher before then, so limit it at the source.",
         *_timer_notes(timer_s),
@@ -376,6 +395,7 @@ def grant_notes(
     name: str,
     trip_time: str,
     holds: Collection[str] = (),
+    amps_hold_in: Collection[Mode] = MODES,
 ) -> list[str]:
     """What a grant on this load must show, since its armed calls aren't prompted. A
     grant can cover other instruments too, so each line names the load. The watts are
@@ -402,6 +422,12 @@ def grant_notes(
         f"{name}: at its {at} setting it doesn't shut off: it holds there, and goes on"
         " drawing."
     )
+    unsaid = [mode for mode in MODES if "amps" in holds and mode not in amps_hold_in]
+    if unsaid:
+        held += (
+            " Its manual doesn't say that it holds at its amps in"
+            f" {listed(unsaid, 'or')}, so more can flow there."
+        )
     return [
         (
             f"This session may turn on {name} {INPUT} in any mode and change its setting"
