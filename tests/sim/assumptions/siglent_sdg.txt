@@ -1,0 +1,100 @@
+# What the simulator in src/beamfind/sim/siglent_sdg.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: PG is Siglent's SDG
+# Series Programming Guide PG02_E05C, UM the user manual of the SDG2000X and DS the data
+# sheets of both series. These owners measured their own:
+# A, github.com/pjaako/siglent-sdg-openhtf: an SDG2042X on 2.01.01.23R7 over VXI-11.
+# B, github.com/tim4431/signalgens: an SDG2042X on 2.01.01.38R4 over a raw socket.
+# C, github.com/canxin121/sdg2000x_control: an SDG2122X on 2.01.01.39R7T2 over VXI-11.
+# D, github.com/LHX369963/sdg2122-cli: an SDG2122X on 2.01.01.23R8, then 39R7, over USB.
+# E, github.com/JacobBeningo/devsignal: an SDG2042X on 2.01.01.35R3B2 over USB.
+# None of them has an SDG1000X, so all of it is a guess there.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (PG p. 12).
+A, C and D read that. The SDG1000X's firmware is made up. Not yet settled on the bench.
+
+A setting in a hurry: B lost a setting that came right after another one, twice and without
+an error, and none with a question in between. PG p. 13 says that a command is only looked
+at once the one before is done. Guess: every setting that comes while another one runs is
+lost, a turn-off too, which nobody has seen. The other side: each waits for its turn (loses
+= False). Not yet settled on the bench.
+
+How long a setting runs: 45 ms for BSWV, 110 ms if it ends a mode, 260 ms for the switch and
+5 ms for the load and the polarity. B measured about 35 ms, and 70 to 110 ms for a burst, and
+A 80 to 260 ms for the switch, which has a relay, and 4 to 10 ms for most others. The longest
+of each is the harder guess. What it changes shows at once at the panel. Not yet settled on
+the bench.
+
+A question: it waits for the setting that runs, and its answer comes 5 ms after that. A and B
+measured 1 to 8 ms, and C 80 ms. *OPC? gives 1 (PG p. 13). Not yet settled on the bench.
+
+Unknown questions: B got no answer to them. PG p. 130 has HARM? for a sine only, and D waited
+for it in vain with a stored waveform on. Guess: with any other waveform none comes. B found
+none at all on its firmware, and doesn't say with which waveform. Not yet settled on the
+bench.
+
+A stuck USB port: guess: a read without an answer blocks it until it's opened again, and a
+USBTMC clear does nothing, which D's refused. E's got stuck on a number such as 1e+06 and on
+several settings in one message. A's took both over its network port, where here they do
+nothing. An upload blocked D's until the mains switch, and that isn't modelled. Not yet
+settled on the bench.
+
+The switch: OUTP? gives ON or OFF, the load and the polarity (PG pp. 15 and 16), as A to D
+read. C's has POWERON_STATE behind the load as well (newer = True). Not yet settled on the
+bench.
+
+The waveform: BSWV? has the names and order that A read for each waveform, numbers with six
+digits, or ten for the frequency, exponents, and a unit behind all but the phase, the duty
+cycle, the symmetry, a pulse's width and its delay. AMPDBM is there with a load in ohms, as A
+read, and always says 0. Newer firmware always has it, and MAX_OUTPUT_AMP and a sine's DLY
+too. Not yet settled on the bench.
+
+Levels: it keeps them for the open output and shows them at the load, so a new load changes
+every one that's shown, and back again (A and B). A saw up to 0.3 mV of rounding at loads
+other than 50 ohms, which isn't modelled. Not yet settled on the bench.
+
+What's too high: it takes the nearest that it can do and says nothing (A, B and D). The
+amplitude goes to 20 Vpp and to twice what the offset leaves of 10 V, and above 20 MHz, or
+10 MHz on an SDG1000X, both halve (DS p. 9, and A for the formulas). An amplitude that was
+clipped there stays when the frequency goes down again (A). The high and the low level each
+keep the other one, 2 mV apart at least. Not yet settled on the bench.
+
+The other limits: the highest frequency of each waveform, the shortest pulse and the shortest
+edge (DS pp. 7 and 8), a load from 50 ohms to 100 kohm in whole ohms (UM p. 107, and A), a
+delay up to one period and a phase past 360 degrees that turns over (A). A setting that the
+waveform hasn't got does nothing (A). Not yet settled on the bench.
+
+A new waveform: it ends a modulation, a sweep or a burst, also if it's the one that's on (B).
+DC has an offset of its own (A). A pulse's delay changes the phase on a real one (A), which
+isn't modelled. Not yet settled on the bench.
+
+Modes: a modulation, a sweep or a burst is set at the panel only. While one is on, its answer
+has STATE,ON, its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind
+behind STATE, as A read. Else it's only STATE,OFF. Not yet settled on the bench.
+
+Harmonics: set at the panel only. HARM? has them, with a comma too many in front on D's, as in
+PG p. 131, and without on C's. Here the comma comes with newer = True. BSWV? doesn't show
+them. Not yet settled on the bench.
+
+Tracking: CH2 takes over what changes on CH1, its settings and its state (UM p. 113). Guess:
+that's the switch too, and all of it at once as tracking is turned on, the harder side. A command
+for CH2 still acts, until CH1 changes again. COUP? then says TRACE,ON and no more (D). Not
+yet settled on the bench.
+
+Coupling: a new frequency, phase or amplitude on either channel goes to the other one (UM pp.
+111 and 112), with a ratio of 1. COUP? has a word for each (PG p. 85), and with newer = True
+TRDUCH (PG p. 60). Not yet settled on the bench.
+
+Wave Combine: with it on for either channel, both get the same load (UM p. 109). Not yet
+settled on the bench.
+
+Overload: with the protection on, a voltage from outside turns the output off (UM p. 126), and
+no answer says so. Guess: it's on at first. Not yet settled on the bench.
+
+The keys: an Output key turns its output on or off (UM p. 14), also while a program talks to
+it. Not yet settled on the bench.
+
+Mains: after a power cycle the outputs are off. With LAST the settings are back, else they're
+the factory's: a sine of 1 kHz, 4 Vpp and High Z (UM pp. 94 and 95). Guess: SCFG? gives
+DEFAULT at first, and it answers at once, which is the easier side. Not yet settled on the
+bench.
