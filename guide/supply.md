@@ -1,6 +1,6 @@
 # Using the supply
 
-**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md).
+**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md). There's a page for a [Korad KA3005P](korad-ka3005p.md), too.
 
 ## Read this first
 

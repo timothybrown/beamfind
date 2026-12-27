@@ -527,6 +527,7 @@ def untested_notice(
     instrument: str = "instrument",
     outputs: bool = True,
     untried: str = "",
+    unsure: str | None = None,
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -536,16 +537,30 @@ def untested_notice(
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``. ``untried`` is how a confirmed
-    one is reached, if nobody has tried that (``link_untried``)."""
+    one is reached, if nobody has tried that (``link_untried``). ``unsure`` is what we
+    aren't sure of on one that nobody has confirmed (``Driver.unsure``)."""
     so_far = (
         f"hasn't been confirmed on any {instrument} yet"
         if checked is None
         else f"has been checked only with {checked}"
     )
     model = identity.row.idn_model if model_name is None else model_name
-    manual = [FROM_MANUAL] if identity.unconfirmed else []
-    if manual and outputs:
-        manual += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
+    if identity.unconfirmed:
+        if checked is None and unsure:
+            so_far = f"hasn't been tried on a real {instrument} yet"
+        issues = "github.com/timothybrown/beamfind/issues"
+        lines = [f"{UNTESTED} Beamfind's {family} driver {so_far}. {FROM_MANUAL}"]
+        if outputs:
+            lines += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
+        if unsure:
+            lines.append(f"We aren't sure yet {unsure}.")
+        lines += [
+            sentence,
+            f"This {instrument} is model {model} on firmware {identity.firmware}.",
+            f"If something's off, please tell us at {issues}.",
+            "And if you can, please run its bench test, so that we can improve the driver.",
+        ]
+        return " ".join(lines)
     if untried:
         sentence = f"It's reached {untried}, and nobody has tried it that way. " + (
             f"{TURN_OFF_UNTESTED} {sentence}" if outputs else sentence
@@ -555,7 +570,6 @@ def untested_notice(
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
-        + "".join(f" {line}" for line in manual)
     )
 
 
@@ -948,6 +962,13 @@ class Driver:
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]
+    # What we'd like to know from a real one, after "We aren't sure yet": for a driver
+    # from the manual alone.
+    unsure: ClassVar[str | None] = None
+    # Whether only its serial cable and its make and model tell which one it is. Nobody would
+    # notice another one in its place, so it's asked at the start of each call. A stop sends
+    # its OFF first and asks right after, and goes on until it has read off.
+    known_by_its_cable: ClassVar[bool] = False
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
     turn_off_suffix: ClassVar[str] = "output_off"
@@ -1274,10 +1295,11 @@ class Driver:
         return " ".join([after, *self.fixed_outputs().values()])
 
     def stop_asked(self, outputs: list[str]) -> Callable[[list[str]], list[str]]:
-        """Over a network ``TimerBook.stop_asked``. Else nothing goes on."""
+        """Over a network, or for one that's known by its cable, ``TimerBook.stop_asked``.
+        Else nothing goes on."""
         book = getattr(self, "timer", None)
-        goes_on = book is not None and self.unit.address is not None
-        return book.stop_asked(outputs) if goes_on else lambda left: []
+        goes_on = self.unit.address is not None or self.known_by_its_cable
+        return book.stop_asked(outputs) if book and goes_on else lambda left: []
 
     async def own_stop(
         self,
@@ -1615,6 +1637,7 @@ class Driver:
             instrument=cls.instrument_label,
             outputs=cls.output_bearing,
             untried=untried,
+            unsure=cls.unsure,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:

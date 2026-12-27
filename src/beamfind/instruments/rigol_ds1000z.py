@@ -1,7 +1,7 @@
 """Rigol's DS1000Z oscilloscopes: the DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus.
 
 Nobody on the project owns one. Every command is from Rigol's DS1000Z Programming Guide
-of May 2019, PGA19110-1110 (DS1000Z PG). The loader doesn't offer this driver yet."""
+of May 2019, PGA19110-1110 (DS1000Z PG)."""
 
 import math
 import re
@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.scope.driver import (
@@ -70,6 +71,12 @@ _SOURCES = (
 _HOLDOFF_TYPES = ("EDGE", "PULS", "RUNT", "WIND", "SLOP", "PATT", "DEL", "DUR")
 _OTHER_TYPES = ("NEDG", "VID", "TIM", "SHOL", "RS232", "IIC", "SPI")
 _TYPES = {word: word.lower() for word in _HOLDOFF_TYPES + _OTHER_TYPES}
+# Only for some types and sources (pp. 2-164 to 2-168).
+_SOME_TRIGGERS = (
+    "trigger.holdoff", "trigger.coupling", "trigger.noise_reject",
+    "trigger.edge.source", "trigger.edge.slope", "trigger.edge.level",
+)  # fmt: skip
+_ANY_EDGE = ("trigger.edge.source", "trigger.edge.slope")
 _STATUS = ("TD", "WAIT", "RUN", "AUTO", "STOP")  # none explained, p. 2-164
 _SEND = {
     "slope": {"rising": "POSitive", "falling": "NEGative", "either": "RFALl"},
@@ -175,6 +182,8 @@ class RigolDS1000Z(UncountedScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    unsure = "how it shows that a recording is new"
+    bench_sheet = "scope-ds1000z"
     identity_sequence = IdentitySequence()
     probe_ratios = PROBES
     codes_per_div = 25  # p. 2-228
@@ -264,6 +273,30 @@ class RigolDS1000Z(UncountedScope):
                 f"{self.unit.name} has CH1 to CH4, and no {ch}", unit=self.unit.name
             )
         return int(found[1])
+
+    # Direct queries
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse what the guide has only for some triggers or modes: the scope may not
+        answer it, and a lost answer costs the connection (DS1000Z PG pp. 2-161 to 2-168)."""
+        entry, why = parsed.entry.id, None
+        if entry == "timebase.offset":
+            if self._word(ctx, "timebase.mode", _TIME_MODES) in (None, "roll"):
+                why = "the scope is in roll mode, or its time mode couldn't be read"
+        elif entry in _SOME_TRIGGERS:
+            now = self.trigger_get(ctx)
+            channel = (now.source or "").startswith("CH")
+            if entry == "trigger.holdoff":
+                if self._reply(ctx, "trigger.type") not in _HOLDOFF_TYPES:
+                    why = f"the trigger's type is {now.type or 'not read'}"
+            elif now.type != "edge" or not (channel or entry in _ANY_EDGE):
+                why = "that needs an edge trigger on one of its channels"
+        if why:
+            raise ToolError(
+                f"the scope may not answer {parsed.form.wire}: {why}; it wasn't sent",
+                unit=self.unit.name,
+                next_step=f"{self.unit.name}_status has every setting that applies now",
+            )
 
     # Session
 
@@ -463,6 +496,12 @@ class RigolDS1000Z(UncountedScope):
 
     def stop(self, ctx: SequenceContext) -> None:
         ctx.send("acquire.stop")
+
+    def single(self, ctx: SequenceContext) -> None:
+        ctx.send("acquire.single")
+
+    def force(self, ctx: SequenceContext) -> None:
+        ctx.send("trigger.force")
 
     def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
         sweep = self._word(ctx, "trigger.sweep", _SWEEPS)

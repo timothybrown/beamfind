@@ -190,13 +190,18 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
-  `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter.
+  `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter, and
+  `korad_ka.py` defines `KoradKA`, model `korad_ka`, on a serial line. It's known by its cable
+  (`known_by_its_cable`): a stop sends its OFF before it asks who's there.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
   speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
   behind a network adapter, and `tek_tds2000.py` defines `TekTDS2000(TekTDSScope)`, model
   `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
   what they are, bitmaps as pictures and setups that go back setting by setting.
+- `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
+  `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
+  (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
@@ -547,7 +552,7 @@ than that. `tests/supply/made_up.py` has supplies that lack each of these things
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one output isn't run through the conformance suite yet,** since most of its checks
-name three. For `_korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
+name three. For `korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
 over all tools instead, from a log that writes what went over the line down in the check's words
 (`tests/korad_log.py`, `tests/hp66xx_log.py`).
 

@@ -146,6 +146,7 @@ class TekAFG3000(TekAFGFamily):
     catalog_file = "tek_afg3000.json"
     family_label = "Tek AFG3000"
     checked_text = None
+    unsure = "whether its panel locks while Beamfind uses it"
     # The instructions stay the AFG2021's word for word, so that they come once: a bench
     # with every family has no room for more (``beamfind.server``).
 

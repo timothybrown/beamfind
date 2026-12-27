@@ -1301,8 +1301,12 @@ class _OnPort:
         return (cls,)
 
     def entry(self, device: UsbDevice, found: FirstContact) -> NewSerialEntry:
-        """It names the cable by its USB port only if the cable has no serial."""
-        by_port = not device.serial and found.driver.allow_usb_port
+        """It names the cable by its USB port if the cable has no serial, or if that number
+        can be the same on another one of its kind."""
+        driver = found.driver
+        by_port = driver.allow_usb_port and (
+            not device.serial or driver.known_by_its_cable
+        )
         return NewSerialEntry(
             driver=_driver_name(found.driver, found.identity.row.idn_model),
             usb_vid=device.vid,

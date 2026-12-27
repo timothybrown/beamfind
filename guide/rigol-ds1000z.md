@@ -1,0 +1,78 @@
+# Using a Rigol DS1054Z, or another DS1000Z
+
+This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus, over the USB port on their back. Claude finds one with `bench_scan` and [adds it with you](bench-file.md).
+
+**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+
+## What it does, and what it doesn't yet
+
+| Tool | What it does |
+|---|---|
+| `scope_status` | Reads the channels, the time, the trigger and what the scope is doing |
+| `scope_configure` | Sets channels, time, record length, an edge trigger and the acquisition mode, and lets the scope run or stops it |
+| `scope_screenshot` | Gives you a picture of the screen |
+| `scope_capture` | Takes one new recording, or with `record="on_screen"` saves what's on the screen now. Either way it's the points of the screen, 1,200 for each channel. Then `capture_window` and `capture_info` read them |
+| `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
+
+**It can't read the scope's whole memory yet,** only what the screen shows.
+
+## Is a recording really new?
+
+**The scope has nothing that would tell, so Beamfind makes its best guess.** It has the scope take one recording by force, reads it, has the scope wait for its trigger, and reads the screen again. Noise makes two real recordings differ. So if the points are different, it calls the recording new. If they aren't, it says that it can't tell, and gives you the points all the same.
+
+| What happens | What you get |
+|---|---|
+| Somebody presses **RUN/STOP** at the scope during the recording | A mix of new and older points, **called new.** Every result says that this can happen |
+| The scope triggers very early, before the part ahead of the trigger is full | The first points can be older ones, **and it's called new.** Whether these scopes do that, we don't know |
+| A clean signal that repeats exactly, or a flat line without noise | "Can't tell", though it's new |
+| Somebody presses **RUN/STOP** while the scope still waits | Probably the points of the forced recording, with "can't tell". We don't know whether the scope keeps those |
+| Somebody turns a knob meanwhile | "Can't tell", and which setting changed |
+| Somebody presses **FORCE** | Called "trigger or Force key": the scope doesn't say which |
+
+- **So leave the panel alone** while Beamfind records.
+- **A recording takes about 4 seconds at least.** The scope has to stay stopped for 2 seconds before Beamfind believes it, and the forced one comes first. A slow one takes up to four times its length. Above 30 seconds Beamfind refuses it.
+- **What was on the screen before is gone,** since the forced recording replaces it. To keep it, read it first with `record="on_screen"`.
+- **Nothing triggered?** After `timeout_s` (10 s) Beamfind says so and stops the scope. With `if_no_trigger="force"` it triggers the scope itself. After an arm the scope goes on waiting instead, until somebody changes a setting, takes another recording or stops it. An arm holds for as long as you like, but only for the session that made it, and until the scope reconnects.
+- **Afterwards the scope is stopped, in its single mode.** To let it go on, ask Claude to run it with a trigger mode, such as auto.
+
+## Read this first
+
+- **How old the points on the screen are isn't known,** nor what triggered them, if you read them with `record="on_screen"`. Every result says so.
+- **If somebody stops the scope while it's recording,** the screen can show an older recording behind the new points.
+- **Compare the first numbers with the scope's screen,** its scales and the probe's ratio above all.
+- **Trigger Out on the back can pulse** if somebody left a pass/fail test running at the panel (PG p. 2-114). Beamfind doesn't switch it.
+
+## A first look
+
+1. Put a probe from CH1 on the scope's own test signal. Set the ratio on the probe, and tell Claude which it is.
+2. Ask for `scope_status()` and `scope_screenshot()`, and compare the two.
+3. Ask for this, with your probe's ratio:
+
+   ```text
+   scope_configure(
+       channels={"CH1": {"enabled": true, "probe_ratio": 10, "scale_per_div": 1, "offset": 0, "coupling": "dc"}},
+       timebase={"seconds_per_div": 0.0005},
+       trigger={"source": "CH1", "slope": "rising", "level": 1, "mode": "auto"},
+       run=true)
+   ```
+
+4. Then `scope_capture()`. Claude can now measure the signal in the saved points.
+
+## Settings
+
+- **Scales go in steps of 1, 2 and 5,** times the probe's ratio, unless somebody switched the fine scale on at the panel. `accepted` shows what the scope took.
+- **`probe_ratio` first, or in the same call.** A new ratio also moves the scale, the offset and the trigger's level. The result lists everything else that changed.
+- **A channel can be in amps or watts, or inverted,** if somebody set that at the panel. The results give the unit beside each number.
+- **`offset` moves the trace up** if it's positive.
+- **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A stopped scope may take a new length only as it starts.
+- **XY, roll and the zoom are set at the panel.** With XY or the zoom on, the screen's points have no times, so Beamfind doesn't read them.
+- **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, the result says so.
+
+## If it stops answering
+
+Beamfind never clears this scope's connection. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
+
+## Not supported
+
+- **The models with a generator** (-S in their name): Beamfind wouldn't switch that output off. And the MSO1000Z, whose digital channels this driver doesn't know.
+- **Its network port,** math, digital lines, the scope's own measurements, saved setups, and any trigger but edge in `scope_configure`.

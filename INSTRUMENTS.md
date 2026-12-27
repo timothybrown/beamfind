@@ -66,6 +66,21 @@ The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Un
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/hp66xx.md) with Claude.
 
+### Korad KA (`korad_ka` driver)
+
+**We haven't tested this driver on a real supply yet.** Its commands are from the makers' sheets. It connects by its USB port, or by RS-232 through a USB-serial cable, at 9600 baud. [Its page](guide/korad-ka3005p.md) says how to use it, and why to look at its OUT light or a meter after a turn-off.
+
+| Model | Output | Commands | Bench-checked firmware |
+|---|---|---|---|
+| `KORAD KA3003P`, `TENMA 72-2535` | 30 V, 3 A | From its manual | — |
+| `KORAD KA3005P`, `TENMA 72-2540`, `RND 320-KA3005P` | 30 V, 5 A | From its manual | — |
+| `KORAD KA6003P` | 60 V, 3 A | From its manual | — |
+
+The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
+
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
@@ -168,6 +183,20 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 - **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
+
+### Rigol DS1000Z (`rigol_ds1000z` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `DS1054Z` | 4 | 50 MHz | `1ab1:04ce` | — |
+| `DS1104Z` | 4 | 100 MHz | The same | — |
+| `DS1074Z Plus` | 4 | 70 MHz | The same | — |
+| `DS1104Z Plus` | 4 | 100 MHz | The same | — |
+
+**We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-ds1000z.md) says what it can do, and the [bench sheet](bench-sheets/scope-ds1000z.md) would confirm it.
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
 
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 

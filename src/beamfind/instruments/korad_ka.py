@@ -57,6 +57,10 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _NAME = re.compile(r"(KORAD|RND|TENMA) ?(\S+?) ?V(\d+\.\d+)(?: SN:([!-+\--~]{1,64}))?")
 
 _ON, _MODES, _STEADY, _TRIPPED = 0x40, 0x0C, 0x01, 0xFF
+OFF_CAVEAT: Final = (
+    'Nobody has compared this supply\'s "off" with a meter yet. After a turn-off, look at its'
+    " OUT light or a meter."
+)
 LIVE_VOLTS, LIVE_AMPS = 0.5, 0.01  # with this much an output isn't called off
 
 
@@ -168,9 +172,11 @@ class KoradKA(SeparateSwitchSupply):
     catalog_file = "korad_ka.json"
     family_label = "Korad KA"
     checked_text = None
-    untested_sentence = (
-        "Nobody has tried it on a real one, so stay within reach of its power button."
-    )
+    untested_sentence = "Stay within reach of its power button."
+    unsure = "whether its output is really off each time it says so"
+    bench_sheet = "korad-ka3005p"
+    known_by_its_cable = True
+    off_caveat = OFF_CAVEAT
     allow_usb_port = True  # the number that its USB port gives looks the same on all
     line_framing = LineFraming(
         line_ending=b"",

@@ -1829,6 +1829,13 @@ class SequenceContext:
         driver's emergency_off, which identifies the device first."""
         if self._worker._identified and self.unit.identity is not None:
             return
+        # In a stop of one that's known by its cable the OFF goes first, and the first
+        # question behind it finds out who it is (``_know_who``). Its form is the ON's too,
+        # which the driver's ``check_wire`` refuses in a stop. No setting goes out.
+        by_cable = self._ask_after and self._worker._by_cable
+        asks = kind == "query" and self._set_sent
+        if by_cable and (form.effect in MARKED_EFFECTS or asks):
+            return
         if kind == "query" and self._identity_form(form):
             return
         raise Refused(
@@ -2058,6 +2065,7 @@ class SequenceContext:
                 if self._worker._refused_reply is None:
                     raise
                 self.poison(f"after the stop it didn't say who it is: {error}")
+            self._worker._answered_after_stop()
         if self._changed:
             from beamfind.instruments.base import ToolError
 
@@ -2184,6 +2192,7 @@ class InstrumentWorker:
         self.state = UnitState(name=unit.name)
         self.draining = False
         self._driver = driver
+        self._by_cable = getattr(driver, "known_by_its_cable", False)
         self._open_transport = open_transport
         self._device_lock = device_lock
         self._catalog = catalog
@@ -3231,6 +3240,8 @@ class InstrumentWorker:
                 # connection to a port of its own stays with the one that it leads to.
                 behind = getattr(self._transport, "asks_behind", False)
                 self._ask_first = self._output_bearing and behind
+            elif self._by_cable:
+                self._ask_first = True
             with item.lock:
                 if item.state in (_ItemState.RUNNING, _ItemState.COMMITTED):
                     item.state = _ItemState.FINISHED
@@ -3602,7 +3613,10 @@ class InstrumentWorker:
         # A stop on a connection that has proved who is there sends its OFF first. That's of
         # this connection only: on a second try it may be a new one.
         asks = self._ask_first and self._identified and not delegated
-        ctx._ask_after = asks and safe
+        # Every stop of one that's known by its cable does, on a new connection too. Its
+        # second try has sent that OFF, and asks first.
+        by_cable = safe and self._by_cable and not ctx._escalated
+        ctx._ask_after = safe and (asks or by_cable)
         ctx._proven = self.state.identity if asks and not safe else None
         if asks:
             self._identified = safe
@@ -3624,7 +3638,7 @@ class InstrumentWorker:
             self._open(stop=safe)
             ctx.deadline += self._startup_wait()
         if not delegated:
-            if not self._identified:
+            if not self._identified and not by_cable:
                 ctx._stage = "identify"
                 if afresh or ctx._set_aside:
                     self._identify_for_stop(ctx)
@@ -3672,6 +3686,14 @@ class InstrumentWorker:
         self._confirm_identity(identity)
         self._ask_first = False
         self.ask_again()
+
+    def _answered_after_stop(self) -> None:
+        """One that's known by its cable said who it is after a stop's OFF, on a connection
+        that may be new. After a fault only outputs that read off end that."""
+        if self.state.health is Health.ABSENT:
+            self._set_health(
+                Health.OK, f"identified on connection {self.state.generation}"
+            )
 
     def _keep_from_asking(self, error: Exception) -> None:
         """On a bus the address alone leads to an instrument, so a wrong one may be there,

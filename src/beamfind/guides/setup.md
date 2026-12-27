@@ -30,7 +30,7 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
-its `usb_path` and `devnum`. For a meter or a load on a serial cable, see "On a serial port". Say what
+its `usb_path` and `devnum`. For a meter, a load or a Korad supply on a serial cable, see "On a serial port". Say what
 each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
 list: tell the user what was in it, and if any may be left.
 
@@ -219,6 +219,27 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
   display doesn't show **Dis**, press **Local**, then **Output On/Off** once. It toggles (UB
   pp. 36, 38).
 
+### Korad KA3005P and its kin (`korad_ka`)
+
+A Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535 or 72-2540, on its
+USB port or by RS-232. See "On a serial port" for asking it: 9600 baud, 8 data bits, no parity, 1
+stop bit, no flow control.
+
+- **Say first that we haven't tested this driver on a real supply, and that nobody has compared
+  its "off" with a meter yet.** After a turn-off, the user looks at its OUT light or a meter.
+- **Ask whether that cable is for this supply alone.** A stop sends its OFF before it asks who's
+  there, so anything else on it would get that. If it isn't, don't add it.
+- **It's known by its USB port:** `usb_port`, never `usb_serial`, since two of these supplies can
+  have the same number there. The cable stays in that port.
+- **An older one gives no serial number.** `instrument_serial` is then its name, such as
+  `KORAD/KA3005P/V2.0`, and only one with that name can be in the bench file.
+- It has one output, `CH1`. Give `volts` and `amps`. `supply_volts_cap` and `supply_amps_cap`
+  aren't possible, since there's no command for the levels.
+- **Beamfind runs its timer.** The output stays on if the computer, the service or the cable
+  fails.
+- **Stopping it at the panel:** its power button, which always works. Its other keys can be
+  locked while Beamfind uses it.
+
 ## Generator
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
@@ -250,10 +271,12 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
 
 ## Scope
 
-It has no limits, timer or switchable outputs. PROBE COMP stays on after `bench_safe`
-(Tektronix user manual 077-0724-00, p. 38).
+It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
+`bench_safe` (user manual 077-0724-00, p. 38), and so does a Rigol DS1000Z's test signal. On a
+DS1000Z it's a best guess whether a recording is new: say so once, and point to
+`guide/rigol-ds1000z.md`.
 
-## On a serial port: a meter or a load
+## On a serial port: a meter, a load or a Korad supply
 
 It must say who it is before it's added. Keep it on. **First have the user check a
 meter's leads.** Warn that opening a port can reset some boards, and have them check the

@@ -3,7 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "DS1000Z PG",
-  "notes": "Direct commands only read. To change something, use <unit>_configure, and for a record <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and none has been tried on a real scope.",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read the screen's points <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and none has been tried on a real scope.",
   "entries": [
     {
       "id": "common.idn",
@@ -71,7 +71,7 @@
       "set": {
         "wire": ":RUN",
         "effect": "CONFIGURE",
-        "internal": "use <unit>_configure to let the scope run, or <unit>_capture for a new record",
+        "internal": "use <unit>_configure to let the scope run",
         "manual_by_profile": {"ds1000z": [":RUN"]}
       }
     },
@@ -113,7 +113,7 @@
       "set": {
         "wire": ":TFORce",
         "effect": "CONFIGURE",
-        "internal": "to force a trigger, use <unit>_capture",
+        "internal": "to force a trigger, use <unit>_capture with if_no_trigger",
         "manual_by_profile": {"ds1000z": [":TFORce"]}
       }
     },
@@ -127,7 +127,7 @@
       "set": {
         "wire": ":CLEar",
         "effect": "CONFIGURE",
-        "internal": "it wipes what somebody may be looking at. For a new record, use <unit>_capture",
+        "internal": "it wipes what somebody may be looking at",
         "manual_by_profile": {"ds1000z": [":CLEar"]}
       }
     },
@@ -919,7 +919,7 @@
             "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4"]
           }
         ],
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:SOURce"]}
       },
       "query": {
@@ -928,7 +928,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:SOURce?"]}
       }
     },
@@ -943,7 +943,7 @@
         "wire": ":WAVeform:MODE",
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["NORMal", "RAW"]}],
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:MODE"]}
       },
       "query": {
@@ -952,7 +952,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:MODE?"]}
       }
     },
@@ -967,7 +967,7 @@
         "wire": ":WAVeform:FORMat",
         "effect": "CONFIGURE",
         "args": [{"name": "format", "type": "enum", "values": ["BYTE"]}],
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:FORMat"]}
       },
       "query": {
@@ -976,7 +976,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:FORMat?"]}
       }
     },
@@ -993,7 +993,7 @@
         "reply": "block",
         "max_bytes": 250012,
         "deadline_s": 30.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:DATA?"]}
       }
     },
@@ -1010,7 +1010,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:XINCrement?"]}
       }
     },
@@ -1027,7 +1027,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:XORigin?"]}
       }
     },
@@ -1044,7 +1044,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:XREFerence?"]}
       }
     },
@@ -1061,7 +1061,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:YINCrement?"]}
       }
     },
@@ -1078,7 +1078,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:YORigin?"]}
       }
     },
@@ -1095,7 +1095,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:YREFerence?"]}
       }
     },
@@ -1110,7 +1110,7 @@
         "wire": ":WAVeform:STARt",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:STARt"]}
       },
       "query": {
@@ -1119,7 +1119,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:STARt?"]}
       }
     },
@@ -1134,7 +1134,7 @@
         "wire": ":WAVeform:STOP",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:STOP"]}
       },
       "query": {
@@ -1143,7 +1143,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:STOP?"]}
       }
     },
@@ -1160,7 +1160,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": [":WAVeform:PREamble?"]}
       }
     },
@@ -1296,7 +1296,7 @@
       "group": ":DISPlay Commands",
       "description": "Does the same as :CLEar.",
       "pattern": "DISPlay:CLEar",
-      "refused": "never sent because it wipes what somebody may be looking at. For a new record, use <unit>_capture"
+      "refused": "never sent because it wipes what somebody may be looking at"
     },
     {
       "id": "system.lock.auto",

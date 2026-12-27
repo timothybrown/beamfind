@@ -58,7 +58,8 @@ The rules:
   the last one lost, since it knows nothing of it, or a stop by the answer to its own
   ``*IDN?``, once it has cleared the link and had the right one. Behind an adapter a stop's
   OFF may go out first after a wrong name in an earlier call, if the right one came before
-  on that connection.
+  on that connection. A supply that's known by its cable gets the OFF first in every stop,
+  also on a port that was just opened.
 - **S5** Only the commands listed below go out, a number only as a plain decimal, and
   each names its output, since one that doesn't acts on whichever is selected. The supply
   refuses none, and then holds exactly the number sent. A setpoint goes out only as asked
@@ -199,6 +200,8 @@ LOST = {"identity?", "output?", "off"}  # what a stop sends after a lost reply
 # that had the right one before. Only for a supply behind an adapter, which is asked again in
 # each call.
 OFF_FIRST = False
+# Whether the supply is known by its serial cable and its model alone.
+BY_CABLE = False
 LOOK = ["output?", "volts?", "amps?", "ovp?", "ovp_on?", "ovp_tripped?"]
 LOOK += ["ocp?", "ocp_on?", "ocp_tripped?"]
 # What another supply has in place of a table here, by its model. The rig puts it there for
@@ -209,7 +212,7 @@ TABLES = {"MADE-UP": {"LOOK": [query for query in LOOK if query not in UNASKED]}
 # A Korad's output is read by its status, the volts and the amps that it gives, and its status
 # again. Those two are "other" questions, and a stop asks them after a lost reply too.
 _KORAD = {"LOOK": ["output?", "other?", "other?", "output?", "volts?", "amps?"]}
-_KORAD |= {"LOST": LOST | {"other?"}}
+_KORAD |= {"LOST": LOST | {"other?"}, "BY_CABLE": True}
 TABLES |= dict.fromkeys(KORADS, _KORAD)
 # An HP says both trips in one answer, and its over-voltage shutoff has no switch.
 _HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "ocp_tripped?"]}
@@ -679,6 +682,12 @@ class _Checker:
             self.identified
             or (
                 OFF_FIRST and self.proved and name == "off" and call.last in ("", "off")
+            )
+            or (
+                BY_CABLE
+                and self.stopping
+                and name == "off"
+                and call.last in ("", "identity?", "off")
             )
         ):
             self.find("S4", f"{sent} before this supply answered *IDN?")

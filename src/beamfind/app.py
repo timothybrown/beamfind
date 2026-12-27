@@ -428,6 +428,13 @@ class App:
                     f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
+            # Two of them can have the same name, and on their USB side the same number. With
+            # only those, the "off" of one could pass for the other's.
+            if cls.known_by_its_cable and unit.usb_port is None:
+                raise ConfigError(
+                    f"instrument {name} needs usb_port, the USB port that its cable is in, in"
+                    " place of usb_serial: that number can be the same on another one"
+                )
             # Else each could undo what the other set, and the looser limits would hold.
             if serial := unit.instrument_serial:
                 own: tuple[object, ...] = (cls, serial)
@@ -435,6 +442,12 @@ class App:
                     cable = unit.usb_serial.strip(), unit.usb_port, unit.address
                     own += (unit.usb_vid, unit.usb_pid, *cable)
                 first = entries.setdefault(own, name)
+                if first != name and cls.known_by_its_cable and "/" in serial:
+                    raise ConfigError(
+                        f"{name} and {first} would have the same name, {serial}: these"
+                        " supplies give no serial number, so Beamfind couldn't tell their"
+                        " timers and records apart. Only one of them can be in the bench file"
+                    )
                 if first != name:
                     raise ConfigError(
                         f"{first} and {name} are the same instrument: both have a"

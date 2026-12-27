@@ -96,8 +96,8 @@ class Keysight34461A(NoCurrentMeter):
     untested_sentence = (
         "Check the first readings against another meter. Before hazardous voltages, the"
         " manual asks for a full self-test at the panel with every lead off (p. 15)."
-        " Report any refused command."
     )
+    unsure = "whether a circuit in its amps jack stays closed as the function changes"
     # No instructions_paragraph: a bench with every family has no room for one more
     # (``beamfind.server``), so the tools' descriptions say it all.
     absent_next_step = (
