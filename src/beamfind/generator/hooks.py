@@ -88,6 +88,12 @@ class GeneratorHooks(ABC):
         be judged and put in order once it's read, or None."""
         return "shape" if self.waveform_first and "shape" in changes else None
 
+    def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
+        """Whether only "high" or only "low" can go out first when both change, or None if
+        that's all the same. For a family whose amplitude can have a lower limit than its
+        peaks allow."""
+        return None
+
     @abstractmethod
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
@@ -121,6 +127,13 @@ class GeneratorHooks(ABC):
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""
+
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        """Which of ``sent``, each read back as asked right after it went out, read
+        differently in ``settings``, each in a sentence. While the output is off the result
+        has them as notes, and while it's on the call stops. A family that leaves that to
+        the settings it shows keeps this default."""
+        return []
 
     def display_error(self, name: str, settings: Settings) -> Decimal | None:
         """How far the reading of ``name`` in ``settings`` can lie from the level

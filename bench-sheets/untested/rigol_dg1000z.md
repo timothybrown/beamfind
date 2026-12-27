@@ -6,8 +6,8 @@
 
 - **What we do:** While a channel's output mode is Gated, a switch that says OFF counts as `unknown`, never as off. The status and each stop say why. A stop isn't over until somebody sets the mode to Normal at the generator, and until then nothing is set or turned on.
 - **What isn't known:** Whether the switch wins over the signal at the rear panel. The guide only says that this signal controls the output (PG p. 2-57), and that with a negative gate a low one lets it out (PG p. 2-55).
-- **What settles it:** The sheet, step 17: what comes out after Beamfind's OFF, with a positive and a negative gate and nothing at the rear panel. For a signal there that's high and low, the person needs one.
-- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too. Take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and step 17 out of the sheet.
+- **What settles it:** The sheet, step 18: what comes out after Beamfind's OFF, with a positive and a negative gate and nothing at the rear panel. For a signal there that's high and low, the person needs one.
+- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too. Take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and step 18 out of the sheet.
 
 ## dg1000z-pause-before-on
 
@@ -20,28 +20,28 @@
 
 - **What we do:** While a channel is on, no level goes out: not the amplitude, the offset, the high or the low level, and not the load or the unit that they're shown for. Beamfind refuses it and says to turn the channel off.
 - **What isn't known:** Where the generator changes its range, and what comes out then. One owner's DG1022Z, on firmware 03.01.12, dropped to 0 V for 23 to 43 ms near an offset of 2 V, and with the amplitude too. Once it went to at least −10 V for about 20 ms on the way from 0 to −5 V.
-- **What settles it:** The sheet, step 15, for DC at five levels. No step yet for the amplitude.
+- **What settles it:** The sheet, step 16, for DC at five levels. No step yet for the amplitude.
 - **If it turns out fine:** Let `live_problem` take the levels that stay inside one range, and add them to `may_change`. Correct the page, INSTRUMENTS.md and step 8 of the sheet.
 
 ## dg1000z-on-overshoot
 
 - **What we do:** The page says that nobody knows whether the voltage jumps as an output comes on. Beamfind can't prevent it.
 - **What isn't known:** Whether the generator changes its range only then. If it does, the first moment could go past the approved range, as a level change did for one owner.
-- **What settles it:** The sheet, step 13, for 0.5 V and 4 V DC. No step yet for a negative level.
+- **What settles it:** The sheet, step 14, for 0.5 V and 4 V DC. No step yet for a negative level.
 - **If it turns out fine:** Take the sentence off the page. If the voltage does jump, say in the approval how far.
 
 ## dg1000z-step-off-only
 
 - **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz. Beamfind refuses one that goes past either, and says to turn the channel off.
 - **What isn't known:** Whether the generator changes its range there. The most that it gives halves at both (UG p. 5-3), and a range change made one owner's output drop out, and once go to −10 V. Nobody has said that a new frequency does that.
-- **What settles it:** The sheet, step 15, for a sine of 0.5 Vpp from 9 to 11 MHz and back. No step yet for 30 MHz, which takes a DG1062Z.
+- **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp from 9 to 11 MHz and back. No step yet for 30 MHz, which takes a DG1062Z.
 - **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`, and the half sentence off the page.
 
 ## dg1000z-am-refused
 
 - **What we do:** While a modulation is on, a channel's peaks count as unknown, since AM may go past the levels that are shown. Beamfind sets nothing on it and doesn't turn it on.
 - **What isn't known:** How high AM goes. By the guide the signal is half as high as set at a depth of 0 %, and as high as set at 100 %. Above that, the guide only says that it stays inside 10 Vpp at 50 Ω (UG p. 2-37). Nobody has measured it on a DG1000Z, and two owners of a Siglent contradict each other.
-- **What settles it:** The sheet, step 18, for 1 Vpp with AM at 50, 100 and 120 %.
+- **What settles it:** The sheet, step 19, for 1 Vpp with AM at 50, 100 and 120 %.
 - **If it turns out fine:** If AM never went past what's set, say so in the refusal, in place of "may go past". It stays until Beamfind works out modulated signals. That would take the kind of modulation and its depth, and the highest that was measured.
 
 ## dg1000z-new-waveform
@@ -54,7 +54,7 @@
 ## dg1000z-level-steps
 
 - **What we do:** A level counts as taken if it reads back within 0.1 mV or one step of its fourth digit, whichever is more.
-- **What isn't known:** Whether the generator rounds what a program sets. The guide gives an amplitude's steps as 0.1 mVpp or four digits (UG p. 5-3), and says nothing of the other levels. Its answers have seven digits.
+- **What isn't known:** Whether the generator rounds what a program sets. The guide gives an amplitude's steps as 0.1 mVpp or four digits (UG p. 5-3), and says nothing of the other levels. A comment in one owner's program says that the offset has steps of 1 mV. Its answers have seven digits.
 - **What settles it:** The sheet, step 5, for an amplitude of 2.3456 Vpp and an offset of 1.2345 V.
 - **If it turns out fine:** If both read back exactly, take `setting_matches` out of the driver, and that call out of step 5.
 
@@ -85,7 +85,7 @@
 
 - **What we do:** The two Sync/Ext Mod/Trig/FSK sockets and 10MHz In/Out count as live with both outputs off, and each stop names them.
 - **What isn't known:** Whether the first two give anything then, and how many volts. The guide has the Sync signal come while its channel's output is on (UG p. 1-11), doesn't say that it stops with it, and calls it TTL-compatible (UG p. 5-6).
-- **What settles it:** The sheet, step 14, for CH1's socket and 10MHz In/Out.
+- **What settles it:** The sheet, step 15, for CH1's socket and 10MHz In/Out.
 - **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`, on the pages, and where there's no tag: in README.md, and in the DG1000Z's section in `src/beamfind/guides/setup.md`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.
 
 ## dg1000z-pa1011
@@ -99,5 +99,12 @@
 
 - **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on. An inverted output without an offset is allowed.
 - **What isn't known:** Where the offset goes. By the guide it stays (PG p. 2-58, UG p. 2-87). Siglent's manual says the same of its generators, and one owner measured on an SDG2042X that it turns over too.
-- **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp with an offset of 0.5 V.
+- **What settles it:** The sheet, step 17, for a sine of 0.5 Vpp with an offset of 0.5 V.
 - **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way. Either way the point on the page goes.
+
+## dg1000z-align-phase
+
+- **What we do:** Each result that sets a phase says that it's only certain between CH1 and CH2 once somebody presses Align Phase at the generator. The page says so too. Beamfind doesn't send that command, since it sets up both channels anew.
+- **What isn't known:** Whether a phase that a program sets holds between the channels by itself. By the guide, two sines of the same frequency at 0° and 180° may stand otherwise until the key is pressed (UG p. 2-9).
+- **What settles it:** The sheet, step 12, for a phase that's set while both are off. No step yet for one that's set while they're on.
+- **If it turns out fine:** Take the note out of `write_setting`, and the sentences off the page.
