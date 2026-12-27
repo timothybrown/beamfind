@@ -1,7 +1,9 @@
 """The normalized operations a family supplies to the generator sequences."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from decimal import Decimal
+from typing import Any
 
 from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
@@ -16,12 +18,14 @@ class GeneratorHooks(ABC):
         """On or off as read, else unknown. Never infer it from other state."""
 
     @abstractmethod
-    def output_entry(self, entry_id: str) -> str | None:
-        """The channel whose output a query of this catalog entry reads, if any."""
+    def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
+        """The channel whose output a query of this catalog entry reads, if any. One entry
+        can read every channel, by its ``args``."""
 
     @abstractmethod
-    def output_state(self, reply: str) -> OutputState:
-        """An output query's reply as on or off, else unknown."""
+    def output_state(self, reply: str, channel: str) -> OutputState:
+        """The reply to a query of this channel's output as on or off, else unknown. A
+        reply that names another channel is unknown."""
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:

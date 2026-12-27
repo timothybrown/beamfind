@@ -112,7 +112,8 @@ class Acme(TekAFGFamily):
         assert channel in ROW.channels
 
     def read_output(self, ctx, channel):
-        return self.output_state(ctx.query("output.state", {"x": int(channel[-1])}))
+        reply = ctx.query("output.state", {"x": int(channel[-1])})
+        return self.output_state(reply, channel)
 
     def send_off(self, ctx, channel):
         ctx.send("output.state", {"x": int(channel[-1]), "state": False})
@@ -121,8 +122,8 @@ class Acme(TekAFGFamily):
         assert ctx.op_id is not None
         ctx.send("output.state", {"x": int(channel[-1]), "state": True})
 
-    def output_entry(self, entry_id):
-        return None  # one entry reads either output
+    def output_entry(self, entry_id, args):
+        return f"CH{args['x']}" if entry_id == "output.state" else None
 
 
 class Confirmed(Acme):

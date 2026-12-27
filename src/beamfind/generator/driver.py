@@ -840,10 +840,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._covers().update(held[3])
             return
         # Every output reading, the class's own and direct ones, is the latest.
-        channel = self.output_entry(entry_id)
+        channel = self.output_entry(entry_id, ctx.asked)
         if channel in self.unit.limits:
             held, self._held_cover = self._held_cover, None
-            reading = self.output_state(reply)
+            reading = self.output_state(reply, channel)
             if reading != "on":
                 self._end_covers([channel])
             elif held is not None and held[0] is ctx and held[1].channel == channel:
@@ -862,7 +862,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
             self._end_covers()
             self._record(ctx, {}, whole=True)
-        elif (channel := self.output_entry(parsed.entry.id)) in self.unit.limits:
+        elif (
+            channel := self.output_entry(parsed.entry.id, parsed.args)
+        ) in self.unit.limits:
             # The cover ends unless the reply reads on: a read that fails,
             # even one that leaves the link usable, leaves it ended.
             cover = self._covers().get(channel)
