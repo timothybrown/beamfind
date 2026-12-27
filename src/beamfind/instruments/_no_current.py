@@ -1,5 +1,5 @@
-"""What the 34461A's and the 34401A's drivers share: the guard that keeps them out of
-current, the readings, the settings and what frames each call.
+"""What the drivers of the 34461A, the 34401A and Siglent's SDM share: the guard that keeps
+them out of current, the readings, the settings and what frames each call.
 
 **Beamfind has no command that puts such a meter into a current function. It sends no
 setting and starts no measurement when the meter's last answer is current.** Either may
@@ -10,7 +10,8 @@ somebody can still choose current between the answer and the command. The settin
 read again after each measurement, and one during which they changed isn't given.
 
 Each family has its own catalog, with the same IDs, and its own tools. The attributes and
-abstract methods of ``NoCurrentMeter`` say what differs. It knows only fresh readings. The
+abstract methods of ``NoCurrentMeter`` say what differs. It knows only fresh readings.
+``TruevoltLike`` adds what the 34461A shares with meters that took over its commands. The
 pages here are the Truevolt guide's (see ``keysight34461a.py``).
 """
 
@@ -18,12 +19,12 @@ import math
 import re
 import time
 from abc import abstractmethod
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -95,6 +96,27 @@ _TOO_FAR, _NO_DATA = 9.9e37, 9.91e37  # pp. 374 and 252
 _LONGEST_DELAY_S = 1.0  # beside a measurement's own time, within READ?'s 20 s
 _VALUE = re.compile(r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)(?: +(\S.*))?", re.IGNORECASE)
 
+# What the last reading's unit may be, in capitals and without blanks, by our own name for
+# it. The guides give only VDC (p. 252), and the rest are guesses at how it's spelled.
+# untested: k34461a-last-unit
+# untested: sdm-last-unit
+_LAST_UNITS = {
+    "V DC": ("VDC", "V"),
+    "V AC": ("VAC", "V"),
+    "A DC": ("ADC", "A"),
+    "A AC": ("AAC", "A"),
+    "V/V": ("", "V/V"),
+    "ohm": ("OHM", "OHMS"),
+    "Hz": ("HZ",),
+    "s": ("S", "SEC"),
+    "F": ("F", "FAR", "FARAD"),
+    "°C": ("C", "CEL", "DEGC"),
+    "°F": ("F", "FAR", "DEGF"),
+    "K": ("K", "KEL"),
+    "dB": ("DB",),
+    "dBm": ("DBM",),
+}
+
 
 class Settings(_Record):
     """The meter's settings as last read. None is unknown."""
@@ -128,6 +150,7 @@ class StatusResult(MeterResult):
     settings: Settings
     current_jack: str | None = Field(description="As the bench file says")
     last_reading: Reading | None
+    _rear: bool = PrivateAttr(default=True)  # as the driver's
 
     def summary(self) -> str:
         now = self.settings
@@ -136,7 +159,8 @@ class StatusResult(MeterResult):
         parts.append(f"Function: {kind.words if kind else 'unknown'}.")
         if now.amps_terminals:
             parts.append(f"Terminals: {now.amps_terminals}.")
-        parts.append(f"Front/Rear switch: {now.terminals or 'unknown'}.")
+        if self._rear:
+            parts.append(f"Front/Rear switch: {now.terminals or 'unknown'}.")
         if kind and kind.ranges:
             auto = {True: ", automatic", False: ", fixed"}.get(now.autorange, "")
             parts.append(f"Range: {now.range or 'unknown'}{auto}.")
@@ -219,7 +243,14 @@ class NoCurrentMeter(MeterDriver):
     """See the module docstring."""
 
     # What differs from one family to the next.
-    functions: ClassVar[Mapping[str, Function]] = FUNCTIONS
+    functions: Mapping[str, Function] = FUNCTIONS
+    # Each speed it takes, in power line cycles, and its steps there as a part of the range.
+    # None is for one whose steps aren't known.
+    resolution: Mapping[float, float | None] = _RESOLUTION
+    gates: Sequence[float] = (0.01, 0.1, 1)  # p. 333. It would round another one.
+    rear: ClassVar[bool] = True  # whether it has a Front/Rear switch
+    error_list: ClassVar[bool] = True  # whether it has one that can be read
+    continuity_open: ClassVar[str] = "1 kohm"  # the fixed range of continuity (p. 242)
     # A name of ``functions`` as it's sent, if it's another. It may read back either way.
     spelled: ClassVar[Mapping[str, str]] = {}
     gives_back: bool = True  # whether a command gives the panel back
@@ -270,6 +301,7 @@ class NoCurrentMeter(MeterDriver):
 
     # untested: k34461a-no-current
     # untested: hp34401a-no-current
+    # untested: sdm-no-current
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
         """The function, asked now, if it isn't current. Nothing that changes the meter
         or starts a measurement goes out without this right before it. ``begun`` says
@@ -310,12 +342,10 @@ class NoCurrentMeter(MeterDriver):
         self._seen = None  # until it's read again
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
-        gates = (0.01, 0.1, 1)  # p. 333. The meter would round another one.
         timed = form.wire in ("FREQuency:APERture", "PERiod:APERture")
-        if timed and args.get("value") not in gates:
-            raise ToolError(
-                "The gate time can be 0.01, 0.1 or 1 second", unit=self.unit.name
-            )
+        if timed and args.get("value") not in self.gates:
+            gates = listed((f"{gate:g}" for gate in self.gates), "or")
+            raise ToolError(f"The gate time can be {gates} second", unit=self.unit.name)
         if form.wire == "FUNCtion" and args.get("value") not in {
             self.spelled.get(name, name) for name in SELECTS.values()
         }:
@@ -331,11 +361,10 @@ class NoCurrentMeter(MeterDriver):
             return _number(ctx.query(entry))
 
         function = self._function(ctx)
+        side = ctx.query("terminals").strip() if self.rear else ""
         now: dict[str, Any] = {
             "function": function,
-            "terminals": {"FRON": "front", "REAR": "rear"}.get(
-                ctx.query("terminals").strip()
-            ),
+            "terminals": {"FRON": "front", "REAR": "rear"}.get(side),
             "trigger_source": ctx.query("trigger.source").strip() or None,
             "trigger_count": number("trigger.count"),
             "samples": number("sample.count"),
@@ -455,7 +484,7 @@ class NoCurrentMeter(MeterDriver):
         """Empty the error list, which holds 20 (p. 394). Not once the panel has been
         given back, when the worker asks too: that could take it again."""
         errors: list[str] = []
-        while self._framed is ctx and len(errors) < 21:
+        while self.error_list and self._framed is ctx and len(errors) < 21:
             reply = ctx.query("system.error").strip()
             if re.match(r"[+-]?0+,", reply):
                 break
@@ -561,7 +590,7 @@ class NoCurrentMeter(MeterDriver):
         reach = now.range
         ranges = sorted({r for kind in self.functions.values() for r in kind.takes})
         judged = now.function in _JUDGED and now.scaling == "off"
-        part = _RESOLUTION.get(now.nplc or 0) if judged else None
+        part = self.resolution.get(now.nplc or 0) if judged else None
         reading = self._reading(
             now,
             match[1],
@@ -619,7 +648,8 @@ class NoCurrentMeter(MeterDriver):
             elif now.function == "DIOD":
                 why = f"open: more than about {self.diode_open}"
             elif now.function == "CONT":  # p. 242
-                why = "more than the fixed 1 kohm range shows, as with an open circuit"
+                fixed = f"the fixed {self.continuity_open} range"
+                why = f"more than {fixed} shows, as with an open circuit"
             else:
                 why = "an input beyond the range"
             notes.append(f"The meter's 9.9E37 isn't a number. Here it means {why}.")
@@ -677,7 +707,7 @@ class NoCurrentMeter(MeterDriver):
             )
         model, firmware = status_identity(unit.identity)
         hold = ctx.remote_hold()
-        return StatusResult(
+        result = StatusResult(
             model=model,
             firmware=firmware,
             serial=unit.identity.serial if unit.identity else None,
@@ -687,6 +717,8 @@ class NoCurrentMeter(MeterDriver):
             current_jack=jack,
             last_reading=self.last_sample[0] if self.last_sample else None,
         )
+        result._rear = self.rear
+        return result
 
     def _steps(
         self, args: ConfigureArgs, function: str
@@ -714,8 +746,8 @@ class NoCurrentMeter(MeterDriver):
         if args.nplc is not None:
             if not kind.speed:
                 raise refuse(f"nplc is for DC volts and ohms, not {kind.words}.")
-            if args.nplc not in _RESOLUTION:
-                known = listed((f"{n:g}" for n in _RESOLUTION), "or")
+            if args.nplc not in self.resolution:
+                known = listed((f"{n:g}" for n in self.resolution), "or")
                 raise refuse(f"nplc can be {known}.")
             steps.append((f"{kind.ranges}.nplc", args.nplc))
         if args.trigger is not None:
@@ -767,3 +799,79 @@ class NoCurrentMeter(MeterDriver):
             stopped=stopped and stopped.strip(),
             notes=[f"An error from before this call: {error}" for error in found],
         )
+
+
+class TruevoltLike(NoCurrentMeter):
+    """One that speaks as the 34461A does: a null of its own for each function, dB and dBm
+    by ``CALCulate:SCALe``, and ``DATA:LAST?``, which gives the last reading's unit too."""
+
+    last_reading_step = 'read with mode "latest" gives the last reading'
+
+    def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
+        scaled = _switch(ctx.query("scaling"))
+        if not scaled:
+            return {"scaling": "off" if scaled is False else None}
+        names = {"DB": "dB", "DBM": "dBm"}
+        kind = names.get(ctx.query("scaling.function").strip())
+        waits = kind != "dBm" and _switch(ctx.query("scaling.auto"))
+        return {"scaling": kind, "scaling_waits": waits}
+
+    def _null(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
+        if kind.null is None:
+            return {"null": False}
+        now: dict[str, Any] = {"null": _switch(ctx.query(f"{kind.null}.null"))}
+        if now["null"]:
+            now["null_value"] = _number(ctx.query(f"{kind.null}.null.value"))
+            now["null_waits"] = _switch(ctx.query(f"{kind.null}.null.auto"))
+        return now
+
+    def read_sample(
+        self,
+        ctx: SequenceContext,
+        before: MeterConfiguration,
+        latest: bool,
+        index: int,
+        wall: Callable[[], float],
+    ) -> tuple[list[Reading], MeterConfiguration]:
+        """``latest`` is the meter's last measurement (p. 252), in current too. It counts only
+        in a unit that fits the function and the scaling. Another one is from another
+        function or no reading, and volts may be meant as dBm."""
+        if not latest:
+            return super().read_sample(ctx, before, latest, index, wall)
+        now = self._seen
+        assert now is not None
+        reply = ctx.query("data.last")
+        read_at = wall()
+        match = _VALUE.fullmatch(reply.strip())
+        if match is None:
+            ctx.poison(f"{reply!r} isn't one reading")
+        given = (match[2] or "").upper().replace(" ", "")
+        empty = math.isclose(float(match[1]), _NO_DATA, rel_tol=1e-6)
+        fits = set(_LAST_UNITS.get(now.unit or "", ()))
+        if now.function is None:  # so there's no unit to expect, only one to know
+            fits = {unit for units in _LAST_UNITS.values() for unit in units if unit}
+        if not empty and given not in fits:
+            expected = (
+                f"a reading in {now.unit}, as its function and scaling would give now"
+                if now.unit
+                else "one whose unit Beamfind can be sure of"
+            )
+            fresh = f'{self.unit.name}_read with mode "fresh" takes a new one'
+            again = "call this again, or have the user look at the meter's display"
+            raise ToolError(
+                f"The meter gave {reply.strip()!r} as its last reading. That isn't"
+                f" {expected}. So Beamfind doesn't use it.",
+                unit=self.unit.name,
+                next_step=fresh if now.function in self.functions else again,
+            )
+        reading = self._reading(
+            now,
+            match[1],
+            unit=match[2],
+            range_code=None,
+            read_at=read_at,
+            acquisition="latest",
+            may_be_arbitrarily_old=True,
+            sample_index=index,
+        )
+        return [reading], before

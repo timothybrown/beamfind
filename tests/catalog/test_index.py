@@ -47,6 +47,8 @@ INDEXED = [
     "rigol_dp800",
     "hp3456a",
     "hp5335a",
+    "keithley197",
+    "keithley195",
     "rigol_ds1000z",
     "siglent_sds",
     "tek_tds",
@@ -56,8 +58,10 @@ INDEXED = [
     "hp34401a",
     "hp66xx",
     "siglent_sdg",
+    "siglent_sdm",
     "rigol_dho800",
     "rigol_dg1000z",
+    "siglent_spd",
 ]
 FIXTURES = Path(__file__).with_name("fixtures")
 

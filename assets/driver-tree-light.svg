@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 1708" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 2128" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title>The tree of Beamfind's driver classes, from Driver to each instrument family</title>
-<rect width="1020" height="1708" rx="12" fill="#FBFCFA"/>
-<path d="M198 896.0H210Q218 896.0 218 888.0V148.0Q218 140.0 226 140.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M198 896.0H210Q218 896.0 218 888.0V610.0Q218 602.0 226 602.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M198 896.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M198 896.0H210Q218 896.0 218 904.0V1140.0Q218 1148.0 226 1148.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M198 896.0H210Q218 896.0 218 904.0V1434.0Q218 1442.0 226 1442.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M198 896.0H210Q218 896.0 218 904.0V1644.0Q218 1652.0 226 1652.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 140.0H462Q470 140.0 470 132.0V64.0Q470 56.0 478 56.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 140.0H462Q470 140.0 470 148.0V216.0Q470 224.0 478 224.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<rect width="1020" height="2128" rx="12" fill="#FBFCFA"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1108.5V169.0Q218 161.0 226 161.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1108.5V694.0Q218 686.0 226 686.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1108.5V988.0Q218 980.0 226 980.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1124.5V1350.0Q218 1358.0 226 1358.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1124.5V1812.0Q218 1820.0 226 1820.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M198 1116.5H210Q218 1116.5 218 1124.5V2064.0Q218 2072.0 226 2072.0H238" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 161.0H462Q470 161.0 470 153.0V64.0Q470 56.0 478 56.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 161.0H462Q470 161.0 470 169.0V258.0Q470 266.0 478 266.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <path d="M694 56.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="20" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="748" y="44" font-size="16" fill="#15231C" font-weight="600">Keithley 2220/2230</text>
@@ -19,9 +19,10 @@
 <text x="504" y="44.0" font-size="16" fill="#15231C" font-weight="600">One main switch</text>
 <text x="504" y="63.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">MainSwitchSupply</text>
 <text x="504" y="82.0" font-size="13" fill="#4A5B50">lights enabled channels</text>
-<path d="M694 224.0H706Q714 224.0 714 216.0V148.0Q714 140.0 722 140.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 224.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 224.0H706Q714 224.0 714 232.0V300.0Q714 308.0 722 308.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 266.0H706Q714 266.0 714 258.0V148.0Q714 140.0 722 140.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 266.0H706Q714 266.0 714 258.0V232.0Q714 224.0 722 224.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 266.0H706Q714 266.0 714 274.0V300.0Q714 308.0 722 308.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 266.0H706Q714 266.0 714 274.0V384.0Q714 392.0 722 392.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="104" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="748" y="128" font-size="16" fill="#15231C" font-weight="600">HP 66xx</text>
 <text x="748" y="147" font-size="13" fill="#4A5B50">9 models</text>
@@ -37,147 +38,176 @@
 <text x="748" y="315" font-size="13" fill="#4A5B50">6 models</text>
 <circle cx="753" cy="329.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="334" font-size="13" fill="#955800">from its manual, not tried yet</text>
-<rect x="490" y="188.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="504" y="212.0" font-size="16" fill="#15231C" font-weight="600">A switch per output</text>
-<text x="504" y="231.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SeparateSwitchSupply</text>
-<text x="504" y="250.0" font-size="13" fill="#4A5B50">each turned on by itself</text>
-<rect x="238" y="104.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="128.0" font-size="16" fill="#15231C" font-weight="600">Power supply</text>
-<text x="252" y="147.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SupplyDriver</text>
-<text x="252" y="166.0" font-size="13" fill="#4A5B50">limits, turn-on, turn-off</text>
-<path d="M450 602.0H462Q470 602.0 470 594.0V484.0Q470 476.0 478 476.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 602.0H462Q470 602.0 470 610.0V720.0Q470 728.0 478 728.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 476.0H706Q714 476.0 714 468.0V400.0Q714 392.0 722 392.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 476.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 476.0H706Q714 476.0 714 484.0V552.0Q714 560.0 722 560.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="356" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Tek MSO/DPO2000</text>
-<text x="748" y="399" font-size="13" fill="#4A5B50">18 models</text>
-<circle cx="753" cy="413.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="418" font-size="13" fill="#087E24">MSO2024B tried on a real bench</text>
+<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Siglent SPD3303X</text>
+<text x="748" y="399" font-size="13" fill="#4A5B50">SPD3303X, SPD3303X-E</text>
+<circle cx="753" cy="413.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="418" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="490" y="230.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="504" y="254.0" font-size="16" fill="#15231C" font-weight="600">A switch per output</text>
+<text x="504" y="273.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SeparateSwitchSupply</text>
+<text x="504" y="292.0" font-size="13" fill="#4A5B50">each turned on by itself</text>
+<rect x="238" y="125.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="149.0" font-size="16" fill="#15231C" font-weight="600">Power supply</text>
+<text x="252" y="168.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SupplyDriver</text>
+<text x="252" y="187.0" font-size="13" fill="#4A5B50">limits, turn-on, turn-off</text>
+<path d="M450 686.0H462Q470 686.0 470 678.0V568.0Q470 560.0 478 560.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 686.0H462Q470 686.0 470 694.0V804.0Q470 812.0 478 812.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 560.0H706Q714 560.0 714 552.0V484.0Q714 476.0 722 476.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 560.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 560.0H706Q714 560.0 714 568.0V636.0Q714 644.0 722 644.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="440" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="464" font-size="16" fill="#15231C" font-weight="600">Tek TDS 500C/700C</text>
-<text x="748" y="483" font-size="13" fill="#4A5B50">TDS 540C, TDS 754C, TDS 784C</text>
+<text x="748" y="464" font-size="16" fill="#15231C" font-weight="600">Tek MSO/DPO2000</text>
+<text x="748" y="483" font-size="13" fill="#4A5B50">18 models</text>
 <circle cx="753" cy="497.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="502" font-size="13" fill="#087E24">TDS 784C tried on a real bench</text>
+<text x="765" y="502" font-size="13" fill="#087E24">MSO2024B tried on a real bench</text>
 <rect x="734" y="524" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="548" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B to TBS1000B</text>
-<text x="748" y="567" font-size="13" fill="#4A5B50">37 models</text>
-<circle cx="753" cy="581.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
-<text x="765" y="586" font-size="13" fill="#955800">from its manual, not tried yet</text>
-<rect x="490" y="440.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="504" y="464.0" font-size="16" fill="#15231C" font-weight="600">Counts its records</text>
-<text x="504" y="483.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CountingScope</text>
-<text x="504" y="502.0" font-size="13" fill="#4A5B50">settings, captures, setups</text>
-<path d="M694 728.0H706Q714 728.0 714 720.0V652.0Q714 644.0 722 644.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 728.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 728.0H706Q714 728.0 714 736.0V804.0Q714 812.0 722 812.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<text x="748" y="548" font-size="16" fill="#15231C" font-weight="600">Tek TDS 500C/700C</text>
+<text x="748" y="567" font-size="13" fill="#4A5B50">TDS 540C, TDS 754C, TDS 784C</text>
+<circle cx="753" cy="581.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
+<text x="765" y="586" font-size="13" fill="#087E24">TDS 784C tried on a real bench</text>
 <rect x="734" y="608" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="632" font-size="16" fill="#15231C" font-weight="600">Rigol DHO800/DHO900</text>
-<text x="748" y="651" font-size="13" fill="#4A5B50">6 models</text>
+<text x="748" y="632" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B to TBS1000B</text>
+<text x="748" y="651" font-size="13" fill="#4A5B50">37 models</text>
 <circle cx="753" cy="665.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="670" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="490" y="524.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="504" y="548.0" font-size="16" fill="#15231C" font-weight="600">Counts its records</text>
+<text x="504" y="567.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CountingScope</text>
+<text x="504" y="586.0" font-size="13" fill="#4A5B50">settings, captures, setups</text>
+<path d="M694 812.0H706Q714 812.0 714 804.0V736.0Q714 728.0 722 728.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 812.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 812.0H706Q714 812.0 714 820.0V888.0Q714 896.0 722 896.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="692" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="716" font-size="16" fill="#15231C" font-weight="600">Rigol DS1000Z</text>
-<text x="748" y="735" font-size="13" fill="#4A5B50">4 models</text>
+<text x="748" y="716" font-size="16" fill="#15231C" font-weight="600">Rigol DHO800/DHO900</text>
+<text x="748" y="735" font-size="13" fill="#4A5B50">6 models</text>
 <circle cx="753" cy="749.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="754" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="776" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="800" font-size="16" fill="#15231C" font-weight="600">Siglent SDS800X HD</text>
-<text x="748" y="819" font-size="13" fill="#4A5B50">6 models</text>
+<text x="748" y="800" font-size="16" fill="#15231C" font-weight="600">Rigol DS1000Z</text>
+<text x="748" y="819" font-size="13" fill="#4A5B50">4 models</text>
 <circle cx="753" cy="833.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="838" font-size="13" fill="#955800">from its manual, not tried yet</text>
-<rect x="490" y="692.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="504" y="716.0" font-size="16" fill="#15231C" font-weight="600">Doesn't count them</text>
-<text x="504" y="735.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">UncountedScope</text>
-<text x="504" y="754.0" font-size="13" fill="#4A5B50">settings, new ones by guess</text>
-<rect x="238" y="566.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="590.0" font-size="16" fill="#15231C" font-weight="600">Oscilloscope</text>
-<text x="252" y="609.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">DigitalScope</text>
-<text x="252" y="628.0" font-size="13" fill="#4A5B50">status, screenshots</text>
-<path d="M450 896.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="860" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="884" font-size="16" fill="#15231C" font-weight="600">Tek 2465B family</text>
-<text x="748" y="903" font-size="13" fill="#4A5B50">4 models</text>
-<circle cx="753" cy="917.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="922" font-size="13" fill="#087E24">2465B tried on a real bench</text>
-<rect x="238" y="860.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="884.0" font-size="16" fill="#15231C" font-weight="600">Analog oscilloscope</text>
-<text x="252" y="903.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">AnalogScope</text>
-<text x="252" y="922.0" font-size="13" fill="#4A5B50">cursors, readings, setups</text>
-<path d="M450 1148.0H462Q470 1148.0 470 1140.0V988.0Q470 980.0 478 980.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 1148.0H462Q470 1148.0 470 1140.0V1072.0Q470 1064.0 478 1064.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 1148.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 1148.0H462Q470 1148.0 470 1156.0V1224.0Q470 1232.0 478 1232.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 1148.0H462Q470 1148.0 470 1156.0V1308.0Q470 1316.0 478 1316.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M694 980.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<text x="748" y="884" font-size="16" fill="#15231C" font-weight="600">Siglent SDS800X HD</text>
+<text x="748" y="903" font-size="13" fill="#4A5B50">6 models</text>
+<circle cx="753" cy="917.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="922" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="490" y="776.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="504" y="800.0" font-size="16" fill="#15231C" font-weight="600">Doesn't count them</text>
+<text x="504" y="819.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">UncountedScope</text>
+<text x="504" y="838.0" font-size="13" fill="#4A5B50">settings, new ones by guess</text>
+<rect x="238" y="650.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="674.0" font-size="16" fill="#15231C" font-weight="600">Oscilloscope</text>
+<text x="252" y="693.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">DigitalScope</text>
+<text x="252" y="712.0" font-size="13" fill="#4A5B50">status, screenshots</text>
+<path d="M450 980.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="944" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="968" font-size="16" fill="#15231C" font-weight="600">Fluke 45 family</text>
-<text x="748" y="987" font-size="13" fill="#4A5B50">DMM4020, 8808A, 45</text>
+<text x="748" y="968" font-size="16" fill="#15231C" font-weight="600">Tek 2465B family</text>
+<text x="748" y="987" font-size="13" fill="#4A5B50">4 models</text>
 <circle cx="753" cy="1001.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="1006" font-size="13" fill="#087E24">DMM4020 tried on a real bench</text>
-<rect x="490" y="944.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="504" y="968.0" font-size="16" fill="#15231C" font-weight="600">Measures current too</text>
-<text x="504" y="987.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CurrentPathMeter</text>
-<text x="504" y="1006.0" font-size="13" fill="#4A5B50">can open the circuit</text>
+<text x="765" y="1006" font-size="13" fill="#087E24">2465B tried on a real bench</text>
+<rect x="238" y="944.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="968.0" font-size="16" fill="#15231C" font-weight="600">Analog oscilloscope</text>
+<text x="252" y="987.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">AnalogScope</text>
+<text x="252" y="1006.0" font-size="13" fill="#4A5B50">cursors, readings, setups</text>
+<path d="M450 1358.0H462Q470 1358.0 470 1350.0V1072.0Q470 1064.0 478 1064.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1350.0V1156.0Q470 1148.0 478 1148.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1350.0V1240.0Q470 1232.0 478 1232.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1350.0V1324.0Q470 1316.0 478 1316.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1366.0V1392.0Q470 1400.0 478 1400.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1366.0V1476.0Q470 1484.0 478 1484.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1366.0V1560.0Q470 1568.0 478 1568.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1358.0H462Q470 1358.0 470 1366.0V1644.0Q470 1652.0 478 1652.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 1064.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="1028" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1052" font-size="16" fill="#15231C" font-weight="600">HP 34401A</text>
-<text x="748" y="1071" font-size="13" fill="#4A5B50">34401A</text>
-<circle cx="753" cy="1085.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
-<text x="765" y="1090" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<text x="748" y="1052" font-size="16" fill="#15231C" font-weight="600">Fluke 45 family</text>
+<text x="748" y="1071" font-size="13" fill="#4A5B50">DMM4020, 8808A, 45</text>
+<circle cx="753" cy="1085.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
+<text x="765" y="1090" font-size="13" fill="#087E24">DMM4020 tried on a real bench</text>
+<rect x="490" y="1028.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="504" y="1052.0" font-size="16" fill="#15231C" font-weight="600">Measures current too</text>
+<text x="504" y="1071.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CurrentPathMeter</text>
+<text x="504" y="1090.0" font-size="13" fill="#4A5B50">can open the circuit</text>
 <rect x="734" y="1112" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1136" font-size="16" fill="#15231C" font-weight="600">HP 3456A</text>
-<text x="748" y="1155" font-size="13" fill="#4A5B50">3456A</text>
+<text x="748" y="1136" font-size="16" fill="#15231C" font-weight="600">HP 34401A</text>
+<text x="748" y="1155" font-size="13" fill="#4A5B50">34401A</text>
 <circle cx="753" cy="1169.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="1174" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="1196" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1220" font-size="16" fill="#15231C" font-weight="600">HP 5335A</text>
-<text x="748" y="1239" font-size="13" fill="#4A5B50">5335A</text>
-<circle cx="753" cy="1253.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="1258" font-size="13" fill="#087E24">5335A tried on a real bench</text>
+<text x="748" y="1220" font-size="16" fill="#15231C" font-weight="600">HP 3456A</text>
+<text x="748" y="1239" font-size="13" fill="#4A5B50">3456A</text>
+<circle cx="753" cy="1253.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1258" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="1280" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1304" font-size="16" fill="#15231C" font-weight="600">Keysight 34461A</text>
-<text x="748" y="1323" font-size="13" fill="#4A5B50">34461A</text>
-<circle cx="753" cy="1337.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
-<text x="765" y="1342" font-size="13" fill="#955800">from its manual, not tried yet</text>
-<rect x="238" y="1112.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="1136.0" font-size="16" fill="#15231C" font-weight="600">Meter</text>
-<text x="252" y="1155.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">MeterDriver</text>
-<text x="252" y="1174.0" font-size="13" fill="#4A5B50">readings</text>
-<path d="M450 1442.0H462Q470 1442.0 470 1434.0V1408.0Q470 1400.0 478 1400.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<path d="M450 1442.0H462Q470 1442.0 470 1450.0V1476.0Q470 1484.0 478 1484.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<text x="748" y="1304" font-size="16" fill="#15231C" font-weight="600">HP 5335A</text>
+<text x="748" y="1323" font-size="13" fill="#4A5B50">5335A</text>
+<circle cx="753" cy="1337.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
+<text x="765" y="1342" font-size="13" fill="#087E24">5335A tried on a real bench</text>
 <rect x="734" y="1364" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1388" font-size="16" fill="#15231C" font-weight="600">Siglent SDG</text>
-<text x="748" y="1407" font-size="13" fill="#4A5B50">5 models</text>
+<text x="748" y="1388" font-size="16" fill="#15231C" font-weight="600">Keithley 195</text>
+<text x="748" y="1407" font-size="13" fill="#4A5B50">195A, 195</text>
 <circle cx="753" cy="1421.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="1426" font-size="13" fill="#955800">from its manual, not tried yet</text>
-<path d="M747.0 1520V1560.0Q747.0 1568.0 755.0 1568.0H760" fill="none" stroke="#A9BBAE" stroke-width="2"/>
-<rect x="760" y="1532" width="240" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="774" y="1556" font-size="16" fill="#15231C" font-weight="600">Tek AFG3000</text>
-<text x="774" y="1575" font-size="13" fill="#4A5B50">AFG3021B</text>
-<circle cx="779" cy="1589.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
-<text x="791" y="1594" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="1448" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1472" font-size="16" fill="#15231C" font-weight="600">Tek AFG</text>
-<text x="748" y="1491" font-size="13" fill="#4A5B50">AFG2021</text>
-<circle cx="753" cy="1505.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="1510" font-size="13" fill="#087E24">AFG2021 tried on a real bench</text>
-<rect x="238" y="1406.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="1430.0" font-size="16" fill="#15231C" font-weight="600">Generator</text>
-<text x="252" y="1449.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GeneratorDriver</text>
-<text x="252" y="1468.0" font-size="13" fill="#4A5B50">signal limits, live changes</text>
-<path d="M450 1652.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<text x="748" y="1472" font-size="16" fill="#15231C" font-weight="600">Keithley 197/175</text>
+<text x="748" y="1491" font-size="13" fill="#4A5B50">197, 175</text>
+<circle cx="753" cy="1505.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1510" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="734" y="1532" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="748" y="1556" font-size="16" fill="#15231C" font-weight="600">Keysight 34461A</text>
+<text x="748" y="1575" font-size="13" fill="#4A5B50">34461A</text>
+<circle cx="753" cy="1589.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1594" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="1616" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="1640" font-size="16" fill="#15231C" font-weight="600">OWON OEL</text>
-<text x="748" y="1659" font-size="13" fill="#4A5B50">9 models</text>
-<circle cx="753" cy="1673.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
-<text x="765" y="1678" font-size="13" fill="#087E24">OEL1520 tried on a real bench</text>
-<rect x="238" y="1616.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="252" y="1640.0" font-size="16" fill="#15231C" font-weight="600">Electronic load</text>
-<text x="252" y="1659.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LoadDriver</text>
-<text x="252" y="1678.0" font-size="13" fill="#4A5B50">limits, timer, input</text>
-<rect x="20" y="860.0" width="178" height="72" rx="8" fill="#15231C" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="34" y="884.0" font-size="16" fill="#F2F5EF" font-weight="600">Every instrument</text>
-<text x="34" y="903.0" font-size="12.5" fill="#F2F5EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
-<text x="34" y="922.0" font-size="13" fill="#F2F5EF">identity, approvals</text>
+<text x="748" y="1640" font-size="16" fill="#15231C" font-weight="600">Siglent SDM</text>
+<text x="748" y="1659" font-size="13" fill="#4A5B50">5 models</text>
+<circle cx="753" cy="1673.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1678" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="238" y="1322.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="1346.0" font-size="16" fill="#15231C" font-weight="600">Meter</text>
+<text x="252" y="1365.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">MeterDriver</text>
+<text x="252" y="1384.0" font-size="13" fill="#4A5B50">readings</text>
+<path d="M450 1820.0H462Q470 1820.0 470 1812.0V1744.0Q470 1736.0 478 1736.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1820.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 1820.0H462Q470 1820.0 470 1828.0V1896.0Q470 1904.0 478 1904.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<rect x="734" y="1700" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="748" y="1724" font-size="16" fill="#15231C" font-weight="600">Rigol DG1000Z</text>
+<text x="748" y="1743" font-size="13" fill="#4A5B50">DG1022Z, DG1032Z, DG1062Z</text>
+<circle cx="753" cy="1757.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1762" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="734" y="1784" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="748" y="1808" font-size="16" fill="#15231C" font-weight="600">Siglent SDG</text>
+<text x="748" y="1827" font-size="13" fill="#4A5B50">5 models</text>
+<circle cx="753" cy="1841.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="765" y="1846" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<path d="M747.0 1940V1980.0Q747.0 1988.0 755.0 1988.0H760" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<rect x="760" y="1952" width="240" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="774" y="1976" font-size="16" fill="#15231C" font-weight="600">Tek AFG3000</text>
+<text x="774" y="1995" font-size="13" fill="#4A5B50">AFG3021B</text>
+<circle cx="779" cy="2009.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
+<text x="791" y="2014" font-size="13" fill="#955800">from its manual, not tried yet</text>
+<rect x="734" y="1868" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="748" y="1892" font-size="16" fill="#15231C" font-weight="600">Tek AFG</text>
+<text x="748" y="1911" font-size="13" fill="#4A5B50">AFG2021</text>
+<circle cx="753" cy="1925.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
+<text x="765" y="1930" font-size="13" fill="#087E24">AFG2021 tried on a real bench</text>
+<rect x="238" y="1784.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="1808.0" font-size="16" fill="#15231C" font-weight="600">Generator</text>
+<text x="252" y="1827.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GeneratorDriver</text>
+<text x="252" y="1846.0" font-size="13" fill="#4A5B50">signal limits, live changes</text>
+<path d="M450 2072.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<rect x="734" y="2036" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="748" y="2060" font-size="16" fill="#15231C" font-weight="600">OWON OEL</text>
+<text x="748" y="2079" font-size="13" fill="#4A5B50">9 models</text>
+<circle cx="753" cy="2093.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
+<text x="765" y="2098" font-size="13" fill="#087E24">OEL1520 tried on a real bench</text>
+<rect x="238" y="2036.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="252" y="2060.0" font-size="16" fill="#15231C" font-weight="600">Electronic load</text>
+<text x="252" y="2079.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LoadDriver</text>
+<text x="252" y="2098.0" font-size="13" fill="#4A5B50">limits, timer, input</text>
+<rect x="20" y="1080.5" width="178" height="72" rx="8" fill="#15231C" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="34" y="1104.5" font-size="16" fill="#F2F5EF" font-weight="600">Every instrument</text>
+<text x="34" y="1123.5" font-size="12.5" fill="#F2F5EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
+<text x="34" y="1142.5" font-size="13" fill="#F2F5EF">identity, approvals</text>
 </svg>

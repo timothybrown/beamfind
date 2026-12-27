@@ -59,7 +59,12 @@ async def test_instrument_wording(tmp_path):
         "korad_ka",
         "siglent_sds",
         "siglent_sdg",
+        "rigol_dg1000z",
+        "siglent_spd",
+        "siglent_sdm",
         "rigol_dho800",
+        "keithley197",
+        "keithley195",
     }
     assert {*families.values(), *off_bench} == {
         driver.model for driver in load_drivers(None).values()

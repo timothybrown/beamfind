@@ -124,6 +124,10 @@ class Rig:
 
         sim.receive_bytes, sim.output = received, arrived
 
+    @property
+    def texts(self):
+        return [text for _, text in self.sent]
+
     async def call(self, name, /, *, who=0, **arguments):
         session, client = self.people[who]
         self.log.asking(session.token, name, arguments)
@@ -211,19 +215,16 @@ class Rig:
 
 
 @asynccontextmanager
-async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **how):
-    clock = FakeClock()
-    sim = SimKoradKA(clock=clock.monotonic, serial=serial, **how)
-    named = "/".join(sim.name.replace("KORAD", "KORAD ").replace("PV", "P V").split())
-    # The supply check judges what was done as this ends, with its tables for this model.
-    model = next(known for known in supply_check.TABLES if known in sim.name)
+async def supply_served(tmp_path, monkeypatch, bench, sim, log, clock, *, model, rig):
+    """The service with one simulated supply, which ``log`` watches, and two sessions. ``rig``
+    makes what's yielded, of the app and those. The supply check judges what was done with its
+    tables for ``model``."""
     for table, its_own in supply_check.TABLES[model].items():
         monkeypatch.setattr(supply_check, table, its_own)
     parsed = cache(supply_check._parsed.__wrapped__)
     monkeypatch.setattr(supply_check, "_parsed", parsed)
-    log = KoradLog(sim, "psu", serial=serial or named, wall=clock.wall)
     app = daemon.build_app(
-        write_bench(tmp_path, bench.format(serial=serial or named)),
+        write_bench(tmp_path, bench),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
         sims={"psu": sim},
@@ -243,9 +244,26 @@ async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **h
             for one in sessions
         ]
         await settle(app)
-        rig = Rig(app, sim, clock, [*zip(sessions, clients, strict=True)], log)
+        rigs.append(rig(app, [*zip(sessions, clients, strict=True)]))
+        yield rigs[0]
+
+
+@asynccontextmanager
+async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **how):
+    clock = FakeClock()
+    sim = SimKoradKA(clock=clock.monotonic, serial=serial, **how)
+    named = "/".join(sim.name.replace("KORAD", "KORAD ").replace("PV", "P V").split())
+    model = next(known for known in supply_check.TABLES if known in sim.name)
+    log = KoradLog(sim, "psu", serial=serial or named, wall=clock.wall)
+    bench = bench.format(serial=serial or named)
+
+    def rig(app, people):
+        return Rig(app, sim, clock, people, log)
+
+    async with supply_served(
+        tmp_path, monkeypatch, bench, sim, log, clock, model=model, rig=rig
+    ) as r:
         sent_before = len([e for e in log.seen if e.kind == "wrote"])
-        rigs.append(rig)
-        yield rig
-    findings = [*log.check(), *astray(log, sent_before + rig.sends, rig.clean)]
+        yield r
+    findings = [*log.check(), *astray(log, sent_before + r.sends, r.clean)]
     assert not findings, "\n".join(findings)

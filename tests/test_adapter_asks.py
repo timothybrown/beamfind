@@ -209,7 +209,7 @@ async def test_a_stranger_at_the_address_is_asked_only_once(
             assert not (await b.call("meter_status")).is_error
 
 
-def reachable(monkeypatch, b, app):
+def reachable(monkeypatch, b, app, driver="answers"):
     """Let ``app``'s setup reach ``b``, on a bench that isn't a simulation as far as it can
     tell. Gives what finds the arguments of ``bench_identify_network``."""
     monotonic = b.clock.monotonic
@@ -220,9 +220,9 @@ def reachable(monkeypatch, b, app):
 
     async def arguments(call_tool):
         supported = edited(await call_tool("bench_scan"))["supported"]
-        ways = {r["connects_by"]: r for r in supported if r["driver"] == "answers"}
+        ways = {r["connects_by"]: r for r in supported if r["driver"] == driver}
         row = ways["network"]
-        call = {"address": ADDRESS, "link": LINK, "driver": "answers"}
+        call = {"address": ADDRESS, "link": LINK, "driver": driver}
         return call | {name: row[name] for name in ("sends", "note")}
 
     return arguments

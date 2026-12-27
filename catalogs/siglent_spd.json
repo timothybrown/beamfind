@@ -1,0 +1,237 @@
+{
+  "model": "siglent_spd",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SPD3303X QS EN_02A",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. Always name the channel, as in CH1:VOLTage?. The commands are from Siglent's quick start, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "27",
+      "group": "Common Commands",
+      "description": "Reads five fields: the maker, the model, the serial number, the software version and the hardware version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "status",
+      "header": "SYSTem:STATus?",
+      "page": "30",
+      "group": "SYSTem Subsystem",
+      "description": "Reads one word in hex, such as 0x0224. Bits 4 (0x10) and 5 (0x20) are the outputs of CH1 and CH2, with 1 for on. Bits 0 and 1 are 1 while the current limit holds them, and bits 6 and 7 while their timers are on. 0x04 of 0x0C is independent, 0x08 is parallel, and series isn't listed (p. 31). Nothing in it is about CH3, or says that something tripped. An owner's CH2 stayed on while bit 5 said off, after two quick turn-offs. <unit>_status asks for more than this.",
+      "pattern": "SYSTem:STATus",
+      "query": {
+        "wire": "SYSTem:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["SYSTem:STATus?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "30",
+      "group": "SYSTem Subsystem",
+      "description": "Reads an error's number and text, 0 No Error if there's none. Whether reading takes it away isn't said.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading may take the error away, so only Beamfind reads it: use <unit>_status",
+        "manual_by_profile": {"spd3303x, spd3303xe": ["SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "30",
+      "group": "SYSTem Subsystem",
+      "description": "Reads the software version.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["SYSTem:VERSion?"]}
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUTPut",
+      "page": "29",
+      "group": "OUTPut Subsystem",
+      "description": "Turns one output on or off, CH3 too. There's no question for it and no form for all of them. For CH1 and CH2 SYSTem:STATus? has a bit each, and nothing says whether CH3 is on. In series and in parallel CH1 drives CH2 as well (pp. 14, 15). One that follows another command too soon may change only what the status says, as an owner found.",
+      "pattern": "OUTPut",
+      "set": {
+        "wire": "OUTPut",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn CH1 or CH2 on, use <unit>_output_on. CH3 is turned on at its key",
+        "manual_by_profile": {"spd3303x, spd3303xe": ["OUTPut"]}
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "[{CH1|CH2}:]VOLTage",
+      "page": "29",
+      "group": "VOLTage Subsystem",
+      "description": "The voltage setpoint of CH1 or CH2 in volts, up to 32 V (p. 12). In series CH1's counts for both.",
+      "pattern": "CH<n>:VOLTage",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "CH{n}:VOLTage",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 32, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"spd3303x, spd3303xe": ["CH1:VOLTage", "CH2:VOLTage"]}
+      },
+      "query": {
+        "wire": "CH{n}:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["CH1:VOLTage?", "CH2:VOLTage?"]}
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "[{CH1|CH2}:]CURRent",
+      "page": "28",
+      "group": "CURRent Subsystem",
+      "description": "The current limit of CH1 or CH2 in amps, up to 3.2 A (p. 12). It isn't the level of the over-current shutoff, which is set and shown only at the panel.",
+      "pattern": "CH<n>:CURRent",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "CH{n}:CURRent",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 3.2, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"spd3303x, spd3303xe": ["CH1:CURRent", "CH2:CURRent"]}
+      },
+      "query": {
+        "wire": "CH{n}:CURRent?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["CH1:CURRent?", "CH2:CURRent?"]}
+      }
+    },
+    {
+      "id": "measure.voltage",
+      "header": "MEASure:VOLTage?",
+      "page": "28",
+      "group": "MEASure Subsystem",
+      "description": "Measures the volts of CH1 or CH2, not CH3. An owner's supply gave no answer for CH1 over its network port.",
+      "pattern": "MEASure:VOLTage",
+      "query": {
+        "wire": "MEASure:VOLTage?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["MEASure:VOLTage? CH1", "MEASure:VOLTage? CH2"]}
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "MEASure:CURRent?",
+      "page": "28",
+      "group": "MEASure Subsystem",
+      "description": "Measures the amps of CH1 or CH2, not CH3. An output that's on with nothing connected shows 0 too.",
+      "pattern": "MEASure:CURRent",
+      "query": {
+        "wire": "MEASure:CURRent?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["MEASure:CURRent? CH1", "MEASure:CURRent? CH2"]}
+      }
+    },
+    {
+      "id": "measure.power",
+      "header": "MEASure:POWEr?",
+      "page": "28",
+      "group": "MEASure Subsystem",
+      "description": "Measures the watts of CH1 or CH2, not CH3.",
+      "pattern": "MEASure:POWEr",
+      "query": {
+        "wire": "MEASure:POWEr?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd3303x, spd3303xe": ["MEASure:POWEr? CH1", "MEASure:POWEr? CH2"]}
+      }
+    },
+    {
+      "id": "source.voltage.selected",
+      "header": "[{CH1|CH2}:]VOLTage",
+      "page": "29",
+      "group": "VOLTage Subsystem",
+      "description": "The same without a channel, for the one that's selected.",
+      "pattern": "VOLTage",
+      "refused": "never sent without a channel, since it would go to the one that's selected at the panel. Name it, as in CH1:VOLTage?"
+    },
+    {
+      "id": "source.current.selected",
+      "header": "[{CH1|CH2}:]CURRent",
+      "page": "28",
+      "group": "CURRent Subsystem",
+      "description": "The same without a channel, for the one that's selected.",
+      "pattern": "CURRent",
+      "refused": "never sent without a channel, since it would go to the one that's selected at the panel. Name it, as in CH1:CURRent?"
+    },
+    {
+      "refused": "never sent because it moves the selection at the panel, and each command here names its channel",
+      "commands": ["INSTrument"]
+    },
+    {
+      "refused": "never sent because it overwrites one of the five setups that somebody has saved",
+      "commands": ["*SAV"]
+    },
+    {
+      "refused": "never sent because it changes the mode, every volt and amp setting and the timers at once (p. 17), and nobody knows whether an output comes on with it",
+      "commands": ["*RCL"]
+    },
+    {
+      "refused": "never sent because in series and in parallel CH1 drives both channels, up to 60 V or 6.4 A (pp. 14, 15). Beamfind drives them only on their own",
+      "commands": ["OUTPut:TRACK"]
+    },
+    {
+      "refused": "never sent because a timer changes the volts and amps of an output by itself (pp. 18, 19). Set and start one at the panel",
+      "commands": ["TIMEr", "TIMEr:SET"]
+    },
+    {
+      "refused": "never sent because no work at the bench needs it. The waveform display is a view at the panel",
+      "commands": ["OUTPut:WAVE"]
+    },
+    {
+      "refused": "never sent because Beamfind uses this supply over USB. Its network settings are set at its panel",
+      "commands": ["IPaddr", "MASKaddr", "GATEaddr", "DHCP"]
+    }
+  ]
+}

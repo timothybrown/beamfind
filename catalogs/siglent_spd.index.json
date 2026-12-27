@@ -1,0 +1,23 @@
+[
+  {"header": "*IDN?", "group": "Common Commands", "page": "27"},
+  {"header": "*SAV", "group": "Common Commands", "page": "27"},
+  {"header": "*RCL", "group": "Common Commands", "page": "27"},
+  {"header": "INSTrument", "group": "INSTrument Subsystem", "page": "27"},
+  {"header": "MEASure:CURRent?", "group": "MEASure Subsystem", "page": "28"},
+  {"header": "MEASure:VOLTage?", "group": "MEASure Subsystem", "page": "28"},
+  {"header": "MEASure:POWEr?", "group": "MEASure Subsystem", "page": "28"},
+  {"header": "[{CH1|CH2}:]CURRent", "group": "CURRent Subsystem", "page": "28"},
+  {"header": "[{CH1|CH2}:]VOLTage", "group": "VOLTage Subsystem", "page": "29"},
+  {"header": "OUTPut", "group": "OUTPut Subsystem", "page": "29"},
+  {"header": "OUTPut:TRACK", "group": "OUTPut Subsystem", "page": "29"},
+  {"header": "OUTPut:WAVE", "group": "OUTPut Subsystem", "page": "29"},
+  {"header": "TIMEr:SET", "group": "TIMEr Subsystem", "page": "29"},
+  {"header": "TIMEr", "group": "TIMEr Subsystem", "page": "30"},
+  {"header": "SYSTem:ERRor?", "group": "SYSTem Subsystem", "page": "30"},
+  {"header": "SYSTem:VERSion?", "group": "SYSTem Subsystem", "page": "30"},
+  {"header": "SYSTem:STATus?", "group": "SYSTem Subsystem", "page": "30"},
+  {"header": "IPaddr", "group": "IPaddr Subsystem", "page": "31"},
+  {"header": "MASKaddr", "group": "MASKaddr Subsystem", "page": "31"},
+  {"header": "GATEaddr", "group": "GATEaddr Subsystem", "page": "32"},
+  {"header": "DHCP", "group": "DHCP Subsystem", "page": "32"}
+]
