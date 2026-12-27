@@ -167,6 +167,9 @@ SETTINGS = [
     (of(held=True), of(phase=1.0), "Set it to Auto under Utility > Channel Set"),
     (of(gated=True), of(phase=1.0), "Set the mode to Normal under Utility"),
     (of(inverted=True), of(amplitude=2.0), "VOLTage 2"),
+    # What's left of an offset after a high of 0.1 V and a low of -0.1 V.
+    (of(amplitude=0.2, offset=4.16334e-17), of(polarity="inverted", phase=1.0),
+     "PHASe 57.2958; POLarity INVERTED"),
     (of(inverted=True), of(offset=1.0), "since nobody has checked where it goes"),
 ]  # fmt: skip
 
@@ -182,8 +185,10 @@ async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change,
             assert vars(r.sim.channels["CH1"]) == before
         else:
             assert told(r) == said and found.data["unexpected"] == [], found.text
-            read, volts = found.data["after"]["settings"], change.keys() - {"shape"}
-            wrong = [n for n in volts if read[n] != pytest.approx(change[n], rel=1e-3)]
+            assert "e-17" not in found.text, found.text
+            read = found.data["after"]["settings"]
+            wrong = [n for n in change.keys() - {"shape", "polarity"}
+                     if read[n] != pytest.approx(change[n], rel=1e-3)]  # fmt: skip
             notes = [n for n in found.data["notes"] if "a later setting moved it" in n]
             assert wrong == [note.split()[0] for note in notes], found.text
         assert not [e for e in r.sim.log if e.kind in ("lost", "unheard")]

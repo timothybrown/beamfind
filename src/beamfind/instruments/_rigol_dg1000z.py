@@ -316,6 +316,9 @@ class RigolDG1000Z(TwoChannelGenerator):
             "polarity": self._word(ctx, "output.polarity", polarities, channel),
         }
         settings |= self._wave(ctx, channel)
+        for name in SWING & settings.keys():  # without leftovers such as 4e-17
+            if settings[name] is not None:
+                settings[name] = round(settings[name], 9) + 0.0
         for name in ("modulation", "sweep", "burst", "harmonics", "sum"):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
         held = {"ON": False, "OFF": True}
