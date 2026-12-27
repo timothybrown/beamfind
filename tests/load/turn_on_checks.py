@@ -7,7 +7,9 @@ with the preview's envelope: 5.5 V and 0.11 A, so 0.605 W.
 
 import asyncio
 import time
+from collections.abc import Callable
 from functools import partial
+from typing import Any, NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -27,6 +29,45 @@ def cases(**inputs):
         return check
 
     return mark
+
+
+class Its(NamedTuple):
+    """In place of a number that isn't the same on every load: what it's made of, from the
+    adapter's ``numbers``."""
+
+    of: Callable[[Any], float]
+
+
+def fit(r, asked):
+    """A case's arguments with this load's own numbers."""
+    if isinstance(asked, Its):
+        return asked.of(r.adapter.numbers)
+    if isinstance(asked, dict):
+        return {name: fit(r, value) for name, value in asked.items()}
+    return tuple(fit(r, v) for v in asked) if type(asked) is tuple else asked
+
+
+def said(r, says):
+    """A sentence with this load's own numbers in the places that name them."""
+    its = r.adapter.numbers
+    _, few, more = its.few_amps
+    return says.format(
+        highest=under(r, 0.11),
+        volts=f"{5 + its.volts_step:g}",
+        ohms=f"{its.ohms[0]:g}",
+        few=f"{few:g}",
+        more=f"{more:g}",
+    )
+
+
+STEP = Its(lambda its: round(5 + its.volts_step, 3))
+MOST_OHMS = Its(lambda its: its.ohms[1])
+
+
+def holds(r, quantity):
+    """Whether the load holds at this shutoff setting and stays on, in place of turning
+    its input off."""
+    return quantity in r.driver.holds
 
 
 def under(r, amps):
@@ -182,8 +223,12 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
         " implies. At least 0.021 A",
     },
     cr_at_its_current={
-        "asked": {"mode": "cr", "setpoint": 5000, "max_amps": 0.001},
-        "says": "the 0.001 A that this setting implies. At least 0.002 A",
+        "asked": {
+            "mode": "cr",
+            "setpoint": Its(lambda its: its.few_amps[0]),
+            "max_amps": Its(lambda its: its.few_amps[1]),
+        },
+        "says": "the {few} A that this setting implies. At least {more} A",
     },
     just_under_a_tenth={
         "asked": {"mode": "cc", "setpoint": 0.105, "max_amps": 0.115},
@@ -191,7 +236,7 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     },
     left_out={"asked": {"mode": "cc", "setpoint": 0.105}},
     left_out_at_the_least_cc={"asked": {"mode": "cc", "setpoint": 0.001}},
-    left_out_at_the_least_cr={"asked": {"mode": "cr", "setpoint": 7500}},
+    left_out_at_the_least_cr={"asked": {"mode": "cr", "setpoint": MOST_OHMS}},
     left_out_at_the_least_cp={"asked": {"mode": "cp", "setpoint": 0.001}},
     held_by_a_grant={
         "asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT},
@@ -205,11 +250,12 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
 async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
     r, asked, says=None
 ):
-    preview = await r.preview(**asked)
-    said = " ".join(preview["notes"])
+    preview = await r.preview(**fit(r, asked))
+    notes = " ".join(preview["notes"])
     assert preview["arguments"] is not None  # a warning, and no refusal
-    assert ("may shut itself off as it turns on" in said) == (says is not None), said
-    assert says is None or says in said, said
+    warns = says is not None and not holds(r, "amps")
+    assert ("may shut itself off as it turns on" in notes) == warns, notes
+    assert not warns or said(r, says) in notes, notes
 
 
 @cases(
@@ -327,8 +373,8 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
 @cases(
     volts={"wrong": {"max_volts": 30.001}, "says": "bench limit of 30 V"},
     amps={"wrong": {"max_amps": 2.001}, "says": "bench limit of 2 A"},
-    source_at_max_volts={"wrong": {"max_volts": 5}, "says": "at least 5.001 V"},
-    source_above_max_volts={"wrong": {"max_volts": 4.5}, "says": "at least 5.001 V"},
+    source_at_max_volts={"wrong": {"max_volts": 5}, "says": "at least {volts} V"},
+    source_above_max_volts={"wrong": {"max_volts": 4.5}, "says": "at least {volts} V"},
     no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
@@ -337,7 +383,10 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
         " more, give a higher max_amps",
     },
     cv={
-        "wrong": {"mode": "cv", "setpoint": 5.501},
+        "wrong": {
+            "mode": "cv",
+            "setpoint": Its(lambda its: round(5.5 + its.volts_step, 3)),
+        },
         "says": "5.5 V or less. For more, give a higher max_volts",
     },
     cp={
@@ -345,22 +394,22 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
         "says": "These shutoff settings allow up to 0.605 W",
     },
     cr={
-        "wrong": {"mode": "cr", "setpoint": 0.04},
-        "says": "allows a plain decimal from 0.05",
+        "wrong": {"mode": "cr", "setpoint": Its(lambda its: its.past_ohms[0])},
+        "says": "allows a plain decimal from {ohms}",
     },
 )
 async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope(
     r, wrong, says
 ):
-    refused = await r.tool("load_input_on", **await r.arguments() | wrong)
+    refused = await r.tool("load_input_on", **await r.arguments() | fit(r, wrong))
     assert refused.is_error, text(refused)
-    assert says.format(highest=under(r, 0.11)) in text(refused)
+    assert said(r, says) in text(refused)
     assert never_committed(r)
 
 
 @cases(
     the_bench_limits={"asked": {"max_volts": 30, "max_amps": 2}, "held": (30, 2, 60)},
-    a_step_over_the_source={"asked": {"max_volts": 5.001}, "held": (5.001, 0.11, 0.55)},
+    a_step_over_the_source={"asked": {"max_volts": STEP}, "held": (STEP, 0.11, 0.55)},
     # Drawing this near its level the load would shut itself off, so with no source.
     cc_under_its_level={
         "asked": {"setpoint": None, "max_volts": 5.5},
@@ -388,7 +437,7 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
         "watts": 0.5,
     },
     cr_at_the_end_of_its_range={
-        "asked": {"mode": "cr", "setpoint": 7500, "max_amps": 0.11},
+        "asked": {"mode": "cr", "setpoint": MOST_OHMS, "max_amps": 0.11},
         "held": (5.5, 0.11, 0.605),
     },
     between_two_steps={
@@ -406,6 +455,7 @@ async def input_on_accepts_values_exactly_at_the_bounds(
         await r.tool("load_limits_lower", limits={"INPUT": {"watts": watts}})
     if asked.get("setpoint", 0) is None:
         asked = asked | {"setpoint": under(r, 0.11), "max_amps": 0.11}
+    asked, held = fit(r, asked), fit(r, held)
     call = await r.arguments(**asked) | (sent or {})
     result = await r.tool("load_input_on", **call)
     assert not result.is_error, text(result)
@@ -1024,7 +1074,11 @@ async def _shut_off_by_a_change(r):
     await r.tool("load_input_off")
     await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
     await r.input_on(setpoint=0.05, max_amps=0.11)
-    await _changed(r, 0.1, "off", f"The load reported high power. {AGAIN}")
+    what = "power"
+    if holds(r, "watts"):  # so the source has to rise as the change arrives
+        what, change = "voltage", r.adapter.set_number["cc"].format("0.1")
+        r.tap.after[change] = lambda sim: r.adapter.set_source(sim, 8, 0.2)
+    await _changed(r, 0.1, "off", f"The load reported high {what}. {AGAIN}")
     # Ended by that alone. What follows only lets the input come on again.
     assert not r.driver._cover_book().covers
     r.adapter.restart(r.sim)
@@ -1163,22 +1217,26 @@ async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, end
 
 async def the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled(r):
     await r.input_on(mode="cv", setpoint=4, max_amps=0.15)
+    flag, high = "ocp", "high current (OCP)"
+    if holds(r, "amps"):
+        flag, high = "ovp", "high voltage (OVP)"
+        r.adapter.set_source(r.sim, 8, 0.2)
     r.clock.sleep(2)  # the source gives up to 0.2 A, so the load trips
     status = (await r.tool("load_status")).structured_content
-    assert status["input"] == "off" and status["trip_flags"]["ocp"]
+    assert status["input"] == "off" and status["trip_flags"][flag]
     assert (await r.tool("load_input_off")).structured_content["outputs"] == {
         "INPUT": "off"
     }
     notice = (
-        "load last reported high current (OCP). Switch the load off and on at its power"
-        " switch before you turn its input on again."
+        f"load last reported {high}. Switch the load off and on at its power switch before"
+        " you turn its input on again."
     )
     assert notice in status["notices"] and notice in r.state.notices
     assert (await r.preview(mode="cc", setpoint=0.1))["arguments"] is None
 
     r.adapter.restart(r.sim)
     assert not (await r.tool("load_status")).is_error
-    assert not any("high current" in n for n in r.state.notices)
+    assert not any(high in n for n in r.state.notices)
     await r.input_on()
 
 

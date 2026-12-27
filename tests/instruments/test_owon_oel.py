@@ -12,7 +12,7 @@ from beamfind.transports import discovery
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import OwonOELTransport
-from tests.load.conformance import CHECKS, Adapter, load_rig, run_conformance
+from tests.load.conformance import CHECKS, Adapter, Numbers, load_rig, run_conformance
 from tests.test_server import text
 
 # The adapter's bench file entry.
@@ -107,6 +107,17 @@ ADAPTER = Adapter(
     set_source=lambda sim, volts, amps: sim.set_source(volts, amps),
     other_mode=b"voltage\n",
     program_reply=b"3\n",
+    numbers=Numbers(
+        watts=300,
+        volts_step=0.001,
+        ohms=(0.05, 7500),
+        ohms_step="0.01",
+        past_ohms=(0.04, 7500.01),
+        off_an_ohms_step="0.055",
+        few_amps=(5000, 0.001, 0.002),
+        levels={"volts": 155, "amps": 22, "watts": 320},
+        setpoints={"cc": 0, "cv": 0, "cr": 1000, "cp": 0},
+    ),
 )
 
 
