@@ -57,6 +57,7 @@ def said(r, says):
         ohms=f"{its.ohms[0]:g}",
         few=f"{few:g}",
         more=f"{more:g}",
+        does="only holds" if holds(r, "amps") else "may shut off",
     )
 
 
@@ -271,7 +272,7 @@ async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
     },
     the_bench_limits={
         "asked": {"mode": "cc", "setpoint": 2},
-        "says": "The bench limits allow up to {highest} A. At 2 A the load may shut off."
+        "says": "The bench limits allow up to {highest} A. At 2 A the load {does}."
         " Choose {highest} A or less. For more, raise the bench limits",
     },
     an_input_already_on={
@@ -306,7 +307,8 @@ async def preview_names_what_stops_a_call_and_the_way_past_it(
     preview = await r.preview(**asked)
     assert preview["arguments"] is None
     said = " ".join(preview["blocked"])
-    assert says.format(highest=under(r, 2)) in said, said
+    does = "only holds" if holds(r, "amps") else "may shut off"
+    assert says.format(highest=under(r, 2), does=does) in said, said
 
 
 @cases(
@@ -379,7 +381,7 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
         "says": "No setting was sent. These shutoff settings allow up to {highest} A. At"
-        " 0.11 A the load may shut off.\nnext step: choose {highest} A or less. For"
+        " 0.11 A the load {does}.\nnext step: choose {highest} A or less. For"
         " more, give a higher max_amps",
     },
     cv={
