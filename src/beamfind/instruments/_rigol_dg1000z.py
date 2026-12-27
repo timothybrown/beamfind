@@ -142,8 +142,7 @@ class DG1000ZRow(TwoChannelRow):
     def shortest_gap(self, edges: list[float], period: float) -> float:
         """Twice the shortest pulse (PG p. 2-159). That leaves no room for any pulse at 25
         MHz, the highest for one (UG p. 5-1), so there it's what the shortest one leaves."""
-        left = period - self.shortest_pulse(edges)
-        return min(2 * self.min_pulse_s, max(self.min_pulse_s, left))
+        return min(2 * self.min_pulse_s, period - self.min_pulse_s)
 
     def load_problem(self, load: float) -> str | None:
         """PG p. 2-56, and p. 1-5 on a decimal for a whole number."""

@@ -157,6 +157,8 @@ SETTINGS = [
     (WIDE, of(frequency=1e6, pulse_width=1e-7), f"{KEPT}; FREQuency 1000000"),
     (of(shape="PULSE"), of(frequency=1e4), "FREQuency 10000"),
     (WIDE, of(frequency=1e4), "A pulse 0.0005 s wide doesn't fit a period of 0.0001 s"),
+    (WIDE | of(frequency=5e6, width=8e-8, rise=5e-8, fall=5e-8), of(frequency=1e7),
+     "the gap behind it 3.2e-08 s"),
     ({}, of(pulse_hold="width"), "the one that's highlighted there stays"),
     (of(held=True), of(phase=1.0), "Set it to Auto under Utility > Channel Set"),
     (of(gated=True), of(phase=1.0), "Set the mode to Normal under Utility"),
