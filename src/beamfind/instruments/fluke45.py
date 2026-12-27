@@ -172,6 +172,7 @@ NO_MARKED_ROUTE = frozenset(
 )
 # The probe's range in each function it runs in: 2 A (p. 4-22), which the 10 A jack
 # allows there and the mA jack, or no lead, refuses (the bench, 2026-12-13 run 3).
+# untested: fluke45-probe-acdc
 PROBE_RANGE = {"ADC": 5, "AAC": 3}
 
 # *ESR? bits (p. 4-14): power-on, and the errors the meter reports.
@@ -915,6 +916,7 @@ class Fluke45Family(CurrentPathMeter):
         secondary = self._function(ctx, 2)
         auto = self._number(ctx, "range.auto")
         rel_base = None
+        # untested: fluke45-two-queries
         if (
             not sampling
             and self._stream_stopped
@@ -994,6 +996,7 @@ class Fluke45Family(CurrentPathMeter):
     ) -> int | None:
         # RANGE2? is verified only on the DMM4020 profile. AUTO? tells us
         # about the primary alone.
+        # untested: fluke45-two-queries
         if secondary.on and ctx.unit.profile == DMM4020_PROFILE:
             return self._number(ctx, "range.query", {"n": 2})
         return None

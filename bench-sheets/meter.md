@@ -61,7 +61,7 @@ The first reading after a change of function can take about 5 seconds.
 **1. See the bench.** `bench_status()`
 - **Ask first:** "Are all the leads off the meter?" Wait for a yes.
 - **Expect:** `meter` is connected, `health` is `ok`, and its model and firmware are shown. No lease belongs to another session. A notice that this model or firmware is untested is normal.
-- **Ask:** "What model is on the front panel?"
+- **Ask:** "What model is on the front panel? Which cables go from the computer to the meter, by maker and type?" <!-- untested: fluke45-cable -->
 - **If not:** for a wrong model or a fault, **Stop**. If another session holds the meter, wait for it to finish.
 
 **2. Read the settings.** `meter_status()`

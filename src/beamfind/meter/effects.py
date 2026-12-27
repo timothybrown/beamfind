@@ -53,6 +53,7 @@ PROFILES = (DMM4020, FLUKE45)
 
 # Functions, by their command mnemonics. Only DC and AC current can be probed: the
 # bench hasn't shown the probe in AC+DC current.
+# untested: fluke45-probe-acdc
 DC_AC_CURRENT = frozenset({"ADC", "AAC"})
 AC_DC_CURRENT = "AACDC"
 CURRENT = DC_AC_CURRENT | {AC_DC_CURRENT}
@@ -316,6 +317,7 @@ ROWS: tuple[Row, ...] = (
         },
     ),
     Row(
+        # untested: fluke45-probe-acdc
         "entering or leaving AC+DC current",
         lambda c: (
             c.entered("primary", {AC_DC_CURRENT})
