@@ -2003,6 +2003,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             change.commit(plan, detail, values)
             # Until read on, each channel is unknown.
             self._record(ctx, dict.fromkeys(channels, "unknown"))
+            readings: dict[str, OutputState] = {}
             for channel in channels:
                 if stop := change.stop_line(*TIMER_GONE):
                     break
@@ -2012,6 +2013,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 except NotSent as error:  # the port or the adapter refused it
                     sent.remove(channel)
                     stop = f"{error}."
+                    break
+                # Read before the next one, which goes out only if this one came on.
+                readings[channel] = self.output_now(ctx, channel)
+                if readings[channel] != "on":
+                    stop = f"{channel} didn't read on after its ON."
                     break
             timed_out = stop in TIMER_GONE  # any other reason is a sentence of its own
             if not sent:
@@ -2028,8 +2034,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         else f"{unit}_preview_output_on proposes a new call.",
                     )
                 )
-            readings = {ch: self.output_now(ctx, ch) for ch in channels}
-            on = [ch for ch in channels if readings[ch] == "on"]
+            for channel in channels:
+                if channel not in readings:
+                    readings[channel] = self.output_now(ctx, channel)
+            on = [ch for ch in sent if readings[ch] == "on"]
             status = "done" if on == channels else "unknown"
             change.outcome(status, {"outputs": readings})
             for channel in on:
