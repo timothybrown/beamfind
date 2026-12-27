@@ -9,7 +9,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.siglent_sds import CACHE, TIMES, SiglentSDS
+from beamfind.instruments.siglent_sds import TIMES, SiglentSDS
 from beamfind.scope.uncounted import RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
@@ -127,6 +127,7 @@ def stop(sim):
         ({"locks": False, "switches_on": False}, {"locked": True}, None, "trigger"),
         ({"numbers_follow": "record", "cut_off": "screen"}, {}, None, "trigger"),
         ({}, {"cache": "ON", "order": "MSB", "points": 7}, None, "trigger"),
+        ({}, {"older": True}, None, "trigger"),
         ({"after_force": "runs on"}, {}, None, "trigger"),
         ({"after_force": "runs on"}, {"signal": STEP}, None, "force"),
         ({}, {"unlock": "lost"}, None, "trigger"),
@@ -167,8 +168,10 @@ async def test_a_recording_is_called_new_only_if_it_is(
         for name in {"cache", "order", "points"} & before.keys():
             setattr(sim.wave, name, before[name])
         done, lost = [], ["unlock"] * ("unlock" in before)
+        # Older firmware doesn't know the command for its cache.
         tap.drop = lambda message: (
-            message == ":SYSTem:REMote OFF" and lost and lost.pop()
+            (message == ":SYSTem:REMote OFF" and lost and lost.pop())
+            or ("older" in before and message.startswith(":WAVeform:ACCelerate"))
         )
 
         def while_it_waits(message):
@@ -210,7 +213,7 @@ async def test_a_recording_is_called_new_only_if_it_is(
         assert out["trigger"] == by.get(found, "not known")
         assert (out["recording"] == "new") is (found in by)
         assert found in by or found in out["notes"][0]
-        assert (CACHE in out["notes"]) is ("cache" in before)
+        assert sim.reads[-1].record is sim.memory  # not an older one from its cache
         assert TIMES not in out["notes"]
         assert out["channels"]["CH2"]["clipped"] > 0
         assert out["channels"]["CH2"]["max"] < 2

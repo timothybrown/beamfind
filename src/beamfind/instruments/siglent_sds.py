@@ -101,10 +101,6 @@ DIGITS = 7  # what a number needs to read back as it was sent
 # untested: sds800-waits
 AFTER_TIMEBASE_S = 0.6
 
-CACHE = (
-    "The scope was set to give points from a cache, which may not be those of its latest"
-    " recording. Beamfind switched that off, and can't switch it on again."
-)
 # untested: sds800-delay-sign
 TIMES = (
     "The times of the points or the time offset may be wrong: the scope's own numbers for"
@@ -670,16 +666,11 @@ class SiglentSDS(UncountedScope):
 
     def _ask_for(self, ctx: SequenceContext, n: int, points: int) -> None:
         """Say which points the next read gives. Other programs' settings stay in force."""
-        if self._word(ctx, "waveform.cache", _SWITCH) is not False:
-            ctx.send("waveform.cache", {"state": "OFF"})
-            if self._word(ctx, "waveform.cache", _SWITCH) is not False:
-                raise ToolError(
-                    "couldn't switch the scope's cache off, so its points may be older"
-                    " ones",
-                    unit=self.unit.name,
-                )
-            ctx.note(CACHE)
-        # Not read back: older firmware may not know it, and then it's the default.
+        # With the cache on, the points may not be the latest (p. 1023). These two aren't
+        # read back: older firmware may not know them, and then they're as they should be.
+        # The first is new in this edition (p. 20), and a question can cost the connection.
+        # untested: sds800-cache-off
+        ctx.send("waveform.cache", {"state": "OFF"})
         ctx.send("waveform.order", {"order": "LSB"})
         for entry, name, value in (
             ("source", "source", f"C{n}"),

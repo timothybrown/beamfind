@@ -25,7 +25,7 @@ This page is for the SDS802X HD, 804X HD, 812X HD, 814X HD, 822X HD and 824X HD,
 ## Two settings that Beamfind changes by itself
 
 - **How many digits the scope answers with.** It's three by default (PG p. 41), too few to check a setting. Beamfind sets seven at the first call after it connects. It changes nothing that you see on the scope.
-- **A cache for the points** (`:WAVeform:ACCelerate`). If it's on, the points may not be those of the latest recording (PG p. 1023). So Beamfind switches it off before it reads any, says so in the result, and leaves it off. We don't know if there's a key for it at the panel. A program of yours that needs it has to switch it on again.
+- **A faster way to read the points** (`:WAVeform:ACCelerate`). If it's on, the points may not be those of the latest recording (PG p. 1023). So Beamfind switches it off each time before it reads any, and leaves it off. The result doesn't say so. If you want it back, switch it on again: by Siglent's own notes it's in the SERVICE menu, as WAV ACC. Older firmware doesn't have it, and nobody has seen yet what such a scope does with the command. <!-- untested: sds800-cache-off -->
 
 ## Read this first
 
