@@ -58,9 +58,8 @@ class Usbtmc:
             raise NotImplementedError(
                 f"the {cls.model} driver lists no USB IDs to find its instrument by"
             )
-        return self._own(
-            open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
-        )
+        pids = (*cls.pids(), *cls.other_ids)
+        return self._own(open_usbtmc(cls.vid, pids, unit.usb_serial, cls.stb_mode))
 
     def to_node(
         self,

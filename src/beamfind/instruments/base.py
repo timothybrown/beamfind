@@ -889,6 +889,9 @@ class Driver:
       ``current_jack`` only if it's a meter with ``current_jacks``. A network adapter
       answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``). A driver
       with outputs needs ``over_network`` for one.
+    - ``other_ids``: USB IDs that its instruments can have in place of the ``vid`` and a
+      row's ``pid``, vendor and product together (``"f4ec:1430"``). Which models have them
+      isn't known, so they stand for all;
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
     - ``over_network``: a class with outputs can turn them off over a network, where a
@@ -952,6 +955,7 @@ class Driver:
     aliases: ClassVar[tuple[str, ...]] = ()
     # Which of those names is for each model ``*IDN?`` gives, for bench_scan's note.
     aliases_by_model: ClassVar[Mapping[str, str]] = {}
+    other_ids: ClassVar[tuple[str, ...]] = ()
     named_ids: ClassVar[Mapping[str, str]] = {}
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
@@ -1067,6 +1071,8 @@ class Driver:
         """The rows that could answer on a USB product ID (compared lower-case), in
         table order."""
         wanted = pid.lower()
+        if any(ids.lower().endswith(f":{wanted}") for ids in cls.other_ids):
+            return cls.models
         return tuple(
             row
             for row in cls.models
@@ -1079,6 +1085,13 @@ class Driver:
         return tuple(
             dict.fromkeys(row.pid.lower() for row in cls.models if row.pid is not None)
         )
+
+    @classmethod
+    def usb_ids(cls) -> tuple[str, ...]:
+        """Each vendor and product ID that its instruments have, together and lower-case,
+        as ``f4ec:1430``: the ``vid`` with each of ``pids``, and then ``other_ids``."""
+        own = (f"{cls.vid}:{pid}" for pid in cls.pids())
+        return tuple(dict.fromkeys(ids.lower() for ids in (*own, *cls.other_ids)))
 
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
@@ -2472,6 +2485,11 @@ def _model_row(row: object) -> bool:
     )
 
 
+def _usb_ids(value: str) -> bool:
+    halves = value.split(":")
+    return len(halves) == 2 and all(map(USB_ID.fullmatch, halves))
+
+
 def _sequence(value: IdentitySequence) -> bool:
     return (
         (value.opening is None or _words(value.opening))
@@ -2505,6 +2523,13 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "vid": (
         "four hex digits, or None when no row has a pid",
         lambda v: v is None or (isinstance(v, str) and USB_ID.fullmatch(v) is not None),
+    ),
+    "other_ids": (
+        "a tuple of USB IDs, vendor and product, such as 'f4ec:1430'",
+        lambda v: (
+            isinstance(v, tuple)
+            and all(isinstance(ids, str) and _usb_ids(ids) for ids in v)
+        ),
     ),
     "catalog_file": (
         "a .json file's name, with no folder",
@@ -2698,6 +2723,11 @@ def _check_models(cls: type[Driver], name: str) -> None:
             f"{name}.vid must be four hex digits, since rows have the product IDs"
             f" {', '.join(pids)}; it is None"
         )
+    if cls.other_ids and (cls.vid is None or cls.quarantine_exit != "safe"):
+        raise TypeError(
+            f"{name}.other_ids needs a vid, and a quarantine_exit of 'safe': the watch on"
+            " a USB link that was reset looks only for the vid"
+        )
     _check_checked_text(cls, name)
 
 
@@ -2741,6 +2771,7 @@ _NOT_HOOKS = frozenset(
         "row_for",
         "rows_for_pid",
         "pids",
+        "usb_ids",
         "open_transport",
         # Setup's own, checked with the sequence that lets a driver take part.
         "transport_to",

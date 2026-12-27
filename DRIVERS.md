@@ -610,6 +610,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   `Usbtmc()` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  If some of them have another vendor ID, put that pair in `other_ids`, as `("f4ec:1430",)`. It stands for every
+  model of the table.
   For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
   `bench_scan` should say about it. It's never sent anything.
   If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
