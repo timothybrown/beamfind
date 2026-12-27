@@ -275,6 +275,7 @@ async def test_a_setting_is_taken_or_the_error_says_what_the_scope_took(
         ({"xy": True}, "its time mode is XY"),
         ({"zoom": True}, "its zoom is on"),
         ({"type": "ULTR"}, "its UltraAcquire mode is on"),
+        ({"type": "AVER"}, "is in average mode"),
         ({"time_scale": 0.05}, "is in roll mode"),
         ({"time_mode": "ROLL"}, "is in roll mode"),
     ],

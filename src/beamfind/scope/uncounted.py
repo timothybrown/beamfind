@@ -1014,12 +1014,17 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         )
         before_s = max(0.0, half - (time.offset_s or 0.0))
         after_s = max(0.0, half + (time.offset_s or 0.0))
-        if time.mode == "roll" or before_s + after_s > LONGEST_S:
+        # untested: dho800-average
+        # untested: ds1000z-average
+        average = now.acquisition.mode == "average"
+        if time.mode == "roll" or average or before_s + after_s > LONGEST_S:
             raise ToolError(
                 "can't take a new recording: "
                 + (
                     "the scope is in roll mode"
                     if time.mode == "roll"
+                    else "the scope is in average mode"
+                    if average
                     else f"it would take {before_s + after_s:g} s, and Beamfind waits"
                     f" for {LONGEST_S:g} s at most"
                 ),
