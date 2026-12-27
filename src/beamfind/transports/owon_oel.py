@@ -52,6 +52,7 @@ from beamfind.transports.serial import (
 LINE_FRAMING = LineFraming(
     line_ending=b"\n", prompts=(), clear_byte=None, lower_dtr_rts=True
 )
+# untested: owon-write-gap
 WRITE_GAP_S = 0.250
 REPLY_GAP_S = 0.020
 # Wait longer than the gap between parts of a split fault message.
