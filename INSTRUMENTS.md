@@ -181,7 +181,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 **Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's manual. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds2000.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds2000.md) would confirm it.
 
-- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
+- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes). <!-- untested: tds2000-usb-ids -->
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
 
 ### Rigol DS1000Z (`rigol_ds1000z` driver)
