@@ -230,7 +230,8 @@ async def test_each_waveform_goes_to_its_highest_frequency_and_levels(
                 await r.call("gen_output_off")
 
 
-JUMPS = "once to -10 V on the way to -5 V. Turn CH1 off, set it, and turn it on again."
+JUMPS = "once to -10 V on the way to -5 V. Turn CH1 off, set it, and turn it on again,"
+JUMPS += " or leave that out to change the rest."
 LIVE = [
     *((name, {}, {name: 0.5}, JUMPS) for name in ("amplitude", "offset", "high", "low")),
     ("DC", of(shape="DC", dc=1.0), of(offset=0.5), JUMPS),

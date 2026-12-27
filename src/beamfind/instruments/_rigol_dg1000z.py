@@ -498,7 +498,8 @@ class RigolDG1000Z(TwoChannelGenerator):
         if changes.keys() & SWING:
             return (
                 "A level change can make this generator's output jump, once to -10 V on the"
-                f" way to -5 V. Turn {channel} off, set it, and turn it on again."
+                f" way to -5 V. Turn {channel} off, set it, and turn it on again, or leave"
+                " that out to change the rest."
             )
         # untested: dg1000z-step-off-only
         old, new = settings.get("frequency"), changes.get("frequency")
