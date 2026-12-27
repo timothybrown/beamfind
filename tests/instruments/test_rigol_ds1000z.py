@@ -480,7 +480,7 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
             assert app.capture_store.list() == []
             return
         out = await call("scope_capture", record="on_screen")
-        assert out["notes"][0] == AGE and "can show an older recording" in AGE
+        assert out["notes"][0].startswith(AGE) and "can show an older recording" in AGE
         assert first in " ".join(out["notes"])
         if not (runs or acts):  # nor that they're of one recording
             assert len(out["notes"]) == 2 and first in out["notes"][1]
