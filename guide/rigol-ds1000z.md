@@ -66,7 +66,7 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 - **`offset` moves the trace up** if it's positive.
 - **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A stopped scope may take a new length only as it starts. <!-- untested: ds1000z-stopped-length -->
 - **XY, roll and the zoom are set at the panel.** With XY or the zoom on, the screen's points have no times, so Beamfind doesn't read them.
-- **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, the result says so.
+- **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, Beamfind takes no new recording, since that could be a mix of two. <!-- untested: ds1000z-average --> It still reads what's on the screen, and the result says that it's an average.
 
 ## If it stops answering
 

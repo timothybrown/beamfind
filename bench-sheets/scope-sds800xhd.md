@@ -72,7 +72,8 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 21. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. The top of the wave is now above the screen, or close to it. **Write down** the highest volts and `clipped`. <!-- untested: sds800-cut-off --> Then `scale_per_div` 1 again.
 22. **A knob after the stop.** `scope_capture()`, then **at the scope** the person turns CH1's scale one step. `scope_capture(record="on_screen")`. **Write down** whether the volts are still those of the capture before, and all its notes. <!-- untested: sds800-old-settings -->
 23. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
+24. **Its faster way to read. At the scope:** the person looks for WAV ACC in the SERVICE menu, and switches it on if it's there. Then `scope_capture()`. **Expect:** `new`. **Ask:** "Is WAV ACC off now? Does the screen show any message?" **Expect:** off, and no message. **Write down** the answers, or that there's no WAV ACC, and the firmware. <!-- untested: sds800-cache-off -->
 
 ## Put it back
 
-24. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.
+25. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.

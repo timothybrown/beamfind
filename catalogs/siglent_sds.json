@@ -963,14 +963,6 @@
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {"sds800xhd": [":WAVeform:ACCelerate"]}
-      },
-      "query": {
-        "wire": ":WAVeform:ACCelerate?",
-        "effect": "PASSIVE",
-        "reply": "line",
-        "deadline_s": 2.0,
-        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:ACCelerate?"]}
       }
     },
     {

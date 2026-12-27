@@ -61,7 +61,6 @@ LINE = (ReplyKind.LINE, 65536)
 # screen has 1024 x 600 points, which are 2.5 MB at four bytes each.
 ASKED = {
     ":PRINt? PNG": (40, ReplyKind.BINARY, 4000000),
-    ":WAVeform:ACCelerate?": (1023, *LINE),
     ":WAVeform:BYTeorder?": (1024, *LINE),
     ":WAVeform:SOURce?": (1025, *LINE),
     ":WAVeform:STARt?": (1026, *LINE),

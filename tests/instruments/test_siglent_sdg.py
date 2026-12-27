@@ -391,6 +391,7 @@ async def test_ch2_goes_off_whatever_happens_to_ch1(
         if fault in (no_answers, odd_answers):
             assert r.live() == {"CH1": "unknown", "CH2": "unknown"}
             assert r.timer.view("CH1") and r.timer.view("CH2")
+        await r.wait(0)  # over a network the stop goes on: that try ends unanswered
         r.tap.drop = r.tap.rewrite = None
         for seconds in (60, 11):  # the first stop on a new link ends no timer
             await r.wait(seconds)
