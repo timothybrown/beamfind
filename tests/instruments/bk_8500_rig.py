@@ -293,6 +293,7 @@ ITS_SHUTOFF = {
     "more_sets": ("X80 1100", "X82 1", "X84 1"),
     "more_asked": ("X25?", "X83?", "X85?"),
 }
+ITS_WATTS = {"watts_step": 0.01}
 ITECH = replace(
     ADAPTER,
     family=ITECHIT8500,
@@ -307,7 +308,9 @@ ITECH = replace(
         ohms=(0.05, 7500),
         past_ohms=(0.04, 7500.01),
         off_an_ohms_step="0.055",
+        few_amps=(2100, 0.002, 0.003),  # at 1 mA its watts would round down to 0
         setpoints=ADAPTER.numbers.setpoints | {"cr": 7500},
+        **{n: how for n, how in ITS_WATTS.items() if n in Numbers.__match_args__},
     ),
     **{
         name: how for name, how in ITS_SHUTOFF.items() if name in Adapter.__match_args__

@@ -93,79 +93,75 @@ def test_who_it_is_and_who_is_refused_by_name(family, name, serial, why):
 
 
 HOLDS = "it doesn't shut off: it holds there, and goes on drawing."
+UNSAID = (
+    "Its manual doesn't say that it holds at 0.11 A in this mode, so more can flow."
+)
+BK_TAKES = (
+    "a time that its manual doesn't give, and the volts can go about 5% above their"
+    " setting first"
+)
+ITECH_TAKES = (
+    "a second for the amps, if its delay counts in seconds as at its panel, and a time"
+    " that its manual doesn't give for the volts"
+)
+DOUBT = (
+    " Nobody has checked the unit of its amps shutoff yet: it may act only at 1.1 A."
+)
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize(
+    "make,mode,value,shuts_off,takes,doubt",
+    [
+        (ADAPTER, "cr", 10, "5.5 V. At 0.11 A or 0.605 W " + HOLDS, BK_TAKES, ""),
+        (ADAPTER, "cv", 4, f"5.5 V. At 0.605 W {HOLDS} {UNSAID}", BK_TAKES, ""),
+        (ITECH, "cr", 10, f"0.11 A or 5.5 V. At 0.6 W {HOLDS}", ITECH_TAKES, DOUBT),
+    ],
+    ids=["bk", "bk in cv", "itech"],
+)
 async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
-    tmp_path, monkeypatch, confirmed
+    tmp_path, monkeypatch, confirmed, make, mode, value, shuts_off, takes, doubt
 ):
-    use_bk(monkeypatch, confirmed=confirmed)
-    async with load_rig(ADAPTER, tmp_path) as r:
+    use_bk(monkeypatch, confirmed=confirmed, family=make.family)
+    async with load_rig(make, tmp_path) as r:
         r.sim.set_source(5, 2)
-        shuts = "The load itself should shut off above 5.5 V. At"
-        unsaid = "Its manual doesn't say that it holds at 0.11 A in this mode, so more can flow."
-        for mode, value, says in (
-            ("cr", 10, f"{shuts} 0.11 A or 0.605 W {HOLDS}"),
-            ("cv", 4, f"{shuts} 0.605 W {HOLDS} {unsaid}"),
-        ):
-            call = await r.arguments(mode=mode, setpoint=value, max_amps=0.11)
-            assert says in call["notes"], call["notes"]
-        assert (
-            "Shutoff can take a time that its manual doesn't give, and the volts can go"
-            " about 5% above their setting first." in call["notes"]
-        )
-        [line] = [
-            note
-            for note in r.driver.grant_notes({"INPUT": ChannelLimit(volts=5, amps=1)})
-            if HOLDS in note
-        ]
-        assert "doesn't say that it holds at its amps in cv, so more can flow" in line
-        found = await r.input_on(mode="cr", setpoint=10, max_amps=0.11)
-        assert "The load is at its own 0.11 A setting. It holds" in str(found["notes"])
+        call = await r.arguments(mode=mode, setpoint=value, max_amps=0.11)
+        limit = "Current can go higher before then, so limit it at the source."
+        assert {
+            f"The load itself should shut off above {shuts_off}",
+            f"Shutoff can take {takes}.",
+            limit + ("" if confirmed else doubt),
+        } <= {*call["notes"]}, call["notes"]
+        grant = r.driver.grant_notes({"INPUT": ChannelLimit(volts=5, amps=1)})
+        [line] = [note for note in grant if HOLDS in note]
+        unsaid = "doesn't say that it holds at its amps in cv, so more can flow"
+        assert (unsaid in line) is (make is ADAPTER), line
+        r.sim.amps_limit_holds = True
+        assert not (await r.tool("load_input_on", **call)).is_error
+        status = (await r.tool("load_status")).structured_content
+        assert "at its own 0.11 A setting. It holds" in str(status["notes"])
         await r.tool("load_input_off")
 
         # Those limits stay in the load, and cap a setting. Nothing but a turn-on moves them.
         r.mark()
         refused = text(await r.tool("load_configure", mode="cc", setpoint=0.5))
-        assert "No setting was sent" in refused and "is 0.11 A now" in refused, refused
-        assert "give 0.5 A to load_preview_input_on" in refused
+        for part in (
+            "No setting was sent",
+            "is 0.11 A now",
+            "to load_preview_input_on",
+        ):
+            assert part in refused, refused
         assert all(sent.endswith("?") for sent in r.sent), r.sent
-        for entry, args in (
-            ("input", {"state": 1}),
-            ("current.protection", {"amps": 9}),
+        its = "Only load_input_on" if make is ITECH else "manual has no X8"
+        for entry, args, why in (
+            ("input", {"state": 1}, "Only load_input_on"),
+            ("current.protection", {"amps": 9}, "Only load_input_on"),
+            ("current.shutoff", {"amps": 9}, its),
+            ("current.shutoff.delay", {"delay": 9}, its),
+            ("current.shutoff.state", {"state": 1}, its),
         ):
-            with pytest.raises(ToolError, match="Only load_input_on"):
+            with pytest.raises(ToolError, match=why):
                 await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
-        with pytest.raises(ToolError, match="manual has no X84"):  # an ITECH's
-            await r.submit(
-                lambda ctx: ctx.send("current.shutoff.state", {"state": 1}), writes=True
-            )
-        # One that holds a little more than it was told isn't turned on.
-        await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.5}})
-        call = await r.arguments(mode="cc", setpoint=0.1)
-        for more, says in (
-            ({"CURR:PROT": 0.1104}, "reads 0.1104 A, not the approved"),
-            ({"VOLT:PROT": 5.495}, ""),
-        ):
-            r.tap.after["X26 500"] = lambda sim, more=more: sim.settings.update(more)
-            found = await r.tool("load_input_on", **call)
-            assert found.is_error is bool(says) and says in text(found), text(found)
-        await r.tool("load_input_off")
-        # Its readings say more about the input than the answer before them. And from the
-        # moment that it goes on, nobody is told that it's off.
-        call = await r.arguments(mode="cc", setpoint=0.5)
-        came_off, told = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}, []
-
-        def went_on(sim):
-            told.append(r.live)
-            r.tap.answers.update(came_off)
-
-        r.tap.after[ADAPTER.on] = went_on
-        found = (await r.tool("load_input_on", **call)).structured_content
-        assert found["outputs"] == {"INPUT": "off"} == {"INPUT": r.live}
-        assert told == ["unknown"]
-        r.tap.answers = {}
-        assert (await r.tool("load_status")).structured_content["cover"] is None
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -181,26 +177,9 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
             says = f"shutoff for amps (A-LIMIT) is {'on' if on else 'off'}: 3 A, 3 s.{more}"
             assert says in " ".join(status["notes"]), status["notes"]
             assert status["levels"]["amps"] == (3 if on else None)
-        assert (
-            r.log.state()["settings"]["CURR:PROT"] == 0
-        )  # and the load check sees that
+        assert r.log.state()["settings"]["CURR:PROT"] == 0  # which the load check sees
         assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
-        for entry, args in (
-            ("current.shutoff", {"amps": 9}),
-            ("current.shutoff.delay", {"delay": 9}),
-            ("current.shutoff.state", {"state": 1}),
-        ):
-            with pytest.raises(ToolError, match="Only load_input_on"):
-                await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
         call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
-        limit = "Current can go higher before then, so limit it at the source."
-        if not confirmed:
-            limit += (
-                " Nobody has checked the unit of its amps shutoff yet: it may act only at"
-                " 1.1 A."
-            )
-        shuts = "The load itself should shut off above 0.11 A or 5.5 V. At 0.605 W"
-        assert {f"{shuts} {HOLDS}", limit} <= {*call["notes"]}, call["notes"]
         for question, answer, says in (
             ("X25?", b"<one>", "limit for amps reads 1 A, not the approved 0.11 A"),
             ("X83?", b"<list>", "delay of its shutoff for amps reads 3 s, not 1 s"),
@@ -212,19 +191,26 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
             refused = text(await r.tool("load_input_on", **call))
             assert says in refused and ITECH.on not in r.sent, refused
         r.tap.answers = {}
-
-        # Where its limit holds the current, the shutoff doesn't act, and that's no trip.
+        # One that holds a little more than it was told isn't turned on either. A little
+        # less is fine. Where its limit holds the current, the shutoff doesn't act, and
+        # that's no trip.
         r.sim.amps_limit_holds = True
-        assert not (await r.tool("load_input_on", **call)).is_error
-        r.clock.sleep(3)
-        status = (await r.tool("load_status")).structured_content
-        assert status["input"] == "on" and not status["trip_flags"]["ocp"]
-        assert "at its own 0.11 A setting. It holds" in " ".join(status["notes"])
-        r.sim.amps_limit_holds = False
-        r.sim.set_source(5, 1)
-        r.clock.sleep(2)
-        status = (await r.tool("load_status")).structured_content
-        assert status["input"] == "off" and status["trip_flags"]["ocp"]
+        for held, name, value, says in (
+            (r.sim.settings, "CURR:PROT", 0.1104, "limit for amps reads 0.1104 A"),
+            (r.sim.shutoff, "amps", 0.1104, "current shutoff setting reads 0.1104 A"),
+            (r.sim.settings, "VOLT:PROT", 5.495, ""),
+        ):
+            does = lambda sim, h=held, n=name, v=value: h.update({n: v})
+            r.tap.after["X84 1"] = does
+            found = await r.tool("load_input_on", **call)
+            assert found.is_error is bool(says) and says in text(found), text(found)
+        for holds, trips in ((True, False), (False, True)):
+            r.sim.amps_limit_holds = holds
+            r.sim.set_source(5, 1)
+            r.clock.sleep(3)
+            status = (await r.tool("load_status")).structured_content
+            assert status["trip_flags"]["ocp"] is trips
+            assert status["input"] == ("off" if trips else "on")
         r.mark()
         refused = text(await r.tool("load_input_on", **call))
         assert "shut itself off for high current" in refused and ITECH.on not in r.sent
@@ -263,6 +249,18 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
             assert (BK8500.panel_way in text(found)) is (live != "off")
         r.tap.answers = {}
         assert not (await r.tool(stop)).is_error and r.live == "off"
+        # From the moment that it goes on, nobody is told that it's off. And its readings
+        # say more about the input than the answer before them.
+        await r.tool("bench_reclaim", instruments=["load"])
+        call, told = await r.arguments(), []
+        its = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}
+        does = lambda sim: (told.append(r.live), r.tap.answers.update(its))
+        r.tap.after[ADAPTER.on] = does
+        found = (await r.tool("load_input_on", **call)).structured_content
+        assert told == ["unknown"] and found["outputs"] == {"INPUT": "off"}
+        assert r.live == "off"
+        r.tap.answers = {}
+        assert (await r.tool("load_status")).structured_content["cover"] is None
         # The load check sees such an answer too, and any frame that has no words there.
         (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
         assert (says, in_its_words("X55 0")) == ("OFF at 1.2 A", "X55 0")
