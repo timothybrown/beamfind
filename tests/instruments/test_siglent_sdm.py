@@ -1,0 +1,295 @@
+"""Siglent's SDM meters, whose driver was written from their guide, over their simulator. The
+guard that keeps them out of current, the waits for a trigger and the comparison after a
+reading are the 34461A's too, and tested there."""
+
+from dataclasses import replace
+from functools import partial
+from types import SimpleNamespace
+
+import pytest
+from meter.conformance import (
+    NETWORK_CHECKS,
+    USBTMC_CHECKS,
+    meter_rig,
+    meter_unit,
+    run_conformance,
+)
+
+from beamfind import app as app_module
+from beamfind.first_contact import known_from
+from beamfind.instruments._siglent_sdm import SDMConfigureArgs, SiglentSDM
+from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
+from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.siglent_sdg import SiglentSDG
+from beamfind.sim.siglent_sdm import SimSiglentSDM
+from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.open import Vxi11
+from beamfind.workers import Health
+from tests.conftest import FakeClock
+from tests.test_own_port import ENTRY, bench, on_a_port
+from tests.test_server import text
+
+pytestmark = pytest.mark.anyio
+
+SHIFT = "its display stands still, until its Shift key is pressed"
+PANEL = SimpleNamespace(
+    in_remote=lambda sim: sim.remote,
+    take_back=lambda sim: sim.local(),
+    change=lambda sim: sim.panel(function="RES"),
+    setting="VOLTage:DC:IMPedance 10G",
+    other_setting="CONTinuity:THReshold:VALue 20",
+    query="CONFigure?",
+)
+
+
+class OnABus(SiglentSDM):
+    """The checks of a panel take only a meter on a bus for one that can't give it back."""
+
+    reached_by = (Vxi11(behind_adapter=True),)
+    vid = current_jacks = no_class_requests = None
+    models = tuple(replace(row, pid=None) for row in SiglentSDM.models)
+    identity_sequence = IdentitySequence()
+
+
+class SimOnABus(SimSiglentSDM):
+    def hear(self, data: bytes, end: bool) -> int:
+        self.handle(data)
+        return 0
+
+    def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
+        part = self.next_transfer(size)
+        return None if part is None else (0.0, *part)
+
+
+def rig_for(tmp_path, model="SDM3055"):
+    return meter_rig(SiglentSDM, partial(SimSiglentSDM, model), tmp_path)
+
+
+def configure(rig, **args):
+    return rig.driver.configure(rig.call, SDMConfigureArgs(**args))
+
+
+def notes(result) -> str:
+    return " ".join(result.notes)
+
+
+def acted(lines: list[str]) -> list[str]:
+    """What did more than ask: each setting and each measurement."""
+    return [line for line in lines if not line.endswith("?") or line == "READ?"]
+
+
+@pytest.mark.parametrize(
+    "family,sim,check",
+    [
+        *((SiglentSDM, SimSiglentSDM, c) for c in USBTMC_CHECKS if c[:2] != "a_"),
+        *((OnABus, SimOnABus, c) for c in NETWORK_CHECKS),
+    ],
+)
+async def test_conformance(family, sim, check, tmp_path):
+    check_driver(family)
+    await run_conformance(family, sim, tmp_path=tmp_path, panel=PANEL, only=check)
+
+
+NAMES = {"SDM3045X": "sdm3045x", "SDM3055": "sdm3055", "SDM3055-SC": "sdm3055sc"}
+NAMES |= {"SDM3065X": "sdm3065x", "SDM3065X-SC": "sdm3065xsc"}
+
+
+async def test_which_names_it_takes():
+    """An SDG can have the USB ID of an SDM3055, so setup asks once, for both drivers."""
+    both = SiglentSDG, SiglentSDM
+    assert "ee38" in {*SiglentSDG.pids()} & {*SiglentSDM.pids()}
+
+    def found(model):
+        return known_from(both, f"Siglent Technologies,{model},1234567,1.02.01.28")
+
+    for model, profile in NAMES.items():
+        assert found(model).driver is SiglentSDM
+        identity = found(model).identity
+        assert (identity.row.profile, identity.unconfirmed) == (profile, True)
+    assert found("SDG2042X").driver is SiglentSDG
+    assert found("SDM4065A") is None
+    ours = SiglentSDM(meter_unit(SiglentSDM))
+    for model in ("SDM3055X-E", "SDM3055A"):
+        assert not found(model).identity.row.supported
+        with pytest.raises(ToolError, match=f"doesn't support the {model} yet"):
+            ours.check_identity(found(model).reply)
+
+
+@pytest.mark.parametrize(
+    "model,low,megohms,nplc,part,wrong,right",
+    [
+        ("SDM3045X", 6, 6e6, 1, 1 / 6e4, (2, 100), ("0.6, 6, 60, 600", "0.3, 1 or 10")),
+        ("SDM3055", 2, 2e6, 10, 5e-6, (6, 100), ("0.2, 2, 20, 200", "0.3, 1 or 10")),
+        ("SDM3065X", 2, 1e6, 0.5, None, (6, 0.3), ("0.2, 2, 20, 200", "10 or 100")),
+    ],
+)
+async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_unit(
+    tmp_path, model, low, megohms, nplc, part, wrong, right
+):
+    async with rig_for(tmp_path, model) as rig:
+        sim = rig.sim
+        sim.hertz, sim.running = 60, False
+        for function, name, limit, speed, unit, meters in (
+            ("ac_volts", "VOLT:AC", 750, None, "V AC", "VAC"),
+            ("ohms_2w", "RES", megohms, nplc, "ohm", "OHM"),
+            ("ohms_4w", "FRES", 1e8, nplc, "ohm", "OHM"),
+            ("frequency", "FREQ", low, None, "Hz", "HZ"),
+            ("continuity", "CONT", None, None, "ohm", "OHM"),
+            ("diode", "DIOD", None, None, "V DC", "VDC"),
+            ("dc_volts", "VOLT", low, nplc, "V DC", "VDC"),
+        ):
+            sim.signal[name] = 0.5
+            asked = {"range": limit, "nplc": speed}
+            asked = {k: v for k, v in asked.items() if v is not None}
+            done = await configure(rig, function=function, **asked)
+            assert done.stopped is None and sim.function == name
+            [fresh] = (await rig.read()).readings
+            assert (fresh.unit, fresh.value, fresh.range) == (unit, 0.5, limit)
+            [latest] = (await rig.read(mode="latest")).readings
+            assert (latest.unit, latest.value) == (meters, 0.5)
+            assert latest.may_be_arbitrarily_old
+        if part is None:
+            await rig.set("FREQ:APER 0.001")
+            with pytest.raises(ToolError, match="how fine an SDM3065X's readings are"):
+                await rig.read(mode="settled")
+        else:
+            settled = await rig.read(mode="settled")
+            assert settled.settled and settled.tolerance == pytest.approx(
+                3 * part * low
+            )
+        for args, takes in zip(({"range": wrong[0]}, {"nplc": wrong[1]}), right):
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match=takes):
+                await configure(rig, **args)
+            assert acted(rig.lines[count:]) == []
+        # What only the panel can choose keeps its unit, and its range can be set.
+        sim.panel(function="CAP")
+        sim.signal["CAP"] = 1e-6
+        assert (await configure(rig, range=2e-6)).stopped is None
+        [reading] = (await rig.read()).readings
+        assert (reading.unit, reading.value, reading.range) == ("F", 1e-6, 2e-6)
+
+
+@pytest.mark.parametrize(
+    "function,values,signal,validity,value,unit,said",
+    [
+        ("VOLT", {}, 1.5, "ok", 1.5, "V DC", None),
+        ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
+        ("DIOD", {}, 2.5, "overload", None, "V DC", "many LEDs"),
+        ("CONT", {}, 2500.0, "overload", None, "ohm", "fixed 2 kohm range"),
+        ("VOLT", {"READ": "+9.91000000E+37"}, 0, "no_data", None, "V DC", None),
+        ("TEMP", {"UNIT:TEMP": "F"}, 70, "ok", 70, "°F", "the one connected"),
+        (
+            "PER",
+            {"FREQ:NULL": True, "FREQ:NULL:VAL": 1},
+            3,
+            "ok",
+            2,
+            "s",
+            "takes 1 off",
+        ),
+        ("CAP", {"CAP:NULL": True, "CAP:NULL:VAL": 0.01}, 0, "ok", -0.01, "F", "takes"),
+        ("VOLT:AC", {"CALC:SCAL": True}, 0.7745967, "ok", 0, "dBm", "are in dBm, not"),
+        ("VOLT", {"READ": "+1.5E+00,+1.6E+00"}, 0, None, None, None, None),
+        ("VOLT", {"READ": "+1.5E+00 VDC"}, 0, None, None, None, None),
+        ("VOLT", {"stored": [1.5, 1.6]}, 0, None, None, None, None),
+    ],
+)
+async def test_what_a_number_means(
+    tmp_path, function, values, signal, validity, value, unit, said
+):
+    async with rig_for(tmp_path) as rig:
+        sim = rig.sim
+        await rig.status()  # which takes the notes of a new connection
+        sim.running, sim.function, sim.signal[function] = False, function, signal
+        sim.stored = values.get("stored", [])
+        sim.garbled = {k: v for k, v in values.items() if k == "READ"}
+        sim.values |= {k: v for k, v in values.items() if k in sim.settings}
+        rig.driver.forget()  # or it says that somebody chose this
+        if validity is None:
+            with pytest.raises(AmbiguousIO, match="isn't one reading"):
+                await rig.read()
+            assert rig.lines[-1] == "READ?" and rig.health is Health.ABSENT
+            return
+        result = await rig.read()
+        [reading] = result.readings
+        assert (reading.validity, reading.unit) == (validity, unit)
+        assert reading.value == pytest.approx(value, abs=1e-6)
+        assert (said or "") in notes(result) and len(result.notes) == 1 + bool(said)
+
+
+@pytest.mark.parametrize(
+    "model,function,card",
+    [
+        ("SDM3065X-SC", "VOLT", "ON"),
+        ("SDM3055-SC", "VOLT", "1"),
+        ("SDM3055-SC", "VOLT", "?"),
+        ("SDM3065X-SC", "VOLT", "OFF"),
+        ("SDM3045X", "VOLT", None),
+        ("SDM3055", "CURR", None),
+        ("SDM3065X", "CURR:AC", None),
+    ],
+)
+async def test_nothing_is_set_or_measured_in_current_or_while_the_card_is_on(
+    tmp_path, model, function, card
+):
+    """A channel's value isn't the input's. A meter without a card isn't asked for it."""
+    async with rig_for(tmp_path, model) as rig:
+        sim, current, on = rig.sim, function != "VOLT", card in ("ON", "1", "?")
+        sim.panel(function=function)
+        sim.scanning, sim.channel = card == "ON", 7.0
+        sim.garbled = {"ROUT:SCAN": card} if card in ("1", "?") else {}
+        status = await rig.status()
+        assert ("scanner card is on" in notes(status)) is on
+        now = status.settings
+        assert now.range and now.null is False and now.scaling == "off"
+        assert now.amps_terminals == ("10A" if current else None)
+        calls = {
+            "configure": lambda: configure(rig, range="auto"),
+            "set": lambda: rig.set("CONT:THR:VAL 20"),
+            "read": rig.read,
+            "latest": lambda: rig.read(mode="latest"),
+        }
+        for name, call in calls.items():
+            count = len(rig.lines)
+            if on or (current and name != "latest"):
+                says = "scanner card is on" if on else "current, 10 A terminals"
+                with pytest.raises(ToolError, match=says):
+                    await call()
+                assert acted(rig.lines[count:]) == [] and sim.touched == []
+            else:
+                await call()
+            assert ("ROUTe:SCAN?" in rig.lines[count:]) is (card is not None)
+        if card == "OFF":  # and it comes on during a measurement
+            rig.after_reply("read", lambda n: setattr(sim, "scanning", True))
+            burst = await rig.read(mode="burst", count=3)
+            assert burst.readings == [] and "scanner card is on" in burst.reason
+
+
+async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_shift(
+    tmp_path, monkeypatch
+):
+    """Through the real service, by the meter's own network port."""
+    drivers = load_drivers(None) | {SiglentSDM.model: SiglentSDM}
+    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+    port = on_a_port(FakeClock(), sim=SimSiglentSDM)
+    entry = ENTRY.replace("keysight34461a", SiglentSDM.model)
+    async with bench(tmp_path, entry, port) as b:
+        sim, direct = b.meter.sim, {"instrument": "meter", "command": "VOLT:DC:IMP?"}
+        asked = (("command_query", direct), ("meter_read", {}), ("meter_status", {}))
+        for name, args in asked:
+            result = await b.call(name, **args)
+            assert SHIFT in str(result.structured_content["notes"]), text(result)
+        assert SiglentSDM.unsure in text(result) and "keep Dual off" in text(result)
+        assert "Front/Rear" not in text(result) and sim.remote
+        sim.settings["VOLT:RANG"] = (1000.0, (200.0, 1000.0))  # none between is taken
+        call = {"function": "dc_volts", "range": 20, "nplc": 1}
+        done = (await b.call("meter_configure", **call)).structured_content
+        assert "voltage.dc.range reads +2.00000000E-01, not 20" in done["stopped"]
+        assert done["sent"] == ["function VOLT"] and sim.values["VOLT:NPLC"] == 10
+        # Current on the second display is what Beamfind can't see, so the tools say it.
+        sim.beside = "CURR"
+        assert not (await b.call("meter_configure", nplc=1)).is_error and sim.touched
+        for tool in (SiglentSDM.read, SiglentSDM.configure):
+            said = " ".join(tool.__doc__.split())
+            assert "have the user switch Dual off first" in said and len(said) < 2000

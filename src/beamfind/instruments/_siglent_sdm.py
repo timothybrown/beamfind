@@ -1,0 +1,372 @@
+"""Siglent's SDM3045X, SDM3055 and SDM3065X multimeters. Nobody on the project owns one.
+
+Every command is from Siglent's SDM Series Programming Guide EN02A (PG). What holds at the
+panel is from the user manuals of the SDM3055, EN03B (UM), and of the SDM3045X, UM06034-E01A
+(UM45), and what owners saw is from what they wrote about theirs.
+
+Siglent took over the 34461A's commands, so ``TruevoltLike`` does most of it, and keeps the
+meter out of current: no manual says what a circuit in its one amps jack goes through as the
+function or the range changes. Three things are otherwise:
+
+- **The guide has no way back to local** and no question for errors or for a Front/Rear
+  switch. So the panel stays in remote until somebody presses Shift, and each setting is
+  read back. In remote the meter measures only when it's asked, as owners saw.
+- **The panel can show a second function beside the first (Dual),** and the guide has no
+  word for it. The second one can be current while ``FUNC?`` says volts, and the two ranges
+  may be one (UM p. 22). Beamfind can't see that, so its words warn of it.
+- **A model with a scanner card measures the card's channels** while that's on. It's asked
+  in each call, and gives only its status then. The guide has that question for those
+  models alone (PG p. 125).
+
+``READ?`` starts a measurement (PG p. 43), though the page of its own has the text of a
+command that reads old ones (PG p. 21). ``unsure`` says so.
+"""
+
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field
+
+from beamfind.config import UnitConfig
+from beamfind.effects import Effect
+from beamfind.instruments._no_current import (
+    FUNCTIONS,
+    ConfigureArgs,
+    ConfigureResult,
+    Function,
+    Settings,
+    StatusResult,
+    TruevoltLike,
+    _number,
+)
+from beamfind.instruments.base import CallContext, IdentitySequence, ToolError, tool
+from beamfind.meter.readings import ConfigurationChanged
+from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
+from beamfind.sim.siglent_sdm import SimSiglentSDM
+from beamfind.transports.open import Usbtmc, Vxi11
+from beamfind.workers import SequenceContext
+
+
+@dataclass(frozen=True)
+class SDMRow(MeterModelRow):
+    """One without ``functions`` is a model that Beamfind only knows by name. ``steps`` has
+    each speed and its last digit, as ``NoCurrentMeter.resolution``. ``card`` says whether
+    it can have a scanner card."""
+
+    functions: Mapping[str, Function] = field(default_factory=dict)
+    steps: Mapping[float, float | None] = field(default_factory=dict)
+    card: bool = False
+
+    @property
+    def supported(self) -> bool:
+        return bool(self.functions)
+
+
+def _functions(
+    volts: tuple[float, ...], megohms: tuple[float, ...], farads: tuple[float, ...]
+) -> dict[str, Function]:
+    """With the model's ranges (PG pp. 80, 87, 88, 101 and 110)."""
+    low = volts[0] * 1000
+    ohms = tuple(low * 10**n for n in range(4)) + tuple(m * 1e6 for m in megohms)
+    ac = (*volts, 750.0)
+    takes = {"VOLT": (*volts, 1000.0), "RES": ohms, "FRES": ohms}
+    takes |= dict.fromkeys(("VOLT:AC", "FREQ", "PER"), ac)
+    found = {
+        name: replace(kind, takes=takes.get(name, ()))
+        for name, kind in FUNCTIONS.items()
+        if name != "VOLT:RAT"
+    }
+    cap = Function("capacitance", "F", "capacitance", "capacitance", False, farads)
+    return found | {"CAP": cap}
+
+
+_FARADS = (2e-9, 2e-8, 2e-7, 2e-6, 2e-5, 2e-4)
+_SDM3045X = _functions((0.6, 6.0, 60.0, 600.0), (6, 60, 100), (*_FARADS, 0.01))
+_SDM3055 = _functions((0.2, 2.0, 20.0, 200.0), (2, 10, 100), (*_FARADS, 0.01))
+_SDM3065X = _functions(
+    (0.2, 2.0, 20.0, 200.0), (1, 10, 100), (*_FARADS, 2e-3, 0.02, 0.1)
+)
+# The speeds are at PG p. 83. An SDM3045X shows 4 1/2 digits at 10 and 1 and 3 1/2 at 0.3
+# (UM45 p. 11), and an SDM3055 5 1/2 at 10 and 4 1/2 at the others (UM p. 23). Siglent's
+# manuals don't say it of the SDM3065X: they only have the noise.
+# untested: sdm-settled
+_STEPS_3045X = {0.3: 1 / 6000, 1.0: 1 / 60000, 10.0: 1 / 60000}
+_STEPS_3055 = {0.3: 5e-5, 1.0: 5e-5, 10.0: 5e-6}
+_STEPS_3065X = dict.fromkeys((0.005, 0.05, 0.5, 1.0, 10.0, 100.0))
+
+
+def _row(model: str, pid: str | None, *more: Any, seen: bool = False) -> SDMRow:
+    return SDMRow(
+        "Siglent Technologies",
+        model,
+        pid,
+        seen,
+        frozenset(),
+        profile=model.lower().replace("-", ""),
+        from_manual=True,
+        **dict(zip(("functions", "steps", "card"), more)),
+    )
+
+
+# The guide has no USB ID. Owners saw ee38 on an SDM3055, which some SDG generators have too,
+# and 1208 on two SDM3065X-SC. Nobody named the SDM3045X's, or that of an SDM3055 with
+# firmware from 2019 on.
+# untested: sdm-usb-ids
+ROWS = (
+    _row("SDM3045X", None, _SDM3045X, _STEPS_3045X),
+    _row("SDM3055", "ee38", _SDM3055, _STEPS_3055, seen=True),
+    _row("SDM3055-SC", "ee38", _SDM3055, _STEPS_3055, True),
+    _row("SDM3065X", "1208", _SDM3065X, _STEPS_3065X),
+    _row("SDM3065X-SC", "1208", _SDM3065X, _STEPS_3065X, True, seen=True),
+    _row("SDM3055X-E", None),
+    _row("SDM3055A", None),
+)
+
+
+class SDMConfigureArgs(ConfigureArgs):
+    range: Literal["auto"] | float | None = Field(
+        default=None,
+        description=(
+            '"auto", or a range of this model. In volts, for frequency too: 0.2, 2, 20,'
+            " 200 and 1000, or 750 at the top for AC volts and frequency. An SDM3045X has"
+            " 0.6, 6, 60 and 600 below that. In ohms: 200 to 1e8, or from 600 on an"
+            " SDM3045X"
+        ),
+    )
+    nplc: float | None = Field(
+        default=None,
+        description=(
+            "Power line cycles for DC volts and ohms: 0.3, 1 or 10. On an SDM3065X 0.005,"
+            " 0.05, 0.5, 1, 10 or 100"
+        ),
+    )
+
+
+class SiglentSDM(TruevoltLike):
+    model = "siglent_sdm"
+    # Both links are marked, also so that setup asks for an SDG's driver and this one alike
+    # (``asks_alike``).
+    # untested: sdm-network
+    reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
+    models = ROWS
+    vid = "f4ec"
+    # untested: sdm-usb-ids
+    unlisted_ids = (
+        "It may be one of Siglent's SDM meters. Beamfind knows the USB IDs of only some"
+        " SDM3055 and SDM3065X. An SDM3045X, SDM3055 or SDM3065X with another one works by"
+        " its own network port. bench_scan's support_request has this one: please send it."
+    )
+    catalog_file = "siglent_sdm.json"
+    family_label = "Siglent SDM"
+    checked_text = None
+    untested_sentence = (
+        "Check the first readings against another meter, and keep Dual off."
+    )
+    # untested: sdm-read-is-new
+    # untested: sdm-second-display
+    unsure = (
+        "whether each reading is a new measurement on every firmware, and what the meter does"
+        " while its second display shows current"
+    )
+    absent_next_step = (
+        "check that the meter is switched on and its cable is in. The next call opens the"
+        " link again. An old measurement may still be running. If the panel doesn't react,"
+        " press Shift"
+    )
+    local_key = "Shift"
+    identity_sequence = IdentitySequence()
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to an SDM, since nobody has seen what"
+        " one does there"
+    )
+    wiring_keys = frozenset({"volts", "current", "vm_comp"})
+    current_jacks = frozenset({"10A", "none"})
+
+    # What differs from the base.
+    rear = False
+    # untested: sdm-no-error-list
+    error_list = False
+    gates = (0.001, 0.01, 0.1, 1)  # PG p. 82
+    # untested: sdm-panel-stays
+    gives_back = False
+    not_given_back = (
+        "The meter's panel stays in remote: it measures only when asked, and its display"
+        " stands still, until its Shift key is pressed."
+    )
+    continuity_open = "2 kohm"  # PG p. 45
+    # PG p. 47 has 2 V. UM45 p. 33 has a threshold that can be changed at the panel.
+    diode_open = (
+        "2 V across the diode test, or its threshold if that was changed at the panel, as"
+        " with many LEDs"
+    )
+    pulse = "voltage"  # no manual says how high
+    jack_conducts = "may still conduct to LO, whatever the meter shows"  # UM p. 4
+
+    _card = False  # whether the model can have a scanner card
+    _scan = "0"  # what an -SC last said of its card. Anything but off counts as on.
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: Path | None,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimSiglentSDM:
+        return SimSiglentSDM(clock=clock, serial=unit.instrument_serial)
+
+    # Who it is
+
+    def row_problem(self, row: MeterModelRow) -> str | None:
+        if not row.supported:
+            return f"Beamfind doesn't support the {row.idn_model} yet"
+        return None
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        super().on_connect(ctx)
+        assert ctx.unit.identity is not None
+        row = ctx.unit.identity.row
+        assert isinstance(row, SDMRow)
+        self.functions, self.resolution = row.functions, row.steps
+        self._card = row.card
+
+    # What its base asks for
+
+    def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
+        return {"amps_terminals": "10A"}  # the only ones
+
+    # untested: sdm-60-hz
+    def _reads_as(self, reply: str, sent: str | float) -> bool:
+        """At 60 Hz the panel has other names for three speeds (PG p. 84, and p. 3 of the
+        SDM3065X's service manual SM06036-E02F)."""
+        other = {0.005: 0.006, 0.05: 0.06, 0.5: 0.6}.get(sent)
+        same = other is not None and _number(reply) == other
+        return same or super()._reads_as(reply, sent)
+
+    # The scanner card
+
+    # untested: sdm-scan-card
+    def _settings(self, ctx: SequenceContext) -> Settings:
+        self._scan = ctx.query("scan").strip() if self._card else "0"
+        return super()._settings(ctx)
+
+    def _scans(self) -> str | None:
+        """What to say if the card is on, or may be."""
+        if self._scan in ("0", "OFF"):
+            return None
+        return (
+            "The meter's scanner card is on, or may be (ROUT:SCAN? gave"
+            f" {self._scan!r}), so what it measures can be one of the card's channels."
+            " Beamfind gives only its status while that's so."
+        )
+
+    def _not_while_scanning(self) -> None:
+        if said := self._scans():
+            raise ToolError(
+                said,
+                unit=self.unit.name,
+                next_step=(
+                    "have the user press Shift and switch the card's function off at the"
+                    " meter, then call this again"
+                ),
+            )
+
+    def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
+        self._not_while_scanning()
+        return super()._guard(ctx, begun=begun)
+
+    def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
+        now = super()._unchanged(ctx, before)
+        if said := self._scans():
+            raise ConfigurationChanged(said)
+        return now
+
+    def _state_notes(self, now: Settings) -> list[str]:
+        said = self._scans()
+        return [*([said] if said else []), *super()._state_notes(now)]
+
+    def _read(
+        self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]
+    ) -> ReadResult:
+        self._not_while_scanning()
+        now = self._seen
+        assert now is not None
+        if args.mode == "settled" and now.nplc and not self.resolution.get(now.nplc):
+            model = ctx.unit.identity.row.idn_model if ctx.unit.identity else "SDM"
+            raise ToolError(
+                "Beamfind can't judge when this reading has settled: Siglent's manuals"
+                f" don't say how fine an {model}'s readings are at this speed. It started"
+                " no measurement.",
+                unit=self.unit.name,
+                next_step="take a burst and compare its readings",
+            )
+        return super()._read(ctx, args, wall)
+
+    # The tools
+
+    @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
+        """Read the meter's function, range, trigger, null and scaling, and show Beamfind's
+        last reading. It works in a current function too and starts no measurement.
+        Like every call, it puts the meter in remote, where it measures only when asked and
+        the display stands still. Only the Shift key at its panel gives the panel back.
+        Beamfind can't see the meter's second display (Dual).
+        The meter can't say where the leads are. Check the wiring with the user. Null means
+        unknown or not applicable."""
+        return await self._passive(call, "status", self._status)
+
+    @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
+    async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
+        """Take one or more readings in the function that the meter is in.
+        "fresh" starts a measurement. "latest" gives the meter's last one, of unknown
+        age, and works in current too. "settled" (DC volts and ohms only, and not on an
+        SDM3065X) looks for three readings within three steps of the meter's resolution on
+        one range. "burst" takes count fresh readings, with statistics. Both use timeout_s
+        within a 60-second call.
+        In a current function, or if the function can't be read, only "latest" works. While
+        a scanner card is on, nothing does.
+        A fresh reading is refused if the meter waits for a trigger or has a null that
+        waits for its first reading.
+        Beamfind can't see the meter's second display (Dual). If it shows current, a
+        setting can disturb the circuit in the amps jack: have the user switch Dual off
+        first.
+        Resistance, continuity and diode tests pass current through the circuit, 1 mA in
+        the last two, with up to 8 V on open leads.
+        A reading isn't given if the settings changed while it was taken.
+        Each measurement gives a pulse at the rear VM Comp connector, as the panel's own
+        ones do.
+        The meter then stays in remote until the user presses its Shift key.
+        Check validity, partial, reason and notes before using a value."""
+        return await self._passive(
+            call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
+        )
+
+    # The input's limits are at UM pp. 4, 5 and 36. An SDM3055 may measure mains of 600 V, and
+    # an SDM3045X of 300 V (UM45 p. V), so that's what it says for all of them.
+    @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
+    async def configure(
+        self, call: CallContext, args: SDMConfigureArgs
+    ) -> ConfigureResult:
+        """Set the function, then the range, the speed and the trigger, and read each back.
+        Check the wiring first. Resistance, continuity and diode tests pass current through
+        the circuit, 1 mA in the last two, with up to 8 V on open leads.
+        Before hazardous voltages, go through the meter's input limits with the user: at
+        most 1000 V DC or 750 V AC from HI to LO, 500 V peak from LO to earth, 200 V peak
+        between the sense inputs, and on the mains 300 V AC, only at an outlet. No range is
+        a permission.
+        Beamfind can't see the meter's second display (Dual). If it shows current, a
+        setting can disturb the circuit in the amps jack: have the user switch Dual off
+        first.
+        It never selects current, and refuses every change while the meter is in current:
+        then the user chooses another function at the panel first. It refuses every change
+        while a scanner card is on, too.
+        Each function keeps its own range and speed. A change of function switches dB and
+        dBm off, and any change clears the stored readings.
+        Check sent, stopped and the settings read back."""
+        return await self._submit(
+            call, "configure", lambda ctx: self._configure(ctx, args)
+        )

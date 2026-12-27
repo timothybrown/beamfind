@@ -1,5 +1,5 @@
-"""What the 34461A's and the 34401A's drivers share: the guard that keeps them out of
-current, the readings, the settings and what frames each call.
+"""What the drivers of the 34461A, the 34401A and Siglent's SDM share: the guard that keeps
+them out of current, the readings, the settings and what frames each call.
 
 **Beamfind has no command that puts such a meter into a current function. It sends no
 setting and starts no measurement when the meter's last answer is current.** Either may
@@ -280,6 +280,7 @@ class NoCurrentMeter(MeterDriver):
 
     # untested: k34461a-no-current
     # untested: hp34401a-no-current
+    # untested: sdm-no-current
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
         """The function, asked now, if it isn't current. Nothing that changes the meter
         or starts a measurement goes out without this right before it. ``begun`` says

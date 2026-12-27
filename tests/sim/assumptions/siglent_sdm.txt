@@ -1,0 +1,91 @@
+# What the simulator in src/beamfind/sim/siglent_sdm.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. It's an SDM3045X, SDM3055 or SDM3065X
+# by its manual, the SDM Series Programming Guide EN02A, with the pages as printed. What the
+# guide doesn't say is marked as a guess. Where a harder guess was at hand, it's that one.
+# What isn't here is the 34461A's, in keysight34461a.txt.
+
+Identity: *IDN? gives Siglent Technologies, the model, the serial number and the firmware.
+The guide has the question without its answer (p. 15), and an SDM3055 of somebody's
+answered like that. The firmware is made up. Not yet settled on the bench.
+
+Functions: FUNC? gives the short name in double quotes, without the words that can be left
+out (pp. 65 and 66), and CONF? adds the range (p. 45). Guess: in continuity, diode tests and
+temperature there's no range in it. Not yet settled on the bench.
+
+Function memory: each function keeps its range and speed (p. 66), and a change of function
+switches dB and dBm off (p. 36). Frequency and period share the null, the voltage range and
+the gate time (pp. 76 to 82). Guess: 2-wire and 4-wire ohms share theirs, since the guide
+says that they're for all resistance measurements (pp. 84 to 88). Not yet settled on the
+bench.
+
+Ranges and speeds: each model has its own (pp. 71, 80, 83, 87, 88, 101 and 110). A fixed
+range switches automatic ranging off (p. 101). The meter rounds a number to one that it has
+(p. 16). Guess: to the next higher range. Not yet settled on the bench.
+
+60 Hz: guess: NPLC? gives 0.006, 0.06 and 0.6 for 0.005, 0.05 and 0.5, if it's set so. The
+guide says that the panel calls the first and the last so (p. 84), and Siglent's service
+manual has all three. Not yet settled on the bench.
+untested: sdm-60-hz
+
+Unknown commands: guess: the meter says nothing to one that it doesn't know or that's for
+another model, and changes nothing. The guide has no question for an error list. So
+SYST:ERR?, ROUT:TERM? and SYST:LFR? get no answer. Not yet settled on the bench.
+untested: sdm-no-error-list
+
+Remote: guess: every message puts the meter in remote, *IDN? too. There it measures only
+when it's asked, as owners saw. Guess: SYST:LOC does nothing. The Shift key gives the panel
+back, and then the meter measures by itself again (the SDM3055's user manual, p. 83), so a
+new last reading is there when the next message comes. Not yet settled on the bench.
+untested: sdm-panel-stays
+
+READ?: it clears the stored readings, measures and answers once every reading is done (pp.
+18 and 43). With an external or bus trigger, or a count without end, it never answers here
+(pp. 119 and 123). Guess: an old firmware, which is a switch, gives all the stored readings
+in place of a new one, as the page on READ? has it (p. 21). Not yet settled on the bench.
+untested: sdm-read-is-new
+
+Stored readings: every setting clears them (p. 18). Only the last one is kept here, but for
+that old firmware. Not yet settled on the bench.
+
+Last reading: DATA:LAST? gives a number and a unit, or 9.91E37 with a unit if there is none
+(p. 53). Guess: the units other than VDC. Not yet settled on the bench.
+
+Overload: 9.9E37 beyond a fixed range (p. 47), above 2 kohm in continuity (p. 46) and above
+the threshold in a diode test (p. 48), 2 V. Guess: a range goes up to 120% of its name. Not
+yet settled on the bench.
+
+Null: it's subtracted from each reading. Switched on, it takes the next reading as its value
+(pp. 97 to 100). Not yet settled on the bench.
+
+dB and dBm: dBm is against 600 ohms unless set otherwise, and dB is the difference from a
+reference that can be the next reading (pp. 33 to 37). A result out of bounds is 9.9E37 or
+-9.9E37 (p. 36). It can also be 0, which isn't modelled. Not yet settled on the bench.
+
+Trigger delay: guess: while it's automatic, TRIG:DEL? gives the one in use. The guide says
+that it goes by the function, the range and the speed (p. 121). Here it follows the range.
+Not yet settled on the bench.
+
+Time: guess: a measurement takes twice its integration time at 50 Hz, and a trigger delay of
+one's own on top. Not yet settled on the bench.
+
+Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
+sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
+untested: sdm-no-current
+
+Second display: the guide has no word for it. Guess: FUNC? names only the function of the
+main one. With current on the second, every setting and every measurement disturbs the
+circuit in the amps jack. Not yet settled on the bench.
+untested: sdm-second-display
+
+Scanner card: only a meter whose name ends in -SC has one here. ROUT:STAT? and ROUT:SCAN?
+give ON or OFF, as in the guide's example, where its table has 1 and 0 (p. 126). Guess:
+while the card is on, READ? gives what a channel measures. Guess: a meter without a card says
+nothing to these two. Not yet settled on the bench.
+untested: sdm-scan-card
+
+VM Comp: one pulse for each measurement (p. 19), the panel's too (guess). Not yet settled on
+the bench.
+
+Power: guess: the meter comes back with the settings it had. The SDM3055's user manual says
+that the ranges are automatic then (p. 22). Not yet settled on the bench.

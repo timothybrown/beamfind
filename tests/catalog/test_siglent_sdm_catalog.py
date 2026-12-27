@@ -4,12 +4,15 @@ the source of its commands, so each one that can be sent names its page there.""
 from pathlib import Path
 
 import pytest
+from conftest import INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse, render
 from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
+from beamfind.sim.siglent_sdm import SimSiglentSDM
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 SMALL, BIG = {"sdm3045x", "sdm3055", "sdm3055sc"}, {"sdm3065x", "sdm3065xsc"}
@@ -49,10 +52,23 @@ ROUT:TERM?|SYST:LFR?"""
 
 
 def test_what_can_be_sent_is_the_guides_for_that_model_and_never_reaches_too_far():
-    """Current, the card's relays, a reset, the stored readings and a measurement."""
+    """Current, the card's relays, a reset, the stored readings and a measurement. Each
+    simulated meter knows the guide's spellings, and not the catalog's."""
     catalog = load_catalog(CATALOGS / "siglent_sdm.json")
     pages = {e.header: e.page for e in load_index(CATALOGS / "siglent_sdm.index.json")}
-    sent: dict[tuple[str, bool], set[str]] = {}
+    clock, sent = FakeClock(), {}
+    names = ("SDM3045X", "SDM3055", "SDM3055-SC", "SDM3065X", "SDM3065X-SC")
+    sims = [SimSiglentSDM(name, clock=clock.monotonic) for name in names]
+    refused: list[int] = []
+
+    def goes(sim, form, value):
+        parsed = parse(catalog, f"{form.wire} {value}".strip())
+        sim._error = lambda code, words: refused.append(code)
+        sim.handle(render(parsed.form, parsed.args).encode() + b"\n")
+        clock.sleep(30)
+        assert parsed.kind == "set" or sim.next_transfer(512), form.wire
+        assert not {-113, -224} & {*refused}, form.wire
+
     for entry in catalog.entries:
         assert entry.page == pages[entry.header]
         for kind, effect in (("query", Effect.PASSIVE), ("set", Effect.CONFIGURE)):
@@ -67,6 +83,13 @@ def test_what_can_be_sent_is_the_guides_for_that_model_and_never_reaches_too_far
             assert all(
                 entry.page in page for t in cited.values() for page in t.values()
             )
+            values = [""]
+            for arg in form.args:
+                bounds = [f"{v:.10g}" for v in (arg.min, arg.max) if v]
+                values = arg.values or bounds or ['"VOLT"' if arg.max_len else "ON"]
+            for sim, name in zip(sims, names):
+                for value in values if name.lower().replace("-", "") in cited else ():
+                    goes(sim, form, value)
     assert sent["set", True] == set(OURS.split())
     assert sent["set", False] == set(DIRECT.split())
     assert sent["query", True] == {"READ"}
@@ -75,3 +98,6 @@ def test_what_can_be_sent_is_the_guides_for_that_model_and_never_reaches_too_far
         tool = "command_query" if "?" in command else "command_set"
         with pytest.raises(ToolError, match="wasn't sent"):
             _prepared(tool, catalog, "meter", command, None, "sdm3065xsc", True)
+    for assumed in sim_assumptions("siglent_sdm"):
+        assert "Not yet settled" in assumed and not INTERNAL.search(assumed), assumed
+        assert "(p. " in assumed or "(pp. " in assumed or "uess" in assumed, assumed
