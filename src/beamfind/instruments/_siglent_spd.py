@@ -39,7 +39,8 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 OUTPUTS: Final = ("CH1", "CH2")
 
 # untested: spd-volts-witness
-LIVE_VOLTS, LIVE_AMPS = 0.5, 0.01  # with this much an output isn't called off
+# With this much an output isn't called off. An SPD3303X-E's amps go in steps of 0.01.
+LIVE_VOLTS, LIVE_AMPS = 0.5, 0.02
 # untested: spd-volts-fall
 FALL_ROUNDS = 8  # about 3 s, as each takes 0.36 s with the link's pauses
 STILL_FALLING = 0.95  # of the volts of the round before, at most

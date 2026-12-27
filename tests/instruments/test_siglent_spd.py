@@ -30,14 +30,14 @@ LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
     "output,answers,live,why",
     [
         ("CH1", (0x04, 0.0, 0.0, 0x04), "off", None),
-        ("CH1", (0x05, 0.499, -0.009, 0x04), "off", None),  # at its current limit
+        ("CH1", (0x05, 0.499, -0.019, 0x04), "off", None),  # at its current limit
         ("CH1", (0x24, 0.0, 0.0, 0x24), "off", None),  # and CH2 is on
         ("CH2", (0x24, 5.0, 0.0, 0x26), "on", None),
         ("CH1", (0x14, 0.0, 0.0, 0x14), "on", None),  # set to 0 V, or after a trip
         ("CH1", (0x04, 5.0, 0.0, 0x04), "unknown", "off, but it measures 5.000 V"),
         ("CH1", (0x04, 0.5, 0.0, 0x04), "unknown", "such as a battery"),
         ("CH1", (0x04, -12.1, 0.0, 0x04), "unknown", "such as a battery"),
-        ("CH1", (0x04, 0.0, 0.01, 0x04), "unknown", "0.010 A"),
+        ("CH1", (0x04, 0.0, 0.02, 0x04), "unknown", "0.020 A"),
         ("CH2", (0x24, 0.0, 0.0, 0x04), "unknown", "0x24 and 0x4, which don't agree"),
         ("CH2", (0x04, 0.0, 0.0, 0x24), "unknown", "don't agree on CH2"),
         # In series and in parallel CH1 drives both, whatever CH2's own bit says.

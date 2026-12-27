@@ -85,7 +85,7 @@ def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[int, bool]:
         amps = _gives(three[1], channel, "CURRent")
         if None in (volts, amps) or three[2][0].detail["sent"] != STATUS:
             break
-        rounds, dead = rounds + 1, volts < 0.5 and amps < 0.01
+        rounds, dead = rounds + 1, volts < 0.5 and amps < 0.02
     return rounds, dead
 
 
