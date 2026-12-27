@@ -91,7 +91,8 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
-        """Send OFF for all of these outputs, and nothing else."""
+        """Send OFF for all of these outputs, and nothing else. If they're all there are, the
+        OFF of an output that can't be read may follow, one of the ``fixed_outputs``."""
 
     @abstractmethod
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
@@ -159,4 +160,5 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def fixed_outputs(self) -> Mapping[str, str]:
-        """Each output that no turn-off reaches, with the line that says so. No I/O."""
+        """Each output that no turn-off reaches, or of which nothing can show that it's off,
+        with the line that says so. No I/O."""

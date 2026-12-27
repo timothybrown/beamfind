@@ -454,9 +454,7 @@ def _claimed_by(app: App, vid: str, pid: str) -> dict[str, type[Driver]]:
     return {
         name: cls
         for name, cls in app.driver_classes.items()
-        if cls.vid is not None
-        and cls.vid.lower() == vid.lower()
-        and pid.lower() in cls.pids()
+        if f"{vid}:{pid}".lower() in cls.usb_ids()
     }
 
 
@@ -1166,7 +1164,8 @@ class _OnUsb:
         """Look for the instrument as ``entry``'s connection would."""
         root = self.app.scan_root
         assert root is not None and driver.vid is not None
-        find_usbtmc(driver.vid, driver.pids(), entry.usb_serial, sysfs_root=root)
+        pids = (*driver.pids(), *driver.other_ids)
+        find_usbtmc(driver.vid, pids, entry.usb_serial, sysfs_root=root)
 
 
 @dataclass(frozen=True)
@@ -2515,8 +2514,8 @@ def _check_against_instrument(
             device.serial or None, entry.usb_serial
         ):
             return False
-        ids = (device.vid.lower(), device.pid.lower())
-        return cls.vid is None or ids in {(cls.vid.lower(), p) for p in cls.pids()}
+        ids = f"{device.vid}:{device.pid}".lower()
+        return cls.vid is None or ids in cls.usb_ids()
 
     there = [device for device in map(_usb_device, list_usbtmc(root)) if finds(device)]
     if len(there) == 1:

@@ -81,6 +81,20 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
 
+### Siglent SPD3303X (`siglent_spd` driver)
+
+**We haven't tested this driver on a real supply yet.** Its commands are from Siglent's quick start. It connects over USB, not by its network port. [Its page](guide/siglent-spd3303x.md) says how to use it, why to look at its lights or a meter after a turn-off, and what to watch with a battery.
+
+| Model | CH1 and CH2 (each) | CH3 | USB ID | Bench-checked firmware |
+|---|---|---|---|---|
+| `SPD3303X`, `SPD3303X-E` | 32 V, 3.2 A | 2.5, 3.3 or 5 V, 3.2 A | `f4ec:1430` or `0483:7540` <!-- untested: spd-usb-ids --> | — |
+
+The ratings come from Siglent's quick start (EN_02A, pp. 12 and 13). **Not supported:** series and parallel, the supply's own timer, and the SPD3303C, SPD1168X, SPD1305X and the RS PRO and Teledyne LeCroy supplies that look the same.
+
+- **CH3 can't be read.** Beamfind never turns it on. A stop of CH1 and CH2 turns it off too.
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/siglent-spd3303x.md) with Claude.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)

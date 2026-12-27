@@ -240,6 +240,27 @@ stop bit, no flow control.
 - **Stopping it at the panel:** its power button, which always works. Its other keys can be
   locked while Beamfind uses it.
 
+### Siglent SPD3303X and SPD3303X-E (`siglent_spd`)
+
+Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
+
+- **Say first that we haven't tested this driver on a real supply, and that nobody has compared
+  its "off" with a meter yet.** After a turn-off, the user looks at the lights of its output keys
+  or a meter.
+- Give `volts` and `amps` for `CH1` and `CH2`, up to 32 V and 3.2 A. `supply_volts_cap` and
+  `supply_amps_cap` aren't possible.
+- **Ask what's on CH3 too, and put it in `wiring`.** Beamfind can't read CH3 and never turns it
+  on, but a stop of the whole supply turns it off.
+- **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
+  more, keeps that from reading off. Once the output's timer has run out, Beamfind sends all three
+  outputs an OFF every 10 seconds, until the battery is off.
+- **Have the user see that Ser, Para and the supply's own timers are off.** With one of them on,
+  Beamfind sets nothing and turns nothing on.
+- **Beamfind runs its timer.** An output stays on if the computer, the service or the cable fails.
+- **Stopping it at the panel:** if unsure, or if a lock shows on the screen, use the power switch.
+  Otherwise press the On/Off key below the number of each output whose light is on, and only
+  those. It toggles. Don't use All On/Off: it can turn everything on (QS p. 5).
+
 ## Generator
 
 The first points are a Tektronix's. A Siglent SDG has two channels and no Trigger Out: use its

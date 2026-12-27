@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from functools import partial
+from itertools import count
 from pathlib import Path
 
 import anyio
@@ -20,9 +21,11 @@ import pytest
 from beamfind import setup_record, setup_tools
 from beamfind.bench_tools import STATUS_READ_S
 from beamfind.cli import render_status
+from beamfind.doctor import _claims
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.siglent_spd import SimSiglentSPD
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
 from beamfind.sim.vxi11 import SimAnswerer
@@ -202,6 +205,44 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
         audited = [r for r in shown if r.get("unit") == "2-1"]
         assert [r["command"] for r in audited] == ["*IDN?"]
         assert audited[0]["session_id"] is not None
+
+
+@pytest.mark.parametrize("ids", [("f4ec", "1430"), ("0483", "7540")])
+async def test_an_instrument_is_known_by_either_pair_of_usb_ids(
+    tmp_path, bus, monkeypatch, ids
+):
+    """By setup, the udev rule and the service. One with half of each is another."""
+    path, clock = example_path(tmp_path), count()
+    sims = [SimSiglentSPD("SPD3303X-E", clock=clock.__next__) for _ in range(3)]
+    for n, (vid, pid) in enumerate([("0483", "1430"), ("f4ec", "7540"), ids]):
+        bus.plug(n, f"2-{n + 1}", sims[n], vid=vid, pid=pid, serial="A1")
+    find = partial(discovery.find_usbtmc, sysfs_root=bus.root, dev_root=bus.dev)
+    monkeypatch.setattr(discovery, "find_usbtmc", find)
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        *others, found = await identify(client, "2-1", "2-2", "2-3")
+        assert [other["outcome"] for other in others] == ["not_asked"] * 2
+        assert found["model"] == "SPD3303X-E" and found["channels"] == ["CH1", "CH2"]
+        limits = {name: {"volts": 6, "amps": 1} for name in found["channels"]}
+        entry = found["add"] | {"limits": limits, "wiring_date": "2026-12-27"}
+        entry |= {"wiring": dict.fromkeys(limits, "nothing")}
+        refused = await edit(client, "new", after=entry)
+        assert "nobody has confirmed" in text(refused), text(refused)
+        edited(await edit(client, "new", after=entry | {"unconfirmed": True}))
+        assert [[event.detail for event in sim.log] for sim in sims] == [
+            [],
+            [],
+            ["*IDN?"],
+        ]
+        unit = app.file_config.units["new"]
+        cls = app.driver_classes[unit.driver]
+        assert cls.open_transport(unit).usb_path == "2-3"
+        devices = edited(await client.call_tool("bench_scan"))["devices"]
+        [scanned] = [found for found in devices if found["unit"] == "new"]
+        assert "SPD3303X" in scanned["models"]
+    claimed = _claims(tmp_path / "none")
+    assert ids in claimed and ("0483", "1430") not in claimed
 
 
 async def test_identify_never_asks_a_workers_device(tmp_path, bus):

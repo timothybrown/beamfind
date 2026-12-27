@@ -1,0 +1,16 @@
+{
+  "alphabetical": 21,
+  "group_tables": 21,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from the text of Siglent's SPD3303X/3303X-E Quick Start EN_02A, chapter \"Remote control\" (pp. 25 to 32). Each page is the one printed at the foot, where the command's format stands. A script wrote the files.",
+    "scope": "Every command of the chapter. One that sets and asks has one header, without the question mark. TIMEr:SET's question is on the page after its format (p. 30). *LOCK and *UNLOCK are left out: only a page of Siglent's website has them.",
+    "headers": "As the format lines print them. The groups are the subsystems of the list on p. 26, but for the three common commands, which have none there.",
+    "discrepancies": "The example for MASKaddr is printed as MASKadd (p. 31). The two mode bits of the status have a value for independent and one for parallel, and none for series (p. 31)."
+  }
+}

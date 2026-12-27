@@ -290,6 +290,10 @@ class UsbtmcTransport(Transport):
     # The most bytes that one read asks for, where the family's link says so
     # (``Usbtmc.max_request``). None: as many as the reply may still have.
     max_request: int | None = None
+    # The family's pauses (``pace``), or None for a link that never waits.
+    _pauses: tuple[float, float] | None = None
+    _hurried = False  # whether the next message is a stop's, which can't wait
+    _last_talk = _next_send = 0.0
 
     def __init__(
         self,
@@ -315,6 +319,21 @@ class UsbtmcTransport(Transport):
         self._why = ""  # why it is poisoned
         self._barred: str | None = None  # why class requests are refused, if they are
         self._on_foreign: Callable[[ForeignTransport], None] | None = None
+
+    def pace(self, after_reply_s: float, after_set_s: float) -> None:
+        """From now on, wait between messages as ``LineTransport`` does: ``after_reply_s``
+        behind a reply, and ``after_set_s`` behind the opening, a clear and anything sent
+        that gets no reply. Only such a link has ``last_look`` (see ``Transport``)."""
+        self._pauses = after_reply_s, after_set_s
+        self.last_look: Callable[[], None] | None = None
+
+    def hurry(self, *, asks: bool = False) -> None:
+        """The next message is a stop. It waits only ``after_reply_s``, behind whatever went
+        either way last. What's sent after it waits as long as ever, also if the stop didn't
+        go out. With ``asks`` it's the question before a stop, on a new connection, and waits
+        as long as ever too: the stop comes right behind its answer, and a setting may just
+        have gone out on the connection before."""
+        self._hurried = not asks
 
     def bar_class_requests(
         self,
@@ -361,6 +380,7 @@ class UsbtmcTransport(Transport):
                 self._on_foreign(refusal)
             raise refusal
         self._port = port
+        self._talked()  # something sent on the connection before may just have arrived
 
     def close(self) -> None:
         port, self._port = self._port, None
@@ -368,16 +388,52 @@ class UsbtmcTransport(Transport):
             port.close()
 
     def send(self, command: str, deadline: float) -> None:
+        only_this = self._taken_out()
         port = self._usable()
         try:
             message = (command + "\n").encode("ascii")
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
+        self._pause(deadline, *only_this)
         self._write(port, message, command, deadline)
 
     def send_bytes(self, message: bytes, deadline: float) -> None:
         """Send one complete binary message verbatim. Keep its bytes out of errors."""
-        self._write(self._usable(), message, "binary message", deadline)
+        only_this = self._taken_out()
+        port = self._usable()
+        self._pause(deadline, *only_this)
+        self._write(port, message, "binary message", deadline)
+
+    def _talked(self, *, replied: bool = False) -> None:
+        """The next message waits from now on."""
+        if self._pauses is not None:
+            self._last_talk = self._clock()
+            self._next_send = self._last_talk + self._pauses[0 if replied else 1]
+
+    def _taken_out(self) -> tuple[bool, Callable[[], None] | None]:
+        """What's for this one message: whether it's in a hurry, and the worker's look."""
+        hurried, self._hurried = self._hurried, False
+        look = None
+        if self._pauses is not None:
+            look, self.last_look = self.last_look, None
+        return hurried, look
+
+    def _pause(
+        self, deadline: float, hurried: bool, look: Callable[[], None] | None
+    ) -> None:
+        """Wait until the next message may go, then look for a stop that came meanwhile.
+        If that raises, nothing was sent."""
+        if self._pauses is None:
+            return
+        due = self._next_send
+        if hurried:
+            due = min(due, self._last_talk + self._pauses[0])
+        if due >= deadline:
+            raise DeadlineExceeded("no time for the gap before the next command")
+        if (gap := due - self._clock()) > 0:
+            self._sleep(gap)
+        if look is not None:
+            look()
 
     def _write(
         self, port: KernelPort, message: bytes, command: str, deadline: float
@@ -394,6 +450,8 @@ class UsbtmcTransport(Transport):
             written = port.write(message)
         except OSError as error:
             raise self._ambiguous("write", _describe(error)) from error
+        finally:  # even a failed write may have reached the instrument
+            self._talked()
         if written != len(message):
             detail = f"short write: {written} of {len(message)} bytes"
             raise self._ambiguous("write", detail)
@@ -412,6 +470,7 @@ class UsbtmcTransport(Transport):
             raw = self._read_message(port, contract.max_bytes, end)
         except OSError as error:
             raise self._ambiguous("read", _describe(error)) from error
+        self._talked(replied=True)
         return _unwrap(contract, raw)
 
     def read_stb(self, deadline: float) -> int:
@@ -448,6 +507,7 @@ class UsbtmcTransport(Transport):
         except OSError as error:
             self._why = f"USBTMC clear failed: {_describe(error)}"
             raise TransportError(self._why) from error
+        self._talked()
         self.poisoned = False
         self._why = ""
 

@@ -192,7 +192,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
   `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter, and
   `korad_ka.py` defines `KoradKA`, model `korad_ka`, on a serial line. It's known by its cable
-  (`known_by_its_cable`): a stop sends its OFF before it asks who's there.
+  (`known_by_its_cable`): a stop sends its OFF before it asks who's there. `siglent_spd.py` defines
+  `SiglentSPD`, model `siglent_spd`, over USB. It's the first whose link keeps pauses there, and the
+  first with an output that nothing can read: a stop of all others sends that one its OFF too.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
   speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
@@ -559,10 +561,11 @@ in `TABLES` what it has in place of another table. A supply with other commands 
 than that. `tests/supply/made_up.py` has supplies that lack each of these things, and an `Adapter` for
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
-**A supply with one output isn't run through the conformance suite yet,** since most of its checks
-name three. For `korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
-over all tools instead, from a log that writes what went over the line down in the check's words
-(`tests/korad_log.py`, `tests/hp66xx_log.py`).
+**A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
+checks name three. For `korad_ka.py`, `hp66xx.py` and `siglent_spd.py` the supply check judges every
+test and a random play over all tools instead, from a log that writes what went over the line down in
+the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`). They share a rig,
+`supply_served` in `tests/instruments/korad_rig.py`.
 
 ### Share what the output classes share
 
@@ -613,6 +616,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   `Usbtmc()` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  If some of them have another vendor ID, put that pair in `other_ids`, as `("f4ec:1430",)`. It stands for every
+  model of the table.
   For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
   `bench_scan` should say about it. It's never sent anything.
   If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
@@ -710,20 +715,11 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
-  simulator, so there's nothing else to write:
-
-  ```python
-  class SlowTransport(UsbtmcTransport):
-      """It drops what comes sooner than 50 ms after the message before."""
-
-      def send(self, command, deadline):
-          super().send(command, deadline)
-          self._sleep(0.05)
-
-
-  class Slow(MeterDriver):
-      reached_by = (Usbtmc(SlowTransport),)
-  ```
+  simulator, so there's nothing else to write.
+  For one that loses what comes too soon after the message before, `Usbtmc(after_reply_s=0.1, after_set_s=0.3)` has the
+  link wait that long behind a reply, and behind a message that gets none. After the transport's `hurry()` the next message
+  waits only `after_reply_s`, whatever came before it. A stop may call `hurry()` only where a second OFF mends one that
+  came too soon, as `korad_ka.py`. `siglent_spd.py` doesn't.
   For an instrument whose USB link breaks at a long read, say how much may be asked for at once:
   `Usbtmc(max_request=16_384)`. A longer reply is then read in parts.
   With `no_class_requests` only the plain `UsbtmcTransport` goes, since Beamfind can't keep such a request from a transport it
