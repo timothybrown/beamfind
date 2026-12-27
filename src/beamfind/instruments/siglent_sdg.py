@@ -73,7 +73,8 @@ _WORDS: Final = {
 _BESIDE: Final = {"WVTP", "PERI", "AMPVRMS", "AMPDBM", "MAX_OUTPUT_AMP"}
 # With what on the levels that it shows aren't the signal's peaks, and why.
 _NOT_PEAKS: Final = {
-    "modulation": "modulation is on, and AM goes past the levels that are shown",
+    # untested: sdg-am-refused
+    "modulation": "modulation is on, and AM may go past the levels that are shown",
     "sweep": "a sweep is on, which Beamfind doesn't work out yet",
     "burst": "a burst is on, which Beamfind doesn't work out yet",
     "harmonics": "harmonics are on, and they come on top of the levels that are shown",

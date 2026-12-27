@@ -40,6 +40,13 @@
 - **What settles it:** For tracking, the sheet, step 13. No step yet for Wave Combine: CH1 off, CH2 on with only the scope on it, and Wave Combine switched on for CH2 at the panel.
 - **If it turns out fine:** Say what was seen on the page, in place of "we don't know yet", and in the refusal, in place of "maybe". Its text is in `depend` in `_two_channels.py`, for every family that uses it. The refusal stays until Beamfind works out both channels together.
 
+## sdg-am-refused
+
+- **What we do:** While a modulation is on, a channel's peaks count as unknown, since AM may go past the levels that are shown. Beamfind sets nothing on it and doesn't turn it on.
+- **What isn't known:** How high AM goes. By the manual the signal is half as high as set at a depth of 0 %, and as high as set at 120 % (UM p. 54). One owner measured ±1.1 V from 1 Vpp at 120 %, on an SDG2042X with 2.01.01.38R4. Another one measured 1.51 V peak to peak from 2 Vpp at 50 %, on an SDG2122X with 2.01.01.23R8, so less than what was set.
+- **What settles it:** The sheet, step 16, for 1 Vpp with AM at 50, 100 and 120 %.
+- **If it turns out fine:** If AM never went past what's set, say so in the refusal, in place of "may go past". It stays until Beamfind works out modulated signals. That would take the kind of modulation and its depth, and the highest that was measured.
+
 ## sdg-harmonics-unread
 
 - **What we do:** If the question for harmonics gets no answer, that call fails, and after a turn-off Beamfind goes on without it, until it's restarted or another firmware answers. The status and each approval then say that harmonics can't be read. A call under a grant is refused.
@@ -86,7 +93,7 @@
 
 - **What we do:** Each of the three USB IDs stands for all five models.
 - **What isn't known:** Which model has which. Owners saw two of them on an SDG2122X, `1102` and `ee38`.
-- **What settles it:** The sheet, step 16, which writes them down.
+- **What settles it:** The sheet, step 17, which writes them down.
 - **If it turns out fine:** Say in INSTRUMENTS.md which model was seen with which. Once every model has been seen with one ID only, correct `_ROWS`, and `rows_for_pid` can go.
 
 ## sdg-rear-sockets
