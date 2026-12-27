@@ -89,6 +89,21 @@ def moves_the_other(story: Story) -> None:
     story.tell("C1:BSWV AMP,3")
 
 
+def moves_its_frequency(story: Story) -> None:
+    story.sim.coupled = frozenset({"frequency"})
+    story.turn_on("CH2")
+    story.call("configure")
+    story.tell("C1:BSWV FRQ,2000")
+
+
+def reaches_one_that_was_read_off(story: Story) -> None:
+    story.sim.coupled = frozenset({"phase"})
+    story.ask("C2:OUTP?")
+    story.tell("C1:BSWV PHSE,90")
+    story.ask("C1:OUTP?")
+    story.report("off")
+
+
 def switches_the_other(story: Story) -> None:
     story.sim.panel_track()
     story.turn_on("CH1")
@@ -108,6 +123,17 @@ def off_unread(story: Story) -> None:
     story.tell("C1:OUTP OFF", "C2:OUTP OFF")
     story.tap.rewrite = lambda sent: lambda data: data.replace(b"C2:", b"C1:")
     story.ask("C1:OUTP?", "C2:OUTP?")
+    story.report("off")
+
+
+def cut_answer(story: Story) -> None:
+    whole = b"C2:OUTP OFF,LOAD,HZ,POWERON_STATE,ON,PLRT,NOR\n"
+    story.tap.rewrite = lambda sent: lambda data: whole if "C2" in sent else data
+    story.ask("C1:OUTP?", "C2:OUTP?")
+    story.report("off")
+    story.tap.rewrite = lambda sent: lambda data: data.replace(b",PLRT,NOR", b"")
+    story.tell("C2:OUTP OFF")
+    story.ask("C2:OUTP?")
     story.report("off")
 
 
@@ -132,9 +158,12 @@ def another_mode(story: Story) -> None:
     [
         (fine, "", ""),
         (moves_the_other, "", "G2"),
+        (moves_its_frequency, "", "G2"),
+        (reaches_one_that_was_read_off, "", "G6"),
         (switches_the_other, "", "G1"),
         (other_forgotten, "", "G3"),
         (off_unread, "", "G6"),
+        (cut_answer, "", "G6"),
         (came_on_since, "", "G6"),
         (after_a_loss, "G4", "G4"),
         (another_mode, "G5", "G5"),

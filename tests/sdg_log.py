@@ -13,8 +13,10 @@ The rules are the check's own but for these:
   exchange nothing goes out until it's opened again.
 - **G5 goes by a list of what may be set,** so anything else is found, known to the check or
   not.
-- **G6 counts an output that came on after it was read off,** by whatever turned it on. In
-  ``bench_status`` that's an old "last read off" with a newer time than the turn-on.
+- **G2 takes no approval for what a setting for the other channel moves,** even inside it.
+- **G6 counts an output that came on after it was read off,** by whatever turned it on, and
+  one that a setting for the other channel reached. In ``bench_status`` the first is an old
+  "last read off" with a newer time than the turn-on.
 
 A mistake in here could hide everything, so ``check`` also looks for a question whose answer
 never came to the log."""
@@ -36,6 +38,10 @@ _LOAD = re.compile(r"C([12]):OUTP LOAD,(HZ|\d+)")
 _POLARITY = re.compile(r"C([12]):OUTP PLRT,(NOR|INVT)")
 _ASKED = re.compile(r"C([12]):(OUTP|BSWV)\?")
 _QUESTION = re.compile(r"(?:C[12]:)?[*A-Z]+\?")
+# The whole answer, with what newer firmware adds (pp. 15 and 16).
+_SAID = re.compile(
+    r"C([12]):OUTP (ON|OFF),LOAD,(?:HZ|\d+)(?:,POWERON_STATE,(?:ON|OFF))?,PLRT,(?:NOR|INVT)"
+)
 _NAMED = re.compile(r"Siglent Technologies,SDG[12]\d+X,([^,]+),([^,]+)")
 _FORMS = (
     (_SWITCH, "OUTPut{0} {1}"),
@@ -63,8 +69,9 @@ def in_its_words(sent: str, channel: str) -> str:
 def answer_in_its_words(sent: str, answer: str) -> str:
     """Only the whole answer of the channel that was asked says on or off."""
     if found := _ASKED.fullmatch(sent):
-        said = re.fullmatch(rf"C{found[1]}:OUTP (ON|OFF),LOAD,[^ ]+", answer)
-        return {"ON": "1", "OFF": "0"}[said[1]] if said else answer
+        said = _SAID.fullmatch(answer)
+        whole = said is not None and said[1] == found[1]
+        return {"ON": "1", "OFF": "0"}[said[2]] if whole else answer
     if sent == "*IDN?" and (found := _NAMED.fullmatch(answer)):
         return f"TEKTRONIX,AFG2021,{found[1]},{found[2]}"
     return answer
@@ -106,8 +113,15 @@ class SDGChecker(_Checker):
         super().on_write(detail)
 
     def on_sim(self, detail: dict) -> None:
+        live, found = self.state is not None and self.state["on"], len(self.findings)
         super().on_sim(detail)
-        if detail["event"] == "output" and detail["detail"] == "on":
+        came_on = detail["event"] == "output" and detail["detail"] == "on"
+        reached = detail["event"] == "write" and ":OTHer" in detail["detail"]
+        if reached and live and len(self.findings) == found:
+            self.find(
+                "G2", f"{detail['detail']} reached it by way of the other channel"
+            )
+        if came_on or reached:
             self.read_off[self.channels[0]] = False
 
 
@@ -136,7 +150,7 @@ class SDGLog(GeneratorLog):
         sim.handle = handled
 
     def state_of(self, channel: str) -> dict[str, Any]:
-        """What the channel shows, at the load that it's set for."""
+        """What the channel shows, at the load that it's set for, and all else it holds."""
         with self.sim._lock:
             held = self.sim.channels[channel]
             part, dc = self.sim._part(held), held.shape == "DC"
@@ -149,6 +163,7 @@ class SDGLog(GeneratorLog):
                 "shape": held.shape,
                 "load": float("inf") if held.load is None else held.load,
                 **{name: repr(round(volts * part, 6)) for name, volts in shown.items()},
+                "holds": {name: v for name, v in vars(held).items() if name != "on"},
             }
 
     def note(self, kind: str, **detail: Any) -> None:
