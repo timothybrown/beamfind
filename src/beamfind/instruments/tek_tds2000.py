@@ -225,6 +225,7 @@ class TekTDS2000(TekTDSScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    unsure = "whether its count of recordings goes back to 0 when it should"
     absent_next_step = (
         "check that the scope is switched on and its rear USB port is connected. An early"
         " TDS1000B or TDS2000B may need newer firmware for USB. The next call opens the"

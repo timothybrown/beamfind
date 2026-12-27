@@ -137,9 +137,8 @@ class HP34401A(NoCurrentMeter):
     bench_sheet = "meter34401a"
     family_label = "HP 34401A"
     checked_text = None
-    untested_sentence = (
-        "Check the first readings against another meter. Report any refused command."
-    )
+    untested_sentence = "Check the first readings against another meter."
+    unsure = "what its amps jack does while the meter is in another function"
     absent_next_step = (
         "check that the meter and the adapter are on, that the GPIB cable is in, and that"
         " the meter's I/O MENU has the address in the bench file's link, HP-IB and SCPI."

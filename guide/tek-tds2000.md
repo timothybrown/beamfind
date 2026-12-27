@@ -2,7 +2,7 @@
 
 These small Tektronix scopes are reached over the USB port on their back. Claude finds one with `bench_scan` and [adds it with you](bench-file.md). The tools are those on [the scope page](scope.md), but for the digital lines.
 
-**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's programmer manual (077-0444-03, "PM" below). [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until somebody has. The [bench sheet](../bench-sheets/scope-tds2000.md) would do that.
+**We haven't tested this on a real scope yet.** The commands come from Tektronix's programmer manual (077-0444-03, "PM" below). We still have some questions, above all whether the scope's count of recordings goes back to 0 when it should. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-tds2000.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 ## Which scopes
 
