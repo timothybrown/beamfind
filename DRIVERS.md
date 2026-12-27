@@ -707,20 +707,10 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
-  simulator, so there's nothing else to write:
-
-  ```python
-  class SlowTransport(UsbtmcTransport):
-      """It drops what comes sooner than 50 ms after the message before."""
-
-      def send(self, command, deadline):
-          super().send(command, deadline)
-          self._sleep(0.05)
-
-
-  class Slow(MeterDriver):
-      reached_by = (Usbtmc(SlowTransport),)
-  ```
+  simulator, so there's nothing else to write.
+  For one that loses what comes too soon after the message before, `Usbtmc(after_reply_s=0.1, after_set_s=0.3)` has the
+  link wait that long behind a reply, and behind a message that gets none. Before a stop, call the transport's `hurry()`:
+  the next message then waits only `after_reply_s`, whatever came before it.
   For an instrument whose USB link breaks at a long read, say how much may be asked for at once:
   `Usbtmc(max_request=16_384)`. A longer reply is then read in parts.
   With `no_class_requests` only the plain `UsbtmcTransport` goes, since Beamfind can't keep such a request from a transport it

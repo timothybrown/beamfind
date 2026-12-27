@@ -118,6 +118,47 @@ def test_a_link_asks_for_no_more_at_once_than_its_family_allows(most):
         assert asked[0] == (most or 50_001) and max(asked) == asked[0]
 
 
+@pytest.mark.parametrize("paced", [True, False])
+def test_a_link_with_pauses_keeps_them_and_a_stop_meanwhile_holds_a_message_back(paced):
+    """However its transport is made. One without them never waits and never looks."""
+    clock = FakeClock(start=0)
+    times = {"clock": clock.monotonic, "sleep": clock.sleep}
+    device = ScriptedDevice({b"Q?\n": [(b"7\n", True, 0.05)]}, clock.monotonic)
+
+    def port():
+        return SimKernelPort(device, **times)
+
+    def look():
+        looks.append(clock.now)
+        raise RuntimeError("a stop")
+
+    link = Usbtmc(after_reply_s=0.1, after_set_s=0.3) if paced else Usbtmc()
+    found = link._own(UsbtmcTransport(port, StbMode.NONE, **times))
+    for t in (found, link.over(Driver, None, port, **times)):
+        sent, looks, began = [], [], clock.now
+        t.open()
+        for command in ("SET1", "Q?", "Q?", "SET2", "OUT0", "Q?"):
+            if command == "OUT0":
+                t.hurry()
+            t.send(command, clock.now + 9)
+            sent.append(clock.now - began)
+            if command == "Q?":
+                assert t.receive(LINE, clock.now + 9) == b"7"
+        # 0.3 s after the opening and each set, 0.1 s after a reply, also before a stop.
+        after = (
+            [0.3, 0.6, 0.75, 0.9, 1.0, 1.3] if paced else [0, 0, 0.05, 0.1, 0.1, 0.1]
+        )
+        assert sent == pytest.approx(after, abs=0.021)  # a read looks every 10 ms
+        assert hasattr(t, "last_look") is paced  # the worker goes by that
+        if paced:
+            t.last_look = look
+            with pytest.raises(RuntimeError):
+                t.send("OUT1", clock.now + 9)
+            assert looks == [pytest.approx(began + 1.45, abs=0.03)] and not t.poisoned
+            t.send("OUT0", clock.now + 9)  # it was for the one message
+            assert device.received[-1] == b"OUT0\n" and b"OUT1\n" not in device.received
+
+
 def test_mav_polled_until_set():
     t, port, _, clock = make({b"MEAS?\n": [(b"1.5\n", True, 0.2)]}, StbMode.POLL)
     assert query(t, clock, "MEAS?") == b"1.5"

@@ -42,11 +42,15 @@ if TYPE_CHECKING:
 class Usbtmc:
     """USB, by the driver's USB IDs and the instrument's serial number. ``max_request`` is
     the most bytes to ask for at once, for an instrument whose link breaks at more. The
-    read of a longer reply goes on until its end."""
+    read of a longer reply goes on until its end. ``after_reply_s`` and ``after_set_s`` are
+    the least time to the next message, for one that loses what comes too soon: from the end
+    of a reply, and from a message that gets none (``UsbtmcTransport.pace``)."""
 
     transport: type[UsbtmcTransport] = UsbtmcTransport
     untried: bool = False
     max_request: int | None = None
+    after_reply_s: float = 0.0
+    after_set_s: float = 0.0
     kind: ClassVar[Literal["usbtmc"]] = "usbtmc"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
@@ -77,9 +81,15 @@ class Usbtmc:
                 node=found.node,
                 device=found.device,
             )
+        return self._suited(found)
+
+    def _suited(self, made: UsbtmcTransport) -> UsbtmcTransport:
+        """With what the family says about its link."""
         if self.max_request is not None:
-            found.max_request = self.max_request
-        return found
+            made.max_request = self.max_request
+        if self.after_reply_s or self.after_set_s:
+            made.pace(self.after_reply_s, self.after_set_s)
+        return made
 
     def over(
         self,
@@ -88,10 +98,7 @@ class Usbtmc:
         open_port: Callable[[], Any],
         **how: Any,
     ) -> Transport:
-        made = self.transport(open_port, cls.stb_mode, **how)
-        if self.max_request is not None:
-            made.max_request = self.max_request
-        return made
+        return self._suited(self.transport(open_port, cls.stb_mode, **how))
 
 
 @dataclass(frozen=True)
