@@ -804,6 +804,10 @@ class Tek2400(AnalogScope):
         if parsed.entry.id == "channel.position" and parsed.kind == "set":
             self._check_position(parsed.args["x"], parsed.args["divisions"])
 
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        if parsed.entry.id.startswith("counter"):
+            self._counted = None
+
     def _check_position(self, channel: int, divisions: float) -> None:
         if channel > 2 and abs(divisions) > 4:
             raise ToolError(
