@@ -138,9 +138,9 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 **Tried on one TDS 784C,** a 754C that was upgraded to a 784C, with firmware v5.0e (2026-12-25): settings, recordings, screenshots and setups, and an input at 50 Ω (2026-12-26), but not Force Trig at the panel. Nobody has tried a TDS 540C or an ordinary 754C: their commands come from Tektronix's manual. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds.md) would confirm another one.
 
-- **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet.
+- **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet. <!-- untested: tek-tds-540c-picture -->
 - **An input at 50 Ω takes 5 V rms and no more.** Claude can switch it on, without an approval prompt, and has to give the highest voltage there.
-- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
+- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model. <!-- untested: tek-tds-other-models -->
 
 ### Tektronix TDS1000B to TBS1000B (`tek_tds2000` driver)
 
