@@ -176,7 +176,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **At the panel,** in the same menu, the person sets CH1's output mode to **Gated** and its polarity to **Pos**. **Nothing is on the back yet.**
 - **Then:** `gen_status()`. **Expect:** CH1 `unknown`, and its reason names the Gated mode. CH2 `off`.
 - **Ask:** "Press CH1's Output key once. Is it lit? What does the scope show?"
-- **Then:** `gen_output_off(channels=["CH1"])`. **Expect:** CH1 `unknown`, and the result says how to end that. This isn't a **Stop** here. Beamfind sends the OFF again every ten seconds until the mode is Normal, so the person may have to press **Help** more than once from here on.
+- **Then:** `gen_output_off(channels=["CH1"])`. **Expect:** CH1 `unknown`, and the result says how to end that. This isn't a **Stop** here. By the network port, Beamfind sends the OFF again every ten seconds until the mode is Normal. So the person may have to press **Help** more than once from here on.
 - **Ask:** "Is CH1's key dark? What does the scope show?" Then: "Set the polarity to **Neg**. What does the scope show now, and is the key still dark?" **A sine with the key dark is the most useful thing this step can find.**
 - **If the person has a signal of 3.3 to 5 V:** they connect it to **CH1/Sync/Ext Mod/Trig/FSK** on the back, switched off. **Ask:** "What does the scope show with it off, and with it on? And with the polarity at **Pos**, off and on?" The key stays dark throughout. **Take that cable off before the mode goes back to Normal:** the socket is an output then.
 - Ask the person to set the mode back to **Normal**. Wait 15 seconds, then `gen_status()`. **Expect:** both `off`. **Ask:** "Are both keys dark, and is the scope at 0 V?"

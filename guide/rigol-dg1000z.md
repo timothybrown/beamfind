@@ -73,7 +73,7 @@ These are from Rigol's user's guide (UG pp. 5-1 to 5-3). At 50 Ω the levels are
 
 With the output mode set to Gated, a signal at the back decides whether the output is live (PG p. 2-57). With a negative gate that can be so with nothing connected there (PG p. 2-55). **We don't know whether an OFF still wins then, so Beamfind never calls such an output off:** it's `unknown`. <!-- untested: dg1000z-gated-unknown -->
 
-A stop sends its OFF all the same, and says why it can't be sure. To end that, press **Utility**, **Channel Set**, **Output Set**, and set the mode to **Normal**. Until then Beamfind sets nothing on that channel and doesn't turn it on. After a stop it also sends its OFF again every ten seconds, so you may have to press **Help** more than once.
+A stop sends its OFF all the same, and says why it can't be sure. To end that, press **Utility**, **Channel Set**, **Output Set**, and set the mode to **Normal**. Until then Beamfind sets nothing on that channel and doesn't turn it on. By the network port it also goes on with a stop, and sends the OFF again every ten seconds. So you may have to press **Help** more than once.
 
 ## Range hold
 
