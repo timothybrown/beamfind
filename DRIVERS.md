@@ -1063,6 +1063,10 @@ flag to false. All shipped catalogs turn it on.
    For a number right behind its command, as in `VSET1:5.00`, end the set's `wire` in `:` and give its
    one argument `decimals`. It's always sent with that many, and one with more is refused, not rounded.
    A direct command has to be spelled the same way.
+   A command can name a setting by a second word: `CH1 VOLts:0.1`, or `C1:OUTP LOAD,50`. Give each setting an
+   entry with both words in its `pattern`, end the set's `wire` in that `:` or `,`, and give it one argument.
+   For a number that needs more than six decimals, `places` says how many. For one that takes words too, such
+   as `HZ` for High Z, `words` has them.
 2. Verify the exact text on the bench before allowing a query. Record the date and firmware in the
    form's `verified_on_bench`. Omit that field for an unverified query so the worker refuses it.
    A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with

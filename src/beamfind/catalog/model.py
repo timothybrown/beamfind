@@ -119,7 +119,8 @@ _INFIX = r"<[a-z]+>"
 _PATTERN = re.compile(
     rf"(?:\[{_MNEMONIC}:\])*{_MNEMONIC}(?:{_INFIX})?"
     rf"(?:\[:{_MNEMONIC}\]|:{_MNEMONIC}(?:{_INFIX})?)*"
-    # A second word, for an instrument that names a setting there: ``CH1 VOLts:0.1``.
+    # A second word, for an instrument that names a setting there: ``CH1 VOLts:0.1``, or
+    # ``C1:BSWV FRQ,1000``.
     rf"(?: {_MNEMONIC}(?:{_INFIX})?)?"
 )
 _NODE = re.compile(rf"(\[)?[: ]?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
@@ -133,7 +134,7 @@ _VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 # Printable ASCII without spaces, but for the one before a second word.
-_WIRE_TEXT = re.compile(r"[!-~]+(?: [!-~]+:)?")
+_WIRE_TEXT = re.compile(r"[!-~]+(?: [!-~]+[:,])?")
 # The replies that carry data. A set form with one of them is a request: it answers,
 # so only the driver sends it, and the worker reads its reply. The meter's prompt
 # isn't data: a set form answered by it is an ordinary set form.
@@ -264,6 +265,12 @@ class Argument(_Model):
     # ``VSET1:5.00``. Only after a wire that ends in a colon (``Form.glued``). Serialized
     # only when set, as ``nr3``.
     decimals: int | None = Field(default=None, ge=0, exclude_if=lambda n: n is None)
+    # For a number too small for six decimals, on an instrument that wants no exponent: it
+    # may have this many, as in ``0.0000000084``. Serialized only when set, as ``nr3``.
+    places: int | None = Field(default=None, gt=6, exclude_if=lambda n: n is None)
+    # Words that a number's place takes too, in capitals, such as HZ for High Z.
+    # Serialized only when set, as ``nr3``.
+    words: list[str] = Field(default=[], exclude_if=lambda words: not words)
 
     @field_validator("values")
     @classmethod
@@ -303,6 +310,12 @@ class Argument(_Model):
             raise ValueError(
                 "a safety argument takes plain decimal numbers only, so it can't be nr3"
             )
+        if (self.places or self.words) and (
+            self.type is not ArgType.NUMBER or self.nr3 or self.decimals is not None
+        ):
+            raise ValueError("places and words are for plain numbers")
+        if self.words and self.safety:
+            raise ValueError("a safety argument takes numbers only, so no words")
         return self
 
 
@@ -363,11 +376,12 @@ class Form(_Model):
         return self._entry_refused
 
     @property
-    def glued(self) -> bool:
-        """Whether its one argument follows its wire, which ends in a colon, with no space
-        between: one with ``decimals`` (``VSET1:5.00``), or after a second word
-        (``CH1 COUpling:DC``)."""
-        return " " in self.wire or any(arg.decimals is not None for arg in self.args)
+    def glued(self) -> str:
+        """The colon or comma that its wire ends in, if its one argument follows that with
+        no space between: one with ``decimals`` (``VSET1:5.00``), or after a second word
+        (``CH1 COUpling:DC``, ``C1:OUTP LOAD,50``). Else nothing."""
+        fixed = any(arg.decimals is not None for arg in self.args)
+        return self.wire[-1:] if " " in self.wire or fixed else ""
 
     @model_validator(mode="after")
     def _optional_last(self) -> Self:
@@ -456,7 +470,7 @@ class Form(_Model):
         """What a citation calls ``text``, a rendering of this form: a query's exact
         text, or a set's without its arguments."""
         if self.glued:
-            return "".join(text.rpartition(":")[:2])
+            return "".join(text.rpartition(self.glued)[:2])
         return text if self.wire.endswith("?") else text.split(" ", 1)[0]
 
     def _join(self, entry: Entry) -> None:
@@ -533,7 +547,7 @@ def _check_wire(kind: str, form: Form) -> None:
         raise ValueError(
             f"the {kind} wire {wire!r} must be the header alone:"
             " printable ASCII, with no ';' and no space but before a second word that"
-            " ends in ':'"
+            " ends in ':' or ','"
         )
     shape = [(arg.type, arg.optional) for arg in form.args]
     if any(arg.decimals is not None for arg in form.args) and not (
@@ -543,7 +557,9 @@ def _check_wire(kind: str, form: Form) -> None:
             "decimals are for the one number after a wire that ends in ':'"
         )
     if form.glued and [optional for _, optional in shape] != [False]:
-        raise ValueError(f"the {kind} wire {wire!r} ends in ':', so it takes one value")
+        raise ValueError(
+            f"the {kind} wire {wire!r} ends in {form.glued!r}, so it takes one value"
+        )
     if kind == "query":
         if not wire.endswith("?") or wire.count("?") != 1:
             raise ValueError(f"the query wire {wire!r} must end in its only '?'")
@@ -716,7 +732,7 @@ class Catalog(_Model):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
             if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
                 header = header.upper()
-            header = header.removesuffix(":") if form.glued else header
+            header = header.removesuffix(form.glued)
             header = header.removeprefix(":").removesuffix("?")
             if match_header(entry.pattern, header, long_only=True) != filled:
                 raise ValueError(

@@ -1227,11 +1227,11 @@ def test_a_value_glued_to_its_command(text, args):
             render(parsed.form, args | {"volts": args["volts"] + 0.005})
 
 
-def _setting(name, word, arg):
-    """A Tektronix setting of a channel, whose name is the second word."""
+def _setting(name, word, arg, end=":"):
+    """A setting of a channel, whose name is the second word."""
     head = {"id": f"channel.{name}", "header": "CH1", "pattern": f"CH<x> {word}"}
-    form = {"wire": f"CH{{x}} {word}:", "effect": "CONFIGURE", "args": [arg]}
-    form["manual_by_profile"] = {"scope": [f"CH{x} {word}:" for x in (1, 2)]}
+    form = {"wire": f"CH{{x}} {word}{end}", "effect": "CONFIGURE", "args": [arg]}
+    form["manual_by_profile"] = {"scope": [f"CH{x} {word}{end}" for x in (1, 2)]}
     return _TOLD | head | {"infixes": {"x": [1, 2]}, "set": form}
 
 
@@ -1246,6 +1246,15 @@ SECOND_WORDS = {
             "coupling",
             "COUpling",
             {"name": "to", "type": "enum", "values": ["AC", "DC"]},
+        ),
+        _setting(
+            "load", "LOAD", {"name": "ohms", "type": "number", "words": ["HZ"]}, ","
+        ),
+        _setting(
+            "rise",
+            "RISE",
+            {"name": "s", "type": "number", "min": 1e-9, "max": 1e6, "places": 10},
+            ",",
         ),
         _TOLD
         | {"id": "channel", "header": "CH1", "pattern": "CH<x>"}
@@ -1278,7 +1287,15 @@ SECOND_WORDS = {
         ("CH1 COU:dc", "CH1 COUpling:DC"),
         ("CH1?", "CH1?"),
         ("CH1? probe", "CH1? PROBE"),
+        ("ch1 load,50", "CH1 LOAD,50"),
+        ("CH2 LOAD,hz", "CH2 LOAD,HZ"),
+        ("CH1 RISE,0.0000000084", "CH1 RISE,0.0000000084"),
+        ("CH1 RISE,22.4", "CH1 RISE,22.4"),
+        ("CH1 RISE,1000000", "CH1 RISE,1000000"),
         # No other separator, no second setting, and nothing beside the value
+        *((text, None) for text in ("CH1 LOAD,50,RISE,1", "CH1 LOAD:50", "CH1 LOAD,")),
+        *((text, None) for text in ("CH1 VOLts,0.1", "CH1 LOAD 50", "CH1 LOAD,HZ,50")),
+        *((text, None) for text in ("CH1 RISE,8.4e-09", "CH1 RISE,0.0000000008")),
         *((text, None) for text in ("CH1:VOLts:0.1", "CH1 VOLts 0.1", "CH1 VOLts:")),
         *((text, None) for text in ("CH1 VOLts:0.1,COUpling:DC", "CH1 VOLts:DC")),
         *((text, None) for text in ("CH1", "CH1 VOLts?", "CH3 VOLts:1", "CH1 FOO:1")),
