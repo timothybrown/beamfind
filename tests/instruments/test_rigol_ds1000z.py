@@ -5,17 +5,13 @@ says by what the simulator knows of it."""
 import itertools
 import json
 import re
-from contextlib import asynccontextmanager
 
 import pytest
-import test_server as srv
-from conftest import FakeClock
-from scope.conformance import CHECKS, DeviceTap, run_conformance
+from scope.conformance import CHECKS, run_conformance
+from scope_bench import scope_bench, scope_unit
 from scope_truth import Claim, ClaimedChannel, Judge
 
-from beamfind.app import App
 from beamfind.capture_tools import _load_waveform
-from beamfind.config import BenchConfig
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.scope.uncounted import AGE
@@ -27,43 +23,16 @@ DATA = ":WAVeform:DATA?"
 
 
 @pytest.fixture(name="bench")
-def rigol_bench(tmp_path, unit_config):
-    @asynccontextmanager
-    async def start(**answers):
-        unit = unit_config(
-            name="scope",
-            driver=RigolDS1000Z.model,
-            usb_serial="1234567",
-            instrument_serial="1234567",
-            limits={},
-            wiring={},
-            unconfirmed=True,
-        )
-        clock = FakeClock()
+def rigol_bench(tmp_path, unit_config, monkeypatch):
+    def start(**answers):
         answers = Answers(**({"recovers_by": "reopen"} | answers))
-        sim = SimRigolDS1000Z(clock=clock.monotonic, answers=answers)
-        sim.reply_delay_s = 0.001
-        tap = DeviceTap(sim)
-        app = App(
-            BenchConfig(units={"scope": unit}, state_dir=tmp_path),
-            simulate=True,
-            sims={"scope": tap},
-            monotonic=clock.monotonic,
-            sleep=clock.sleep,
-            wall=clock.wall,
-            hand_back_poll_s=None,
+        return scope_bench(
+            tmp_path,
+            scope_unit(unit_config, RigolDS1000Z),
+            RigolDS1000Z,
+            lambda clock: SimRigolDS1000Z(clock=clock, answers=answers),
+            monkeypatch,
         )
-        session = srv.new_session()
-        async with srv.running(app, session):
-            await srv.settle(app)
-            async with srv.connected(app, "2026-07-28", session) as client:
-
-                async def call(tool, fails=False, **args):
-                    out = await client.call_tool(tool, args)
-                    assert out.is_error is fails, srv.text(out)
-                    return srv.text(out) if fails else out.structured_content
-
-                yield call, sim, tap, app, clock
 
     return start
 

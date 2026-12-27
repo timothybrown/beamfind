@@ -6,7 +6,6 @@ of May 2019, PGA19110-1110 (DS1000Z PG)."""
 import math
 import re
 import time
-import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -23,7 +22,6 @@ from beamfind.scope.driver import (
 )
 from beamfind.scope.types import (
     AUTO,
-    PNG_SIGNATURE,
     AcquisitionChange,
     AcquisitionSettings,
     ChannelChange,
@@ -35,6 +33,7 @@ from beamfind.scope.types import (
     TimebaseChange,
     TriggerChange,
     TriggerSettings,
+    whole_png,
 )
 from beamfind.scope.uncounted import (
     NOTHING_TO_SEND,
@@ -152,23 +151,6 @@ _ROWS = (
 def _plain(model: str) -> str:
     """The guide doesn't say how *IDN? writes "Plus"."""
     return re.sub("[ -]+", " ", model).upper()
-
-
-def _whole_png(data: bytes) -> bool:
-    """Every part there, unspoiled, from the first to the last."""
-    at, kinds = len(PNG_SIGNATURE), []
-    while (
-        kinds[-1:] != [b"IEND"]
-        and data.startswith(PNG_SIGNATURE)
-        and at + 12 <= len(data)
-    ):
-        size = int.from_bytes(data[at : at + 4])
-        body, end = data[at + 4 : at + 8 + size], at + 12 + size
-        if data[end - 4 : end] != zlib.crc32(body).to_bytes(4):
-            return False
-        kinds.append(body[:4])
-        at = end
-    return kinds[:1] == [b"IHDR"] and b"IDAT" in kinds and kinds[-1] == b"IEND"
 
 
 class RigolDS1000Z(UncountedScope):
@@ -625,7 +607,7 @@ class RigolDS1000Z(UncountedScope):
             raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
         asked = {"colour": True, "inverted": False, "format": "PNG"}
         png = ctx.query_bytes("screen.image", asked)
-        if not _whole_png(png):
+        if not whole_png(png):
             raise ToolError(
                 f"the picture came broken or cut off, in {len(png)} bytes",
                 unit=self.unit.name,
