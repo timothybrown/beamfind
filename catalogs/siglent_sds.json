@@ -1,0 +1,1581 @@
+{
+  "model": "siglent_sds",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SDS PG EN11H",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read a recording <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Siglent's guide, and we have tried none on a real scope.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN",
+      "page": "37",
+      "group": "Common (*) Commands",
+      "description": "Reads four fields: the maker, the model, the serial number and the firmware's version. The guide's example is from another model.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "system.remote",
+      "header": ":SYSTem:REMote",
+      "page": "681",
+      "group": "SYSTem Commands",
+      "description": "Whether the scope is under remote control, ON or OFF. While it is, its touch screen and front panel are locked.",
+      "pattern": "SYSTem:REMote",
+      "set": {
+        "wire": ":SYSTem:REMote",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
+        "manual_by_profile": {"sds800xhd": [":SYSTem:REMote"]}
+      },
+      "query": {
+        "wire": ":SYSTem:REMote?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":SYSTem:REMote?"]}
+      }
+    },
+    {
+      "id": "format.digits",
+      "header": ":FORMat:DATA",
+      "page": "41",
+      "group": "Root(:) Commands",
+      "description": "How many digits the scope gives in replies such as 5.00E-01: 3 unless somebody changed it. SINGle stands for 7, DOUBle for 14, and CUSTom comes with a number from 1 to 64. The answer reads like CUSTom,5.",
+      "pattern": "FORMat:DATA",
+      "set": {
+        "wire": ":FORMat:DATA",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "precision", "type": "enum", "values": ["SINGle", "DOUBle", "CUSTom"]},
+          {"name": "digits", "type": "int", "min": 1, "max": 64, "optional": true}
+        ],
+        "internal": "only the driver sends this, to read numbers in full. To read the settings, use <unit>_status",
+        "manual_by_profile": {"sds800xhd": [":FORMat:DATA"]}
+      },
+      "query": {
+        "wire": ":FORMat:DATA?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":FORMat:DATA?"]}
+      }
+    },
+    {
+      "id": "acquire.run",
+      "header": ":TRIGger:RUN",
+      "page": "732",
+      "group": "TRIGger Commands",
+      "description": "Lets the scope run.",
+      "pattern": "TRIGger:RUN",
+      "set": {
+        "wire": ":TRIGger:RUN",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to let the scope run",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:RUN"]}
+      }
+    },
+    {
+      "id": "acquire.stop",
+      "header": ":TRIGger:STOP",
+      "page": "733",
+      "group": "TRIGger Commands",
+      "description": "Stops the scope. The guide doesn't say what is left of a recording that isn't finished.",
+      "pattern": "TRIGger:STOP",
+      "set": {
+        "wire": ":TRIGger:STOP",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to stop the scope",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:STOP"]}
+      }
+    },
+    {
+      "id": "trigger.mode",
+      "header": ":TRIGger:MODE",
+      "page": "731",
+      "group": "TRIGger Commands",
+      "description": "What the scope does about a trigger. AUTO shows a waveform without one too, and NORMal keeps the last one. SINGle waits for one trigger and stops, and its screen stays empty until then. FTRIG records once at once, trigger or not. The guide doesn't say which mode the scope is in after that. The answer is one of these words, in the guide's example as SINGle.",
+      "pattern": "TRIGger:MODE",
+      "set": {
+        "wire": ":TRIGger:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["SINGle", "NORMal", "AUTO", "FTRIG"]}],
+        "internal": "use <unit>_configure for auto or normal, <unit>_capture or <unit>_arm for a Single, and <unit>_capture with if_no_trigger to force one. A Single on its own could replace a recording that somebody is reading",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:MODE"]}
+      },
+      "query": {
+        "wire": ":TRIGger:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:MODE?"]}
+      }
+    },
+    {
+      "id": "trigger.status",
+      "header": ":TRIGger:STATus",
+      "page": "733",
+      "group": "TRIGger Commands",
+      "description": "What the scope is doing: Arm, Ready, Auto, Trig'd, Stop or Roll. The pages on the modes explain some of these (p. 731).",
+      "pattern": "TRIGger:STATus",
+      "query": {
+        "wire": ":TRIGger:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:STATus?"]}
+      }
+    },
+    {
+      "id": "screen.image",
+      "header": ":PRINt",
+      "page": "40",
+      "group": "Root(:) Commands",
+      "description": "The screen as an image. The guide shows no header and gives no size for a PNG. Its example for a BMP makes room for 20 MiB (p. 1110). Beamfind asks for a PNG, not inverted.",
+      "pattern": "PRINt",
+      "query": {
+        "wire": ":PRINt?",
+        "effect": "PASSIVE",
+        "args": [{"name": "format", "type": "enum", "values": ["PNG"]}],
+        "reply": "binary",
+        "deadline_s": 30.0,
+        "max_bytes": 4000000,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {"sds800xhd": [":PRINt? PNG"]}
+      }
+    },
+    {
+      "id": "acquire.depth",
+      "header": ":ACQuire:MDEPth",
+      "page": "47",
+      "group": "ACQuire Commands",
+      "description": "The most points a recording may have. The SDS800X HD takes 10k, 100k, 1M or 10M, and at most 100M with one channel on, 50M with two and 25M with four (p. 48). The user manual says what counts as one or two. Digital lines and roll mode allow fewer. The answer has the same words, such as 125M.",
+      "pattern": "ACQuire:MDEPth",
+      "set": {
+        "wire": ":ACQuire:MDEPth",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "enum", "values": ["10K", "100K", "1M", "10M", "25M", "50M", "100M"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MDEPth"]}
+      },
+      "query": {
+        "wire": ":ACQuire:MDEPth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MDEPth?"]}
+      }
+    },
+    {
+      "id": "acquire.memory",
+      "header": ":ACQuire:MMANagement",
+      "page": "45",
+      "group": "ACQuire Commands",
+      "description": "What the scope keeps when the time per division changes: AUTO keeps the highest sample rate, FSRate a chosen rate and FMDepth a chosen depth. The rest follows. The answer is one of these words.",
+      "pattern": "ACQuire:MMANagement",
+      "set": {
+        "wire": ":ACQuire:MMANagement",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["AUTO", "FSRate", "FMDepth"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MMANagement"]}
+      },
+      "query": {
+        "wire": ":ACQuire:MMANagement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MMANagement?"]}
+      }
+    },
+    {
+      "id": "acquire.rate",
+      "header": ":ACQuire:SRATe",
+      "page": "54",
+      "group": "ACQuire Commands",
+      "description": "The sample rate now, in samples per second. It can be set only while the scope keeps a chosen rate (FSRate). One that is too high becomes the highest that it can do. The guide gives no range. The answer reads like 5.00E+09.",
+      "pattern": "ACQuire:SRATe",
+      "set": {
+        "wire": ":ACQuire:SRATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "samples_per_s", "type": "number", "unit": "Sa/s", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:SRATe"]}
+      },
+      "query": {
+        "wire": ":ACQuire:SRATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:SRATe?"]}
+      }
+    },
+    {
+      "id": "acquire.points",
+      "header": ":ACQuire:POINts",
+      "page": "50",
+      "group": "ACQuire Commands",
+      "description": "How many samples the waveform on the screen has. The answer reads like 1.25E+08, so with few digits it is rounded.",
+      "pattern": "ACQuire:POINts",
+      "query": {
+        "wire": ":ACQuire:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:POINts?"]}
+      }
+    },
+    {
+      "id": "acquire.type",
+      "header": ":ACQuire:TYPE",
+      "page": "55",
+      "group": "ACQuire Commands",
+      "description": "How samples become points: NORMal, PEAK, AVERage or ERES. The last two come with a number in the answer, such as AVERage,16. Beamfind sets only the first two.",
+      "pattern": "ACQuire:TYPE",
+      "set": {
+        "wire": ":ACQuire:TYPE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["NORMal", "PEAK"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:TYPE"]}
+      },
+      "query": {
+        "wire": ":ACQuire:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:TYPE?"]}
+      }
+    },
+    {
+      "id": "acquire.mode",
+      "header": ":ACQuire:MODE",
+      "page": "46",
+      "group": "ACQuire Commands",
+      "description": "YT for voltage over time, XY for one channel over another, or ROLL. Beamfind sets only YT.",
+      "pattern": "ACQuire:MODE",
+      "set": {
+        "wire": ":ACQuire:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["YT"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MODE"]}
+      },
+      "query": {
+        "wire": ":ACQuire:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:MODE?"]}
+      }
+    },
+    {
+      "id": "acquire.sequence",
+      "header": ":ACQuire:SEQuence",
+      "page": "52",
+      "group": "ACQuire Commands",
+      "description": "Whether the memory is split into segments, one for each trigger, ON or OFF. Beamfind only switches it off.",
+      "pattern": "ACQuire:SEQuence",
+      "set": {
+        "wire": ":ACQuire:SEQuence",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":ACQuire:SEQuence"]}
+      },
+      "query": {
+        "wire": ":ACQuire:SEQuence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":ACQuire:SEQuence?"]}
+      }
+    },
+    {
+      "id": "history",
+      "header": ":HISTORy",
+      "page": "442",
+      "group": "HISTORy Commands",
+      "description": "Whether the scope shows earlier recordings, ON or OFF. Beamfind only switches it off.",
+      "pattern": "HISTORy",
+      "set": {
+        "wire": ":HISTORy",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":HISTORy"]}
+      },
+      "query": {
+        "wire": ":HISTORy?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":HISTORy?"]}
+      }
+    },
+    {
+      "id": "channel.switch",
+      "header": ":CHANnel<n>:SWITch",
+      "page": "95",
+      "group": "CHANnel Commands",
+      "description": "Whether channel <n> is on, ON or OFF.",
+      "pattern": "CHANnel<n>:SWITch",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:SWITch",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:SWITch", ":CHANnel2:SWITch", ":CHANnel3:SWITch", ":CHANnel4:SWITch"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:SWITch?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:SWITch?", ":CHANnel2:SWITch?", ":CHANnel3:SWITch?", ":CHANnel4:SWITch?"]}
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": ":CHANnel<n>:SCALe",
+      "page": "93",
+      "group": "CHANnel Commands",
+      "description": "Channel <n>'s volts per division, or amps, with its probe counted in: 5.00E-02 at 1X is 5.00E-01 at 10X. The guide leaves the range to the data sheet, so no limit is set here. The driver has to keep to the model's own.",
+      "pattern": "CHANnel<n>:SCALe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:SCALe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts_per_div", "type": "number", "unit": "V", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:SCALe?", ":CHANnel2:SCALe?", ":CHANnel3:SCALe?", ":CHANnel4:SCALe?"]}
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": ":CHANnel<n>:OFFSet",
+      "page": "91",
+      "group": "CHANnel Commands",
+      "description": "Channel <n>'s offset, in volts or amps. The range depends on the scale, and the guide gives no numbers, so no limit is set here. The answer reads like -3.8E+00.",
+      "pattern": "CHANnel<n>:OFFSet",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:OFFSet", ":CHANnel2:OFFSet", ":CHANnel3:OFFSet", ":CHANnel4:OFFSet"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:OFFSet?", ":CHANnel2:OFFSet?", ":CHANnel3:OFFSet?", ":CHANnel4:OFFSet?"]}
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": ":CHANnel<n>:COUPling",
+      "page": "86",
+      "group": "CHANnel Commands",
+      "description": "How channel <n>'s input is coupled: DC, AC or GND.",
+      "pattern": "CHANnel<n>:COUPling",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "coupling", "type": "enum", "values": ["DC", "AC", "GND"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:COUPling", ":CHANnel2:COUPling", ":CHANnel3:COUPling", ":CHANnel4:COUPling"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:COUPling?", ":CHANnel2:COUPling?", ":CHANnel3:COUPling?", ":CHANnel4:COUPling?"]}
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": ":CHANnel<n>:BWLimit",
+      "page": "85",
+      "group": "CHANnel Commands",
+      "description": "Channel <n>'s bandwidth limit: FULL for none, 20M or 200M. The guide doesn't say which models have which.",
+      "pattern": "CHANnel<n>:BWLimit",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:BWLimit",
+        "effect": "CONFIGURE",
+        "args": [{"name": "limit", "type": "enum", "values": ["FULL", "20M", "200M"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:BWLimit", ":CHANnel2:BWLimit", ":CHANnel3:BWLimit", ":CHANnel4:BWLimit"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:BWLimit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:BWLimit?", ":CHANnel2:BWLimit?", ":CHANnel3:BWLimit?", ":CHANnel4:BWLimit?"]}
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": ":CHANnel<n>:PROBe",
+      "page": "92",
+      "group": "CHANnel Commands",
+      "description": "Channel <n>'s probe ratio, 10 for a 10X probe, from 1E-6 to 1E6. It's set with VALue and the ratio, but the answer is the ratio alone, such as 1.00E+02. A change moves the scale too (p. 93).",
+      "pattern": "CHANnel<n>:PROBe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:PROBe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "kind", "type": "enum", "values": ["VALue"]},
+          {"name": "ratio", "type": "number", "min": 1e-06, "max": 1000000.0, "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:PROBe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:PROBe?", ":CHANnel2:PROBe?", ":CHANnel3:PROBe?", ":CHANnel4:PROBe?"]}
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": ":CHANnel<n>:UNIT",
+      "page": "96",
+      "group": "CHANnel Commands",
+      "description": "The unit that channel <n>'s values are in, V or A. Its scale, its trigger level and its measurements go with it.",
+      "pattern": "CHANnel<n>:UNIT",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:UNIT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "unit", "type": "enum", "values": ["V", "A"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:UNIT", ":CHANnel2:UNIT", ":CHANnel3:UNIT", ":CHANnel4:UNIT"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:UNIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:UNIT?", ":CHANnel2:UNIT?", ":CHANnel3:UNIT?", ":CHANnel4:UNIT?"]}
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": ":CHANnel<n>:INVert",
+      "page": "88",
+      "group": "CHANnel Commands",
+      "description": "Whether channel <n> is shown with the opposite sign, ON or OFF.",
+      "pattern": "CHANnel<n>:INVert",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:INVert",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:INVert", ":CHANnel2:INVert", ":CHANnel3:INVert", ":CHANnel4:INVert"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":CHANnel1:INVert?", ":CHANnel2:INVert?", ":CHANnel3:INVert?", ":CHANnel4:INVert?"]}
+      }
+    },
+    {
+      "id": "channel.impedance",
+      "header": ":CHANnel<n>:IMPedance",
+      "page": "87",
+      "group": "CHANnel Commands",
+      "description": "Channel <n>'s input impedance: ONEMeg for 1 megohm or FIFTy for 50 ohm. Not every model has both.",
+      "pattern": "CHANnel<n>:IMPedance",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:IMPedance",
+        "effect": "CONFIGURE",
+        "refused": "never sent because 50 ohm loads the circuit, and too much voltage can damage a 50 ohm input. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:IMPedance?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "refused": "never sent because this scope has only 1 megohm inputs, and may not answer. A lost answer costs the connection"
+      }
+    },
+    {
+      "id": "timebase.scale",
+      "header": ":TIMebase:SCALe",
+      "page": "690",
+      "group": "TIMebase Commands",
+      "description": "The seconds per division of the main window. The limits here are the ends of the guide's list for all models (p. 1033). The data sheet has this model's own range, and the driver has to keep to it. Going to a shorter time, the scope may stop at the shortest that it can do just then. The answer reads like 1.00E-07.",
+      "pattern": "TIMebase:SCALe",
+      "set": {
+        "wire": ":TIMebase:SCALe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds_per_div", "type": "number", "unit": "s", "min": 2e-10, "max": 1000, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TIMebase:SCALe"]}
+      },
+      "query": {
+        "wire": ":TIMebase:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TIMebase:SCALe?"]}
+      }
+    },
+    {
+      "id": "timebase.delay",
+      "header": ":TIMebase:DELay",
+      "page": "687",
+      "group": "TIMebase Commands",
+      "description": "The time between the trigger and the reference point on the screen, in seconds. It goes from -5000 to 5 times the time per division. The limits here are the widest, at 1000 s per division. The answer reads like 1.00E-05.",
+      "pattern": "TIMebase:DELay",
+      "set": {
+        "wire": ":TIMebase:DELay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": -5000000.0, "max": 5000, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TIMebase:DELay"]}
+      },
+      "query": {
+        "wire": ":TIMebase:DELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TIMebase:DELay?"]}
+      }
+    },
+    {
+      "id": "timebase.strategy",
+      "header": ":TIMebase:REFerence",
+      "page": "688",
+      "group": "TIMebase Commands",
+      "description": "What stays in place when the time per division changes: DELay keeps the delay in seconds, POSition its place on the screen.",
+      "pattern": "TIMebase:REFerence",
+      "set": {
+        "wire": ":TIMebase:REFerence",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TIMebase:REFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence?"]}
+      }
+    },
+    {
+      "id": "timebase.reference",
+      "header": ":TIMebase:REFerence:POSition",
+      "page": "689",
+      "group": "TIMebase Commands",
+      "description": "Where the reference point is, 0 to 100 percent of the screen's width. It holds while the strategy is DELay.",
+      "pattern": "TIMebase:REFerence:POSition",
+      "set": {
+        "wire": ":TIMebase:REFerence:POSition",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "int", "min": 0, "max": 100}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence:POSition"]}
+      },
+      "query": {
+        "wire": ":TIMebase:REFerence:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence:POSition?"]}
+      }
+    },
+    {
+      "id": "timebase.zoom",
+      "header": ":TIMebase:WINDow",
+      "page": "691",
+      "group": "TIMebase Commands",
+      "description": "Whether the zoomed window is on, ON or OFF. Beamfind only switches it off.",
+      "pattern": "TIMebase:WINDow",
+      "set": {
+        "wire": ":TIMebase:WINDow",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TIMebase:WINDow"]}
+      },
+      "query": {
+        "wire": ":TIMebase:WINDow?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TIMebase:WINDow?"]}
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": ":TRIGger:TYPE",
+      "page": "734",
+      "group": "TRIGger Commands",
+      "description": "The trigger's type, such as EDGE, PULSE or SLOPe. Beamfind sets only EDGE.",
+      "pattern": "TRIGger:TYPE",
+      "set": {
+        "wire": ":TRIGger:TYPE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["EDGE"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:TYPE"]}
+      },
+      "query": {
+        "wire": ":TRIGger:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:TYPE?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.source",
+      "header": ":TRIGger:EDGE:SOURce",
+      "page": "746",
+      "group": "TRIGger Commands",
+      "description": "What the edge trigger looks at: a channel as C1 to C4, a digital line as D0 and up, EX or EX5 for the external input, or LINE for the mains. The guide doesn't say which models have which. Beamfind doesn't set digital lines.",
+      "pattern": "TRIGger:EDGE:SOURce",
+      "set": {
+        "wire": ":TRIGger:EDGE:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["C1", "C2", "C3", "C4", "EX", "EX5", "LINE"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SOURce"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.slope",
+      "header": ":TRIGger:EDGE:SLOPe",
+      "page": "745",
+      "group": "TRIGger Commands",
+      "description": "Which edge triggers: RISing, FALLing or ALTernate for both. The answer is one of these words.",
+      "pattern": "TRIGger:EDGE:SLOPe",
+      "set": {
+        "wire": ":TRIGger:EDGE:SLOPe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slope", "type": "enum", "values": ["RISing", "FALLing", "ALTernate"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SLOPe"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SLOPe?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.level",
+      "header": ":TRIGger:EDGE:LEVel",
+      "page": "743",
+      "group": "TRIGger Commands",
+      "description": "The edge trigger's level, in its source's unit. On the SDS800X HD it goes 4.1 divisions up and down, less the offset. That depends on the source's scale and offset, so no limit is set here, and the driver has to check it. The answer reads like 5.00E-01.",
+      "pattern": "TRIGger:EDGE:LEVel",
+      "set": {
+        "wire": ":TRIGger:EDGE:LEVel",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:LEVel"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:LEVel?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.holdoff",
+      "header": ":TRIGger:EDGE:HOLDoff",
+      "page": "740",
+      "group": "TRIGger Commands",
+      "description": "What the edge trigger waits for before it triggers again: OFF for nothing, TIME for a time or EVENts for a number of events. Beamfind sets only the first two.",
+      "pattern": "TRIGger:EDGE:HOLDoff",
+      "set": {
+        "wire": ":TRIGger:EDGE:HOLDoff",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["OFF", "TIME"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HOLDoff"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:HOLDoff?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HOLDoff?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.holdoff_time",
+      "header": ":TRIGger:EDGE:HLDTime",
+      "page": "738",
+      "group": "TRIGger Commands",
+      "description": "How long the edge trigger waits before it triggers again, 8 ns to 30 s. The guide doesn't say what it answers while the holdoff isn't set to TIME. The answer reads like 1.50E-08.",
+      "pattern": "TRIGger:EDGE:HLDTime",
+      "set": {
+        "wire": ":TRIGger:EDGE:HLDTime",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 8e-09, "max": 30, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HLDTime"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:HLDTime?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HLDTime?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.coupling",
+      "header": ":TRIGger:EDGE:COUPling",
+      "page": "736",
+      "group": "TRIGger Commands",
+      "description": "How the signal reaches the edge trigger: DC, AC, LFREJect without low frequencies or HFREJect without high ones.",
+      "pattern": "TRIGger:EDGE:COUPling",
+      "set": {
+        "wire": ":TRIGger:EDGE:COUPling",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:COUPling?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.noise_reject",
+      "header": ":TRIGger:EDGE:NREJect",
+      "page": "744",
+      "group": "TRIGger Commands",
+      "description": "Whether the edge trigger ignores noise, ON or OFF.",
+      "pattern": "TRIGger:EDGE:NREJect",
+      "set": {
+        "wire": ":TRIGger:EDGE:NREJect",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:NREJect?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:NREJect?"]}
+      }
+    },
+    {
+      "id": "waveform.source",
+      "header": ":WAVeform:SOURce",
+      "page": "1025",
+      "group": "WAVeform Commands",
+      "description": "Whose points are read: a channel as C1 to C4, a math trace as F1 and up or a digital line as D0 and up. Beamfind reads only channels.",
+      "pattern": "WAVeform:SOURce",
+      "set": {
+        "wire": ":WAVeform:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["C1", "C2", "C3", "C4"]}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:SOURce"]}
+      },
+      "query": {
+        "wire": ":WAVeform:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:SOURce?"]}
+      }
+    },
+    {
+      "id": "waveform.start",
+      "header": ":WAVeform:STARt",
+      "page": "1026",
+      "group": "WAVeform Commands",
+      "description": "The first point to read. The first of all is 0, as in the guide's example (p. 1096). The largest depth of this model is the limit here.",
+      "pattern": "WAVeform:STARt",
+      "set": {
+        "wire": ":WAVeform:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 0, "max": 99999999}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:STARt"]}
+      },
+      "query": {
+        "wire": ":WAVeform:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:STARt?"]}
+      }
+    },
+    {
+      "id": "waveform.interval",
+      "header": ":WAVeform:INTerval",
+      "page": "1027",
+      "group": "WAVeform Commands",
+      "description": "Which points are read: 1 for each, 2 for every other one. Beamfind reads each point, so it sets only 1.",
+      "pattern": "WAVeform:INTerval",
+      "set": {
+        "wire": ":WAVeform:INTerval",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "int", "min": 1, "max": 1}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:INTerval"]}
+      },
+      "query": {
+        "wire": ":WAVeform:INTerval?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:INTerval?"]}
+      }
+    },
+    {
+      "id": "waveform.points",
+      "header": ":WAVeform:POINt",
+      "page": "1028",
+      "group": "WAVeform Commands",
+      "description": "How many points one read gives. The guide's examples also send 0 (pp. 1106, 1108) and don't say what it means. It may be all of them, so the driver has to set a number before each read. The limit here is what Beamfind has room for.",
+      "pattern": "WAVeform:POINt",
+      "set": {
+        "wire": ":WAVeform:POINt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "int", "min": 0, "max": 1250000}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:POINt"]}
+      },
+      "query": {
+        "wire": ":WAVeform:POINt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:POINt?"]}
+      }
+    },
+    {
+      "id": "waveform.most",
+      "header": ":WAVeform:MAXPoint",
+      "page": "1029",
+      "group": "WAVeform Commands",
+      "description": "The most points that one read can give, such as 10000000 on an SDS2000X Plus.",
+      "pattern": "WAVeform:MAXPoint",
+      "query": {
+        "wire": ":WAVeform:MAXPoint?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:MAXPoint?"]}
+      }
+    },
+    {
+      "id": "waveform.width",
+      "header": ":WAVeform:WIDTh",
+      "page": "1030",
+      "group": "WAVeform Commands",
+      "description": "How a point is sent: BYTE in one byte or WORD in two. The guide wants WORD wherever the converter has more than 8 bits, as on this model. Beamfind sets only that.",
+      "pattern": "WAVeform:WIDTh",
+      "set": {
+        "wire": ":WAVeform:WIDTh",
+        "effect": "CONFIGURE",
+        "args": [{"name": "width", "type": "enum", "values": ["WORD"]}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:WIDTh"]}
+      },
+      "query": {
+        "wire": ":WAVeform:WIDTh?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:WIDTh?"]}
+      }
+    },
+    {
+      "id": "waveform.order",
+      "header": ":WAVeform:BYTeorder",
+      "page": "1024",
+      "group": "WAVeform Commands",
+      "description": "Which byte of a point comes first: LSB, the default, or MSB.",
+      "pattern": "WAVeform:BYTeorder",
+      "set": {
+        "wire": ":WAVeform:BYTeorder",
+        "effect": "CONFIGURE",
+        "args": [{"name": "order", "type": "enum", "values": ["LSB", "MSB"]}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:BYTeorder"]}
+      },
+      "query": {
+        "wire": ":WAVeform:BYTeorder?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:BYTeorder?"]}
+      }
+    },
+    {
+      "id": "waveform.cache",
+      "header": ":WAVeform:ACCelerate",
+      "page": "1023",
+      "group": "WAVeform Commands",
+      "description": "Whether points are read from a cache, ON or OFF. With it, they may not be those of the latest recording. Beamfind only switches it off.",
+      "pattern": "WAVeform:ACCelerate",
+      "set": {
+        "wire": ":WAVeform:ACCelerate",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:ACCelerate"]}
+      },
+      "query": {
+        "wire": ":WAVeform:ACCelerate?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:ACCelerate?"]}
+      }
+    },
+    {
+      "id": "waveform.sequence",
+      "header": ":WAVeform:SEQuence",
+      "page": "1041",
+      "group": "WAVeform Commands",
+      "description": "Which segments are read while the memory is split into them, as two numbers. It counts only then.",
+      "pattern": "WAVeform:SEQuence",
+      "set": {
+        "wire": ":WAVeform:SEQuence",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind doesn't read a memory that is split into segments"
+      },
+      "query": {
+        "wire": ":WAVeform:SEQuence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:SEQuence?"]}
+      }
+    },
+    {
+      "id": "waveform.preamble",
+      "header": ":WAVeform:PREamble",
+      "page": "1031",
+      "group": "WAVeform Commands",
+      "description": "The numbers that turn points into volts and seconds, as a binary block with a header of 11 bytes. The description itself is 346 bytes, and the guide's example finds a time for each segment after it (p. 1106). The volts per division and the offset are without the probe, whose ratio is there too.",
+      "pattern": "WAVeform:PREamble",
+      "query": {
+        "wire": ":WAVeform:PREamble?",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "deadline_s": 10.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:PREamble?"]}
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": ":WAVeform:DATA",
+      "page": "1034",
+      "group": "WAVeform Commands",
+      "description": "The points of the source, as a block. Its header is # with a digit, then as many digits for the length, and two line feeds follow the points (p. 1035). A point is a signed code, at the left end of its two bytes. There is room for 1250000 points at two bytes.",
+      "pattern": "WAVeform:DATA",
+      "query": {
+        "wire": ":WAVeform:DATA?",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "deadline_s": 30.0,
+        "max_bytes": 2500013,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"sds800xhd": [":WAVeform:DATA?"]}
+      }
+    },
+    {
+      "id": "generator.arbitrary.arwv",
+      "header": "ARbWaVe",
+      "page": "1044",
+      "group": "WGEN Commands",
+      "description": "Picks the generator's stored waveform.",
+      "pattern": "ARWV",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.arbitrary.arwv.channel",
+      "header": "ARbWaVe",
+      "page": "1044",
+      "group": "WGEN Commands",
+      "description": "Picks the generator's stored waveform.",
+      "pattern": "C<n>:ARWV",
+      "infixes": {"n": [1, 1]},
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.arbitrary.arbwave",
+      "header": "ARbWaVe",
+      "page": "1044",
+      "group": "WGEN Commands",
+      "description": "Picks the generator's stored waveform.",
+      "pattern": "ARBWAVE",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.arbitrary.arbwave.channel",
+      "header": "ARbWaVe",
+      "page": "1044",
+      "group": "WGEN Commands",
+      "description": "Picks the generator's stored waveform.",
+      "pattern": "C<n>:ARBWAVE",
+      "infixes": {"n": [1, 1]},
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.basic.bswv",
+      "header": "BaSic_WaVe",
+      "page": "1046",
+      "group": "WGEN Commands",
+      "description": "Sets the generator's waveform, frequency, amplitude and offset. Its short form is BSWV.",
+      "pattern": "BSWV",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.basic.bswv.channel",
+      "header": "BaSic_WaVe",
+      "page": "1046",
+      "group": "WGEN Commands",
+      "description": "Sets the generator's waveform, frequency, amplitude and offset. Its short form is BSWV.",
+      "pattern": "C<n>:BSWV",
+      "infixes": {"n": [1, 1]},
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.output.output",
+      "header": "OUTPut",
+      "page": "1048",
+      "group": "WGEN Commands",
+      "description": "Turns the generator's output on or off and sets its load.",
+      "pattern": "OUTPut",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.output.output.channel",
+      "header": "OUTPut",
+      "page": "1048",
+      "group": "WGEN Commands",
+      "description": "Turns the generator's output on or off and sets its load.",
+      "pattern": "C<n>:OUTPut",
+      "infixes": {"n": [1, 1]},
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.sync.sync",
+      "header": "SYNC",
+      "page": "1052",
+      "group": "WGEN Commands",
+      "description": "Turns the generator's sync signal on or off.",
+      "pattern": "SYNC",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.sync.sync.channel",
+      "header": "SYNC",
+      "page": "1052",
+      "group": "WGEN Commands",
+      "description": "Turns the generator's sync signal on or off.",
+      "pattern": "C<n>:SYNC",
+      "infixes": {"n": [1, 1]},
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.list.stl",
+      "header": "SToreList",
+      "page": "1049",
+      "group": "WGEN Commands",
+      "description": "Lists the generator's stored waveforms.",
+      "pattern": "STL",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.list.storelist",
+      "header": "SToreList",
+      "page": "1049",
+      "group": "WGEN Commands",
+      "description": "Lists the generator's stored waveforms.",
+      "pattern": "STORELIST",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "id": "generator.protection",
+      "header": "VOLTPRT",
+      "page": "1053",
+      "group": "WGEN Commands",
+      "description": "Turns the generator's protection against too much voltage on or off.",
+      "pattern": "VOLTPRT",
+      "refused": "never sent because it works the scope's waveform generator, which lets power out"
+    },
+    {
+      "refused": "never sent because a Bode plot makes the scope's waveform generator sweep, which lets power out",
+      "commands": [
+        ":BODE",
+        ":BODE:SOURce:INPut",
+        ":BODE:SOURce:OUTPut<x>",
+        ":BODE:SOURce:GAIN",
+        ":BODE:SWEep:TYPE",
+        ":BODE:SWEep:MODE",
+        ":BODE:SWEep:POINt",
+        ":BODE:SWEep:SEGMent",
+        ":BODE:FREQuency:MODE",
+        ":BODE:FREQuency:STARt",
+        ":BODE:FREQuency:STOP",
+        ":BODE:FREQuency:CENTer",
+        ":BODE:FREQuency:SPAN",
+        ":BODE:WGEN:AMPLitude",
+        ":BODE:WGEN:OFFSet",
+        ":BODE:WGEN:REFLevel",
+        ":BODE:WGEN:UNIT",
+        ":BODE:WGEN:LOAD",
+        ":BODE:WGEN:INTerface",
+        ":BODE:WGEN:IPADdress",
+        ":BODE:OPERate",
+        ":BODE:DATA",
+        ":BODE:MEASure:P<n>"
+      ]
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "38",
+      "group": "Common (*) Commands",
+      "description": "Puts the scope back to its default settings, as the Default key does.",
+      "pattern": "*RST",
+      "refused": "never sent because it puts the settings back to their defaults. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "autoset",
+      "header": ":AUToset",
+      "page": "40",
+      "group": "Root(:) Commands",
+      "description": "Picks trigger, scales and time by the signal.",
+      "pattern": "AUToset",
+      "refused": "never sent because it changes trigger, scales and time all at once. To change settings, use <unit>_configure"
+    },
+    {
+      "refused": "never sent because it changes scales and time all at once. To change settings, use <unit>_configure",
+      "commands": [
+        ":TPPA:AUToset"
+      ]
+    },
+    {
+      "refused": "never sent because the scope answers nothing else until it has finished, and one that waits for a trigger may not",
+      "commands": [
+        "*OPC"
+      ]
+    },
+    {
+      "refused": "never sent because it wipes what somebody may be looking at",
+      "commands": [
+        ":DISPlay:CLEar",
+        ":ACQuire:CSWeep"
+      ]
+    },
+    {
+      "id": "recall.erase",
+      "header": ":RECall:SERase",
+      "page": "591",
+      "group": "RECall Commands",
+      "description": "Deletes the setups, waveforms and masks that the user keeps in the scope.",
+      "pattern": "RECall:SERase",
+      "refused": "never sent because it deletes the files that the user keeps in the scope"
+    },
+    {
+      "refused": "never sent because it replaces settings or waveforms with stored ones. To change settings, use <unit>_configure. To load a setup, use the scope's panel",
+      "commands": [
+        ":RECall:FDEFault",
+        ":RECall:PROJect",
+        ":RECall:REFerence",
+        ":RECall:SETup"
+      ]
+    },
+    {
+      "refused": "never sent because it writes files in the scope or on a drive, and can overwrite some. For a picture use <unit>_screenshot, and for a recording <unit>_capture",
+      "commands": [
+        ":SAVE:BINary",
+        ":SAVE:CSV",
+        ":SAVE:DEFault",
+        ":SAVE:IMAGe",
+        ":SAVE:PROJect",
+        ":SAVE:MATLab",
+        ":SAVE:REFerence",
+        ":SAVE:SETup",
+        ":SAVE:SFILe",
+        ":TRIGger:ACTion:SAVE:DIRectory",
+        ":TRIGger:ACTion:SAVE:FILename",
+        ":TRIGger:ACTion:SAVE:WMODe",
+        ":TRIGger:ACTion:SAVE:WAVeform",
+        ":TRIGger:ACTion:SAVE:WAVeform:FORMat",
+        ":TRIGger:ACTion:SAVE:IMAGe",
+        ":TRIGger:ACTion:SAVE:IMAGe:FORMat",
+        ":TRIGger:ACTion:OPERation"
+      ]
+    },
+    {
+      "id": "reference.a",
+      "header": ":REF<r>:DATA",
+      "page": "596",
+      "group": "REF Commands",
+      "description": "Shows, hides or stores a reference waveform.",
+      "pattern": "REFA:DATA",
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel"
+    },
+    {
+      "id": "reference.b",
+      "header": ":REF<r>:DATA",
+      "page": "596",
+      "group": "REF Commands",
+      "description": "Shows, hides or stores a reference waveform.",
+      "pattern": "REFB:DATA",
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel"
+    },
+    {
+      "id": "reference.c",
+      "header": ":REF<r>:DATA",
+      "page": "596",
+      "group": "REF Commands",
+      "description": "Shows, hides or stores a reference waveform.",
+      "pattern": "REFC:DATA",
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel"
+    },
+    {
+      "id": "reference.d",
+      "header": ":REF<r>:DATA",
+      "page": "596",
+      "group": "REF Commands",
+      "description": "Shows, hides or stores a reference waveform.",
+      "pattern": "REFD:DATA",
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel"
+    },
+    {
+      "refused": "never sent because it also changes the list of labels that the scope keeps. Name a channel at the scope's panel",
+      "commands": [
+        ":CHANnel<n>:LABel:TEXT"
+      ]
+    },
+    {
+      "refused": "never sent because a mask test can send pulses out of the Auxiliary Out connector, and can save files. Run it at the scope's panel",
+      "commands": [
+        ":EYE:MTESt",
+        ":EYE:MTESt:TYPE",
+        ":EYE:MTESt:MASK:LOAD",
+        ":EYE:MTESt:OPERate",
+        ":EYE:MTESt:COUNt",
+        ":EYE:MTESt:FUNCtion:BUZZer",
+        ":EYE:MTESt:FUNCtion:SOF",
+        ":JITTer:MTESt",
+        ":JITTer:MTESt:TYPE",
+        ":JITTer:MTESt:MASK:LOAD",
+        ":JITTer:MTESt:OPERate",
+        ":JITTer:MTESt:COUNt",
+        ":JITTer:MTESt:FUNCtion:BUZZer",
+        ":JITTer:MTESt:FUNCtion:SOF",
+        ":MTESt",
+        ":MTESt:COUNt",
+        ":MTESt:FUNCtion:BUZZer",
+        ":MTESt:FUNCtion:COF",
+        ":MTESt:FUNCtion:FTH",
+        ":MTESt:FUNCtion:SOF",
+        ":MTESt:IDISplay",
+        ":MTESt:MASK:CREate",
+        ":MTESt:MASK:LOAD",
+        ":MTESt:OPERate",
+        ":MTESt:RESet",
+        ":MTESt:SOURce",
+        ":MTESt:TYPE"
+      ]
+    },
+    {
+      "id": "system.calibrate",
+      "header": ":SYSTem:SELFCal",
+      "page": "682",
+      "group": "SYSTem Commands",
+      "description": "Starts the self-calibration, or says whether it's done.",
+      "pattern": "SYSTem:SELFCal",
+      "refused": "never sent because a calibration takes the scope away from whoever uses it. Do it at the scope"
+    },
+    {
+      "refused": "never sent because it restarts the scope, switches it off or changes what it does when power comes back. Do it at the scope",
+      "commands": [
+        ":SYSTem:REBoot",
+        ":SYSTem:SHUTdown",
+        ":SYSTem:PON"
+      ]
+    },
+    {
+      "refused": "never sent because it can cut the scope off the network or connect a drive to it. Set it at the scope's panel",
+      "commands": [
+        ":SYSTem:COMMunicate:LAN:GATeway",
+        ":SYSTem:COMMunicate:LAN:IPADdress",
+        ":SYSTem:COMMunicate:LAN:MAC",
+        ":SYSTem:COMMunicate:LAN:SMASk",
+        ":SYSTem:COMMunicate:LAN:TYPE",
+        ":SYSTem:COMMunicate:VNCPort",
+        ":SYSTem:NSTorage",
+        ":SYSTem:NSTorage:CONNect",
+        ":SYSTem:NSTorage:DISConnect",
+        ":SYSTem:NSTorage:STATus"
+      ]
+    },
+    {
+      "id": "system.clock",
+      "header": ":SYSTem:CLOCk",
+      "page": "667",
+      "group": "SYSTem Commands",
+      "description": "Picks the scope's own 10 MHz clock or an external one, and turns the 10 MHz output on or off.",
+      "pattern": "SYSTem:CLOCk",
+      "refused": "never sent because it can put a 10 MHz signal out or make the scope wait for one. Set it at the scope's panel"
+    },
+    {
+      "refused": "never sent because the scope's date and time go into its files. Set them at the scope's panel",
+      "commands": [
+        ":SYSTem:DATE",
+        ":SYSTem:TIME"
+      ]
+    },
+    {
+      "refused": "never sent because it can take the touch screen or some keys away from the person at the scope",
+      "commands": [
+        ":SYSTem:TOUCh",
+        ":SYSTem:EDUMode"
+      ]
+    },
+    {
+      "refused": "never sent because it sets the input impedance of the external trigger, and the guide has it only while that is the source. Use the scope's panel",
+      "commands": [
+        ":TRIGger:EDGE:IMPedance"
+      ]
+    },
+    {
+      "refused": "never sent, not even as a question. On one owner's scope, asking about a decoder without its licence stopped every answer until the scope was switched off. Use the scope's panel",
+      "commands": [
+        ":DECode",
+        ":DECode:LIST",
+        ":DECode:LIST:LINE",
+        ":DECode:LIST:SCRoll",
+        ":DECode:LIST<n>:RESult",
+        ":DECode:BUS<n>",
+        ":DECode:BUS<n>:COPY",
+        ":DECode:BUS<n>:FORMat",
+        ":DECode:BUS<n>:PROTocol",
+        ":DECode:BUS<n>:RESult",
+        ":DECode:BUS<n>:IIC:RWBit",
+        ":DECode:BUS<n>:IIC:SCLSource",
+        ":DECode:BUS<n>:IIC:SCLThreshold",
+        ":DECode:BUS<n>:IIC:SDASource",
+        ":DECode:BUS<n>:IIC:SDAThreshold",
+        ":DECode:BUS<n>:SPI:BITorder",
+        ":DECode:BUS<n>:SPI:CLKSource",
+        ":DECode:BUS<n>:SPI:CLKThreshold",
+        ":DECode:BUS<n>:SPI:CSSource",
+        ":DECode:BUS<n>:SPI:CSThreshold",
+        ":DECode:BUS<n>:SPI:CSTYpe",
+        ":DECode:BUS<n>:SPI:DLENgth",
+        ":DECode:BUS<n>:SPI:LATChedge",
+        ":DECode:BUS<n>:SPI:MISOSource",
+        ":DECode:BUS<n>:SPI:MISOThreshold",
+        ":DECode:BUS<n>:SPI:MOSISource",
+        ":DECode:BUS<n>:SPI:MOSIThreshold",
+        ":DECode:BUS<n>:SPI:NCSSource",
+        ":DECode:BUS<n>:SPI:NCSThreshold",
+        ":DECode:BUS<n>:UART:BAUD",
+        ":DECode:BUS<n>:UART:BITorder",
+        ":DECode:BUS<n>:UART:DLENgth",
+        ":DECode:BUS<n>:UART:IDLE",
+        ":DECode:BUS<n>:UART:PARity",
+        ":DECode:BUS<n>:UART:RXSource",
+        ":DECode:BUS<n>:UART:RXTHreshold",
+        ":DECode:BUS<n>:UART:STOP",
+        ":DECode:BUS<n>:UART:TXSource",
+        ":DECode:BUS<n>:UART:TXTHreshold",
+        ":DECode:BUS<n>:CAN:BAUD",
+        ":DECode:BUS<n>:CAN:CANLSource",
+        ":DECode:BUS<n>:CAN:CANLThreshold",
+        ":DECode:BUS<n>:CAN:SIGNal",
+        ":DECode:BUS<n>:CAN:SOURce",
+        ":DECode:BUS<n>:CAN:THReshold",
+        ":DECode:BUS<n>:LIN:BAUD",
+        ":DECode:BUS<n>:LIN:SOURce",
+        ":DECode:BUS<n>:LIN:THReshold",
+        ":DECode:BUS<n>:FLEXray:BAUD",
+        ":DECode:BUS<n>:FLEXray:SOURce",
+        ":DECode:BUS<n>:FLEXray:THReshold",
+        ":DECode:BUS<n>:CANFd:BAUDData",
+        ":DECode:BUS<n>:CANFd:BAUDNominal",
+        ":DECode:BUS<n>:CANFd:SOURce",
+        ":DECode:BUS<n>:CANFd:THReshold",
+        ":DECode:BUS<n>:IIS:ANNotate",
+        ":DECode:BUS<n>:IIS:AVARiant",
+        ":DECode:BUS<n>:IIS:BCLKSource",
+        ":DECode:BUS<n>:IIS:BCLKThreshold",
+        ":DECode:BUS<n>:IIS:BITorder",
+        ":DECode:BUS<n>:IIS:DLENgth",
+        ":DECode:BUS<n>:IIS:DSource",
+        ":DECode:BUS<n>:IIS:DTHReshold",
+        ":DECode:BUS<n>:IIS:LATChedge",
+        ":DECode:BUS<n>:IIS:LCH",
+        ":DECode:BUS<n>:IIS:SBIT",
+        ":DECode:BUS<n>:IIS:WSSource",
+        ":DECode:BUS<n>:IIS:WSTHreshold",
+        {":DECode:BUS<n>:M1553:LTHReshold": ["DECode:BUS<n>:M<m>:LTHReshold"]},
+        {":DECode:BUS<n>:M1553:SOURce": ["DECode:BUS<n>:M<m>:SOURce"]},
+        {":DECode:BUS<n>:M1553:UTHReshold": ["DECode:BUS<n>:M<m>:UTHReshold"]},
+        ":DECode:BUS<n>:SENT:SOURce",
+        ":DECode:BUS<n>:SENT:THReshold",
+        ":DECode:BUS<n>:SENT:FORMat",
+        ":DECode:BUS<n>:SENT:CLOCk",
+        ":DECode:BUS<n>:SENT:TOLerance",
+        ":DECode:BUS<n>:SENT:IDLE",
+        ":DECode:BUS<n>:SENT:LENGth",
+        ":DECode:BUS<n>:SENT:CRC",
+        ":DECode:BUS<n>:SENT:PPULse",
+        ":DECode:BUS<n>:MANChester:SOURce",
+        ":DECode:BUS<n>:MANChester:THReshold",
+        ":DECode:BUS<n>:MANChester:BAUD",
+        ":DECode:BUS<n>:MANChester:POLarity",
+        ":DECode:BUS<n>:MANChester:IDLE",
+        ":DECode:BUS<n>:MANChester:IBITs",
+        ":DECode:BUS<n>:MANChester:STARt",
+        ":DECode:BUS<n>:MANChester:SSIZe",
+        ":DECode:BUS<n>:MANChester:HSIZe",
+        ":DECode:BUS<n>:MANChester:TSIZe",
+        ":DECode:BUS<n>:MANChester:WSIZe",
+        ":DECode:BUS<n>:MANChester:DSIZe",
+        ":DECode:BUS<n>:MANChester:DISPlay",
+        ":DECode:BUS<n>:MANChester:BITorder"
+      ]
+    },
+    {
+      "refused": "never sent, not even as a question: a scope can leave one unanswered while its cursors are off, which costs the connection. Use the scope's panel",
+      "commands": [
+        ":CURSor",
+        ":CURSor:TAGStyle",
+        ":CURSor:XREFerence",
+        ":CURSor:YREFerence",
+        ":CURSor:IXDelta",
+        ":CURSor:MITem",
+        ":CURSor:MODE",
+        {":CURSor:SOURce1": ["CURSor:SOURce<a>"]},
+        {":CURSor:SOURce2": ["CURSor:SOURce<b>"]},
+        {":CURSor:X1": ["CURSor:X<a>"]},
+        {":CURSor:X2": ["CURSor:X<b>"]},
+        ":CURSor:XDELta",
+        {":CURSor:Y1": ["CURSor:Y<a>"]},
+        {":CURSor:Y2": ["CURSor:Y<b>"]},
+        ":CURSor:YDELta",
+        ":CURSor:MANual:X<n>",
+        ":CURSor:MANual:X<n>:COLor",
+        ":CURSor:MANual:X<n>:DFOLlow",
+        ":CURSor:MANual:X<n>:DTCursor",
+        ":CURSor:MANual:X<n>:DVALue",
+        ":CURSor:MANual:X<n>:LABel",
+        ":CURSor:MANual:X<n>:POSition",
+        ":CURSor:MANual:X<n>:SOURce",
+        ":CURSor:MANual:Y<n>",
+        ":CURSor:MANual:Y<n>:COLor",
+        ":CURSor:MANual:Y<n>:DFOLlow",
+        ":CURSor:MANual:Y<n>:DTCursor",
+        ":CURSor:MANual:Y<n>:DVALue",
+        ":CURSor:MANual:Y<n>:LABel",
+        ":CURSor:MANual:Y<n>:POSition",
+        ":CURSor:MANual:Y<n>:SOURce",
+        ":CURSor:MEASure<n>",
+        ":CURSor:MEASure<n>:COLor",
+        ":CURSor:MEASure<n>:LABel",
+        ":CURSor:MEASure<n>:MITem",
+        ":CURSor:TRACk<n>",
+        ":CURSor:TRACk<n>:COLor",
+        ":CURSor:TRACk<n>:DFOLlow",
+        ":CURSor:TRACk<n>:DTCursor",
+        ":CURSor:TRACk<n>:DVALue",
+        ":CURSor:TRACk<n>:LABel",
+        ":CURSor:TRACk<n>:POSition",
+        ":CURSor:TRACk<n>:SOURce",
+        ":CURSor:TRACk<n>:VALue",
+        ":CURSor:XY:X<n>",
+        ":CURSor:XY:X<n>:COLor",
+        ":CURSor:XY:X<n>:DFOLlow",
+        ":CURSor:XY:X<n>:DTCursor",
+        ":CURSor:XY:X<n>:DVALue",
+        ":CURSor:XY:X<n>:LABel",
+        ":CURSor:XY:X<n>:POSition",
+        ":CURSor:XY:Y<n>",
+        ":CURSor:XY:Y<n>:COLor",
+        ":CURSor:XY:Y<n>:DFOLlow",
+        ":CURSor:XY:Y<n>:DTCursor",
+        ":CURSor:XY:Y<n>:DVALue",
+        ":CURSor:XY:Y<n>:LABel",
+        ":CURSor:XY:Y<n>:POSition",
+        ":CURSor:CLEar",
+        ":CURSor:RESet"
+      ]
+    },
+    {
+      "refused": "never sent, not even as a question: a scope can leave one unanswered while that memory waveform is off, which costs the connection. Use the scope's panel",
+      "commands": [
+        ":MEMory<m>:HORizontal:POSition",
+        ":MEMory<m>:HORizontal:SCALe",
+        ":MEMory<m>:HORizontal:SYNC",
+        ":MEMory<m>:IMPort",
+        ":MEMory<m>:LABel",
+        ":MEMory<m>:LABel:TEXT",
+        ":MEMory<m>:SWITch",
+        ":MEMory<m>:VERTical:POSition",
+        ":MEMory<m>:VERTical:SCALe"
+      ]
+    }
+  ]
+}
