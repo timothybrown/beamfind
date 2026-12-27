@@ -117,6 +117,13 @@ class GeneratorHooks(ABC):
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""
 
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        """Which of ``sent``, each read back as asked right after it went out, read
+        differently in ``settings``, each in a sentence. While the output is off the result
+        has them as notes, and while it's on the call stops. A family that leaves that to
+        the settings it shows keeps this default."""
+        return []
+
     def display_error(self, name: str, settings: Settings) -> Decimal | None:
         """How far the reading of ``name`` in ``settings`` can lie from the level
         the generator holds, from the rounding of its display alone, or None if

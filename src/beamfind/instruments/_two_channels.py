@@ -245,6 +245,16 @@ class TwoChannelGenerator(GeneratorDriver):
         near = row.hz_near if name == "frequency" else 6 * 10**-row.digits
         return isclose(actual, value, rel_tol=near, abs_tol=1e-12)
 
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        units = dict.fromkeys(SWING, " V") | {"amplitude": " Vpp"}
+        return [
+            f"{name} reads {settings[name]:.7g}{units.get(name, '')} now, not"
+            f" {value:.7g}{units.get(name, '')}: a later setting moved it."
+            for name, value in sent.items()
+            if isinstance(settings.get(name), int | float)
+            and not self.setting_matches(name, value, settings)
+        ]
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
