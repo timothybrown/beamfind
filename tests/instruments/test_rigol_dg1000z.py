@@ -160,6 +160,8 @@ SETTINGS = [
     ({}, of(pulse_hold="width"), "the one that's highlighted there stays"),
     (of(held=True), of(phase=1.0), "Set it to Auto under Utility > Channel Set"),
     (of(gated=True), of(phase=1.0), "Set the mode to Normal under Utility"),
+    (of(inverted=True), of(amplitude=2.0), "VOLTage 2"),
+    (of(inverted=True), of(offset=1.0), "since nobody has checked where it goes"),
 ]  # fmt: skip
 
 
@@ -234,7 +236,8 @@ async def test_no_level_goes_out_while_it_is_on(rig, name, panel, change, said):
 CAVEAT = "A PA1011 amplifier on this output could give ten times these levels"
 FOUND = [of(gated=True), of(held=True), of(summed=True), of(harmonics=True)]
 FOUND += [of(mode="MOD"), of(unit="VRMS"), of(load=75), of(tracking="INVERTED")]
-FOUND += [of(coupled={"phase"}), of(frequency=5e3), of(amplitude=4.0), None]
+FOUND += [of(inverted=True, offset=0.1), of(coupled={"phase"}), of(frequency=5e3)]
+FOUND += [of(amplitude=4.0), None]
 
 
 @pytest.mark.parametrize("pause", [False, True])

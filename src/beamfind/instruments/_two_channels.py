@@ -94,6 +94,9 @@ class TwoChannelGenerator(GeneratorDriver):
     moves = MOVES
     instead = _INSTEAD  # what to do about a setting that it hasn't got
     turn_off = ". Turn that off at the generator."  # after each of ``not_peaks``
+    # Where an inverted output's offset goes isn't known: why, for its two refusals. A family
+    # that knows it has None.
+    inverted_offset = None
 
     @property
     def _row(self) -> TwoChannelRow:
@@ -113,6 +116,12 @@ class TwoChannelGenerator(GeneratorDriver):
             return (
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
                 " Choose another waveform at the generator."
+            )
+        turned = settings["polarity"] == "inverted" and settings["offset"]
+        if turned and self.inverted_offset:
+            return (
+                "The peaks aren't known while the output is inverted with an offset."
+                f" {self.inverted_offset[0]} Set the polarity to normal at the generator."
             )
         return None
 
@@ -320,12 +329,23 @@ class TwoChannelGenerator(GeneratorDriver):
     ) -> str | None:
         """Only the user's own load counts."""
         row, load = self._row, settings["load"]
+        swing, center = self.swing(changes, settings, shape)
+        turned = changes.get("polarity", settings["polarity"]) == "inverted"
+        own_dc = "shape" in changes and "dc" in (shape, settings["shape"])
+        if self.inverted_offset and (
+            (turned and (center or changes.keys() & ENDS))
+            or (own_dc and settings["polarity"] == "inverted")
+        ):
+            return (
+                "An inverted output can't have an offset here, since"
+                f" {self.inverted_offset[1]}. Set the polarity to normal first, or"
+                " give an amplitude with an offset of 0."
+            )
         old = settings.get("frequency") or 0.0
         hz = min(changes.get("frequency", old), row.shape_max_hz.get(shape, 0.0))
         above, vpp = row.step(hz)
         if not (changes.keys() & SWING or vpp < row.step(old)[1]):
             return None
-        swing, center = self.swing(changes, settings, shape)
         most = at_load(row, vpp, "high_z", load)
         top = vpp / 2 if row.steps_halve_peak else row.open_peak_v
         peak = at_load(row, top, "high_z", load)

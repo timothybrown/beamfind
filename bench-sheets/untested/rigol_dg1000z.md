@@ -59,3 +59,10 @@
 - **What isn't known:** Whether the first two give anything then, and how many volts. The guide has the Sync signal come while its channel's output is on (UG p. 1-11), doesn't say that it stops with it, and calls it TTL-compatible (UG p. 5-6).
 - **What settles it:** No step yet. A scope on each socket, with both outputs on and then off.
 - **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.
+
+## dg1000z-inverted-offset
+
+- **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on. An inverted output without an offset is allowed.
+- **What isn't known:** Where the offset goes. By the guide it stays (PG p. 2-58, UG p. 2-87). Siglent's manual says the same of its generators, and one owner measured on an SDG2042X that it turns over too.
+- **What settles it:** No step yet. Into a scope, a sine of 0.5 Vpp with an offset of 0.5 V, then inverted at the panel or by a small program. Does it still lie around +0.5 V, or around −0.5 V?
+- **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way.

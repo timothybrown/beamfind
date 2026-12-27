@@ -204,6 +204,14 @@ class RigolDG1000Z(TwoChannelGenerator):
     turn_off = ""  # each of them says how
     no_peaks = _NO_PEAKS
     menus = ("Utility > Coupling Set, where Track is too",)
+    # untested: dg1000z-inverted-offset
+    inverted_offset = (  # PG p. 2-58, and an owner's Siglent SDG2042X
+        (
+            "By Rigol's guide the offset stays, but on another maker's generator an owner"
+            " measured that it turns over too."
+        ),
+        "nobody has checked where it goes",
+    )
     waveform_first = True
     approval_caveat = (
         "Only Beamfind limits the levels. A PA1011 amplifier on this output could give ten"

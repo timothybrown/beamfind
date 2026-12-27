@@ -99,8 +99,9 @@ an amplitude, high or low level for it does nothing. Not yet settled on the benc
 Units: the amplitude is read and set in Vpp or Vrms (PG p. 2-187), also in :APPLy?. dBm isn't
 modelled: a setting gets the error. Not yet settled on the bench.
 
-Polarity: the answers are NORMAL and INVERTED (PG p. 2-58), and the offset stays (UG p. 2-87).
+Polarity: the answers are NORMAL and INVERTED, and the offset stays (PG p. 2-58, UG p. 2-87).
 Not yet settled on the bench.
+untested: dg1000z-inverted-offset
 
 A new range: B's output fell to 0 V for 23 to 43 ms whenever the offset passed about 2 V, or
 the amplitude something between 0.01 and 0.6 Vpp. Once it went to -10 V in between, which

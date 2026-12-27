@@ -36,6 +36,7 @@ class DG1000ZLog(TwoChannelLog):
     def hides_more(state: dict, told: bool) -> bool:
         held = state["holds"]
         on = [held[n] for n in ("mode", "harmonics", "summed", "held", "gated")]
+        on.append(held["inverted"] and float(state["offset"]))
         return any(on) or held["shape"] in ("NOISE", "ARB")
 
     def check(self) -> list[str]:

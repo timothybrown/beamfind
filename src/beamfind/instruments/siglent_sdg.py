@@ -23,7 +23,7 @@ from beamfind.catalog.scpi import render
 from beamfind.config import UnitConfig
 from beamfind.generator.levels import Load, Setting, Settings, at_load
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments._two_channels import ENDS, TwoChannelGenerator, TwoChannelRow
+from beamfind.instruments._two_channels import TwoChannelGenerator, TwoChannelRow
 from beamfind.instruments.base import IdentitySequence, ModelRow, OutputState
 from beamfind.sim.siglent_sdg import SimSiglentSDG
 from beamfind.transports.base import AmbiguousIO
@@ -205,6 +205,11 @@ class SiglentSDG(TwoChannelGenerator):
     not_peaks = _NOT_PEAKS
     no_peaks = _NO_PEAKS
     menus = ("Utility > CH Copy Coupling", "Utility > Output Setup")
+    # untested: sdg-inverted-offset
+    inverted_offset = (
+        "By the user manual the offset stays, and an owner measured that it turns over too.",
+        "the user manual and an owner disagree on where it goes",
+    )
     # untested: sdg-harmonics-unread
     # The last one that didn't answer the question for harmonics.
     _silent = None
@@ -386,16 +391,7 @@ class SiglentSDG(TwoChannelGenerator):
         # untested: sdg-harmonics-unread
         unasked = self._silent and settings.get("harmonics", True) is None
         known = settings | ({"harmonics": False} if unasked else {})
-        if found := super().peaks_unknown(known):
-            return found
-        # untested: sdg-inverted-offset
-        if settings["polarity"] == "inverted" and settings["offset"]:
-            return (
-                "The peaks aren't known while the output is inverted with an offset. By"
-                " the user manual the offset stays, and an owner measured that it turns"
-                " over too. Set the polarity to normal at the generator."
-            )
-        return None
+        return super().peaks_unknown(known)
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 60, 84, 85 and 131. With tracking on, some firmware says no more."""
@@ -446,18 +442,6 @@ class SiglentSDG(TwoChannelGenerator):
             return (
                 "The generator takes no phase in its independent mode. Choose Phase-locked"
                 " there under Utility > Mode."
-            )
-        _, center = self.swing(changes, settings, shape)
-        # untested: sdg-inverted-offset
-        turned = changes.get("polarity", settings["polarity"]) == "inverted"
-        own_dc = "shape" in changes and "dc" in (shape, settings["shape"])
-        if (turned and (center or changes.keys() & ENDS)) or (
-            own_dc and settings["polarity"] == "inverted"
-        ):
-            return (
-                "An inverted output can't have an offset here, since the user manual and an"
-                " owner disagree on where it goes. Set the polarity to normal first, or"
-                " give an amplitude with an offset of 0."
             )
         return super().level_problem(changes, settings, shape)
 
