@@ -19,12 +19,12 @@ import math
 import re
 import time
 from abc import abstractmethod
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -129,6 +129,7 @@ class StatusResult(MeterResult):
     settings: Settings
     current_jack: str | None = Field(description="As the bench file says")
     last_reading: Reading | None
+    _rear: bool = PrivateAttr(default=True)  # as the driver's
 
     def summary(self) -> str:
         now = self.settings
@@ -137,7 +138,8 @@ class StatusResult(MeterResult):
         parts.append(f"Function: {kind.words if kind else 'unknown'}.")
         if now.amps_terminals:
             parts.append(f"Terminals: {now.amps_terminals}.")
-        parts.append(f"Front/Rear switch: {now.terminals or 'unknown'}.")
+        if self._rear:
+            parts.append(f"Front/Rear switch: {now.terminals or 'unknown'}.")
         if kind and kind.ranges:
             auto = {True: ", automatic", False: ", fixed"}.get(now.autorange, "")
             parts.append(f"Range: {now.range or 'unknown'}{auto}.")
@@ -220,7 +222,14 @@ class NoCurrentMeter(MeterDriver):
     """See the module docstring."""
 
     # What differs from one family to the next.
-    functions: ClassVar[Mapping[str, Function]] = FUNCTIONS
+    functions: Mapping[str, Function] = FUNCTIONS
+    # Each speed it takes, in power line cycles, and its steps there as a part of the range.
+    # None is for one whose steps aren't known.
+    resolution: Mapping[float, float | None] = _RESOLUTION
+    gates: Sequence[float] = (0.01, 0.1, 1)  # p. 333. It would round another one.
+    rear: ClassVar[bool] = True  # whether it has a Front/Rear switch
+    error_list: ClassVar[bool] = True  # whether it has one that can be read
+    continuity_open: ClassVar[str] = "1 kohm"  # the fixed range of continuity (p. 242)
     # A name of ``functions`` as it's sent, if it's another. It may read back either way.
     spelled: ClassVar[Mapping[str, str]] = {}
     gives_back: bool = True  # whether a command gives the panel back
@@ -311,12 +320,10 @@ class NoCurrentMeter(MeterDriver):
         self._seen = None  # until it's read again
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
-        gates = (0.01, 0.1, 1)  # p. 333. The meter would round another one.
         timed = form.wire in ("FREQuency:APERture", "PERiod:APERture")
-        if timed and args.get("value") not in gates:
-            raise ToolError(
-                "The gate time can be 0.01, 0.1 or 1 second", unit=self.unit.name
-            )
+        if timed and args.get("value") not in self.gates:
+            gates = listed((f"{gate:g}" for gate in self.gates), "or")
+            raise ToolError(f"The gate time can be {gates} second", unit=self.unit.name)
         if form.wire == "FUNCtion" and args.get("value") not in {
             self.spelled.get(name, name) for name in SELECTS.values()
         }:
@@ -332,11 +339,10 @@ class NoCurrentMeter(MeterDriver):
             return _number(ctx.query(entry))
 
         function = self._function(ctx)
+        side = ctx.query("terminals").strip() if self.rear else ""
         now: dict[str, Any] = {
             "function": function,
-            "terminals": {"FRON": "front", "REAR": "rear"}.get(
-                ctx.query("terminals").strip()
-            ),
+            "terminals": {"FRON": "front", "REAR": "rear"}.get(side),
             "trigger_source": ctx.query("trigger.source").strip() or None,
             "trigger_count": number("trigger.count"),
             "samples": number("sample.count"),
@@ -456,7 +462,7 @@ class NoCurrentMeter(MeterDriver):
         """Empty the error list, which holds 20 (p. 394). Not once the panel has been
         given back, when the worker asks too: that could take it again."""
         errors: list[str] = []
-        while self._framed is ctx and len(errors) < 21:
+        while self.error_list and self._framed is ctx and len(errors) < 21:
             reply = ctx.query("system.error").strip()
             if re.match(r"[+-]?0+,", reply):
                 break
@@ -562,7 +568,7 @@ class NoCurrentMeter(MeterDriver):
         reach = now.range
         ranges = sorted({r for kind in self.functions.values() for r in kind.takes})
         judged = now.function in _JUDGED and now.scaling == "off"
-        part = _RESOLUTION.get(now.nplc or 0) if judged else None
+        part = self.resolution.get(now.nplc or 0) if judged else None
         reading = self._reading(
             now,
             match[1],
@@ -620,7 +626,8 @@ class NoCurrentMeter(MeterDriver):
             elif now.function == "DIOD":
                 why = f"open: more than about {self.diode_open}"
             elif now.function == "CONT":  # p. 242
-                why = "more than the fixed 1 kohm range shows, as with an open circuit"
+                fixed = f"the fixed {self.continuity_open} range"
+                why = f"more than {fixed} shows, as with an open circuit"
             else:
                 why = "an input beyond the range"
             notes.append(f"The meter's 9.9E37 isn't a number. Here it means {why}.")
@@ -678,7 +685,7 @@ class NoCurrentMeter(MeterDriver):
             )
         model, firmware = status_identity(unit.identity)
         hold = ctx.remote_hold()
-        return StatusResult(
+        result = StatusResult(
             model=model,
             firmware=firmware,
             serial=unit.identity.serial if unit.identity else None,
@@ -688,6 +695,8 @@ class NoCurrentMeter(MeterDriver):
             current_jack=jack,
             last_reading=self.last_sample[0] if self.last_sample else None,
         )
+        result._rear = self.rear
+        return result
 
     def _steps(
         self, args: ConfigureArgs, function: str
@@ -715,8 +724,8 @@ class NoCurrentMeter(MeterDriver):
         if args.nplc is not None:
             if not kind.speed:
                 raise refuse(f"nplc is for DC volts and ohms, not {kind.words}.")
-            if args.nplc not in _RESOLUTION:
-                known = listed((f"{n:g}" for n in _RESOLUTION), "or")
+            if args.nplc not in self.resolution:
+                known = listed((f"{n:g}" for n in self.resolution), "or")
                 raise refuse(f"nplc can be {known}.")
             steps.append((f"{kind.ranges}.nplc", args.nplc))
         if args.trigger is not None:

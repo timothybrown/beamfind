@@ -370,7 +370,7 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
         ("FRES", {}, 5e6, "ok", 5e6, "ohm", ""),
         ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
-        ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),
+        ("CONT", {}, 9.9e37, "overload", None, "ohm", "fixed 1 kohm range"),
         ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
         ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", "the one connected"),
         (
