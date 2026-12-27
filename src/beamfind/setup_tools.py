@@ -1810,16 +1810,17 @@ def _cant_be_added(
     app, model = asking.app, found.identity.row
     if not model.supported:
         return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
-    moved = not known_by_cable(found.driver, found.identity.serial)
-    if isinstance(entry, NewSerialEntry) and moved:  # to another port or cable
-        for name, filed in app.file_config.units.items():
-            cls = app.driver_classes.get(filed.driver)
-            if (cls, filed.instrument_serial) == (found.driver, found.identity.serial):
-                return (
-                    f"It's `{name}`, which the bench file has already, so don't add it"
-                    " again. To use it here, change that entry's usb_port, or remove the"
-                    " entry and add it again if it's found by its cable's USB serial."
-                )
+    if name := filed_by_serial(app, found.driver, found.identity.serial):
+        change = "remove that entry and add it again."
+        if isinstance(entry, NewSerialEntry):  # moved to another port or cable
+            change = (
+                "change that entry's usb_port, or remove the entry and add it again if"
+                " it's found by its cable's USB serial."
+            )
+        return (
+            f"It's `{name}`, which the bench file has already, so don't add it again. To"
+            f" use it here, {change}"
+        )
     serial = entry.usb_serial
     if serial == "":
         return (
@@ -1878,9 +1879,10 @@ def _may_be_filed(
 
 def filed_by_serial(app: App, cls: type[Driver], serial: str) -> str | None:
     """The entry that gives this serial number for one of ``cls``' instruments."""
+    models = {name: known.model for name, known in app.driver_classes.items()}
     for name, filed in app.file_config.units.items():
-        known = app.driver_classes.get(filed.driver), filed.instrument_serial
-        if known == (cls, serial) and not known_by_cable(cls, serial):
+        known = models.get(filed.driver), filed.instrument_serial
+        if known == (cls.model, serial) and not known_by_cable(cls, serial):
             return name
     return None
 
@@ -2489,7 +2491,6 @@ def _check_against_instrument(
         return _check_accepted(driver, identity) if adding else []
     if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
-        cls = app.driver_classes.get(entry.driver, cls)  # not as loaded for this check
         if entry.link and (same := filed_by_serial(app, cls, identity.serial)):
             raise ToolError(f"{UNCHANGED} It's `{same}`, so first remove that entry.")
         return _check_accepted(driver, identity) if adding else []
