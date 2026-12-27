@@ -1,0 +1,1847 @@
+{
+  "model": "siglent_sdm",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SDM EN02A",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. In a current function no setting goes out. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings. The commands are from Siglent's guide, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "15",
+      "group": "IEEE 488.2 common",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SENSe:]FUNCtion[:ON]",
+      "page": "65",
+      "group": "SENSe:FUNCtion",
+      "description": "Reads the measuring function of the main display. The guide has no word for the second one (Dual). A change of function switches dB and dBm off (p. 36).",
+      "pattern": "[SENSe:]FUNCtion[:ON]",
+      "set": {
+        "wire": "FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "string", "max_len": 8}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion"]}
+      },
+      "query": {
+        "wire": "FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion?"]}
+      }
+    },
+    {
+      "id": "configuration",
+      "header": "CONFigure?",
+      "page": "44",
+      "group": "CONFigure",
+      "description": "Reads the function and its range in one answer. An SDM3065X adds the resolution.",
+      "pattern": "CONFigure",
+      "query": {
+        "wire": "CONFigure?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONFigure?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range",
+      "header": "[SENSe:]VOLTage:DC:RANGe",
+      "page": "100",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the range of DC volts. Each model has its own ranges.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe",
+      "set": {
+        "wire": "VOLTage:DC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.2, "max": 1000, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range.auto",
+      "header": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "page": "101",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the range of DC volts is automatic.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:DC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.nplc",
+      "header": "[SENSe:]VOLTage[:DC]:NPLC",
+      "page": "102",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the integration time of DC volts, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "pattern": "[SENSe:]VOLTage[:DC]:NPLC",
+      "set": {
+        "wire": "VOLTage:DC:NPLC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.null",
+      "header": "[SENSe:]VOLTage:DC:NULL[:STATe]",
+      "page": "97",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether null is on for DC volts. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]VOLTage:DC:NULL[:STATe]",
+      "set": {
+        "wire": "VOLTage:DC:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.null.value",
+      "header": "[SENSe:]VOLTage:DC:NULL:VALue",
+      "page": "98",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the value that null subtracts from each reading of DC volts.",
+      "pattern": "[SENSe:]VOLTage:DC:NULL:VALue",
+      "query": {
+        "wire": "VOLTage:DC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.null.auto",
+      "header": "[SENSe:]VOLTage:DC:NULL:VALue:AUTO",
+      "page": "99",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the next reading of DC volts becomes the null value.",
+      "pattern": "[SENSe:]VOLTage:DC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "VOLTage:DC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.impedance",
+      "header": "[SENSe:]VOLTage[:DC]:IMPedance",
+      "page": "103",
+      "group": "SENSe:VOLTage",
+      "description": "Controls the input resistance for DC volts. 10G loads the circuit less, and only on the lowest ranges: 600 mV on an SDM3045X, up to 2 V on an SDM3055 and up to 20 V on an SDM3065X. The others keep 10M.",
+      "pattern": "[SENSe:]VOLTage[:DC]:IMPedance",
+      "set": {
+        "wire": "VOLTage:DC:IMPedance",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["10M", "10G"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:IMPedance?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.filter",
+      "header": "[SENSe]:VOLTage[:DC]:FILTer[:STATe]",
+      "page": "106",
+      "group": "SENSe:VOLTage",
+      "description": "Controls the analog filter for DC volts, which takes AC out of the signal and can add an offset. Not on an SDM3065X.",
+      "pattern": "[SENSe:]VOLTage[:DC]:FILTer[:STATe]",
+      "set": {
+        "wire": "VOLTage:FILTer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc": ["VOLTage:FILTer"]}
+      },
+      "query": {
+        "wire": "VOLTage:FILTer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc": ["VOLTage:FILTer?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.zero",
+      "header": "[SENSe:]VOLTage[:DC]:AZ[:STATe]",
+      "page": "105",
+      "group": "SENSe:VOLTage",
+      "description": "Controls autozero for DC volts: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "pattern": "[SENSe:]VOLTage[:DC]:AZ[:STATe]",
+      "set": {
+        "wire": "VOLTage:DC:AZ",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:AZ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range",
+      "header": "[SENSe:]VOLTage:AC:RANGe",
+      "page": "100",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the range of AC volts. Each model has its own ranges.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe",
+      "set": {
+        "wire": "VOLTage:AC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range.auto",
+      "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "page": "101",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the range of AC volts is automatic.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:AC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.null",
+      "header": "[SENSe:]VOLTage:AC:NULL[:STATe]",
+      "page": "97",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether null is on for AC volts. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]VOLTage:AC:NULL[:STATe]",
+      "set": {
+        "wire": "VOLTage:AC:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.null.value",
+      "header": "[SENSe:]VOLTage:AC:NULL:VALue",
+      "page": "98",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the value that null subtracts from each reading of AC volts.",
+      "pattern": "[SENSe:]VOLTage:AC:NULL:VALue",
+      "query": {
+        "wire": "VOLTage:AC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.null.auto",
+      "header": "[SENSe:]VOLTage:AC:NULL:VALue:AUTO",
+      "page": "99",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the next reading of AC volts becomes the null value.",
+      "pattern": "[SENSe:]VOLTage:AC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "VOLTage:AC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.filter",
+      "header": "[SENSe:]VOLTage[:AC]:BANDwidth",
+      "page": "104",
+      "group": "SENSe:VOLTage",
+      "description": "Controls the filter for AC volts by the lowest frequency expected, in Hz. A lower one makes readings slower. SDM3065X only.",
+      "pattern": "[SENSe:]VOLTage[:AC]:BANDwidth",
+      "set": {
+        "wire": "VOLTage:AC:BANDwidth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["3", "20", "200"]
+          }
+        ],
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:BANDwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth?"]}
+      }
+    },
+    {
+      "id": "resistance.range",
+      "header": "[SENSe:]RESistance:RANGe",
+      "page": "87",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the range of 2-wire ohms. Each model has its own ranges.",
+      "pattern": "[SENSe:]RESistance:RANGe",
+      "set": {
+        "wire": "RESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 200, "max": 100000000, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "resistance.range.auto",
+      "header": "[SENSe:]RESistance:RANGe:AUTO",
+      "page": "88",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the range of 2-wire ohms is automatic.",
+      "pattern": "[SENSe:]RESistance:RANGe:AUTO",
+      "set": {
+        "wire": "RESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "resistance.nplc",
+      "header": "[SENSe:]RESistance:NPLC",
+      "page": "83",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the integration time of 2-wire ohms, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "pattern": "[SENSe:]RESistance:NPLC",
+      "set": {
+        "wire": "RESistance:NPLC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC"]}
+      },
+      "query": {
+        "wire": "RESistance:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC?"]}
+      }
+    },
+    {
+      "id": "resistance.null",
+      "header": "[SENSe:]RESistance:NULL[:STATe]",
+      "page": "84",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether null is on for 2-wire ohms. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]RESistance:NULL[:STATe]",
+      "set": {
+        "wire": "RESistance:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "RESistance:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "resistance.null.value",
+      "header": "[SENSe:]RESistance:NULL:VALue",
+      "page": "85",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the value that null subtracts from each reading of 2-wire ohms.",
+      "pattern": "[SENSe:]RESistance:NULL:VALue",
+      "query": {
+        "wire": "RESistance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "resistance.null.auto",
+      "header": "[SENSe:]RESistance:NULL:VALue:AUTO",
+      "page": "86",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the next reading of 2-wire ohms becomes the null value.",
+      "pattern": "[SENSe:]RESistance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "RESistance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "resistance.zero",
+      "header": "[SENSe:]RESistance:AZ[:STATe]",
+      "page": "89",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Controls autozero for 2-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "pattern": "[SENSe:]RESistance:AZ[:STATe]",
+      "set": {
+        "wire": "RESistance:AZ",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ"]}
+      },
+      "query": {
+        "wire": "RESistance:AZ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ?"]}
+      }
+    },
+    {
+      "id": "fresistance.range",
+      "header": "[SENSe:]FRESistance:RANGe",
+      "page": "87",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the range of 4-wire ohms. Each model has its own ranges.",
+      "pattern": "[SENSe:]FRESistance:RANGe",
+      "set": {
+        "wire": "FRESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 200, "max": 100000000, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "fresistance.range.auto",
+      "header": "[SENSe:]FRESistance:RANGe:AUTO",
+      "page": "88",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the range of 4-wire ohms is automatic.",
+      "pattern": "[SENSe:]FRESistance:RANGe:AUTO",
+      "set": {
+        "wire": "FRESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "fresistance.nplc",
+      "header": "[SENSe:]FRESistance:NPLC",
+      "page": "83",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the integration time of 4-wire ohms, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "pattern": "[SENSe:]FRESistance:NPLC",
+      "set": {
+        "wire": "FRESistance:NPLC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC"]}
+      },
+      "query": {
+        "wire": "FRESistance:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC?"]}
+      }
+    },
+    {
+      "id": "fresistance.null",
+      "header": "[SENSe:]FRESistance:NULL[:STATe]",
+      "page": "84",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether null is on for 4-wire ohms. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]FRESistance:NULL[:STATe]",
+      "set": {
+        "wire": "FRESistance:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "FRESistance:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "fresistance.null.value",
+      "header": "[SENSe:]FRESistance:NULL:VALue",
+      "page": "85",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the value that null subtracts from each reading of 4-wire ohms.",
+      "pattern": "[SENSe:]FRESistance:NULL:VALue",
+      "query": {
+        "wire": "FRESistance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "fresistance.null.auto",
+      "header": "[SENSe:]FRESistance:NULL:VALue:AUTO",
+      "page": "86",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the next reading of 4-wire ohms becomes the null value.",
+      "pattern": "[SENSe:]FRESistance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "FRESistance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "fresistance.zero",
+      "header": "[SENSe:]FRESistance:AZ[:STATe]",
+      "page": "89",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Controls autozero for 4-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "pattern": "[SENSe:]FRESistance:AZ[:STATe]",
+      "set": {
+        "wire": "FRESistance:AZ",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ"]}
+      },
+      "query": {
+        "wire": "FRESistance:AZ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ?"]}
+      }
+    },
+    {
+      "id": "frequency.range",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "page": "79",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the voltage range of frequency. Each model has its own ranges.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "frequency.range.auto",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "page": "80",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the voltage range of frequency is automatic.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "frequency.null",
+      "header": "[SENSe:]FREQuency:NULL[:STATe]",
+      "page": "76",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether null is on for frequency, which frequency and period share. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]FREQuency:NULL[:STATe]",
+      "set": {
+        "wire": "FREQuency:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "FREQuency:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "frequency.null.value",
+      "header": "[SENSe:]FREQuency:NULL:VALue",
+      "page": "77",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the value that null subtracts from each reading of frequency.",
+      "pattern": "[SENSe:]FREQuency:NULL:VALue",
+      "query": {
+        "wire": "FREQuency:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "frequency.null.auto",
+      "header": "[SENSe:]FREQuency:NULL:VALue:AUTO",
+      "page": "78",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the next reading of frequency becomes the null value.",
+      "pattern": "[SENSe:]FREQuency:NULL:VALue:AUTO",
+      "query": {
+        "wire": "FREQuency:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "period.range",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe",
+      "page": "79",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the voltage range of period. Each model has its own ranges.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "period.range.auto",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "page": "80",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the voltage range of period is automatic.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "period.null",
+      "header": "[SENSe:]PERiod:NULL[:STATe]",
+      "page": "76",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether null is on for period, which frequency and period share. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]PERiod:NULL[:STATe]",
+      "set": {
+        "wire": "PERiod:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "PERiod:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "period.null.value",
+      "header": "[SENSe:]PERiod:NULL:VALue",
+      "page": "77",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the value that null subtracts from each reading of period.",
+      "pattern": "[SENSe:]PERiod:NULL:VALue",
+      "query": {
+        "wire": "PERiod:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "period.null.auto",
+      "header": "[SENSe:]PERiod:NULL:VALue:AUTO",
+      "page": "78",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the next reading of period becomes the null value.",
+      "pattern": "[SENSe:]PERiod:NULL:VALue:AUTO",
+      "query": {
+        "wire": "PERiod:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "frequency.gate",
+      "header": "[SENSe:]FREQuency:APERture",
+      "page": "82",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Controls the gate time of frequency and period in seconds: 0.001, 0.01, 0.1 or 1. SDM3065X only.",
+      "pattern": "[SENSe:]FREQuency:APERture",
+      "set": {
+        "wire": "FREQuency:APERture",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.001, "max": 1, "unit": "s"}],
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture"]}
+      },
+      "query": {
+        "wire": "FREQuency:APERture?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture?"]}
+      }
+    },
+    {
+      "id": "temperature.null",
+      "header": "[SENSe:]TEMPerature:NULL[:STATe]",
+      "page": "91",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads whether null is on for temperature. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]TEMPerature:NULL[:STATe]",
+      "set": {
+        "wire": "TEMPerature:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "TEMPerature:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "temperature.null.value",
+      "header": "[SENSe:]TEMPerature:NULL:VALue",
+      "page": "92",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads the value that null subtracts from each reading of temperature.",
+      "pattern": "[SENSe:]TEMPerature:NULL:VALue",
+      "query": {
+        "wire": "TEMPerature:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "temperature.null.auto",
+      "header": "[SENSe:]TEMPerature:NULL:VALue:AUTO",
+      "page": "93",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads whether the next reading of temperature becomes the null value.",
+      "pattern": "[SENSe:]TEMPerature:NULL:VALue:AUTO",
+      "query": {
+        "wire": "TEMPerature:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "temperature.unit",
+      "header": "UNIT:TEMPerature",
+      "page": "23",
+      "group": "UNIT",
+      "description": "Controls the unit of temperature readings: C, F or K.",
+      "pattern": "UNIT:TEMPerature",
+      "set": {
+        "wire": "UNIT:TEMPerature",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["C", "F", "K"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature"]}
+      },
+      "query": {
+        "wire": "UNIT:TEMPerature?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature?"]}
+      }
+    },
+    {
+      "id": "temperature.sensor",
+      "header": "[SENSe:]TEMPerature:TRANsducer?",
+      "page": "94",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads which probe is set for temperature. The meter can't tell which one is connected.",
+      "pattern": "[SENSe:]TEMPerature:TRANsducer",
+      "query": {
+        "wire": "TEMPerature:TRANsducer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:TRANsducer?"]}
+      }
+    },
+    {
+      "id": "capacitance.range",
+      "header": "[SENSe:]CAPacitance:RANGe",
+      "page": "110",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads the range of capacitance. Each model has its own ranges.",
+      "pattern": "[SENSe:]CAPacitance:RANGe",
+      "set": {
+        "wire": "CAPacitance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 2e-09, "max": 0.1, "unit": "F", "nr3": true}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe"]}
+      },
+      "query": {
+        "wire": "CAPacitance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe?"]}
+      }
+    },
+    {
+      "id": "capacitance.range.auto",
+      "header": "[SENSe:]CAPacitance:RANGe:AUTO",
+      "page": "111",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads whether the range of capacitance is automatic.",
+      "pattern": "[SENSe:]CAPacitance:RANGe:AUTO",
+      "set": {
+        "wire": "CAPacitance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "CAPacitance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "capacitance.null",
+      "header": "[SENSe:]CAPacitance:NULL[:STATe]",
+      "page": "107",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads whether null is on for capacitance. It can only be switched off here, which clears the stored readings (p. 18).",
+      "pattern": "[SENSe:]CAPacitance:NULL[:STATe]",
+      "set": {
+        "wire": "CAPacitance:NULL:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe"]}
+      },
+      "query": {
+        "wire": "CAPacitance:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "capacitance.null.value",
+      "header": "[SENSe:]CAPacitance:NULL:VALue",
+      "page": "108",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads the value that null subtracts from each reading of capacitance.",
+      "pattern": "[SENSe:]CAPacitance:NULL:VALue",
+      "query": {
+        "wire": "CAPacitance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "capacitance.null.auto",
+      "header": "[SENSe:]CAPacitance:NULL:VALue:AUTO",
+      "page": "108",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads whether the next reading of capacitance becomes the null value.",
+      "pattern": "[SENSe:]CAPacitance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CAPacitance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "continuity.threshold",
+      "header": "[SENSe:]CONTinuity:THReshold:VALue",
+      "page": "112",
+      "group": "SENSe:CONTinuity",
+      "description": "Controls the resistance in ohms up to which continuity beeps, 50 from the factory.",
+      "pattern": "[SENSe:]CONTinuity:THReshold:VALue",
+      "set": {
+        "wire": "CONTinuity:THReshold:VALue",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0, "max": 2000, "unit": "ohm"}],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue"]}
+      },
+      "query": {
+        "wire": "CONTinuity:THReshold:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue?"]}
+      }
+    },
+    {
+      "id": "beeper",
+      "header": "SYSTem:BEEPer:STATe",
+      "page": "114",
+      "group": "SYSTem",
+      "description": "Controls the beep in continuity, the diode test and Probe Hold.",
+      "pattern": "SYSTem:BEEPer:STATe",
+      "set": {
+        "wire": "SYSTem:BEEPer:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe"]}
+      },
+      "query": {
+        "wire": "SYSTem:BEEPer:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe?"]}
+      }
+    },
+    {
+      "id": "current.dc.range",
+      "header": "[SENSe:]CURRent:DC:RANGe",
+      "page": "70",
+      "group": "SENSe:CURRent",
+      "description": "Reads the DC current range.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe",
+      "set": {
+        "wire": "CURRent:DC:RANGe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.dc.range.auto",
+      "header": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "page": "71",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the DC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:DC:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.dc.null",
+      "header": "[SENSe:]CURRent:DC:NULL[:STATe]",
+      "page": "67",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether null is on for DC current.",
+      "pattern": "[SENSe:]CURRent:DC:NULL[:STATe]",
+      "query": {
+        "wire": "CURRent:DC:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "current.dc.null.value",
+      "header": "[SENSe:]CURRent:DC:NULL:VALue",
+      "page": "68",
+      "group": "SENSe:CURRent",
+      "description": "Reads the value that null subtracts from each reading of DC current.",
+      "pattern": "[SENSe:]CURRent:DC:NULL:VALue",
+      "query": {
+        "wire": "CURRent:DC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "current.dc.null.auto",
+      "header": "[SENSe:]CURRent:DC:NULL:VALue:AUTO",
+      "page": "69",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the next reading of DC current becomes the null value.",
+      "pattern": "[SENSe:]CURRent:DC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CURRent:DC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.ac.range",
+      "header": "[SENSe:]CURRent:AC:RANGe",
+      "page": "70",
+      "group": "SENSe:CURRent",
+      "description": "Reads the AC current range.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe",
+      "set": {
+        "wire": "CURRent:AC:RANGe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.ac.range.auto",
+      "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "page": "71",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the AC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:AC:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.ac.null",
+      "header": "[SENSe:]CURRent:AC:NULL[:STATe]",
+      "page": "67",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether null is on for AC current.",
+      "pattern": "[SENSe:]CURRent:AC:NULL[:STATe]",
+      "query": {
+        "wire": "CURRent:AC:NULL:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:STATe?"]}
+      }
+    },
+    {
+      "id": "current.ac.null.value",
+      "header": "[SENSe:]CURRent:AC:NULL:VALue",
+      "page": "68",
+      "group": "SENSe:CURRent",
+      "description": "Reads the value that null subtracts from each reading of AC current.",
+      "pattern": "[SENSe:]CURRent:AC:NULL:VALue",
+      "query": {
+        "wire": "CURRent:AC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "current.ac.null.auto",
+      "header": "[SENSe:]CURRent:AC:NULL:VALue:AUTO",
+      "page": "69",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the next reading of AC current becomes the null value.",
+      "pattern": "[SENSe:]CURRent:AC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CURRent:AC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue:AUTO?"]}
+      }
+    },
+    {
+      "id": "scaling",
+      "header": "CALCulate:SCALe[:STATe]",
+      "page": "37",
+      "group": "CALCulate:SCALe",
+      "description": "Reads whether dB or dBm is on. It can only be switched off here.",
+      "pattern": "CALCulate:SCALe[:STATe]",
+      "set": {
+        "wire": "CALCulate:SCALe:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe"]}
+      },
+      "query": {
+        "wire": "CALCulate:SCALe:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe?"]}
+      }
+    },
+    {
+      "id": "scaling.function",
+      "header": "CALCulate:SCALe:FUNCtion",
+      "page": "35",
+      "group": "CALCulate:SCALe",
+      "description": "Reads which one is chosen, dB or dBm, on or off.",
+      "pattern": "CALCulate:SCALe:FUNCtion",
+      "query": {
+        "wire": "CALCulate:SCALe:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:FUNCtion?"]}
+      }
+    },
+    {
+      "id": "scaling.auto",
+      "header": "CALCulate:SCALe:REFerence:AUTO",
+      "page": "36",
+      "group": "CALCulate:SCALe",
+      "description": "Reads whether the next reading becomes the reference for dB.",
+      "pattern": "CALCulate:SCALe:REFerence:AUTO",
+      "query": {
+        "wire": "CALCulate:SCALe:REFerence:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:REFerence:AUTO?"]}
+      }
+    },
+    {
+      "id": "scaling.db",
+      "header": "CALCulate:SCALe:DB:REFerence",
+      "page": "33",
+      "group": "CALCulate:SCALe",
+      "description": "Reads the reference for dB, in dBm.",
+      "pattern": "CALCulate:SCALe:DB:REFerence",
+      "query": {
+        "wire": "CALCulate:SCALe:DB:REFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DB:REFerence?"]}
+      }
+    },
+    {
+      "id": "scaling.dbm",
+      "header": "CALCulate:SCALe:DBM:REFerence",
+      "page": "34",
+      "group": "CALCulate:SCALe",
+      "description": "Reads the resistance that dBm and dB are worked out for, in ohms.",
+      "pattern": "CALCulate:SCALe:DBM:REFerence",
+      "query": {
+        "wire": "CALCulate:SCALe:DBM:REFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DBM:REFerence?"]}
+      }
+    },
+    {
+      "id": "statistics",
+      "header": "CALCulate:AVERage[:STATe]",
+      "page": "38",
+      "group": "CALCulate:AVERage",
+      "description": "Reads whether the meter's own statistics are on. They change no reading.",
+      "pattern": "CALCulate:AVERage[:STATe]",
+      "query": {
+        "wire": "CALCulate:AVERage:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:SOURce",
+      "page": "123",
+      "group": "TRIGger",
+      "description": "Reads what starts a measurement: IMM, EXT or BUS.",
+      "pattern": "TRIGger:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["IMMediate"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce"]}
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.count",
+      "header": "TRIGger:COUNt",
+      "page": "119",
+      "group": "TRIGger",
+      "description": "Reads how many triggers a measurement takes. 9.9E37 means without end.",
+      "pattern": "TRIGger:COUNt",
+      "set": {
+        "wire": "TRIGger:COUNt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt"]}
+      },
+      "query": {
+        "wire": "TRIGger:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt?"]}
+      }
+    },
+    {
+      "id": "trigger.delay",
+      "header": "TRIGger:DELay",
+      "page": "120",
+      "group": "TRIGger",
+      "description": "Reads the delay in seconds between the trigger and the measurement.",
+      "pattern": "TRIGger:DELay",
+      "query": {
+        "wire": "TRIGger:DELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay?"]}
+      }
+    },
+    {
+      "id": "trigger.delay.auto",
+      "header": "TRIGger:DELay:AUTO",
+      "page": "121",
+      "group": "TRIGger",
+      "description": "Reads whether the meter chooses the trigger delay.",
+      "pattern": "TRIGger:DELay:AUTO",
+      "set": {
+        "wire": "TRIGger:DELay:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO"]}
+      },
+      "query": {
+        "wire": "TRIGger:DELay:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO?"]}
+      }
+    },
+    {
+      "id": "sample.count",
+      "header": "SAMPle:COUNt",
+      "page": "22",
+      "group": "SAMPle",
+      "description": "Reads how many readings each trigger gives.",
+      "pattern": "SAMPle:COUNt",
+      "set": {
+        "wire": "SAMPle:COUNt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt"]}
+      },
+      "query": {
+        "wire": "SAMPle:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt?"]}
+      }
+    },
+    {
+      "id": "read",
+      "header": "READ?",
+      "page": "21",
+      "group": "READ",
+      "description": "Starts a measurement and gives its readings (p. 43). It clears the stored ones.",
+      "pattern": "READ",
+      "query": {
+        "wire": "READ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 20.0,
+        "internal": "only the driver sends it, after it has checked that the meter isn't in current and that the reading can't wait for ever: use <unit>_read",
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": {"READ?": "SDM EN02A pp. 21 and 43"}}
+      }
+    },
+    {
+      "id": "data.last",
+      "header": "DATA:LAST?",
+      "page": "53",
+      "group": "DATA",
+      "description": "Reads the last measurement with its unit, or 9.91E37 if there is none. Its age is unknown.",
+      "pattern": "DATA:LAST",
+      "query": {
+        "wire": "DATA:LAST?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:LAST?"]}
+      }
+    },
+    {
+      "id": "data.points",
+      "header": "DATA:POINts?",
+      "page": "54",
+      "group": "DATA",
+      "description": "Reads how many readings are stored.",
+      "pattern": "DATA:POINts",
+      "query": {
+        "wire": "DATA:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:POINts?"]}
+      }
+    },
+    {
+      "id": "output.trigger.slope",
+      "header": "OUTPut:TRIGger:SLOPe",
+      "page": "19",
+      "group": "OUTPut",
+      "description": "Reads the slope of the pulse that the rear VM Comp connector gives after each measurement. No command switches the pulse off.",
+      "pattern": "OUTPut:TRIGger:SLOPe",
+      "query": {
+        "wire": "OUTPut:TRIGger:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["OUTPut:TRIGger:SLOPe?"]}
+      }
+    },
+    {
+      "id": "scan.card",
+      "header": "ROUTe:STATe?",
+      "page": "126",
+      "group": "ROUTe",
+      "description": "Reads whether a scanner card is in the meter. Only for a meter that calls itself SDM3055-SC or SDM3065X-SC.",
+      "pattern": "ROUTe:STATe",
+      "query": {
+        "wire": "ROUTe:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:STATe?"]}
+      }
+    },
+    {
+      "id": "scan",
+      "header": "ROUTe:SCAN",
+      "page": "126",
+      "group": "ROUTe",
+      "description": "Reads whether the scanner card's function is on. While it is, Beamfind takes no reading and sends no setting.",
+      "pattern": "ROUTe:SCAN",
+      "set": {
+        "wire": "ROUTe:SCAN",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't work the scanner card: its relays switch circuits. The user sets it at the panel"
+      },
+      "query": {
+        "wire": "ROUTe:SCAN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:SCAN?"]}
+      }
+    },
+    {
+      "refused": "never sent because Beamfind doesn't work the scanner card: its relays switch circuits. The user sets it at the panel",
+      "commands": [
+        "ROUTe:STARt",
+        "ROUTe:FUNCtion",
+        "ROUTe:DELay",
+        "ROUTe:COUNt:AUTO",
+        "ROUTe:COUNt",
+        "ROUTe:LIMIt:HIGH",
+        "ROUTe:LIMIt:LOW",
+        "ROUTe:DATA?",
+        "ROUTe:CHANnel",
+        "ROUTe:RELAtive",
+        "ROUTe:IMPedance",
+        "ROUTe:TEMPerature:RTD",
+        "ROUTe:TEMPerature:THER",
+        "ROUTe:TEMPerature:TRANsducer?",
+        "ROUTe:TEMPerature:UNIT",
+        "ROUTe:FREQuency[:STATe]",
+        "ROUTe:PERiod[:STATe]",
+        "ROUTe:DCV:AZ[:STATe]",
+        "ROUTe:DCI:AZ[:STATe]",
+        "ROUTe:RESistance:AZ[:STATe]",
+        "ROUTe:FRESistance:AZ[:STATe]",
+        "ROUTe:FREQuency:APERture",
+        "ROUTe:PERiod:APERture"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure",
+      "commands": [
+        "CONFigure:CONTinuity",
+        "CONFigure:CURRent:AC",
+        "CONFigure:CURRent:DC",
+        "CONFigure:DIODe",
+        "CONFigure:FREQuency",
+        "CONFigure:PERiod",
+        "CONFigure:RESistance",
+        "CONFigure:FRESistance",
+        "CONFigure:TEMPerature",
+        "CONFigure[:VOLTage]:AC",
+        "CONFigure[:VOLTage]:DC",
+        "CONFigure:CAPacitance"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read",
+      "commands": [
+        "MEASure:CONTinuity?",
+        "MEASure:CURRent:AC?",
+        "MEASure:CURRent:DC?",
+        "MEASure:DIODe?",
+        "MEASure:FREQuency?",
+        "MEASure:PERiod?",
+        "MEASure:RESistance?",
+        "MEASure:FRESistance?",
+        "MEASure:TEMPerature?",
+        "MEASure[:VOLTage]:AC?",
+        "MEASure[:VOLTage]:DC?",
+        "MEASure:CAPacitance?"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack",
+      "commands": [
+        "[SENSe:]CURRent[:DC]:NPLC",
+        "[SENSe:]CURRent[:AC]:BANDwidth",
+        "[SENSe:]CURRent[:DC]:AZ[:STATe]",
+        {
+          "[SENSe]:CURRent[:DC]:FILTer[:STATe]": [
+            "[SENSe:]CURRent[:DC]:FILTer[:STATe]"
+          ]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because it starts or ends a measurement, waits for one or takes readings out: use <unit>_read",
+      "commands": [
+        "INITiate[:IMMediate]",
+        "ABORt",
+        "*TRG",
+        "FETCh?",
+        "R?",
+        "DATA:REMove?"
+      ]
+    },
+    {
+      "refused": "never sent because it erases the stored readings",
+      "commands": [
+        "CALCulate:CLEar[:IMMediate]"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses another measuring function and changes most settings",
+      "commands": ["*RST", "SYSTem:PRESet"]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't change how the meter is reached",
+      "commands": [
+        "SYSTem:COMMunicate:LAN:IPADdress",
+        "SYSTem:COMMunicate:LAN:SMASk",
+        "SYSTem:COMMunicate:GPIB:ADDRess",
+        "SYSTem:COMMunicate:LAN:TYPE",
+        "SYSTem:COMMunicate:LAN:GATeway"
+      ]
+    }
+  ]
+}
