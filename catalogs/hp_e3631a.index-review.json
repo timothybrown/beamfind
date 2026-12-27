@@ -1,0 +1,15 @@
+{
+  "alphabetical": 53,
+  "group_tables": 53,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from chapter 4 of the User's Guide E3631-90002 (edition 10, December 2018), pp. 92 to 124, with the page that describes each command. Each header was then looked up in the text of that page, and against the summary on pp. 84 to 88. The guide has no alphabetical list.",
+    "scope": "A command that can be set and asked for has one header, on the page where its description starts. *RCL and the other common commands are listed twice in the summary (pp. 85 to 88) and once here. The guide says that the supply takes more SCPI commands than it describes (p. 131). Those aren't here.",
+    "discrepancies": "The heading of VOLTage:TRIGgered as a setting ends in a question mark (p. 98), and VOLTage's lacks [SOURce:] (p. 97). Chapter 3 spells CALibrate where chapter 4 has CALibration (pp. 77 to 79, 106). The lists for the SCPI standard have ISUMary for ISUMmary and SYSTem:VERSion without its question mark (pp. 132, 133). What 0 and 3 mean in an output's register isn't the same on p. 114 as on pp. 121 and 122."
+  }
+}
