@@ -1,0 +1,1445 @@
+{
+  "model": "rigol_dho800",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "DHO800 PG",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read the screen's points <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and we have tried none on a real scope.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "126",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads four fields: the maker, which is RIGOL TECHNOLOGIES, the model, the serial number and the software version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": ":SYSTem:ERRor[:NEXT]?",
+      "page": "268",
+      "group": ":SYSTem Commands",
+      "description": "Reads an error and takes it off the queue: a number, a comma and a text in double quotes, such as -113,\"Undefined header; command cannot be found\". The guide doesn't say what comes when there is none.",
+      "pattern": "SYSTem:ERRor[:NEXT]",
+      "query": {
+        "wire": ":SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading an error removes it, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {"dho800": [":SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.lock",
+      "header": ":SYSTem:LOCKed",
+      "page": "271",
+      "group": ":SYSTem Commands",
+      "description": "Whether the front panel's keys and the touch screen are locked, 1 or 0.",
+      "pattern": "SYSTem:LOCKed",
+      "set": {
+        "wire": ":SYSTem:LOCKed",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
+        "manual_by_profile": {"dho800": [":SYSTem:LOCKed"]}
+      },
+      "query": {
+        "wire": ":SYSTem:LOCKed?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":SYSTem:LOCKed?"]}
+      }
+    },
+    {
+      "id": "acquire.run",
+      "header": ":RUN",
+      "page": "11",
+      "group": "Root Commands",
+      "description": "Lets the scope run, as its key on the front panel does.",
+      "pattern": "RUN",
+      "set": {
+        "wire": ":RUN",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to let the scope run",
+        "manual_by_profile": {"dho800": [":RUN"]}
+      }
+    },
+    {
+      "id": "acquire.stop",
+      "header": ":STOP",
+      "page": "12",
+      "group": "Root Commands",
+      "description": "Stops the scope, as its key on the front panel does. The guide doesn't say what is left of a recording that isn't finished.",
+      "pattern": "STOP",
+      "set": {
+        "wire": ":STOP",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to stop the scope",
+        "manual_by_profile": {"dho800": [":STOP"]}
+      }
+    },
+    {
+      "id": "acquire.single",
+      "header": ":SINGle",
+      "page": "13",
+      "group": "Root Commands",
+      "description": "Waits for one trigger, then stops, as the key for a Single does. It also changes the sweep to SINGle. It is invalid while waveform recording is on or plays back.",
+      "pattern": "SINGle",
+      "set": {
+        "wire": ":SINGle",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_capture or <unit>_arm. A Single on its own could replace a recording that somebody is reading",
+        "manual_by_profile": {"dho800": [":SINGle"]}
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": ":TFORce",
+      "page": "13",
+      "group": "Root Commands",
+      "description": "Triggers at once, as the key for it does. Only in the normal and single sweeps.",
+      "pattern": "TFORce",
+      "set": {
+        "wire": ":TFORce",
+        "effect": "CONFIGURE",
+        "internal": "to force a trigger, use <unit>_capture with if_no_trigger",
+        "manual_by_profile": {"dho800": [":TFORce"]}
+      }
+    },
+    {
+      "id": "screen.clear",
+      "header": ":CLEar",
+      "page": "11",
+      "group": "Root Commands",
+      "description": "Wipes all waveforms off the screen, as the key for it does. The guide doesn't say whether the recording in memory goes too.",
+      "pattern": "CLEar",
+      "refused": "never sent because it wipes what somebody may be looking at"
+    },
+    {
+      "id": "screen.clear.display",
+      "header": ":DISPlay:CLEar",
+      "page": "109",
+      "group": ":DISPlay Commands",
+      "description": "Does the same as :CLEar. While the scope runs, new waveforms still appear.",
+      "pattern": "DISPlay:CLEar",
+      "refused": "never sent because it wipes what somebody may be looking at"
+    },
+    {
+      "id": "screen.image",
+      "header": ":DISPlay:DATA?",
+      "page": "112",
+      "group": ":DISPlay Commands",
+      "description": "The screen as an image, in a block with a header in front. It can be BMP, which is the default, PNG or JPG. Beamfind asks for a PNG. The guide's example of a length is 387356 bytes. The screen has 1024 x 600 points, so there is room for more than four bytes for each.",
+      "pattern": "DISPlay:DATA",
+      "query": {
+        "wire": ":DISPlay:DATA?",
+        "effect": "PASSIVE",
+        "args": [{"name": "format", "type": "enum", "values": ["PNG"]}],
+        "reply": "block",
+        "max_bytes": 4000000,
+        "deadline_s": 30.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {"dho800": [":DISPlay:DATA? PNG"]}
+      }
+    },
+    {
+      "id": "acquire.depth",
+      "header": ":ACQuire:MDEPth",
+      "page": "20",
+      "group": ":ACQuire Commands",
+      "description": "How many points a recording has, or AUTO. A DHO800 has at most 25M with one channel on, 10M with two and 5M with three or four. A DHO900 has 50M, 25M and 10M. The guide takes other spellings as well, such as 10k and 1000000. The answer is in scientific notation, such as 1.000E+6, and the guide doesn't say what it is in AUTO.",
+      "pattern": "ACQuire:MDEPth",
+      "set": {
+        "wire": ":ACQuire:MDEPth",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "enum", "values": ["AUTO", "1000", "10000", "100000", "1M", "5M", "10M", "25M", "50M"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":ACQuire:MDEPth"]}
+      },
+      "query": {
+        "wire": ":ACQuire:MDEPth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":ACQuire:MDEPth?"]}
+      }
+    },
+    {
+      "id": "acquire.type",
+      "header": ":ACQuire:TYPE",
+      "page": "21",
+      "group": ":ACQuire Commands",
+      "description": "How samples become points: NORMal, PEAK, AVERages or ULTRa, which splits the memory into a segment for each trigger. Beamfind sets only the first two. The answer is NORM, PEAK, AVER or ULTR.",
+      "pattern": "ACQuire:TYPE",
+      "set": {
+        "wire": ":ACQuire:TYPE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["NORMal", "PEAK"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":ACQuire:TYPE"]}
+      },
+      "query": {
+        "wire": ":ACQuire:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":ACQuire:TYPE?"]}
+      }
+    },
+    {
+      "id": "acquire.averages",
+      "header": ":ACQuire:AVERages",
+      "page": "19",
+      "group": ":ACQuire Commands",
+      "description": "How many acquisitions an average takes, a power of two from 2 to 65536.",
+      "pattern": "ACQuire:AVERages",
+      "set": {
+        "wire": ":ACQuire:AVERages",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":ACQuire:AVERages?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":ACQuire:AVERages?"]}
+      }
+    },
+    {
+      "id": "acquire.rate",
+      "header": ":ACQuire:SRATe?",
+      "page": "22",
+      "group": ":ACQuire Commands",
+      "description": "The sample rate now, in samples per second. It goes with the time per division. The answer reads like 1.00000E+6.",
+      "pattern": "ACQuire:SRATe",
+      "query": {
+        "wire": ":ACQuire:SRATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":ACQuire:SRATe?"]}
+      }
+    },
+    {
+      "id": "channel.display",
+      "header": ":CHANnel<n>:DISPlay",
+      "page": "72",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n> is on, 1 or 0.",
+      "pattern": "CHANnel<n>:DISPlay",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:DISPlay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:DISPlay", ":CHANnel2:DISPlay", ":CHANnel3:DISPlay", ":CHANnel4:DISPlay"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:DISPlay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:DISPlay?", ":CHANnel2:DISPlay?", ":CHANnel3:DISPlay?", ":CHANnel4:DISPlay?"]}
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": ":CHANnel<n>:SCALe",
+      "page": "75",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s volts per division, or its own unit's. With a 1X probe it goes up to 10 V, from 500 uV on a DHO800 and from 200 uV on a DHO900. The limits here are worked out from that for the lowest and the highest probe ratio, which the guide doesn't give. The driver has to keep to the model's own range. The answer reads like 1.000000E-01.",
+      "pattern": "CHANnel<n>:SCALe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:SCALe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts_per_div", "type": "number", "unit": "V", "min": 2e-07, "max": 500000, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:SCALe?", ":CHANnel2:SCALe?", ":CHANnel3:SCALe?", ":CHANnel4:SCALe?"]}
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": ":CHANnel<n>:OFFSet",
+      "page": "74",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s offset in volts. The range depends on the volts per division: 0.5 V either way below 500 uV, 1 V up to 65 mV, 8 V up to 260 mV, 20 V up to 2.65 V and 100 V above. The guide doesn't say what a probe changes there. The limits here are worked out for its highest ratio, as if the ranges were for 1X. The driver has to keep to the range that applies.",
+      "pattern": "CHANnel<n>:OFFSet",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -5000000, "max": 5000000, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:OFFSet", ":CHANnel2:OFFSet", ":CHANnel3:OFFSet", ":CHANnel4:OFFSet"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:OFFSet?", ":CHANnel2:OFFSet?", ":CHANnel3:OFFSet?", ":CHANnel4:OFFSet?"]}
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": ":CHANnel<n>:COUPling",
+      "page": "72",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s input coupling: AC, DC or GND, which blocks the signal.",
+      "pattern": "CHANnel<n>:COUPling",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "coupling", "type": "enum", "values": ["AC", "DC", "GND"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:COUPling", ":CHANnel2:COUPling", ":CHANnel3:COUPling", ":CHANnel4:COUPling"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:COUPling?", ":CHANnel2:COUPling?", ":CHANnel3:COUPling?", ":CHANnel4:COUPling?"]}
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": ":CHANnel<n>:PROBe",
+      "page": "76",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s probe ratio, 10 for a 10X probe. The guide has only 24 ratios, 1, 2 and 5 times a power of ten from 0.001 to 50000, and the driver has to keep to them. A change moves the scale and its limits.",
+      "pattern": "CHANnel<n>:PROBe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:PROBe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "ratio", "type": "number", "min": 0.001, "max": 50000}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:PROBe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:PROBe?", ":CHANnel2:PROBe?", ":CHANnel3:PROBe?", ":CHANnel4:PROBe?"]}
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": ":CHANnel<n>:BWLimit",
+      "page": "71",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s bandwidth limit, 20M or OFF.",
+      "pattern": "CHANnel<n>:BWLimit",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:BWLimit",
+        "effect": "CONFIGURE",
+        "args": [{"name": "limit", "type": "enum", "values": ["20M", "OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:BWLimit", ":CHANnel2:BWLimit", ":CHANnel3:BWLimit", ":CHANnel4:BWLimit"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:BWLimit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:BWLimit?", ":CHANnel2:BWLimit?", ":CHANnel3:BWLimit?", ":CHANnel4:BWLimit?"]}
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": ":CHANnel<n>:UNITs",
+      "page": "78",
+      "group": ":CHANnel<n> Commands",
+      "description": "The unit that channel <n>'s values are in: VOLT, WATT, AMP or UNKN.",
+      "pattern": "CHANnel<n>:UNITs",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:UNITs",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:UNITs?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:UNITs?", ":CHANnel2:UNITs?", ":CHANnel3:UNITs?", ":CHANnel4:UNITs?"]}
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": ":CHANnel<n>:INVert",
+      "page": "73",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s waveform is turned upside down, 1 or 0. Its values change sign with it.",
+      "pattern": "CHANnel<n>:INVert",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:INVert",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:INVert?", ":CHANnel2:INVert?", ":CHANnel3:INVert?", ":CHANnel4:INVert?"]}
+      }
+    },
+    {
+      "id": "channel.fine_scale",
+      "header": ":CHANnel<n>:VERNier",
+      "page": "79",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s scale can be set in fine steps, 1 or 0.",
+      "pattern": "CHANnel<n>:VERNier",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:VERNier",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":CHANnel1:VERNier", ":CHANnel2:VERNier", ":CHANnel3:VERNier", ":CHANnel4:VERNier"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:VERNier?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":CHANnel1:VERNier?", ":CHANnel2:VERNier?", ":CHANnel3:VERNier?", ":CHANnel4:VERNier?"]}
+      }
+    },
+    {
+      "id": "timebase.scale",
+      "header": ":TIMebase[:MAIN]:SCALe",
+      "page": "292",
+      "group": ":TIMebase Commands",
+      "description": "Seconds per division. The range depends on the scope's bandwidth and time mode, and the guide gives no numbers, so no limit is set here. The driver has to keep to the model's own. From 50 ms on, the scope rolls by itself unless that is switched off (p. 297). The answer reads like 2.000000E-4.",
+      "pattern": "TIMebase[:MAIN]:SCALe",
+      "set": {
+        "wire": ":TIMebase:MAIN:SCALe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds_per_div", "type": "number", "unit": "s", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TIMebase:MAIN:SCALe"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MAIN:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:MAIN:SCALe?"]}
+      }
+    },
+    {
+      "id": "timebase.offset",
+      "header": ":TIMebase[:MAIN][:OFFSet]",
+      "page": "291",
+      "group": ":TIMebase Commands",
+      "description": "How far the waveform is shifted in time, in seconds. While the scope runs, it goes down to -5 divisions. Up it goes to 1 s at 10 ms per division or less, 100 divisions below 10 s, 1000 s below 200 s, and 5 divisions from there on. Stopped, it goes as far as the recording. No limit is set here, so the driver has to check it. In roll mode it can be moved only while the scope is stopped (p. 289). The answer reads like 2.000000E-4.",
+      "pattern": "TIMebase[:MAIN][:OFFSet]",
+      "set": {
+        "wire": ":TIMebase:MAIN:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TIMebase:MAIN:OFFSet"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MAIN:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:MAIN:OFFSet?"]}
+      }
+    },
+    {
+      "id": "timebase.mode",
+      "header": ":TIMebase:MODE",
+      "page": "293",
+      "group": ":TIMebase Commands",
+      "description": "MAIN for voltage over time, XY for one channel over another, or ROLL. In XY it answers MAIN as well, so ask :TIMebase:XY:ENABle? too. Beamfind sets only MAIN.",
+      "pattern": "TIMebase:MODE",
+      "set": {
+        "wire": ":TIMebase:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["MAIN"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TIMebase:MODE"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:MODE?"]}
+      }
+    },
+    {
+      "id": "timebase.xy",
+      "header": ":TIMebase:XY:ENABle",
+      "page": "297",
+      "group": ":TIMebase Commands",
+      "description": "Whether the scope shows one channel over another, 1 or 0.",
+      "pattern": "TIMebase:XY:ENABle",
+      "set": {
+        "wire": ":TIMebase:XY:ENABle",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TIMebase:XY:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:XY:ENABle?"]}
+      }
+    },
+    {
+      "id": "timebase.roll",
+      "header": ":TIMebase:ROLL",
+      "page": "296",
+      "group": ":TIMebase Commands",
+      "description": "Whether the scope may roll by itself, 1 or 0. With 1, the default, it does so from 50 ms per division on, and then nothing triggers (p. 289). So 1 doesn't mean that it is rolling now. The guide has only the digits here, not ON or OFF.",
+      "pattern": "TIMebase:ROLL",
+      "set": {
+        "wire": ":TIMebase:ROLL",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TIMebase:ROLL"]}
+      },
+      "query": {
+        "wire": ":TIMebase:ROLL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:ROLL?"]}
+      }
+    },
+    {
+      "id": "timebase.zoom",
+      "header": ":TIMebase:DELay:ENABle",
+      "page": "289",
+      "group": ":TIMebase Commands",
+      "description": "Whether the delayed sweep is on, which stretches a part of the waveform, 1 or 0.",
+      "pattern": "TIMebase:DELay:ENABle",
+      "set": {
+        "wire": ":TIMebase:DELay:ENABle",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TIMebase:DELay:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TIMebase:DELay:ENABle?"]}
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": ":TRIGger:MODE",
+      "page": "300",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's type, such as EDGE or PULS. Beamfind sets only EDGE.",
+      "pattern": "TRIGger:MODE",
+      "set": {
+        "wire": ":TRIGger:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["EDGE"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:MODE"]}
+      },
+      "query": {
+        "wire": ":TRIGger:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:MODE?"]}
+      }
+    },
+    {
+      "id": "trigger.sweep",
+      "header": ":TRIGger:SWEep",
+      "page": "302",
+      "group": ":TRIGger Commands",
+      "description": "What the scope does without a trigger: AUTO shows a waveform all the same, NORMal keeps the last one, and SINGle waits for one trigger and stops. Beamfind doesn't set SINGle here, since that is the same as :SINGle (p. 13). The answer is AUTO, NORM or SING.",
+      "pattern": "TRIGger:SWEep",
+      "set": {
+        "wire": ":TRIGger:SWEep",
+        "effect": "CONFIGURE",
+        "args": [{"name": "sweep", "type": "enum", "values": ["AUTO", "NORMal"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:SWEep"]}
+      },
+      "query": {
+        "wire": ":TRIGger:SWEep?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:SWEep?"]}
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": ":TRIGger:HOLDoff",
+      "page": "303",
+      "group": ":TRIGger Commands",
+      "description": "How long the scope waits before it can trigger again, 8 ns to 10 s. Not for the types video, timeout, setup/hold, Nth edge, RS232, I2C, SPI, CAN and LIN. The answer reads like 2.000000E-7.",
+      "pattern": "TRIGger:HOLDoff",
+      "set": {
+        "wire": ":TRIGger:HOLDoff",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 8e-09, "max": 10, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:HOLDoff"]}
+      },
+      "query": {
+        "wire": ":TRIGger:HOLDoff?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:HOLDoff?"]}
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": ":TRIGger:COUPling",
+      "page": "301",
+      "group": ":TRIGger Commands",
+      "description": "How an analog channel's signal reaches the edge trigger: AC, DC, LFR without low frequencies or HFR without high ones. Only for the edge trigger, with an analog channel as its source.",
+      "pattern": "TRIGger:COUPling",
+      "set": {
+        "wire": ":TRIGger:COUPling",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:COUPling?"]}
+      }
+    },
+    {
+      "id": "trigger.noise_reject",
+      "header": ":TRIGger:NREJect",
+      "page": "304",
+      "group": ":TRIGger Commands",
+      "description": "Whether noise rejection is on for the trigger, 1 or 0. Only for an analog channel or the external input as the source.",
+      "pattern": "TRIGger:NREJect",
+      "set": {
+        "wire": ":TRIGger:NREJect",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:NREJect?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:NREJect?"]}
+      }
+    },
+    {
+      "id": "trigger.status",
+      "header": ":TRIGger:STATus?",
+      "page": "302",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's state: TD, WAIT, RUN, AUTO or STOP. The guide explains none of these words.",
+      "pattern": "TRIGger:STATus",
+      "query": {
+        "wire": ":TRIGger:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:STATus?"]}
+      }
+    },
+    {
+      "id": "trigger.position",
+      "header": ":TRIGger:POSition?",
+      "page": "304",
+      "group": ":TRIGger Commands",
+      "description": "Where the trigger is, counted from its place in the memory. The answer is in scientific notation, 0.000E+00 in the guide's example. The guide gives no unit, and doesn't say what it reads without a trigger.",
+      "pattern": "TRIGger:POSition",
+      "query": {
+        "wire": ":TRIGger:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:POSition?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.source",
+      "header": ":TRIGger:EDGE:SOURce",
+      "page": "305",
+      "group": ":TRIGger Commands",
+      "description": "The edge trigger's source: CHAN1 to CHAN4, or EXT, which only the DHO802 and DHO812 have. A DHO900 can also answer D0 to D15, its digital channels, which Beamfind doesn't set.",
+      "pattern": "TRIGger:EDGE:SOURce",
+      "set": {
+        "wire": ":TRIGger:EDGE:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4", "EXT"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:SOURce"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.slope",
+      "header": ":TRIGger:EDGE:SLOPe",
+      "page": "306",
+      "group": ":TRIGger Commands",
+      "description": "The edge that triggers: POSitive rises, NEGative falls, RFALl is either. The answer is POS, NEG or RFAL.",
+      "pattern": "TRIGger:EDGE:SLOPe",
+      "set": {
+        "wire": ":TRIGger:EDGE:SLOPe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slope", "type": "enum", "values": ["POSitive", "NEGative", "RFALl"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:SLOPe"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:SLOPe?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.level",
+      "header": ":TRIGger:EDGE:LEVel",
+      "page": "306",
+      "group": ":TRIGger Commands",
+      "description": "The edge trigger's level, in its source's unit. For an analog channel it can be 4.5 divisions either way of zero, less the channel's offset. For the external input the guide gives no range. The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones. The answer reads like 1.600000E-1.",
+      "pattern": "TRIGger:EDGE:LEVel",
+      "set": {
+        "wire": ":TRIGger:EDGE:LEVel",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -7250000, "max": 7250000, "nr3": true}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:LEVel"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dho800": [":TRIGger:EDGE:LEVel?"]}
+      }
+    },
+    {
+      "id": "waveform.source",
+      "header": ":WAVeform:SOURce",
+      "page": "404",
+      "group": ":WAVeform Commands",
+      "description": "The channel that the waveform commands read. Digital channels and math can be a source too, but Beamfind doesn't set them.",
+      "pattern": "WAVeform:SOURce",
+      "set": {
+        "wire": ":WAVeform:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4"]}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:SOURce"]}
+      },
+      "query": {
+        "wire": ":WAVeform:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:SOURce?"]}
+      }
+    },
+    {
+      "id": "waveform.mode",
+      "header": ":WAVeform:MODE",
+      "page": "405",
+      "group": ":WAVeform Commands",
+      "description": "What the waveform commands read: NORMal the screen, RAW the memory, and MAXimum one or the other, depending on whether the scope runs. Beamfind reads only the screen, so it sets only NORMal. The answer is NORM, MAX or RAW.",
+      "pattern": "WAVeform:MODE",
+      "set": {
+        "wire": ":WAVeform:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["NORMal"]}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:MODE"]}
+      },
+      "query": {
+        "wire": ":WAVeform:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:MODE?"]}
+      }
+    },
+    {
+      "id": "waveform.format",
+      "header": ":WAVeform:FORMat",
+      "page": "406",
+      "group": ":WAVeform Commands",
+      "description": "How the points are sent: BYTE in one byte, which is the default, WORD in two, or ASCii as volts. Beamfind sets only WORD. The guide doesn't say which of the two bytes comes first.",
+      "pattern": "WAVeform:FORMat",
+      "set": {
+        "wire": ":WAVeform:FORMat",
+        "effect": "CONFIGURE",
+        "args": [{"name": "format", "type": "enum", "values": ["WORD"]}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:FORMat"]}
+      },
+      "query": {
+        "wire": ":WAVeform:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:FORMat?"]}
+      }
+    },
+    {
+      "id": "waveform.points",
+      "header": ":WAVeform:POINts",
+      "page": "406",
+      "group": ":WAVeform Commands",
+      "description": "How many points a read gives, 1 to 1000 for the screen. The guide doesn't say how that goes together with the start and the stop point.",
+      "pattern": "WAVeform:POINts",
+      "set": {
+        "wire": ":WAVeform:POINts",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "int", "min": 1, "max": 1000}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:POINts"]}
+      },
+      "query": {
+        "wire": ":WAVeform:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:POINts?"]}
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": ":WAVeform:DATA?",
+      "page": "407",
+      "group": ":WAVeform Commands",
+      "description": "Reads the points in a block, with a header of 11 bytes in front (p. 403). There is room for the 1000 points of the screen at two bytes, and for no more.",
+      "pattern": "WAVeform:DATA",
+      "query": {
+        "wire": ":WAVeform:DATA?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 2012,
+        "deadline_s": 30.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:DATA?"]}
+      }
+    },
+    {
+      "id": "waveform.x_increment",
+      "header": ":WAVeform:XINCrement?",
+      "page": "408",
+      "group": ":WAVeform Commands",
+      "description": "The time from one point to the next in seconds. For the screen it is a hundredth of the time per division.",
+      "pattern": "WAVeform:XINCrement",
+      "query": {
+        "wire": ":WAVeform:XINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:XINCrement?"]}
+      }
+    },
+    {
+      "id": "waveform.x_origin",
+      "header": ":WAVeform:XORigin?",
+      "page": "408",
+      "group": ":WAVeform Commands",
+      "description": "When the screen's waveform starts, in seconds for a channel.",
+      "pattern": "WAVeform:XORigin",
+      "query": {
+        "wire": ":WAVeform:XORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:XORigin?"]}
+      }
+    },
+    {
+      "id": "waveform.x_reference",
+      "header": ":WAVeform:XREFerence?",
+      "page": "409",
+      "group": ":WAVeform Commands",
+      "description": "The point that the times count from. It reads 0, the first one.",
+      "pattern": "WAVeform:XREFerence",
+      "query": {
+        "wire": ":WAVeform:XREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:XREFerence?"]}
+      }
+    },
+    {
+      "id": "waveform.y_increment",
+      "header": ":WAVeform:YINCrement?",
+      "page": "410",
+      "group": ":WAVeform Commands",
+      "description": "What one step of a point's code is worth, in the channel's unit. For the screen the guide has it as the volts per division divided by 7500, and doesn't say for which format. So it has to be read each time.",
+      "pattern": "WAVeform:YINCrement",
+      "query": {
+        "wire": ":WAVeform:YINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:YINCrement?"]}
+      }
+    },
+    {
+      "id": "waveform.y_origin",
+      "header": ":WAVeform:YORigin?",
+      "page": "410",
+      "group": ":WAVeform Commands",
+      "description": "The offset in steps of a point's code, a whole number. For the screen it is the offset divided by the step.",
+      "pattern": "WAVeform:YORigin",
+      "query": {
+        "wire": ":WAVeform:YORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:YORigin?"]}
+      }
+    },
+    {
+      "id": "waveform.y_reference",
+      "header": ":WAVeform:YREFerence?",
+      "page": "411",
+      "group": ":WAVeform Commands",
+      "description": "The code that the levels count from, a whole number. It depends on the format: the guide's example for BYTE has 128 (p. 414), and it gives none for WORD.",
+      "pattern": "WAVeform:YREFerence",
+      "query": {
+        "wire": ":WAVeform:YREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:YREFerence?"]}
+      }
+    },
+    {
+      "id": "waveform.start",
+      "header": ":WAVeform:STARt",
+      "page": "411",
+      "group": ":WAVeform Commands",
+      "description": "The first point to read. The screen's points count from 1 to 1000.",
+      "pattern": "WAVeform:STARt",
+      "set": {
+        "wire": ":WAVeform:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1, "max": 1000}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:STARt"]}
+      },
+      "query": {
+        "wire": ":WAVeform:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:STARt?"]}
+      }
+    },
+    {
+      "id": "waveform.stop",
+      "header": ":WAVeform:STOP",
+      "page": "412",
+      "group": ":WAVeform Commands",
+      "description": "The last point to read, 1000 by default. The screen's points count from 1 to 1000.",
+      "pattern": "WAVeform:STOP",
+      "set": {
+        "wire": ":WAVeform:STOP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1, "max": 1000}],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:STOP"]}
+      },
+      "query": {
+        "wire": ":WAVeform:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:STOP?"]}
+      }
+    },
+    {
+      "id": "waveform.preamble",
+      "header": ":WAVeform:PREamble?",
+      "page": "413",
+      "group": ":WAVeform Commands",
+      "description": "Ten numbers about the waveform: format (1 for WORD), mode (0 for the screen), points, averages, then increment, origin and reference for time and for level. The averages read 1 in every other acquisition type.",
+      "pattern": "WAVeform:PREamble",
+      "query": {
+        "wire": ":WAVeform:PREamble?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"dho800": [":WAVeform:PREamble?"]}
+      }
+    },
+    {
+      "id": "generator.output",
+      "header": ":SOURce:OUTPut:STATe",
+      "page": "275",
+      "group": ":SOURce Commands",
+      "description": "Turns the generator's output on or off. Only the DHO914S and DHO924S have one (p. 275).",
+      "pattern": "SOURce:OUTPut:STATe",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one",
+      "commands": [
+        ":SOURce:FUNCtion",
+        ":SOURce:FREQuency",
+        ":SOURce:PHASe",
+        ":SOURce:FUNCtion:RAMP:SYMMetry",
+        ":SOURce:FUNCtion:SQUare:DUTY",
+        ":SOURce:VOLTage:AMPLitude",
+        ":SOURce:VOLTage:OFFSet",
+        ":SOURce:MOD:STATe",
+        ":SOURce:MOD:TYPe",
+        ":SOURce:MOD:AM:DEPTh",
+        ":SOURce:MOD:AM:INTernal:FREQuency",
+        ":SOURce:MOD:AM:INTernal:FUNCtion",
+        ":SOURce:MOD:FM:DEViation",
+        ":SOURce:MOD:FM:INTernal:FREQuency",
+        ":SOURce:MOD:FM:INTernal:FUNCtion",
+        ":SOURce:MOD:PM:DEViation",
+        ":SOURce:MOD:PM:INTernal:FREQuency",
+        ":SOURce:MOD:PM:INTernal:FUNCtion"
+      ]
+    },
+    {
+      "refused": "never sent because a Bode plot makes the scope's built-in generator sweep, which lets power out on a model that has one",
+      "commands": [
+        ":BODeplot:ENABle",
+        ":BODeplot:RUNStop",
+        ":BODeplot:SWEeptype",
+        ":BODeplot:REF:IN",
+        ":BODeplot:REF:OUT",
+        ":BODeplot:STARt",
+        ":BODeplot:STOP",
+        ":BODeplot:POINts",
+        ":BODeplot:VOLTage"
+      ]
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "127",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts the scope back to its factory settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it puts the settings back to their defaults. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "system.reset",
+      "header": ":SYSTem:RESet",
+      "page": "270",
+      "group": ":SYSTem Commands",
+      "description": "Puts the scope back to how it is when it is switched on.",
+      "pattern": "SYSTem:RESet",
+      "refused": "never sent because it can change every setting at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "timebase.hotkeys",
+      "header": ":TIMebase:HOTKeys",
+      "page": "296",
+      "group": ":TIMebase Commands",
+      "description": "Does what the keys for Run, Stop and Single do.",
+      "pattern": "TIMebase:HOTKeys",
+      "refused": "never sent because Beamfind has another command for it. Use <unit>_configure to run or stop, and <unit>_capture or <unit>_arm for a Single"
+    },
+    {
+      "id": "autoscale",
+      "header": ":AUToset",
+      "page": "14",
+      "group": ":AUToset Commands",
+      "description": "Picks scales, time and trigger by the signal, as the AUTO key does. It also ends a pass/fail test, a recording or a playback.",
+      "pattern": "AUToset",
+      "refused": "never sent because it changes scales, time and trigger all at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "system.lock.auto",
+      "header": ":SYSTem:AUToscale",
+      "page": "272",
+      "group": ":SYSTem Commands",
+      "description": "Whether the panel's AUTO key works.",
+      "pattern": "SYSTem:AUToscale",
+      "refused": "never sent because it can take the AUTO key away from the person at the scope"
+    },
+    {
+      "refused": "never sent because it can take the AUTO key away from the person at the scope",
+      "commands": [
+        ":AUToset:LOCK",
+        ":AUToset:ENAble"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use the scope's AUTO, which changes scales, time and trigger all at once. Set how it works at the scope's panel",
+      "commands": [
+        ":AUToset:PEAK",
+        ":AUToset:OPENch",
+        ":AUToset:OVERlap",
+        ":AUToset:KEEPcoup"
+      ]
+    },
+    {
+      "refused": "never sent because it shifts one channel in time against the others. Set it at the scope's panel",
+      "commands": [
+        ":CHANnel<n>:TCALibrate"
+      ]
+    },
+    {
+      "refused": "never sent because a self-test can take the scope away from whoever uses it. Do it at the scope",
+      "commands": [
+        "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because owners report that the scope always answers 0, so it doesn't tell when something is done",
+      "commands": [
+        "*OPC"
+      ]
+    },
+    {
+      "id": "measure.item",
+      "header": ":MEASure:ITEM",
+      "page": "195",
+      "group": ":MEASure Commands",
+      "description": "Adds a measurement to the screen, or reads one, such as a peak-to-peak voltage.",
+      "pattern": "MEASure:ITEM",
+      "refused": "never sent, not even as a question. On one owner's scope, asking for a measurement stopped every answer until the scope was switched off, and each one adds itself to the screen. Use <unit>_capture and work it out from the points"
+    },
+    {
+      "refused": "never sent, not even as a question. On one owner's scope, asking for a measurement stopped every answer until the scope was switched off, and each one adds itself to the screen. Use <unit>_capture and work it out from the points",
+      "commands": [
+        ":MEASure:SOURce",
+        ":MEASure:CLEar",
+        ":MEASure:AMSource",
+        ":MEASure:STATistic:COUNt",
+        ":MEASure:STATistic:DISPlay",
+        ":MEASure:STATistic:RESet",
+        ":MEASure:STATistic:ITEM",
+        ":MEASure:SETup:MAX",
+        ":MEASure:SETup:MID",
+        ":MEASure:SETup:MIN",
+        ":MEASure:SETup:PSA",
+        ":MEASure:SETup:PSB",
+        ":MEASure:SETup:DSA",
+        ":MEASure:SETup:DSB",
+        ":MEASure:THReshold:SOURce",
+        ":MEASure:THReshold:TYPE",
+        ":MEASure:THReshold:DEFault",
+        ":MEASure:AREA",
+        ":MEASure:INDicator",
+        ":MEASure:COUNter:ENABle",
+        ":MEASure:COUNter:SOURce",
+        ":MEASure:COUNter:VALue?",
+        ":MEASure:AMP:TYPE",
+        ":MEASure:AMP:MANual:TOP",
+        ":MEASure:AMP:MANual:BASE",
+        ":MEASure:CATegory"
+      ]
+    },
+    {
+      "id": "setup",
+      "header": ":SYSTem:SETup",
+      "page": "270",
+      "group": ":SYSTem Commands",
+      "description": "The scope's settings as one block. As a set, it puts them back.",
+      "pattern": "SYSTem:SETup",
+      "refused": "never sent because it is a block that only the scope understands, and sending one replaces many settings at once. To read the settings, use <unit>_status, and to change them <unit>_configure"
+    },
+    {
+      "refused": "never sent because it replaces the settings with stored ones. To change settings, use <unit>_configure. To load a setup, use the scope's panel",
+      "commands": [
+        "*RCL",
+        ":LOAD:SETup"
+      ]
+    },
+    {
+      "refused": "never sent because it works on files in the scope, on a drive or on the network, and can overwrite some. For a picture use <unit>_screenshot, and for the screen's points <unit>_capture",
+      "commands": [
+        "*SAV",
+        ":BUS<n>:EEXPort",
+        ":SAVE:IMAGe:INVert",
+        ":SAVE:IMAGe:COLor",
+        ":SAVE:IMAGe:FORMat",
+        ":SAVE:IMAGe:HEADer",
+        ":SAVE:IMAGe:DATA?",
+        ":SAVE:IMAGe",
+        ":SAVE:SETup",
+        ":SAVE:WAVeform",
+        ":SAVE:MEMory:WAVeform",
+        ":SAVE:STATus?",
+        ":SAVE:OVERlap",
+        ":SAVE:PREFix",
+        ":SAVe:SMB:SERVerpath",
+        ":SAVe:SMB:USERname",
+        ":SAVe:SMB:PASSword",
+        ":SAVe:SMB:AUToconnect",
+        ":SAVe:SMB:CONNect",
+        ":SAVe:SMB:DISConnect",
+        ":SAVe:SMB:CONState?"
+      ]
+    },
+    {
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel",
+      "commands": [
+        ":REFerence:SAVE"
+      ]
+    },
+    {
+      "refused": "never sent because it changes what a key on the scope does. Set it at the scope's panel",
+      "commands": [
+        ":QUICk:OPERation"
+      ]
+    },
+    {
+      "id": "record.enable",
+      "header": ":RECord:WRECord:ENABle",
+      "page": "215",
+      "group": ":RECord Commands",
+      "description": "Whether waveform recording is on.",
+      "pattern": "RECord:WRECord:ENABle",
+      "refused": "never sent because a Single is invalid while waveform recording is on or plays back (p. 13). Record at the scope's panel"
+    },
+    {
+      "id": "record.operate",
+      "header": ":RECord:WRECord:OPERate",
+      "page": "216",
+      "group": ":RECord Commands",
+      "description": "Starts or stops a recording of many waveforms.",
+      "pattern": "RECord:WRECord:OPERate",
+      "refused": "never sent because a Single is invalid while waveform recording is on or plays back (p. 13). Record at the scope's panel"
+    },
+    {
+      "id": "replay.operate",
+      "header": ":RECord:WREPlay:OPERate",
+      "page": "226",
+      "group": ":RECord Commands",
+      "description": "Starts or stops playback.",
+      "pattern": "RECord:WREPlay:OPERate",
+      "refused": "never sent because a Single is invalid while waveform recording is on or plays back (p. 13). Record at the scope's panel"
+    },
+    {
+      "refused": "never sent because a Single is invalid while waveform recording is on or plays back (p. 13). Record at the scope's panel",
+      "commands": [
+        ":RECord:ENABle",
+        ":RECord:STARt",
+        ":RECord:WRECord:FRAMes",
+        ":RECord:FRAMes",
+        ":RECord:WRECord:FRAMes:MAX",
+        {":RECord:WRECord: FMAX?": ["RECord:WRECord:FMAX"]},
+        ":RECord:WRECord:FINTerval",
+        ":RECord:WRECord:PROMpt",
+        ":RECord:WREPlay:FCURrent",
+        ":RECord:CURRent",
+        ":RECord:WREPlay:FCURrent:TIME?",
+        ":RECord:WREPlay:FSTart",
+        ":RECord:WREPlay:FEND",
+        ":RECord:WREPlay:FMAX?",
+        ":RECord:WREPlay:FINTerval",
+        ":RECord:WREPlay:MODE",
+        ":RECord:WREPlay:DIRection",
+        ":RECord:PLAY",
+        ":RECord:WREPlay:BACK",
+        ":RECord:WREPlay:NEXT",
+        ":RECord:WREPlay:PLAY"
+      ]
+    },
+    {
+      "refused": "never sent because it moves or plays back what somebody may be looking at. Use the scope's panel",
+      "commands": [
+        ":NAVigate:ENABle",
+        ":NAVigate:MODE",
+        ":NAVigate:TIME:SPEed",
+        ":NAVigate:TIME:PLAY",
+        ":NAVigate:TIME:END",
+        ":NAVigate:TIME:STARt",
+        ":NAVigate:TIME:NEXT",
+        ":NAVigate:TIME:BACK",
+        ":NAVigate:SEARch:END",
+        ":NAVigate:SEARch:STARt",
+        ":NAVigate:SEARch:NEXT",
+        ":NAVigate:SEARch:BACK",
+        ":NAVigate:FRAMe:DISPlay:MODE",
+        ":NAVigate:FRAMe:END:FRAMe",
+        ":NAVigate:FRAMe:STARt:FRAMe",
+        ":NAVigate:FRAMe:END",
+        ":NAVigate:FRAMe:STARt",
+        ":NAVigate:FRAMe:NEXT",
+        ":NAVigate:FRAMe:BACK",
+        ":NAVigate:FRAMe:PLAY"
+      ]
+    },
+    {
+      "id": "mask.enable",
+      "header": ":MASK:ENABle",
+      "page": "148",
+      "group": ":MASK Commands",
+      "description": "Whether the pass/fail test is on.",
+      "pattern": "MASK:ENABle",
+      "refused": "never sent because the pass/fail test can send pulses out of the AUX OUT connector at the back (p. 154). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.operate",
+      "header": ":MASK:OPERate",
+      "page": "150",
+      "group": ":MASK Commands",
+      "description": "Runs the pass/fail test, or ends it.",
+      "pattern": "MASK:OPERate",
+      "refused": "never sent because the pass/fail test can send pulses out of the AUX OUT connector at the back (p. 154). Run it at the scope's panel"
+    },
+    {
+      "refused": "never sent because the pass/fail test can send pulses out of the AUX OUT connector at the back (p. 154). Run it at the scope's panel",
+      "commands": [
+        ":MASK:SOURce",
+        ":MASK:X",
+        ":MASK:Y",
+        ":MASK:CREate",
+        ":MASK:RESet",
+        ":MASK:FAILed?",
+        ":MASK:PASSed?",
+        ":MASK:TOTal?",
+        ":MASK:OUTPut:ENABle",
+        ":MASK:OUTPut:EVENt",
+        ":MASK:OUTPut:TIME"
+      ]
+    },
+    {
+      "id": "system.aux_out",
+      "header": ":SYSTem:AOUTput",
+      "page": "267",
+      "group": ":SYSTem Commands",
+      "description": "What the AUX OUT connector at the back gives: a signal at each trigger, or a pulse from the pass/fail test.",
+      "pattern": "SYSTem:AOUTput",
+      "refused": "never sent because it changes the signal at the AUX OUT connector at the back. Set it at the scope's panel"
+    },
+    {
+      "refused": "never sent because it changes what the scope does when power comes back. Set it at the scope's panel",
+      "commands": [
+        ":SYSTem:PON",
+        ":SYSTem:PSTatus"
+      ]
+    },
+    {
+      "refused": "never sent because it can cut the scope off the network. Set it at the scope's panel",
+      "commands": [
+        ":LAN:DHCP",
+        ":LAN:AUToip",
+        ":LAN:GATeway",
+        ":LAN:DNS",
+        ":LAN:MAC?",
+        ":LAN:DSERver?",
+        ":LAN:MANual",
+        ":LAN:IPADdress",
+        ":LAN:SMASk",
+        ":LAN:STATus?",
+        ":LAN:VISA?",
+        ":LAN:MDNS",
+        ":LAN:HOST:NAME",
+        ":LAN:DESCription",
+        ":LAN:APPLy"
+      ]
+    }
+  ]
+}

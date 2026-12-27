@@ -9,6 +9,7 @@ from time import monotonic
 import pytest
 from conftest import FakeClock, ScriptedDevice
 
+from beamfind.instruments.base import Driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import usbtmc
 from beamfind.transports.base import (
@@ -20,6 +21,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.usbtmc import (
     AUTO_ABORT,
     CLEAR,
@@ -33,6 +35,7 @@ from beamfind.transports.usbtmc import (
     StbMode,
     UsbtmcTransport,
     _ioc,
+    format_block,
 )
 
 LINE = ReplyContract(ReplyKind.LINE)
@@ -91,6 +94,28 @@ def test_device_split_reply_reads_until_eom():
     assert reply == b"A" * 4000 + b"B" * 5117
     assert len(reply) == 9117
     assert port.read_calls == 2
+
+
+@pytest.mark.parametrize("most", [None, 16_384])
+def test_a_link_asks_for_no_more_at_once_than_its_family_allows(most):
+    """However its transport is made. The line feed comes as a transfer of its own."""
+    block = format_block(b"A" * 40_000)
+    asked = []
+
+    def port():
+        device = ScriptedDevice({b"Q?\n": [(block, False), (b"\n", True)]})
+        device.on_read_request = asked.append
+        return SimKernelPort(device)
+
+    link = Usbtmc(max_request=most)
+    found = link._own(UsbtmcTransport(port, StbMode.NONE))
+    for transport in (found, link.over(Driver, None, port)):
+        asked.clear()
+        transport.open()
+        transport.send("Q?", deadline=monotonic() + 2)
+        contract = ReplyContract(ReplyKind.BLOCK, max_bytes=50_000)
+        assert transport.receive(contract, monotonic() + 2) == b"A" * 40_000
+        assert asked[0] == (most or 50_001) and max(asked) == asked[0]
 
 
 def test_mav_polled_until_set():

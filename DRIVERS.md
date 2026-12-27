@@ -200,7 +200,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
   what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
-  `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
+  `rigol_ds1000z`, for a scope that can't show that a recording is new. Most of it is in
+  `_rigol_scope.py`, which it shares with `RigolDHO800` in `rigol_dho800.py`. The class
   (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands. `siglent_sds.py`
   beside it defines `SiglentSDS`, model `siglent_sds`, which gives the scope's own samples.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
@@ -714,7 +715,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   class Slow(MeterDriver):
       reached_by = (Usbtmc(SlowTransport),)
   ```
-  With `no_class_requests` only the plain `Usbtmc()` goes, since Beamfind can't keep such a request from a transport it
+  For an instrument whose USB link breaks at a long read, say how much may be asked for at once:
+  `Usbtmc(max_request=16_384)`. A longer reply is then read in parts.
+  With `no_class_requests` only the plain `UsbtmcTransport` goes, since Beamfind can't keep such a request from a transport it
   doesn't know.
 - **If it's found in another way,** derive a link from `Usbtmc` or `Serial`, with a `to_unit` of its own for the
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an

@@ -131,6 +131,7 @@ class Channel(Input):
 @dataclass(frozen=True)
 class Settings(ScopeSettings):
     inputs = CHANNELS
+    divisions = DIVISIONS
     channels: tuple[Channel, ...] = (Channel(on=True), Channel(), Channel(), Channel())
     time_scale: float = 1e-6
     time_offset: float = 0.0  # of the screen's middle, from the trigger

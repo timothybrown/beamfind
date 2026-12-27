@@ -1,0 +1,17 @@
+{
+  "alphabetical": 565,
+  "group_tables": 565,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Rigol DHO800/DHO900 Programming Guide, PGA39106-1110, for software 00.01.03. The older PGA39100-1110 has other page numbers for most commands, so the two can't be mixed. Built from the headings of chapter 3 (pp. 11 to 414) under DRIVERS.md section 5, not with tools/build_index.py, since the guide has no Group fields. A script read the guide as text and compared the numbered headings with the contents, and each heading with its Syntax field. No page was read as a picture.",
+    "count": "Chapter 3 has 619 numbered headings, and the contents (pp. I to XVIII) name the same 619, all with the same pages. 28 of them open a group and 26 a part of one, such as :TRIGger:EDGE, which isn't a command itself and has no row here. The other 565 are commands, no two alike. The guide has no other list of its commands, so group_tables counts those in the contents.",
+    "joins": "A setting and its query share one heading. A command that is just a query keeps its question mark. The page is the one with the heading, also where the text runs on.",
+    "groups": "The section titles as printed. The one for :QUICk:OPERation is printed :QUICK Command, and :LOAD:SETup stands among the :SAVE Commands.",
+    "spellings": "Headers are as the headings print them, so :RECord:WRECord: FMAX? has a space in it (p. 219), and seven commands start with :SAVe where the others have :SAVE. The Syntax field for :MATH<n>:WAVetype has its first word twice (p. 168)."
+  }
+}
