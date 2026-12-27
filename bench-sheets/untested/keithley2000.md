@@ -22,3 +22,24 @@
 - **What isn't known:** Whether a change of function to 4-wire ohms closes the channel's partner at once, or only the next closing does (UM pp. 3-24 and 5-32).
 - **What settles it:** With nothing on the card's terminals, close channel 2 with the CLOSE key, send `FUNC "FRES"` and listen for a relay. `ROUT:MULT:CLOS:STAT?` shows what's closed. Then `FUNC "VOLT:DC"`, and press OPEN.
 - **If it turns out fine:** Take `before_write` and its sentence in the description of `configure` out.
+
+## k2000-other-language
+
+- **What we do:** If the answer to `*IDN?` looks like a reading, Beamfind says that the meter may be in another language, and which keys choose SCPI.
+- **What isn't known:** What a 2000 set to 199 or 8842 answers. One owner's gave a reading to anything in 199 mode.
+- **What settles it:** Choose LANG: 199 with SHIFT, GPIB, ENTER twice, send `*IDN?`, then the same with 8842. Choose SCPI again at the end.
+- **If it turns out fine:** Cut `_NO_NAME` down to the forms that a real one gave.
+
+## k2000-top-range
+
+- **What we do:** The highest range for AC volts may read back as 750 or as 757.5.
+- **What isn't known:** Which one it is. UM has 750 V on p. A-3 and 757.5 in the table on p. 5-12.
+- **What settles it:** Send `VOLT:AC:RANG 750`, then `VOLT:AC:RANG?`.
+- **If it turns out fine:** Take `_TOPS` out, or keep the one that came.
+
+## k2000-amps-jack
+
+- **What we do:** The status says that a lead in the amps jack probably conducts to the front LO in every function. Beamfind has no command that selects current, and sends nothing but questions while the meter is in current.
+- **What isn't known:** Whether that's so. It comes from a circuit diagram that owners drew. Keithley's own book has none.
+- **What settles it:** With another meter in ohms from the amps jack to the front LO: DC volts, ohms, DC current at 3 A and at 10 mA, and with the power off.
+- **If it turns out fine:** Take "probably" out of `jack_conducts`.
