@@ -109,6 +109,8 @@ class SDGRow(TwoChannelRow):
     may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
     # An owner's SDG2042X showed six digits.
     odd_load_v: ClassVar[str] = "0.0003"
+    # And it kept every level inside 5 V where the amplitude halves (DS p. 9).
+    steps_halve_peak: ClassVar[bool] = True
 
     def minimum_amplitude(self, load: Load) -> float:
         """DS p. 9 halves the 2 mVpp at 50 ohms. An owner's SDG2042X showed no less than 2
@@ -127,8 +129,7 @@ class SDGRow(TwoChannelRow):
         return max(self.min_pulse_s, 0.625 * sum(edges))
 
 
-# DS pp. 7 to 9 for the ranges, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV,
-# and that one's SDG2042X kept every level inside 5 V where the amplitude halves.
+# DS pp. 7 to 9 for the ranges, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV.
 # Owners have seen all three USB IDs, two of them on an SDG2122X. Which model has which
 # isn't known, so each stands for all (``rows_for_pid``).
 _ROWS = tuple(

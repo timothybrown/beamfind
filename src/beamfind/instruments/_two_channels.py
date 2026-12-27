@@ -59,7 +59,7 @@ class TwoChannelRow(GeneratorModelRow):
     digits: ClassVar[int] = 6  # of a level that it shows
     # By how much one can be off at another load than 50 ohms and High Z
     odd_load_v: ClassVar[str] = "0"
-    steps_halve_peak: ClassVar[bool] = True  # or else the highest peak stays
+    steps_halve_peak: ClassVar[bool]  # or else the highest peak stays
 
     def step(self, hz: float) -> tuple[float, float]:
         """The last one that ``hz`` is above, or 0 Hz with the most that it gives."""
