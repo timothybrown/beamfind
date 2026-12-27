@@ -198,6 +198,19 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
 
+### Siglent SDS800X HD (`siglent_sds` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `SDS802X HD`, `SDS804X HD` | 2, 4 | 70 MHz | `f4ec:1017` | — |
+| `SDS812X HD`, `SDS814X HD` | 2, 4 | 100 MHz | The same | — |
+| `SDS822X HD`, `SDS824X HD` | 2, 4 | 200 MHz | The same | — |
+
+**We haven't tested this driver on a real scope yet.** Its commands come from Siglent's programming guide. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/siglent-sds800x-hd.md) says what it can do, and the [bench sheet](bench-sheets/scope-sds800xhd.md) would confirm it.
+
+- **It reads the settings, sets them, takes screenshots and saves the scope's own points,** 1,250,000 at most. New recordings are [a best guess](guide/siglent-sds800x-hd.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **Not supported:** the 2000X Plus and HD, which have a generator, the 1000X HD, older Siglent scopes, the network port, and digital lines.
+
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 
 | Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |

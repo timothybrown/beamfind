@@ -272,9 +272,9 @@ stop bit, no flow control.
 ## Scope
 
 It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
-`bench_safe` (user manual 077-0724-00, p. 38), and so does a Rigol DS1000Z's test signal. On a
-DS1000Z it's a best guess whether a recording is new: say so once, and point to
-`guide/rigol-ds1000z.md`.
+`bench_safe` (user manual 077-0724-00, p. 38), and so does the test signal of a Rigol DS1000Z or
+a Siglent SDS800X HD. On those two it's a best guess whether a recording is new: say so once,
+and point to `guide/rigol-ds1000z.md` or `guide/siglent-sds800x-hd.md`.
 
 ## On a serial port: a meter, a load or a Korad supply
 

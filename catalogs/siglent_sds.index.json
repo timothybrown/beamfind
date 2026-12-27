@@ -1,0 +1,4382 @@
+[
+  {
+    "header": "*IDN",
+    "group": "Common (*) Commands",
+    "page": "37"
+  },
+  {
+    "header": "*OPC",
+    "group": "Common (*) Commands",
+    "page": "38"
+  },
+  {
+    "header": "*RST",
+    "group": "Common (*) Commands",
+    "page": "38"
+  },
+  {
+    "header": ":AUToset",
+    "group": "Root(:) Commands",
+    "page": "40"
+  },
+  {
+    "header": ":PRINt",
+    "group": "Root(:) Commands",
+    "page": "40"
+  },
+  {
+    "header": ":FORMat:DATA",
+    "group": "Root(:) Commands",
+    "page": "41"
+  },
+  {
+    "header": ":ACQuire:AMODe",
+    "group": "ACQuire Commands",
+    "page": "43"
+  },
+  {
+    "header": ":ACQuire:CSWeep",
+    "group": "ACQuire Commands",
+    "page": "43"
+  },
+  {
+    "header": ":ACQuire:INTerpolation",
+    "group": "ACQuire Commands",
+    "page": "44"
+  },
+  {
+    "header": ":ACQuire:MMANagement",
+    "group": "ACQuire Commands",
+    "page": "45"
+  },
+  {
+    "header": ":ACQuire:MODE",
+    "group": "ACQuire Commands",
+    "page": "46"
+  },
+  {
+    "header": ":ACQuire:MDEPth",
+    "group": "ACQuire Commands",
+    "page": "47"
+  },
+  {
+    "header": ":ACQuire:NUMACq",
+    "group": "ACQuire Commands",
+    "page": "49"
+  },
+  {
+    "header": ":ACQuire:POINts",
+    "group": "ACQuire Commands",
+    "page": "50"
+  },
+  {
+    "header": ":ACQuire:RESolution",
+    "group": "ACQuire Commands",
+    "page": "51"
+  },
+  {
+    "header": ":ACQuire:SEQuence",
+    "group": "ACQuire Commands",
+    "page": "52"
+  },
+  {
+    "header": ":ACQuire:SEQuence:COUNt",
+    "group": "ACQuire Commands",
+    "page": "53"
+  },
+  {
+    "header": ":ACQuire:SRATe",
+    "group": "ACQuire Commands",
+    "page": "54"
+  },
+  {
+    "header": ":ACQuire:TYPE",
+    "group": "ACQuire Commands",
+    "page": "55"
+  },
+  {
+    "header": ":ACQuire:XY:DISPlay",
+    "group": "ACQuire Commands",
+    "page": "57"
+  },
+  {
+    "header": ":BODE",
+    "group": "BODE Commands",
+    "page": "59"
+  },
+  {
+    "header": ":BODE:SOURce:INPut",
+    "group": "BODE Commands",
+    "page": "60"
+  },
+  {
+    "header": ":BODE:SOURce:OUTPut<x>",
+    "group": "BODE Commands",
+    "page": "61"
+  },
+  {
+    "header": ":BODE:SOURce:GAIN",
+    "group": "BODE Commands",
+    "page": "62"
+  },
+  {
+    "header": ":BODE:SWEep:TYPE",
+    "group": "BODE Commands",
+    "page": "63"
+  },
+  {
+    "header": ":BODE:SWEep:MODE",
+    "group": "BODE Commands",
+    "page": "64"
+  },
+  {
+    "header": ":BODE:SWEep:POINt",
+    "group": "BODE Commands",
+    "page": "65"
+  },
+  {
+    "header": ":BODE:SWEep:SEGMent",
+    "group": "BODE Commands",
+    "page": "66"
+  },
+  {
+    "header": ":BODE:FREQuency:MODE",
+    "group": "BODE Commands",
+    "page": "67"
+  },
+  {
+    "header": ":BODE:FREQuency:STARt",
+    "group": "BODE Commands",
+    "page": "68"
+  },
+  {
+    "header": ":BODE:FREQuency:STOP",
+    "group": "BODE Commands",
+    "page": "69"
+  },
+  {
+    "header": ":BODE:FREQuency:CENTer",
+    "group": "BODE Commands",
+    "page": "70"
+  },
+  {
+    "header": ":BODE:FREQuency:SPAN",
+    "group": "BODE Commands",
+    "page": "71"
+  },
+  {
+    "header": ":BODE:WGEN:AMPLitude",
+    "group": "BODE Commands",
+    "page": "72"
+  },
+  {
+    "header": ":BODE:WGEN:OFFSet",
+    "group": "BODE Commands",
+    "page": "73"
+  },
+  {
+    "header": ":BODE:WGEN:REFLevel",
+    "group": "BODE Commands",
+    "page": "74"
+  },
+  {
+    "header": ":BODE:WGEN:UNIT",
+    "group": "BODE Commands",
+    "page": "75"
+  },
+  {
+    "header": ":BODE:WGEN:LOAD",
+    "group": "BODE Commands",
+    "page": "76"
+  },
+  {
+    "header": ":BODE:WGEN:INTerface",
+    "group": "BODE Commands",
+    "page": "77"
+  },
+  {
+    "header": ":BODE:WGEN:IPADdress",
+    "group": "BODE Commands",
+    "page": "78"
+  },
+  {
+    "header": ":BODE:OPERate",
+    "group": "BODE Commands",
+    "page": "79"
+  },
+  {
+    "header": ":BODE:DATA",
+    "group": "BODE Commands",
+    "page": "80"
+  },
+  {
+    "header": ":BODE:MEASure:P<n>",
+    "group": "BODE Commands",
+    "page": "81"
+  },
+  {
+    "header": ":CHANnel:REFerence",
+    "group": "CHANnel Commands",
+    "page": "84"
+  },
+  {
+    "header": ":CHANnel<n>:BWLimit",
+    "group": "CHANnel Commands",
+    "page": "85"
+  },
+  {
+    "header": ":CHANnel<n>:COUPling",
+    "group": "CHANnel Commands",
+    "page": "86"
+  },
+  {
+    "header": ":CHANnel<n>:IMPedance",
+    "group": "CHANnel Commands",
+    "page": "87"
+  },
+  {
+    "header": ":CHANnel<n>:INVert",
+    "group": "CHANnel Commands",
+    "page": "88"
+  },
+  {
+    "header": ":CHANnel<n>:LABel",
+    "group": "CHANnel Commands",
+    "page": "89"
+  },
+  {
+    "header": ":CHANnel<n>:LABel:TEXT",
+    "group": "CHANnel Commands",
+    "page": "90"
+  },
+  {
+    "header": ":CHANnel<n>:OFFSet",
+    "group": "CHANnel Commands",
+    "page": "91"
+  },
+  {
+    "header": ":CHANnel<n>:PROBe",
+    "group": "CHANnel Commands",
+    "page": "92"
+  },
+  {
+    "header": ":CHANnel<n>:SCALe",
+    "group": "CHANnel Commands",
+    "page": "93"
+  },
+  {
+    "header": ":CHANnel<n>:SKEW",
+    "group": "CHANnel Commands",
+    "page": "94"
+  },
+  {
+    "header": ":CHANnel<n>:SWITch",
+    "group": "CHANnel Commands",
+    "page": "95"
+  },
+  {
+    "header": ":CHANnel<n>:UNIT",
+    "group": "CHANnel Commands",
+    "page": "96"
+  },
+  {
+    "header": ":CHANnel<n>:VISible",
+    "group": "CHANnel Commands",
+    "page": "97"
+  },
+  {
+    "header": ":CHANnel<n>:ZSCale",
+    "group": "CHANnel Commands",
+    "page": "98"
+  },
+  {
+    "header": ":CHANnel<n>:ZOFFset",
+    "group": "CHANnel Commands",
+    "page": "99"
+  },
+  {
+    "header": ":COUNter",
+    "group": "COUNter Commands",
+    "page": "101"
+  },
+  {
+    "header": ":COUNter:CURRent",
+    "group": "COUNter Commands",
+    "page": "102"
+  },
+  {
+    "header": ":COUNter:LEVel",
+    "group": "COUNter Commands",
+    "page": "103"
+  },
+  {
+    "header": ":COUNter:MODE",
+    "group": "COUNter Commands",
+    "page": "104"
+  },
+  {
+    "header": ":COUNter:SOURce",
+    "group": "COUNter Commands",
+    "page": "105"
+  },
+  {
+    "header": ":COUNter:STATistics",
+    "group": "COUNter Commands",
+    "page": "106"
+  },
+  {
+    "header": ":COUNter:STATistics:RESet",
+    "group": "COUNter Commands",
+    "page": "107"
+  },
+  {
+    "header": ":COUNter:STATistics:VALue",
+    "group": "COUNter Commands",
+    "page": "108"
+  },
+  {
+    "header": ":COUNter:TOTalizer:GATE",
+    "group": "COUNter Commands",
+    "page": "109"
+  },
+  {
+    "header": ":COUNter:TOTalizer:GATE:LEVel",
+    "group": "COUNter Commands",
+    "page": "110"
+  },
+  {
+    "header": ":COUNter:TOTalizer:GATE:SLOPe",
+    "group": "COUNter Commands",
+    "page": "111"
+  },
+  {
+    "header": ":COUNter:TOTalizer:GATE:TYPE",
+    "group": "COUNter Commands",
+    "page": "112"
+  },
+  {
+    "header": ":COUNter:TOTalizer:RESet",
+    "group": "COUNter Commands",
+    "page": "112"
+  },
+  {
+    "header": ":COUNter:TOTalizer:SLOPe",
+    "group": "COUNter Commands",
+    "page": "113"
+  },
+  {
+    "header": ":CURSor",
+    "group": "CURSor Commands",
+    "page": "115"
+  },
+  {
+    "header": ":CURSor:TAGStyle",
+    "group": "CURSor Commands",
+    "page": "116"
+  },
+  {
+    "header": ":CURSor:XREFerence",
+    "group": "CURSor Commands",
+    "page": "117"
+  },
+  {
+    "header": ":CURSor:YREFerence",
+    "group": "CURSor Commands",
+    "page": "118"
+  },
+  {
+    "header": ":CURSor:IXDelta",
+    "group": "CURSor Commands",
+    "page": "119"
+  },
+  {
+    "header": ":CURSor:MITem",
+    "group": "CURSor Commands",
+    "page": "120"
+  },
+  {
+    "header": ":CURSor:MODE",
+    "group": "CURSor Commands",
+    "page": "121"
+  },
+  {
+    "header": ":CURSor:SOURce1",
+    "group": "CURSor Commands",
+    "page": "122"
+  },
+  {
+    "header": ":CURSor:SOURce2",
+    "group": "CURSor Commands",
+    "page": "123"
+  },
+  {
+    "header": ":CURSor:X1",
+    "group": "CURSor Commands",
+    "page": "124"
+  },
+  {
+    "header": ":CURSor:X2",
+    "group": "CURSor Commands",
+    "page": "125"
+  },
+  {
+    "header": ":CURSor:XDELta",
+    "group": "CURSor Commands",
+    "page": "126"
+  },
+  {
+    "header": ":CURSor:Y1",
+    "group": "CURSor Commands",
+    "page": "127"
+  },
+  {
+    "header": ":CURSor:Y2",
+    "group": "CURSor Commands",
+    "page": "128"
+  },
+  {
+    "header": ":CURSor:YDELta",
+    "group": "CURSor Commands",
+    "page": "129"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>",
+    "group": "CURSor Commands",
+    "page": "130"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "131"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:DFOLlow",
+    "group": "CURSor Commands",
+    "page": "132"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:DTCursor",
+    "group": "CURSor Commands",
+    "page": "133"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:DVALue",
+    "group": "CURSor Commands",
+    "page": "134"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "135"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:POSition",
+    "group": "CURSor Commands",
+    "page": "136"
+  },
+  {
+    "header": ":CURSor:MANual:X<n>:SOURce",
+    "group": "CURSor Commands",
+    "page": "137"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>",
+    "group": "CURSor Commands",
+    "page": "138"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "139"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:DFOLlow",
+    "group": "CURSor Commands",
+    "page": "140"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:DTCursor",
+    "group": "CURSor Commands",
+    "page": "141"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:DVALue",
+    "group": "CURSor Commands",
+    "page": "142"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "143"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:POSition",
+    "group": "CURSor Commands",
+    "page": "144"
+  },
+  {
+    "header": ":CURSor:MANual:Y<n>:SOURce",
+    "group": "CURSor Commands",
+    "page": "145"
+  },
+  {
+    "header": ":CURSor:MEASure<n>",
+    "group": "CURSor Commands",
+    "page": "146"
+  },
+  {
+    "header": ":CURSor:MEASure<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "147"
+  },
+  {
+    "header": ":CURSor:MEASure<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "148"
+  },
+  {
+    "header": ":CURSor:MEASure<n>:MITem",
+    "group": "CURSor Commands",
+    "page": "149"
+  },
+  {
+    "header": ":CURSor:TRACk<n>",
+    "group": "CURSor Commands",
+    "page": "150"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "151"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:DFOLlow",
+    "group": "CURSor Commands",
+    "page": "152"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:DTCursor",
+    "group": "CURSor Commands",
+    "page": "153"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:DVALue",
+    "group": "CURSor Commands",
+    "page": "154"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "155"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:POSition",
+    "group": "CURSor Commands",
+    "page": "156"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:SOURce",
+    "group": "CURSor Commands",
+    "page": "157"
+  },
+  {
+    "header": ":CURSor:TRACk<n>:VALue",
+    "group": "CURSor Commands",
+    "page": "158"
+  },
+  {
+    "header": ":CURSor:XY:X<n>",
+    "group": "CURSor Commands",
+    "page": "159"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "160"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:DFOLlow",
+    "group": "CURSor Commands",
+    "page": "161"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:DTCursor",
+    "group": "CURSor Commands",
+    "page": "162"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:DVALue",
+    "group": "CURSor Commands",
+    "page": "163"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "164"
+  },
+  {
+    "header": ":CURSor:XY:X<n>:POSition",
+    "group": "CURSor Commands",
+    "page": "165"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>",
+    "group": "CURSor Commands",
+    "page": "166"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:COLor",
+    "group": "CURSor Commands",
+    "page": "167"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:DFOLlow",
+    "group": "CURSor Commands",
+    "page": "168"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:DTCursor",
+    "group": "CURSor Commands",
+    "page": "169"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:DVALue",
+    "group": "CURSor Commands",
+    "page": "170"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:LABel",
+    "group": "CURSor Commands",
+    "page": "171"
+  },
+  {
+    "header": ":CURSor:XY:Y<n>:POSition",
+    "group": "CURSor Commands",
+    "page": "172"
+  },
+  {
+    "header": ":CURSor:CLEar",
+    "group": "CURSor Commands",
+    "page": "173"
+  },
+  {
+    "header": ":CURSor:RESet",
+    "group": "CURSor Commands",
+    "page": "173"
+  },
+  {
+    "header": ":DECode",
+    "group": "DECode Commands",
+    "page": "175"
+  },
+  {
+    "header": ":DECode:LIST",
+    "group": "DECode Commands",
+    "page": "176"
+  },
+  {
+    "header": ":DECode:LIST:LINE",
+    "group": "DECode Commands",
+    "page": "177"
+  },
+  {
+    "header": ":DECode:LIST:SCRoll",
+    "group": "DECode Commands",
+    "page": "178"
+  },
+  {
+    "header": ":DECode:LIST<n>:RESult",
+    "group": "DECode Commands",
+    "page": "179"
+  },
+  {
+    "header": ":DECode:BUS<n>",
+    "group": "DECode Commands",
+    "page": "180"
+  },
+  {
+    "header": ":DECode:BUS<n>:COPY",
+    "group": "DECode Commands",
+    "page": "181"
+  },
+  {
+    "header": ":DECode:BUS<n>:FORMat",
+    "group": "DECode Commands",
+    "page": "182"
+  },
+  {
+    "header": ":DECode:BUS<n>:PROTocol",
+    "group": "DECode Commands",
+    "page": "183"
+  },
+  {
+    "header": ":DECode:BUS<n>:RESult",
+    "group": "DECode Commands",
+    "page": "184"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIC:RWBit",
+    "group": "DECode Commands",
+    "page": "186"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIC:SCLSource",
+    "group": "DECode Commands",
+    "page": "187"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIC:SCLThreshold",
+    "group": "DECode Commands",
+    "page": "188"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIC:SDASource",
+    "group": "DECode Commands",
+    "page": "189"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIC:SDAThreshold",
+    "group": "DECode Commands",
+    "page": "190"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:BITorder",
+    "group": "DECode Commands",
+    "page": "193"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:CLKSource",
+    "group": "DECode Commands",
+    "page": "194"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:CLKThreshold",
+    "group": "DECode Commands",
+    "page": "195"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:CSSource",
+    "group": "DECode Commands",
+    "page": "196"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:CSThreshold",
+    "group": "DECode Commands",
+    "page": "197"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:CSTYpe",
+    "group": "DECode Commands",
+    "page": "199"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:DLENgth",
+    "group": "DECode Commands",
+    "page": "200"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:LATChedge",
+    "group": "DECode Commands",
+    "page": "201"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:MISOSource",
+    "group": "DECode Commands",
+    "page": "202"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:MISOThreshold",
+    "group": "DECode Commands",
+    "page": "203"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:MOSISource",
+    "group": "DECode Commands",
+    "page": "204"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:MOSIThreshold",
+    "group": "DECode Commands",
+    "page": "205"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:NCSSource",
+    "group": "DECode Commands",
+    "page": "206"
+  },
+  {
+    "header": ":DECode:BUS<n>:SPI:NCSThreshold",
+    "group": "DECode Commands",
+    "page": "207"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:BAUD",
+    "group": "DECode Commands",
+    "page": "210"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:BITorder",
+    "group": "DECode Commands",
+    "page": "211"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:DLENgth",
+    "group": "DECode Commands",
+    "page": "212"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:IDLE",
+    "group": "DECode Commands",
+    "page": "213"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:PARity",
+    "group": "DECode Commands",
+    "page": "214"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:RXSource",
+    "group": "DECode Commands",
+    "page": "215"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:RXTHreshold",
+    "group": "DECode Commands",
+    "page": "216"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:STOP",
+    "group": "DECode Commands",
+    "page": "218"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:TXSource",
+    "group": "DECode Commands",
+    "page": "219"
+  },
+  {
+    "header": ":DECode:BUS<n>:UART:TXTHreshold",
+    "group": "DECode Commands",
+    "page": "220"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:BAUD",
+    "group": "DECode Commands",
+    "page": "223"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:CANLSource",
+    "group": "DECode Commands",
+    "page": "224"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:CANLThreshold",
+    "group": "DECode Commands",
+    "page": "225"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:SIGNal",
+    "group": "DECode Commands",
+    "page": "227"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:SOURce",
+    "group": "DECode Commands",
+    "page": "228"
+  },
+  {
+    "header": ":DECode:BUS<n>:CAN:THReshold",
+    "group": "DECode Commands",
+    "page": "229"
+  },
+  {
+    "header": ":DECode:BUS<n>:LIN:BAUD",
+    "group": "DECode Commands",
+    "page": "232"
+  },
+  {
+    "header": ":DECode:BUS<n>:LIN:SOURce",
+    "group": "DECode Commands",
+    "page": "233"
+  },
+  {
+    "header": ":DECode:BUS<n>:LIN:THReshold",
+    "group": "DECode Commands",
+    "page": "234"
+  },
+  {
+    "header": ":DECode:BUS<n>:FLEXray:BAUD",
+    "group": "DECode Commands",
+    "page": "237"
+  },
+  {
+    "header": ":DECode:BUS<n>:FLEXray:SOURce",
+    "group": "DECode Commands",
+    "page": "238"
+  },
+  {
+    "header": ":DECode:BUS<n>:FLEXray:THReshold",
+    "group": "DECode Commands",
+    "page": "239"
+  },
+  {
+    "header": ":DECode:BUS<n>:CANFd:BAUDData",
+    "group": "DECode Commands",
+    "page": "242"
+  },
+  {
+    "header": ":DECode:BUS<n>:CANFd:BAUDNominal",
+    "group": "DECode Commands",
+    "page": "243"
+  },
+  {
+    "header": ":DECode:BUS<n>:CANFd:SOURce",
+    "group": "DECode Commands",
+    "page": "244"
+  },
+  {
+    "header": ":DECode:BUS<n>:CANFd:THReshold",
+    "group": "DECode Commands",
+    "page": "245"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:ANNotate",
+    "group": "DECode Commands",
+    "page": "248"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:AVARiant",
+    "group": "DECode Commands",
+    "page": "249"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:BCLKSource",
+    "group": "DECode Commands",
+    "page": "250"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:BCLKThreshold",
+    "group": "DECode Commands",
+    "page": "251"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:BITorder",
+    "group": "DECode Commands",
+    "page": "253"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:DLENgth",
+    "group": "DECode Commands",
+    "page": "254"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:DSource",
+    "group": "DECode Commands",
+    "page": "255"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:DTHReshold",
+    "group": "DECode Commands",
+    "page": "256"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:LATChedge",
+    "group": "DECode Commands",
+    "page": "258"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:LCH",
+    "group": "DECode Commands",
+    "page": "259"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:SBIT",
+    "group": "DECode Commands",
+    "page": "260"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:WSSource",
+    "group": "DECode Commands",
+    "page": "261"
+  },
+  {
+    "header": ":DECode:BUS<n>:IIS:WSTHreshold",
+    "group": "DECode Commands",
+    "page": "262"
+  },
+  {
+    "header": ":DECode:BUS<n>:M1553:LTHReshold",
+    "group": "DECode Commands",
+    "page": "264"
+  },
+  {
+    "header": ":DECode:BUS<n>:M1553:SOURce",
+    "group": "DECode Commands",
+    "page": "266"
+  },
+  {
+    "header": ":DECode:BUS<n>:M1553:UTHReshold",
+    "group": "DECode Commands",
+    "page": "267"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:SOURce",
+    "group": "DECode Commands",
+    "page": "270"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:THReshold",
+    "group": "DECode Commands",
+    "page": "271"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:FORMat",
+    "group": "DECode Commands",
+    "page": "272"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:CLOCk",
+    "group": "DECode Commands",
+    "page": "273"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:TOLerance",
+    "group": "DECode Commands",
+    "page": "274"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:IDLE",
+    "group": "DECode Commands",
+    "page": "275"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:LENGth",
+    "group": "DECode Commands",
+    "page": "276"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:CRC",
+    "group": "DECode Commands",
+    "page": "277"
+  },
+  {
+    "header": ":DECode:BUS<n>:SENT:PPULse",
+    "group": "DECode Commands",
+    "page": "278"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:SOURce",
+    "group": "DECode Commands",
+    "page": "280"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:THReshold",
+    "group": "DECode Commands",
+    "page": "281"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:BAUD",
+    "group": "DECode Commands",
+    "page": "282"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:POLarity",
+    "group": "DECode Commands",
+    "page": "283"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:IDLE",
+    "group": "DECode Commands",
+    "page": "284"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:IBITs",
+    "group": "DECode Commands",
+    "page": "285"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:STARt",
+    "group": "DECode Commands",
+    "page": "286"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:SSIZe",
+    "group": "DECode Commands",
+    "page": "287"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:HSIZe",
+    "group": "DECode Commands",
+    "page": "288"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:TSIZe",
+    "group": "DECode Commands",
+    "page": "289"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:WSIZe",
+    "group": "DECode Commands",
+    "page": "290"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:DSIZe",
+    "group": "DECode Commands",
+    "page": "291"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:DISPlay",
+    "group": "DECode Commands",
+    "page": "292"
+  },
+  {
+    "header": ":DECode:BUS<n>:MANChester:BITorder",
+    "group": "DECode Commands",
+    "page": "293"
+  },
+  {
+    "header": ":DIGital",
+    "group": "DIGital Commands [Option]",
+    "page": "295"
+  },
+  {
+    "header": ":DIGital:ACTive",
+    "group": "DIGital Commands [Option]",
+    "page": "296"
+  },
+  {
+    "header": ":DIGital:BUS<n>:DISPlay",
+    "group": "DIGital Commands [Option]",
+    "page": "297"
+  },
+  {
+    "header": ":DIGital:BUS<n>:DEFault",
+    "group": "DIGital Commands [Option]",
+    "page": "298"
+  },
+  {
+    "header": ":DIGital:BUS<n>:FORMat",
+    "group": "DIGital Commands [Option]",
+    "page": "299"
+  },
+  {
+    "header": ":DIGital:BUS<n>:MAP",
+    "group": "DIGital Commands [Option]",
+    "page": "300"
+  },
+  {
+    "header": ":DIGital:D<d>",
+    "group": "DIGital Commands [Option]",
+    "page": "301"
+  },
+  {
+    "header": ":DIGital:HEIGht",
+    "group": "DIGital Commands [Option]",
+    "page": "302"
+  },
+  {
+    "header": ":DIGital:LABel<d>",
+    "group": "DIGital Commands [Option]",
+    "page": "303"
+  },
+  {
+    "header": ":DIGital:POINts",
+    "group": "DIGital Commands [Option]",
+    "page": "304"
+  },
+  {
+    "header": ":DIGital:POSition",
+    "group": "DIGital Commands [Option]",
+    "page": "305"
+  },
+  {
+    "header": ":DIGital:SKEW",
+    "group": "DIGital Commands [Option]",
+    "page": "306"
+  },
+  {
+    "header": ":DIGital:SRATe",
+    "group": "DIGital Commands [Option]",
+    "page": "307"
+  },
+  {
+    "header": ":DIGital:THReshold<n>",
+    "group": "DIGital Commands [Option]",
+    "page": "308"
+  },
+  {
+    "header": ":DISPlay:AXIS",
+    "group": "DISPlay Commands",
+    "page": "311"
+  },
+  {
+    "header": ":DISPlay:AXIS:MODE",
+    "group": "DISPlay Commands",
+    "page": "312"
+  },
+  {
+    "header": ":DISPlay:AXIS:POSition",
+    "group": "DISPlay Commands",
+    "page": "313"
+  },
+  {
+    "header": ":DISPlay:BACKlight",
+    "group": "DISPlay Commands",
+    "page": "314"
+  },
+  {
+    "header": ":DISPlay:CLEar",
+    "group": "DISPlay Commands",
+    "page": "315"
+  },
+  {
+    "header": ":DISPlay:COLor",
+    "group": "DISPlay Commands",
+    "page": "315"
+  },
+  {
+    "header": ":DISPlay:GRATicule",
+    "group": "DISPlay Commands",
+    "page": "316"
+  },
+  {
+    "header": ":DISPlay:GRIDstyle",
+    "group": "DISPlay Commands",
+    "page": "317"
+  },
+  {
+    "header": ":DISPlay:HIDemenu",
+    "group": "DISPlay Commands",
+    "page": "317"
+  },
+  {
+    "header": ":DISPlay:INTensity",
+    "group": "DISPlay Commands",
+    "page": "318"
+  },
+  {
+    "header": ":DISPlay:MENU",
+    "group": "DISPlay Commands",
+    "page": "319"
+  },
+  {
+    "header": ":DISPlay:MENU:HIDE",
+    "group": "DISPlay Commands",
+    "page": "320"
+  },
+  {
+    "header": ":DISPlay:PERSistence",
+    "group": "DISPlay Commands",
+    "page": "321"
+  },
+  {
+    "header": ":DISPlay:TRANsparence",
+    "group": "DISPlay Commands",
+    "page": "322"
+  },
+  {
+    "header": ":DISPlay:TYPE",
+    "group": "DISPlay Commands",
+    "page": "323"
+  },
+  {
+    "header": ":DVM",
+    "group": "DVM Commands",
+    "page": "325"
+  },
+  {
+    "header": ":DVM:ALARm",
+    "group": "DVM Commands",
+    "page": "326"
+  },
+  {
+    "header": ":DVM:ARANge",
+    "group": "DVM Commands",
+    "page": "327"
+  },
+  {
+    "header": ":DVM:CURRent",
+    "group": "DVM Commands",
+    "page": "328"
+  },
+  {
+    "header": ":DVM:HOLD",
+    "group": "DVM Commands",
+    "page": "329"
+  },
+  {
+    "header": ":DVM:MODE",
+    "group": "DVM Commands",
+    "page": "330"
+  },
+  {
+    "header": ":DVM:SOURce",
+    "group": "DVM Commands",
+    "page": "331"
+  },
+  {
+    "header": ":EYE",
+    "group": "EYE Commands",
+    "page": "334"
+  },
+  {
+    "header": ":EYE:SIGNal",
+    "group": "EYE Commands",
+    "page": "335"
+  },
+  {
+    "header": ":EYE:SOURce",
+    "group": "EYE Commands",
+    "page": "336"
+  },
+  {
+    "header": ":EYE:LEVel",
+    "group": "EYE Commands",
+    "page": "337"
+  },
+  {
+    "header": ":EYE:HYSTeresis",
+    "group": "EYE Commands",
+    "page": "338"
+  },
+  {
+    "header": ":EYE:CLOCk",
+    "group": "EYE Commands",
+    "page": "339"
+  },
+  {
+    "header": ":EYE:CLOCk:MODE",
+    "group": "EYE Commands",
+    "page": "340"
+  },
+  {
+    "header": ":EYE:CLOCk:SRATe",
+    "group": "EYE Commands",
+    "page": "341"
+  },
+  {
+    "header": ":EYE:CLOCk:FONCe",
+    "group": "EYE Commands",
+    "page": "342"
+  },
+  {
+    "header": ":EYE:CLOCk:FOPLL:CUToff",
+    "group": "EYE Commands",
+    "page": "343"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL",
+    "group": "EYE Commands",
+    "page": "344"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:JTF:CUToff",
+    "group": "EYE Commands",
+    "page": "345"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:JTF:LBANdwidth",
+    "group": "EYE Commands",
+    "page": "346"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:JTF:PEAKing",
+    "group": "EYE Commands",
+    "page": "347"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:OJTF:CUToff",
+    "group": "EYE Commands",
+    "page": "348"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:OJTF:LBANdwidth",
+    "group": "EYE Commands",
+    "page": "349"
+  },
+  {
+    "header": ":EYE:CLOCk:SOPLL:OJTF:DAMPing",
+    "group": "EYE Commands",
+    "page": "350"
+  },
+  {
+    "header": ":EYE:OVERlay",
+    "group": "EYE Commands",
+    "page": "351"
+  },
+  {
+    "header": ":EYE:OPERate",
+    "group": "EYE Commands",
+    "page": "352"
+  },
+  {
+    "header": ":EYE:RUN",
+    "group": "EYE Commands",
+    "page": "353"
+  },
+  {
+    "header": ":EYE:QUICkview",
+    "group": "EYE Commands",
+    "page": "354"
+  },
+  {
+    "header": ":EYE:MEASure",
+    "group": "EYE Commands",
+    "page": "355"
+  },
+  {
+    "header": ":EYE:MEASure:STATistics",
+    "group": "EYE Commands",
+    "page": "356"
+  },
+  {
+    "header": ":EYE:MEASure:STATistics:RESet",
+    "group": "EYE Commands",
+    "page": "357"
+  },
+  {
+    "header": ":EYE:MEASure:STATistics:HISTOGram",
+    "group": "EYE Commands",
+    "page": "358"
+  },
+  {
+    "header": ":EYE:MEASure:STATistics:AIMLimit",
+    "group": "EYE Commands",
+    "page": "359"
+  },
+  {
+    "header": ":EYE:MEASure:STATistics:MAXCount",
+    "group": "EYE Commands",
+    "page": "360"
+  },
+  {
+    "header": ":EYE:MEASure:P<n>",
+    "group": "EYE Commands",
+    "page": "361"
+  },
+  {
+    "header": ":EYE:MEASure:P<n>:TYPE",
+    "group": "EYE Commands",
+    "page": "362"
+  },
+  {
+    "header": ":EYE:MEASure:P<n>:VALue",
+    "group": "EYE Commands",
+    "page": "364"
+  },
+  {
+    "header": ":EYE:MEASure:P<n>:STATistics",
+    "group": "EYE Commands",
+    "page": "365"
+  },
+  {
+    "header": ":EYE:MEASure:P<n>:SHIStory",
+    "group": "EYE Commands",
+    "page": "366"
+  },
+  {
+    "header": ":EYE:MEASure:CLEar",
+    "group": "EYE Commands",
+    "page": "367"
+  },
+  {
+    "header": ":EYE:MTESt",
+    "group": "EYE Commands",
+    "page": "368"
+  },
+  {
+    "header": ":EYE:MTESt:TYPE",
+    "group": "EYE Commands",
+    "page": "369"
+  },
+  {
+    "header": ":EYE:MTESt:MASK:LOAD",
+    "group": "EYE Commands",
+    "page": "370"
+  },
+  {
+    "header": ":EYE:MTESt:OPERate",
+    "group": "EYE Commands",
+    "page": "371"
+  },
+  {
+    "header": ":EYE:MTESt:COUNt",
+    "group": "EYE Commands",
+    "page": "372"
+  },
+  {
+    "header": ":EYE:MTESt:FUNCtion:BUZZer",
+    "group": "EYE Commands",
+    "page": "373"
+  },
+  {
+    "header": ":EYE:MTESt:FUNCtion:SOF",
+    "group": "EYE Commands",
+    "page": "374"
+  },
+  {
+    "header": ":FUNCtion:FFTDisplay",
+    "group": "FUNCtion Commands",
+    "page": "377"
+  },
+  {
+    "header": ":FUNCtion:GVALue",
+    "group": "FUNCtion Commands",
+    "page": "378"
+  },
+  {
+    "header": ":FUNCtion<x>",
+    "group": "FUNCtion Commands",
+    "page": "379"
+  },
+  {
+    "header": ":FUNCtion<x>:AVERage:NUM",
+    "group": "FUNCtion Commands",
+    "page": "380"
+  },
+  {
+    "header": ":FUNCtion<x>:DELay:DELay",
+    "group": "FUNCtion Commands",
+    "page": "381"
+  },
+  {
+    "header": ":FUNCtion<x>:DIFF:DX",
+    "group": "FUNCtion Commands",
+    "page": "382"
+  },
+  {
+    "header": ":FUNCtion<x>:ENVelope:POINts",
+    "group": "FUNCtion Commands",
+    "page": "383"
+  },
+  {
+    "header": ":FUNCtion<x>:ERES:BITS",
+    "group": "FUNCtion Commands",
+    "page": "384"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:AUToset",
+    "group": "FUNCtion Commands",
+    "page": "385"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:HCENter",
+    "group": "FUNCtion Commands",
+    "page": "386"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:HSCale",
+    "group": "FUNCtion Commands",
+    "page": "387"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SPAN",
+    "group": "FUNCtion Commands",
+    "page": "388"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:LOAD",
+    "group": "FUNCtion Commands",
+    "page": "389"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:MODE",
+    "group": "FUNCtion Commands",
+    "page": "390"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:POINts",
+    "group": "FUNCtion Commands",
+    "page": "391"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:RESET",
+    "group": "FUNCtion Commands",
+    "page": "392"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:RLEVel",
+    "group": "FUNCtion Commands",
+    "page": "393"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SCALe",
+    "group": "FUNCtion Commands",
+    "page": "395"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch",
+    "group": "FUNCtion Commands",
+    "page": "396"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:EXCursion",
+    "group": "FUNCtion Commands",
+    "page": "397"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:MARKer<n>",
+    "group": "FUNCtion Commands",
+    "page": "398"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:MARKer<n>:SHOW",
+    "group": "FUNCtion Commands",
+    "page": "399"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:MON",
+    "group": "FUNCtion Commands",
+    "page": "400"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:PORDer",
+    "group": "FUNCtion Commands",
+    "page": "401"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:RESult",
+    "group": "FUNCtion Commands",
+    "page": "402"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:TABLe",
+    "group": "FUNCtion Commands",
+    "page": "404"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:TABLe:DELTa",
+    "group": "FUNCtion Commands",
+    "page": "405"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:TABLe:FREQuency",
+    "group": "FUNCtion Commands",
+    "page": "406"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:SEARch:THReshold",
+    "group": "FUNCtion Commands",
+    "page": "407"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:UNIT",
+    "group": "FUNCtion Commands",
+    "page": "408"
+  },
+  {
+    "header": ":FUNCtion<x>:FFT:WINDow",
+    "group": "FUNCtion Commands",
+    "page": "409"
+  },
+  {
+    "header": ":FUNCtion<x>:FFTPhase:UNWRap",
+    "group": "FUNCtion Commands",
+    "page": "411"
+  },
+  {
+    "header": ":FUNCtion<x>:FFTPhase:UNWRap:THReshold",
+    "group": "FUNCtion Commands",
+    "page": "412"
+  },
+  {
+    "header": ":FUNCtion<x>:FFTPhase:SQUelch",
+    "group": "FUNCtion Commands",
+    "page": "413"
+  },
+  {
+    "header": ":FUNCtion<x>:FFTPhase:SQUelch:THReshold",
+    "group": "FUNCtion Commands",
+    "page": "414"
+  },
+  {
+    "header": ":FUNCtion<x>:FILTer:TYPe",
+    "group": "FUNCtion Commands",
+    "page": "415"
+  },
+  {
+    "header": ":FUNCtion<x>:FILTer:HFRequency",
+    "group": "FUNCtion Commands",
+    "page": "416"
+  },
+  {
+    "header": ":FUNCtion<x>:FILTer:LFRequency",
+    "group": "FUNCtion Commands",
+    "page": "417"
+  },
+  {
+    "header": ":FUNCtion<x>:INTegrate:GATE",
+    "group": "FUNCtion Commands",
+    "page": "418"
+  },
+  {
+    "header": ":FUNCtion<x>:INTegrate:OFFSet",
+    "group": "FUNCtion Commands",
+    "page": "419"
+  },
+  {
+    "header": ":FUNCtion<x>:INTErpolate:COEF",
+    "group": "FUNCtion Commands",
+    "page": "420"
+  },
+  {
+    "header": ":FUNCtion<x>:INVert",
+    "group": "FUNCtion Commands",
+    "page": "421"
+  },
+  {
+    "header": ":FUNCtion<x>:LABel",
+    "group": "FUNCtion Commands",
+    "page": "422"
+  },
+  {
+    "header": ":FUNCtion<x>:LABel:TEXT",
+    "group": "FUNCtion Commands",
+    "page": "423"
+  },
+  {
+    "header": ":FUNCtion<x>:MAXHold:SWeeps",
+    "group": "FUNCtion Commands",
+    "page": "424"
+  },
+  {
+    "header": ":FUNCtion<x>:MINHold:SWeeps",
+    "group": "FUNCtion Commands",
+    "page": "425"
+  },
+  {
+    "header": ":FUNCtion<x>:OPERation",
+    "group": "FUNCtion Commands",
+    "page": "426"
+  },
+  {
+    "header": ":FUNCtion<x>:POSition",
+    "group": "FUNCtion Commands",
+    "page": "428"
+  },
+  {
+    "header": ":FUNCtion<x>:SCALe",
+    "group": "FUNCtion Commands",
+    "page": "429"
+  },
+  {
+    "header": ":FUNCtion<x>:SOURce1",
+    "group": "FUNCtion Commands",
+    "page": "430"
+  },
+  {
+    "header": ":FUNCtion<x>:SOURce2",
+    "group": "FUNCtion Commands",
+    "page": "432"
+  },
+  {
+    "header": ":GATE:<channel>:SWITch",
+    "group": "GATE Commands",
+    "page": "435"
+  },
+  {
+    "header": ":GATE:<channel>:X1",
+    "group": "GATE Commands",
+    "page": "436"
+  },
+  {
+    "header": ":GATE:<channel>:X2",
+    "group": "GATE Commands",
+    "page": "437"
+  },
+  {
+    "header": ":GATE:<channel>:XDELta",
+    "group": "GATE Commands",
+    "page": "438"
+  },
+  {
+    "header": ":GATE:<channel>:REFerence",
+    "group": "GATE Commands",
+    "page": "439"
+  },
+  {
+    "header": ":GATE:<channel>:SYNChronization",
+    "group": "GATE Commands",
+    "page": "440"
+  },
+  {
+    "header": ":HISTORy",
+    "group": "HISTORy Commands",
+    "page": "442"
+  },
+  {
+    "header": ":HISTORy:FRAMe",
+    "group": "HISTORy Commands",
+    "page": "443"
+  },
+  {
+    "header": ":HISTORy:INTERval",
+    "group": "HISTORy Commands",
+    "page": "444"
+  },
+  {
+    "header": ":HISTORy:LIST",
+    "group": "HISTORy Commands",
+    "page": "445"
+  },
+  {
+    "header": ":HISTORy:PLAY",
+    "group": "HISTORy Commands",
+    "page": "446"
+  },
+  {
+    "header": ":HISTORy:TIME",
+    "group": "HISTORy Commands",
+    "page": "447"
+  },
+  {
+    "header": ":JITTer",
+    "group": "JITTer Commands",
+    "page": "450"
+  },
+  {
+    "header": ":JITTer:SIGNal",
+    "group": "JITTer Commands",
+    "page": "451"
+  },
+  {
+    "header": ":JITTer:SOURce",
+    "group": "JITTer Commands",
+    "page": "452"
+  },
+  {
+    "header": ":JITTer:LEVel",
+    "group": "JITTer Commands",
+    "page": "453"
+  },
+  {
+    "header": ":JITTer:HYSTeresis",
+    "group": "JITTer Commands",
+    "page": "454"
+  },
+  {
+    "header": ":JITTer:CLOCk",
+    "group": "JITTer Commands",
+    "page": "455"
+  },
+  {
+    "header": ":JITTer:CLOCk:MODE",
+    "group": "JITTer Commands",
+    "page": "456"
+  },
+  {
+    "header": ":JITTer:CLOCk:SRATe",
+    "group": "JITTer Commands",
+    "page": "457"
+  },
+  {
+    "header": ":JITTer:CLOCk:FONCe",
+    "group": "JITTer Commands",
+    "page": "458"
+  },
+  {
+    "header": ":JITTer:CLOCk:FOPLL:CUToff",
+    "group": "JITTer Commands",
+    "page": "459"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL",
+    "group": "JITTer Commands",
+    "page": "460"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:JTF:CUToff",
+    "group": "JITTer Commands",
+    "page": "461"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:JTF:LBANdwidth",
+    "group": "JITTer Commands",
+    "page": "462"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:JTF:PEAKing",
+    "group": "JITTer Commands",
+    "page": "463"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:OJTF:CUToff",
+    "group": "JITTer Commands",
+    "page": "464"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:OJTF:LBANdwidth",
+    "group": "JITTer Commands",
+    "page": "465"
+  },
+  {
+    "header": ":JITTer:CLOCk:SOPLL:OJTF:DAMPing",
+    "group": "JITTer Commands",
+    "page": "466"
+  },
+  {
+    "header": ":JITTer:OVERlay",
+    "group": "JITTer Commands",
+    "page": "467"
+  },
+  {
+    "header": ":JITTer:OPERate",
+    "group": "JITTer Commands",
+    "page": "468"
+  },
+  {
+    "header": ":JITTer:RUN",
+    "group": "JITTer Commands",
+    "page": "469"
+  },
+  {
+    "header": ":JITTer:QUICkview",
+    "group": "JITTer Commands",
+    "page": "470"
+  },
+  {
+    "header": ":JITTer:MEASure",
+    "group": "JITTer Commands",
+    "page": "471"
+  },
+  {
+    "header": ":JITTer:MEASure:STATistics",
+    "group": "JITTer Commands",
+    "page": "472"
+  },
+  {
+    "header": ":JITTer:MEASure:STATistics:RESet",
+    "group": "JITTer Commands",
+    "page": "473"
+  },
+  {
+    "header": ":JITTer:MEASure:STATistics:HISTOGram",
+    "group": "JITTer Commands",
+    "page": "474"
+  },
+  {
+    "header": ":JITTer:MEASure:STATistics:AIMLimit",
+    "group": "JITTer Commands",
+    "page": "475"
+  },
+  {
+    "header": ":JITTer:MEASure:STATistics:MAXCount",
+    "group": "JITTer Commands",
+    "page": "476"
+  },
+  {
+    "header": ":JITTer:MEASure:P<n>",
+    "group": "JITTer Commands",
+    "page": "477"
+  },
+  {
+    "header": ":JITTer:MEASure:P<n>:TYPE",
+    "group": "JITTer Commands",
+    "page": "478"
+  },
+  {
+    "header": ":JITTer:MEASure:P<n>:VALue",
+    "group": "JITTer Commands",
+    "page": "481"
+  },
+  {
+    "header": ":JITTer:MEASure:P<n>:STATistics",
+    "group": "JITTer Commands",
+    "page": "482"
+  },
+  {
+    "header": ":JITTer:MEASure:P<n>:SHIStory",
+    "group": "JITTer Commands",
+    "page": "483"
+  },
+  {
+    "header": ":JITTer:MEASure:CLEar",
+    "group": "JITTer Commands",
+    "page": "484"
+  },
+  {
+    "header": ":JITTer:MTESt",
+    "group": "JITTer Commands",
+    "page": "485"
+  },
+  {
+    "header": ":JITTer:MTESt:TYPE",
+    "group": "JITTer Commands",
+    "page": "486"
+  },
+  {
+    "header": ":JITTer:MTESt:MASK:LOAD",
+    "group": "JITTer Commands",
+    "page": "487"
+  },
+  {
+    "header": ":JITTer:MTESt:OPERate",
+    "group": "JITTer Commands",
+    "page": "488"
+  },
+  {
+    "header": ":JITTer:MTESt:COUNt",
+    "group": "JITTer Commands",
+    "page": "489"
+  },
+  {
+    "header": ":JITTer:MTESt:FUNCtion:BUZZer",
+    "group": "JITTer Commands",
+    "page": "490"
+  },
+  {
+    "header": ":JITTer:MTESt:FUNCtion:SOF",
+    "group": "JITTer Commands",
+    "page": "491"
+  },
+  {
+    "header": ":MEASure",
+    "group": "MEASure Commands",
+    "page": "494"
+  },
+  {
+    "header": ":MEASure:ADVanced:CLEar",
+    "group": "MEASure Commands",
+    "page": "495"
+  },
+  {
+    "header": ":MEASure:ADVanced:LINenumber",
+    "group": "MEASure Commands",
+    "page": "496"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>",
+    "group": "MEASure Commands",
+    "page": "497"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:SOURce1",
+    "group": "MEASure Commands",
+    "page": "498"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:SOURce2",
+    "group": "MEASure Commands",
+    "page": "500"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:STATistics",
+    "group": "MEASure Commands",
+    "page": "501"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:SHIStory",
+    "group": "MEASure Commands",
+    "page": "502"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:TYPE",
+    "group": "MEASure Commands",
+    "page": "503"
+  },
+  {
+    "header": ":MEASure:ADVanced:P<n>:VALue",
+    "group": "MEASure Commands",
+    "page": "507"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics",
+    "group": "MEASure Commands",
+    "page": "508"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics:AIMLimit",
+    "group": "MEASure Commands",
+    "page": "509"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics:HISTOGram",
+    "group": "MEASure Commands",
+    "page": "510"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics:MAXCount",
+    "group": "MEASure Commands",
+    "page": "511"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics:RECord",
+    "group": "MEASure Commands",
+    "page": "512"
+  },
+  {
+    "header": ":MEASure:ADVanced:STATistics:RESet",
+    "group": "MEASure Commands",
+    "page": "513"
+  },
+  {
+    "header": ":MEASure:ADVanced:STYLe",
+    "group": "MEASure Commands",
+    "page": "514"
+  },
+  {
+    "header": ":MEASure:ASTRategy",
+    "group": "MEASure Commands",
+    "page": "515"
+  },
+  {
+    "header": ":MEASure:ASTRategy:BASE",
+    "group": "MEASure Commands",
+    "page": "516"
+  },
+  {
+    "header": ":MEASure:ASTRategy:TOP",
+    "group": "MEASure Commands",
+    "page": "517"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:EDGE1",
+    "group": "MEASure Commands",
+    "page": "518"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:EDGE2",
+    "group": "MEASure Commands",
+    "page": "519"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:SLOPe1",
+    "group": "MEASure Commands",
+    "page": "520"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:SLOPe2",
+    "group": "MEASure Commands",
+    "page": "521"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:THReshold1",
+    "group": "MEASure Commands",
+    "page": "522"
+  },
+  {
+    "header": ":MEASure:DITMe<n>:THReshold2",
+    "group": "MEASure Commands",
+    "page": "523"
+  },
+  {
+    "header": ":MEASure:GATE",
+    "group": "MEASure Commands",
+    "page": "524"
+  },
+  {
+    "header": ":MEASure:GATE:GA",
+    "group": "MEASure Commands",
+    "page": "525"
+  },
+  {
+    "header": ":MEASure:GATE:GB",
+    "group": "MEASure Commands",
+    "page": "526"
+  },
+  {
+    "header": ":MEASure:MODE",
+    "group": "MEASure Commands",
+    "page": "527"
+  },
+  {
+    "header": ":MEASure:RDISplay",
+    "group": "MEASure Commands",
+    "page": "528"
+  },
+  {
+    "header": ":MEASure:SIMPle:CLEar",
+    "group": "MEASure Commands",
+    "page": "529"
+  },
+  {
+    "header": ":MEASure:SIMPle:ITEM",
+    "group": "MEASure Commands",
+    "page": "529"
+  },
+  {
+    "header": ":MEASure:SIMPle:SOURce",
+    "group": "MEASure Commands",
+    "page": "530"
+  },
+  {
+    "header": ":MEASure:SIMPle:VALue",
+    "group": "MEASure Commands",
+    "page": "532"
+  },
+  {
+    "header": ":MEASure:THReshold:SOURce",
+    "group": "MEASure Commands",
+    "page": "533"
+  },
+  {
+    "header": ":MEASure:THReshold:TYPE",
+    "group": "MEASure Commands",
+    "page": "534"
+  },
+  {
+    "header": ":MEASure:THReshold:ABSolute",
+    "group": "MEASure Commands",
+    "page": "535"
+  },
+  {
+    "header": ":MEASure:THReshold:PERCent",
+    "group": "MEASure Commands",
+    "page": "536"
+  },
+  {
+    "header": ":MEMory<m>:HORizontal:POSition",
+    "group": "MEMory Commands",
+    "page": "538"
+  },
+  {
+    "header": ":MEMory<m>:HORizontal:SCALe",
+    "group": "MEMory Commands",
+    "page": "539"
+  },
+  {
+    "header": ":MEMory<m>:HORizontal:SYNC",
+    "group": "MEMory Commands",
+    "page": "540"
+  },
+  {
+    "header": ":MEMory<m>:IMPort",
+    "group": "MEMory Commands",
+    "page": "541"
+  },
+  {
+    "header": ":MEMory<m>:LABel",
+    "group": "MEMory Commands",
+    "page": "542"
+  },
+  {
+    "header": ":MEMory<m>:LABel:TEXT",
+    "group": "MEMory Commands",
+    "page": "543"
+  },
+  {
+    "header": ":MEMory<m>:SWITch",
+    "group": "MEMory Commands",
+    "page": "544"
+  },
+  {
+    "header": ":MEMory<m>:VERTical:POSition",
+    "group": "MEMory Commands",
+    "page": "545"
+  },
+  {
+    "header": ":MEMory<m>:VERTical:SCALe",
+    "group": "MEMory Commands",
+    "page": "546"
+  },
+  {
+    "header": "MMETer",
+    "group": "METEr Commands",
+    "page": "548"
+  },
+  {
+    "header": "READ",
+    "group": "METEr Commands",
+    "page": "548"
+  },
+  {
+    "header": "CONFigure",
+    "group": "METEr Commands",
+    "page": "550"
+  },
+  {
+    "header": "CONFigure:CONTinuity",
+    "group": "METEr Commands",
+    "page": "550"
+  },
+  {
+    "header": "CONFigure:CURRent:AC",
+    "group": "METEr Commands",
+    "page": "551"
+  },
+  {
+    "header": "CONFigure:CURRent:DC",
+    "group": "METEr Commands",
+    "page": "552"
+  },
+  {
+    "header": "CONFigure:DIODe",
+    "group": "METEr Commands",
+    "page": "552"
+  },
+  {
+    "header": "CONFigure:RESistance",
+    "group": "METEr Commands",
+    "page": "553"
+  },
+  {
+    "header": "CONFigure[:VOLTage]:AC",
+    "group": "METEr Commands",
+    "page": "554"
+  },
+  {
+    "header": "CONFigure[:VOLTage]:DC",
+    "group": "METEr Commands",
+    "page": "555"
+  },
+  {
+    "header": "CONFigure:CAPacitance",
+    "group": "METEr Commands",
+    "page": "556"
+  },
+  {
+    "header": "MEASure:CONTinuity",
+    "group": "METEr Commands",
+    "page": "558"
+  },
+  {
+    "header": "MEASure:CURRent:AC",
+    "group": "METEr Commands",
+    "page": "559"
+  },
+  {
+    "header": "MEASure:CURRent:DC",
+    "group": "METEr Commands",
+    "page": "560"
+  },
+  {
+    "header": "MEASure:DIODe",
+    "group": "METEr Commands",
+    "page": "561"
+  },
+  {
+    "header": "MEASure:RESistance",
+    "group": "METEr Commands",
+    "page": "562"
+  },
+  {
+    "header": "MEASure[:VOLTage]:AC",
+    "group": "METEr Commands",
+    "page": "563"
+  },
+  {
+    "header": "MEASure[:VOLTage]:DC",
+    "group": "METEr Commands",
+    "page": "564"
+  },
+  {
+    "header": "MEASure:CAPacitance",
+    "group": "METEr Commands",
+    "page": "565"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:NULL",
+    "group": "METEr Commands",
+    "page": "567"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:NULL",
+    "group": "METEr Commands",
+    "page": "568"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:SELEct",
+    "group": "METEr Commands",
+    "page": "568"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:SELEct",
+    "group": "METEr Commands",
+    "page": "569"
+  },
+  {
+    "header": "[SENSe:]RESistance:NULL",
+    "group": "METEr Commands",
+    "page": "569"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:NULL",
+    "group": "METEr Commands",
+    "page": "570"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:NULL",
+    "group": "METEr Commands",
+    "page": "571"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:SELEct",
+    "group": "METEr Commands",
+    "page": "572"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:SELEct",
+    "group": "METEr Commands",
+    "page": "572"
+  },
+  {
+    "header": "[SENSe:]CAPacitance:NULL",
+    "group": "METEr Commands",
+    "page": "573"
+  },
+  {
+    "header": ":MTESt",
+    "group": "MTEst Commands",
+    "page": "575"
+  },
+  {
+    "header": ":MTESt:COUNt",
+    "group": "MTEst Commands",
+    "page": "576"
+  },
+  {
+    "header": ":MTESt:FUNCtion:BUZZer",
+    "group": "MTEst Commands",
+    "page": "577"
+  },
+  {
+    "header": ":MTESt:FUNCtion:COF",
+    "group": "MTEst Commands",
+    "page": "578"
+  },
+  {
+    "header": ":MTESt:FUNCtion:FTH",
+    "group": "MTEst Commands",
+    "page": "579"
+  },
+  {
+    "header": ":MTESt:FUNCtion:SOF",
+    "group": "MTEst Commands",
+    "page": "580"
+  },
+  {
+    "header": ":MTESt:IDISplay",
+    "group": "MTEst Commands",
+    "page": "581"
+  },
+  {
+    "header": ":MTESt:MASK:CREate",
+    "group": "MTEst Commands",
+    "page": "582"
+  },
+  {
+    "header": ":MTESt:MASK:LOAD",
+    "group": "MTEst Commands",
+    "page": "583"
+  },
+  {
+    "header": ":MTESt:OPERate",
+    "group": "MTEst Commands",
+    "page": "584"
+  },
+  {
+    "header": ":MTESt:RESet",
+    "group": "MTEst Commands",
+    "page": "585"
+  },
+  {
+    "header": ":MTESt:SOURce",
+    "group": "MTEst Commands",
+    "page": "586"
+  },
+  {
+    "header": ":MTESt:TYPE",
+    "group": "MTEst Commands",
+    "page": "587"
+  },
+  {
+    "header": ":RECall:FDEFault",
+    "group": "RECall Commands",
+    "page": "588"
+  },
+  {
+    "header": ":RECall:PROJect",
+    "group": "RECall Commands",
+    "page": "589"
+  },
+  {
+    "header": ":RECall:REFerence",
+    "group": "RECall Commands",
+    "page": "590"
+  },
+  {
+    "header": ":RECall:SERase",
+    "group": "RECall Commands",
+    "page": "591"
+  },
+  {
+    "header": ":RECall:SETup",
+    "group": "RECall Commands",
+    "page": "592"
+  },
+  {
+    "header": ":REF<r>:LABel",
+    "group": "REF Commands",
+    "page": "594"
+  },
+  {
+    "header": ":REF<r>:LABel:TEXT",
+    "group": "REF Commands",
+    "page": "595"
+  },
+  {
+    "header": ":REF<r>:DATA",
+    "group": "REF Commands",
+    "page": "596"
+  },
+  {
+    "header": ":REF<r>:DATA:SOURce",
+    "group": "REF Commands",
+    "page": "597"
+  },
+  {
+    "header": ":REF<r>:DATA:SCALe",
+    "group": "REF Commands",
+    "page": "598"
+  },
+  {
+    "header": ":REF<r>:DATA:POSition",
+    "group": "REF Commands",
+    "page": "599"
+  },
+  {
+    "header": ":SAVE:BINary",
+    "group": "SAVE Commands",
+    "page": "601"
+  },
+  {
+    "header": ":SAVE:CSV",
+    "group": "SAVE Commands",
+    "page": "603"
+  },
+  {
+    "header": ":SAVE:DEFault",
+    "group": "SAVE Commands",
+    "page": "605"
+  },
+  {
+    "header": ":SAVE:IMAGe",
+    "group": "SAVE Commands",
+    "page": "606"
+  },
+  {
+    "header": ":SAVE:PROJect",
+    "group": "SAVE Commands",
+    "page": "607"
+  },
+  {
+    "header": ":SAVE:MATLab",
+    "group": "SAVE Commands",
+    "page": "608"
+  },
+  {
+    "header": ":SAVE:REFerence",
+    "group": "SAVE Commands",
+    "page": "609"
+  },
+  {
+    "header": ":SAVE:SETup",
+    "group": "SAVE Commands",
+    "page": "610"
+  },
+  {
+    "header": ":SAVE:SFILe",
+    "group": "SAVE Commands",
+    "page": "611"
+  },
+  {
+    "header": ":SEARch",
+    "group": "SEARch Commands",
+    "page": "613"
+  },
+  {
+    "header": ":SEARch:MODE",
+    "group": "SEARch Commands",
+    "page": "614"
+  },
+  {
+    "header": ":SEARch:COUNt",
+    "group": "SEARch Commands",
+    "page": "615"
+  },
+  {
+    "header": ":SEARch:EVENt",
+    "group": "SEARch Commands",
+    "page": "615"
+  },
+  {
+    "header": ":SEARch:COPY",
+    "group": "SEARch Commands",
+    "page": "616"
+  },
+  {
+    "header": ":SEARch:EDGE:SOURce",
+    "group": "SEARch Commands",
+    "page": "618"
+  },
+  {
+    "header": ":SEARch:EDGE:SLOPe",
+    "group": "SEARch Commands",
+    "page": "619"
+  },
+  {
+    "header": ":SEARch:EDGE:LEVel",
+    "group": "SEARch Commands",
+    "page": "620"
+  },
+  {
+    "header": ":SEARch:SLOPe:SOURce",
+    "group": "SEARch Commands",
+    "page": "623"
+  },
+  {
+    "header": ":SEARch:SLOPe:SLOPe",
+    "group": "SEARch Commands",
+    "page": "624"
+  },
+  {
+    "header": ":SEARch:SLOPe:HLEVel",
+    "group": "SEARch Commands",
+    "page": "625"
+  },
+  {
+    "header": ":SEARch:SLOPe:LLEVel",
+    "group": "SEARch Commands",
+    "page": "627"
+  },
+  {
+    "header": ":SEARch:SLOPe:LIMit",
+    "group": "SEARch Commands",
+    "page": "629"
+  },
+  {
+    "header": ":SEARch:SLOPe:TUPPer",
+    "group": "SEARch Commands",
+    "page": "630"
+  },
+  {
+    "header": ":SEARch:SLOPe:TLOWer",
+    "group": "SEARch Commands",
+    "page": "632"
+  },
+  {
+    "header": ":SEARch:PULSe:SOURce",
+    "group": "SEARch Commands",
+    "page": "635"
+  },
+  {
+    "header": ":SEARch:PULSe:POLarity",
+    "group": "SEARch Commands",
+    "page": "636"
+  },
+  {
+    "header": ":SEARch:PULSe:LEVel",
+    "group": "SEARch Commands",
+    "page": "637"
+  },
+  {
+    "header": ":SEARch:PULSe:LIMit",
+    "group": "SEARch Commands",
+    "page": "639"
+  },
+  {
+    "header": ":SEARch:PULSe:TUPPer",
+    "group": "SEARch Commands",
+    "page": "640"
+  },
+  {
+    "header": ":SEARch:PULSe:TLOWer",
+    "group": "SEARch Commands",
+    "page": "642"
+  },
+  {
+    "header": ":SEARch:INTerval:SOURce",
+    "group": "SEARch Commands",
+    "page": "645"
+  },
+  {
+    "header": ":SEARch:INTerval:SLOPe",
+    "group": "SEARch Commands",
+    "page": "646"
+  },
+  {
+    "header": ":SEARch:INTerval:LEVel",
+    "group": "SEARch Commands",
+    "page": "647"
+  },
+  {
+    "header": ":SEARch:INTerval:LIMit",
+    "group": "SEARch Commands",
+    "page": "648"
+  },
+  {
+    "header": ":SEARch:INTerval:TUPPer",
+    "group": "SEARch Commands",
+    "page": "649"
+  },
+  {
+    "header": ":SEARch:INTerval:TLOWer",
+    "group": "SEARch Commands",
+    "page": "651"
+  },
+  {
+    "header": ":SEARch:RUNT:SOURce",
+    "group": "SEARch Commands",
+    "page": "654"
+  },
+  {
+    "header": ":SEARch:RUNT:POLarity",
+    "group": "SEARch Commands",
+    "page": "655"
+  },
+  {
+    "header": ":SEARch:RUNT:HLEVel",
+    "group": "SEARch Commands",
+    "page": "656"
+  },
+  {
+    "header": ":SEARch:RUNT:LLEVel",
+    "group": "SEARch Commands",
+    "page": "658"
+  },
+  {
+    "header": ":SEARch:RUNT:LIMit",
+    "group": "SEARch Commands",
+    "page": "660"
+  },
+  {
+    "header": ":SEARch:RUNT:TUPPer",
+    "group": "SEARch Commands",
+    "page": "661"
+  },
+  {
+    "header": ":SEARch:RUNT:TLOWer",
+    "group": "SEARch Commands",
+    "page": "663"
+  },
+  {
+    "header": ":SYSTem:BUZZer",
+    "group": "SYSTem Commands",
+    "page": "666"
+  },
+  {
+    "header": ":SYSTem:CLOCk",
+    "group": "SYSTem Commands",
+    "page": "667"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:LAN:GATeway",
+    "group": "SYSTem Commands",
+    "page": "668"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:LAN:IPADdress",
+    "group": "SYSTem Commands",
+    "page": "669"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:LAN:MAC",
+    "group": "SYSTem Commands",
+    "page": "670"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:LAN:SMASk",
+    "group": "SYSTem Commands",
+    "page": "671"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:LAN:TYPE",
+    "group": "SYSTem Commands",
+    "page": "672"
+  },
+  {
+    "header": ":SYSTem:COMMunicate:VNCPort",
+    "group": "SYSTem Commands",
+    "page": "673"
+  },
+  {
+    "header": ":SYSTem:DATE",
+    "group": "SYSTem Commands",
+    "page": "674"
+  },
+  {
+    "header": ":SYSTem:EDUMode",
+    "group": "SYSTem Commands",
+    "page": "675"
+  },
+  {
+    "header": ":SYSTem:LANGuage",
+    "group": "SYSTem Commands",
+    "page": "676"
+  },
+  {
+    "header": ":SYSTem:MENU",
+    "group": "SYSTem Commands",
+    "page": "677"
+  },
+  {
+    "header": ":SYSTem:NSTorage",
+    "group": "SYSTem Commands",
+    "page": "678"
+  },
+  {
+    "header": ":SYSTem:NSTorage:CONNect",
+    "group": "SYSTem Commands",
+    "page": "679"
+  },
+  {
+    "header": ":SYSTem:NSTorage:DISConnect",
+    "group": "SYSTem Commands",
+    "page": "679"
+  },
+  {
+    "header": ":SYSTem:NSTorage:STATus",
+    "group": "SYSTem Commands",
+    "page": "679"
+  },
+  {
+    "header": ":SYSTem:PON",
+    "group": "SYSTem Commands",
+    "page": "680"
+  },
+  {
+    "header": ":SYSTem:REBoot",
+    "group": "SYSTem Commands",
+    "page": "680"
+  },
+  {
+    "header": ":SYSTem:REMote",
+    "group": "SYSTem Commands",
+    "page": "681"
+  },
+  {
+    "header": ":SYSTem:SELFCal",
+    "group": "SYSTem Commands",
+    "page": "682"
+  },
+  {
+    "header": ":SYSTem:SHUTdown",
+    "group": "SYSTem Commands",
+    "page": "682"
+  },
+  {
+    "header": ":SYSTem:SSAVer",
+    "group": "SYSTem Commands",
+    "page": "683"
+  },
+  {
+    "header": ":SYSTem:TIME",
+    "group": "SYSTem Commands",
+    "page": "684"
+  },
+  {
+    "header": ":SYSTem:TOUCh",
+    "group": "SYSTem Commands",
+    "page": "685"
+  },
+  {
+    "header": ":TIMebase:DELay",
+    "group": "TIMebase Commands",
+    "page": "687"
+  },
+  {
+    "header": ":TIMebase:REFerence",
+    "group": "TIMebase Commands",
+    "page": "688"
+  },
+  {
+    "header": ":TIMebase:REFerence:POSition",
+    "group": "TIMebase Commands",
+    "page": "689"
+  },
+  {
+    "header": ":TIMebase:SCALe",
+    "group": "TIMebase Commands",
+    "page": "690"
+  },
+  {
+    "header": ":TIMebase:WINDow",
+    "group": "TIMebase Commands",
+    "page": "691"
+  },
+  {
+    "header": ":TIMebase:WINDow:DELay",
+    "group": "TIMebase Commands",
+    "page": "692"
+  },
+  {
+    "header": ":TIMebase:WINDow:SCALe",
+    "group": "TIMebase Commands",
+    "page": "693"
+  },
+  {
+    "header": ":TPPA:DUT<a>",
+    "group": "TPPA Commands",
+    "page": "695"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>",
+    "group": "TPPA Commands",
+    "page": "696"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:CONFig:WIRing",
+    "group": "TPPA Commands",
+    "page": "697"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:CONFig:VSOurce<c>",
+    "group": "TPPA Commands",
+    "page": "698"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:CONFig:ISOurce<c>",
+    "group": "TPPA Commands",
+    "page": "699"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:CONFig:EQUalifier",
+    "group": "TPPA Commands",
+    "page": "700"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:CONFig:LPFilter:CFRequency",
+    "group": "TPPA Commands",
+    "page": "701"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:PQUality",
+    "group": "TPPA Commands",
+    "page": "702"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:PQUality:PHASor",
+    "group": "TPPA Commands",
+    "page": "703"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:RIPPle",
+    "group": "TPPA Commands",
+    "page": "704"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic",
+    "group": "TPPA Commands",
+    "page": "705"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic:FREQuency",
+    "group": "TPPA Commands",
+    "page": "706"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic:THDStandard",
+    "group": "TPPA Commands",
+    "page": "707"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic:STANdard",
+    "group": "TPPA Commands",
+    "page": "708"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic:TABLe",
+    "group": "TPPA Commands",
+    "page": "709"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:IHARmonic:BAR",
+    "group": "TPPA Commands",
+    "page": "710"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic",
+    "group": "TPPA Commands",
+    "page": "711"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic:FREQuency",
+    "group": "TPPA Commands",
+    "page": "712"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic:THDStandard",
+    "group": "TPPA Commands",
+    "page": "713"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic:STANdard",
+    "group": "TPPA Commands",
+    "page": "714"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic:TABLe",
+    "group": "TPPA Commands",
+    "page": "715"
+  },
+  {
+    "header": ":TPPA:DUT<a>:GROup<b>:MEASure:VHARmonic:BAR",
+    "group": "TPPA Commands",
+    "page": "716"
+  },
+  {
+    "header": ":TPPA:DUT<a>:MINDuration",
+    "group": "TPPA Commands",
+    "page": "717"
+  },
+  {
+    "header": ":TPPA:DUT<a>:EFFiciency",
+    "group": "TPPA Commands",
+    "page": "718"
+  },
+  {
+    "header": ":TPPA:AUToset",
+    "group": "TPPA Commands",
+    "page": "719"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:DIRectory",
+    "group": "TRIGger Commands",
+    "page": "722"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:FILename",
+    "group": "TRIGger Commands",
+    "page": "723"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:WMODe",
+    "group": "TRIGger Commands",
+    "page": "724"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:WAVeform",
+    "group": "TRIGger Commands",
+    "page": "725"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:WAVeform:FORMat",
+    "group": "TRIGger Commands",
+    "page": "726"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:IMAGe",
+    "group": "TRIGger Commands",
+    "page": "727"
+  },
+  {
+    "header": ":TRIGger:ACTion:SAVE:IMAGe:FORMat",
+    "group": "TRIGger Commands",
+    "page": "728"
+  },
+  {
+    "header": ":TRIGger:ACTion:OPERation",
+    "group": "TRIGger Commands",
+    "page": "729"
+  },
+  {
+    "header": ":TRIGger:FREQuency",
+    "group": "TRIGger Commands",
+    "page": "730"
+  },
+  {
+    "header": ":TRIGger:MODE",
+    "group": "TRIGger Commands",
+    "page": "731"
+  },
+  {
+    "header": ":TRIGger:RUN",
+    "group": "TRIGger Commands",
+    "page": "732"
+  },
+  {
+    "header": ":TRIGger:STATus",
+    "group": "TRIGger Commands",
+    "page": "733"
+  },
+  {
+    "header": ":TRIGger:STOP",
+    "group": "TRIGger Commands",
+    "page": "733"
+  },
+  {
+    "header": ":TRIGger:TYPE",
+    "group": "TRIGger Commands",
+    "page": "734"
+  },
+  {
+    "header": ":TRIGger:EDGE:COUPling",
+    "group": "TRIGger Commands",
+    "page": "736"
+  },
+  {
+    "header": ":TRIGger:EDGE:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "737"
+  },
+  {
+    "header": ":TRIGger:EDGE:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "738"
+  },
+  {
+    "header": ":TRIGger:EDGE:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "740"
+  },
+  {
+    "header": ":TRIGger:EDGE:HSTart",
+    "group": "TRIGger Commands",
+    "page": "741"
+  },
+  {
+    "header": ":TRIGger:EDGE:IMPedance",
+    "group": "TRIGger Commands",
+    "page": "742"
+  },
+  {
+    "header": ":TRIGger:EDGE:LEVel",
+    "group": "TRIGger Commands",
+    "page": "743"
+  },
+  {
+    "header": ":TRIGger:EDGE:NREJect",
+    "group": "TRIGger Commands",
+    "page": "744"
+  },
+  {
+    "header": ":TRIGger:EDGE:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "745"
+  },
+  {
+    "header": ":TRIGger:EDGE:SOURce",
+    "group": "TRIGger Commands",
+    "page": "746"
+  },
+  {
+    "header": ":TRIGger:SLOPe:COUPling",
+    "group": "TRIGger Commands",
+    "page": "748"
+  },
+  {
+    "header": ":TRIGger:SLOPe:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "749"
+  },
+  {
+    "header": ":TRIGger:SLOPe:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "750"
+  },
+  {
+    "header": ":TRIGger:SLOPe:HLEVel",
+    "group": "TRIGger Commands",
+    "page": "751"
+  },
+  {
+    "header": ":TRIGger:SLOPe:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "753"
+  },
+  {
+    "header": ":TRIGger:SLOPe:HSTart",
+    "group": "TRIGger Commands",
+    "page": "754"
+  },
+  {
+    "header": ":TRIGger:SLOPe:LIMit",
+    "group": "TRIGger Commands",
+    "page": "755"
+  },
+  {
+    "header": ":TRIGger:SLOPe:LLEVel",
+    "group": "TRIGger Commands",
+    "page": "756"
+  },
+  {
+    "header": ":TRIGger:SLOPe:NREJect",
+    "group": "TRIGger Commands",
+    "page": "757"
+  },
+  {
+    "header": ":TRIGger:SLOPe:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "758"
+  },
+  {
+    "header": ":TRIGger:SLOPe:SOURce",
+    "group": "TRIGger Commands",
+    "page": "759"
+  },
+  {
+    "header": ":TRIGger:SLOPe:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "760"
+  },
+  {
+    "header": ":TRIGger:SLOPe:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "762"
+  },
+  {
+    "header": ":TRIGger:PULSe:COUPling",
+    "group": "TRIGger Commands",
+    "page": "765"
+  },
+  {
+    "header": ":TRIGger:PULSe:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "766"
+  },
+  {
+    "header": ":TRIGger:PULSe:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "767"
+  },
+  {
+    "header": ":TRIGger:PULSe:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "768"
+  },
+  {
+    "header": ":TRIGger:PULSe:HSTart",
+    "group": "TRIGger Commands",
+    "page": "769"
+  },
+  {
+    "header": ":TRIGger:PULSe:LEVel",
+    "group": "TRIGger Commands",
+    "page": "770"
+  },
+  {
+    "header": ":TRIGger:PULSe:LIMit",
+    "group": "TRIGger Commands",
+    "page": "772"
+  },
+  {
+    "header": ":TRIGger:PULSe:NREJect",
+    "group": "TRIGger Commands",
+    "page": "773"
+  },
+  {
+    "header": ":TRIGger:PULSe:POLarity",
+    "group": "TRIGger Commands",
+    "page": "774"
+  },
+  {
+    "header": ":TRIGger:PULSe:SOURce",
+    "group": "TRIGger Commands",
+    "page": "775"
+  },
+  {
+    "header": ":TRIGger:PULSe:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "776"
+  },
+  {
+    "header": ":TRIGger:PULSe:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "778"
+  },
+  {
+    "header": ":TRIGger:VIDeo:FCNT",
+    "group": "TRIGger Commands",
+    "page": "781"
+  },
+  {
+    "header": ":TRIGger:VIDeo:FIELd",
+    "group": "TRIGger Commands",
+    "page": "782"
+  },
+  {
+    "header": ":TRIGger:VIDeo:FRATe",
+    "group": "TRIGger Commands",
+    "page": "783"
+  },
+  {
+    "header": ":TRIGger:VIDeo:INTerlace",
+    "group": "TRIGger Commands",
+    "page": "784"
+  },
+  {
+    "header": ":TRIGger:VIDeo:LCNT",
+    "group": "TRIGger Commands",
+    "page": "785"
+  },
+  {
+    "header": ":TRIGger:VIDeo:LEVel",
+    "group": "TRIGger Commands",
+    "page": "786"
+  },
+  {
+    "header": ":TRIGger:VIDeo:LINE",
+    "group": "TRIGger Commands",
+    "page": "787"
+  },
+  {
+    "header": ":TRIGger:VIDeo:SOURce",
+    "group": "TRIGger Commands",
+    "page": "788"
+  },
+  {
+    "header": ":TRIGger:VIDeo:STANdard",
+    "group": "TRIGger Commands",
+    "page": "789"
+  },
+  {
+    "header": ":TRIGger:VIDeo:SYNC",
+    "group": "TRIGger Commands",
+    "page": "790"
+  },
+  {
+    "header": ":TRIGger:WINDow:CLEVel",
+    "group": "TRIGger Commands",
+    "page": "792"
+  },
+  {
+    "header": ":TRIGger:WINDow:COUPling",
+    "group": "TRIGger Commands",
+    "page": "794"
+  },
+  {
+    "header": ":TRIGger:WINDow:DLEVel",
+    "group": "TRIGger Commands",
+    "page": "795"
+  },
+  {
+    "header": ":TRIGger:WINDow:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "796"
+  },
+  {
+    "header": ":TRIGger:WINDow:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "797"
+  },
+  {
+    "header": ":TRIGger:WINDow:HLEVel",
+    "group": "TRIGger Commands",
+    "page": "798"
+  },
+  {
+    "header": ":TRIGger:WINDow:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "800"
+  },
+  {
+    "header": ":TRIGger:WINDow:HSTart",
+    "group": "TRIGger Commands",
+    "page": "801"
+  },
+  {
+    "header": ":TRIGger:WINDow:LLEVel",
+    "group": "TRIGger Commands",
+    "page": "802"
+  },
+  {
+    "header": ":TRIGger:WINDow:NREJect",
+    "group": "TRIGger Commands",
+    "page": "804"
+  },
+  {
+    "header": ":TRIGger:WINDow:SOURce",
+    "group": "TRIGger Commands",
+    "page": "805"
+  },
+  {
+    "header": ":TRIGger:WINDow:TYPE",
+    "group": "TRIGger Commands",
+    "page": "806"
+  },
+  {
+    "header": ":TRIGger:INTerval:COUPling",
+    "group": "TRIGger Commands",
+    "page": "808"
+  },
+  {
+    "header": ":TRIGger:INTerval:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "809"
+  },
+  {
+    "header": ":TRIGger:INTerval:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "810"
+  },
+  {
+    "header": ":TRIGger:INTerval:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "811"
+  },
+  {
+    "header": ":TRIGger:INTerval:HSTart",
+    "group": "TRIGger Commands",
+    "page": "812"
+  },
+  {
+    "header": ":TRIGger:INTerval:LEVel",
+    "group": "TRIGger Commands",
+    "page": "813"
+  },
+  {
+    "header": ":TRIGger:INTerval:LIMit",
+    "group": "TRIGger Commands",
+    "page": "814"
+  },
+  {
+    "header": ":TRIGger:INTerval:NREJect",
+    "group": "TRIGger Commands",
+    "page": "815"
+  },
+  {
+    "header": ":TRIGger:INTerval:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "816"
+  },
+  {
+    "header": ":TRIGger:INTerval:SOURce",
+    "group": "TRIGger Commands",
+    "page": "817"
+  },
+  {
+    "header": ":TRIGger:INTerval:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "818"
+  },
+  {
+    "header": ":TRIGger:INTerval:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "820"
+  },
+  {
+    "header": ":TRIGger:DROPout:COUPling",
+    "group": "TRIGger Commands",
+    "page": "823"
+  },
+  {
+    "header": ":TRIGger:DROPout:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "824"
+  },
+  {
+    "header": ":TRIGger:DROPout:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "825"
+  },
+  {
+    "header": ":TRIGger:DROPout:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "826"
+  },
+  {
+    "header": ":TRIGger:DROPout:HSTart",
+    "group": "TRIGger Commands",
+    "page": "827"
+  },
+  {
+    "header": ":TRIGger:DROPout:LEVel",
+    "group": "TRIGger Commands",
+    "page": "828"
+  },
+  {
+    "header": ":TRIGger:DROPout:NREJect",
+    "group": "TRIGger Commands",
+    "page": "829"
+  },
+  {
+    "header": ":TRIGger:DROPout:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "830"
+  },
+  {
+    "header": ":TRIGger:DROPout:SOURce",
+    "group": "TRIGger Commands",
+    "page": "831"
+  },
+  {
+    "header": ":TRIGger:DROPout:TIME",
+    "group": "TRIGger Commands",
+    "page": "832"
+  },
+  {
+    "header": ":TRIGger:DROPout:TYPE",
+    "group": "TRIGger Commands",
+    "page": "833"
+  },
+  {
+    "header": ":TRIGger:RUNT:COUPling",
+    "group": "TRIGger Commands",
+    "page": "835"
+  },
+  {
+    "header": ":TRIGger:RUNT:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "836"
+  },
+  {
+    "header": ":TRIGger:RUNT:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "837"
+  },
+  {
+    "header": ":TRIGger:RUNT:HLEVel",
+    "group": "TRIGger Commands",
+    "page": "838"
+  },
+  {
+    "header": ":TRIGger:RUNT:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "840"
+  },
+  {
+    "header": ":TRIGger:RUNT:HSTart",
+    "group": "TRIGger Commands",
+    "page": "841"
+  },
+  {
+    "header": ":TRIGger:RUNT:LIMit",
+    "group": "TRIGger Commands",
+    "page": "842"
+  },
+  {
+    "header": ":TRIGger:RUNT:LLEVel",
+    "group": "TRIGger Commands",
+    "page": "843"
+  },
+  {
+    "header": ":TRIGger:RUNT:NREJect",
+    "group": "TRIGger Commands",
+    "page": "844"
+  },
+  {
+    "header": ":TRIGger:RUNT:POLarity",
+    "group": "TRIGger Commands",
+    "page": "845"
+  },
+  {
+    "header": ":TRIGger:RUNT:SOURce",
+    "group": "TRIGger Commands",
+    "page": "846"
+  },
+  {
+    "header": ":TRIGger:RUNT:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "847"
+  },
+  {
+    "header": ":TRIGger:RUNT:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "849"
+  },
+  {
+    "header": ":TRIGger:PATTern:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "852"
+  },
+  {
+    "header": ":TRIGger:PATTern:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "853"
+  },
+  {
+    "header": ":TRIGger:PATTern:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "855"
+  },
+  {
+    "header": ":TRIGger:PATTern:HSTart",
+    "group": "TRIGger Commands",
+    "page": "856"
+  },
+  {
+    "header": ":TRIGger:PATTern:INPut",
+    "group": "TRIGger Commands",
+    "page": "857"
+  },
+  {
+    "header": ":TRIGger:PATTern:LEVel",
+    "group": "TRIGger Commands",
+    "page": "858"
+  },
+  {
+    "header": ":TRIGger:PATTern:LIMit",
+    "group": "TRIGger Commands",
+    "page": "860"
+  },
+  {
+    "header": ":TRIGger:PATTern:LOGic",
+    "group": "TRIGger Commands",
+    "page": "861"
+  },
+  {
+    "header": ":TRIGger:PATTern:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "862"
+  },
+  {
+    "header": ":TRIGger:PATTern:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "863"
+  },
+  {
+    "header": ":TRIGger:QUALified:ELEVel",
+    "group": "TRIGger Commands",
+    "page": "865"
+  },
+  {
+    "header": ":TRIGger:QUALified:ESLope",
+    "group": "TRIGger Commands",
+    "page": "866"
+  },
+  {
+    "header": ":TRIGger:QUALified:ESource",
+    "group": "TRIGger Commands",
+    "page": "867"
+  },
+  {
+    "header": ":TRIGger:QUALified:LIMit",
+    "group": "TRIGger Commands",
+    "page": "868"
+  },
+  {
+    "header": ":TRIGger:QUALified:QLEVel",
+    "group": "TRIGger Commands",
+    "page": "869"
+  },
+  {
+    "header": ":TRIGger:QUALified:QSource",
+    "group": "TRIGger Commands",
+    "page": "871"
+  },
+  {
+    "header": ":TRIGger:QUALified:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "872"
+  },
+  {
+    "header": ":TRIGger:QUALified:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "873"
+  },
+  {
+    "header": ":TRIGger:QUALified:TYPE",
+    "group": "TRIGger Commands",
+    "page": "874"
+  },
+  {
+    "header": ":TRIGger:DELay:SOURce",
+    "group": "TRIGger Commands",
+    "page": "876"
+  },
+  {
+    "header": ":TRIGger:DELay:SOURce2",
+    "group": "TRIGger Commands",
+    "page": "877"
+  },
+  {
+    "header": ":TRIGger:DELay:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "878"
+  },
+  {
+    "header": ":TRIGger:DELay:SLOPe2",
+    "group": "TRIGger Commands",
+    "page": "879"
+  },
+  {
+    "header": ":TRIGger:DELay:LEVel",
+    "group": "TRIGger Commands",
+    "page": "880"
+  },
+  {
+    "header": ":TRIGger:DELay:LEVel2",
+    "group": "TRIGger Commands",
+    "page": "882"
+  },
+  {
+    "header": ":TRIGger:DELay:LIMit",
+    "group": "TRIGger Commands",
+    "page": "884"
+  },
+  {
+    "header": ":TRIGger:DELay:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "885"
+  },
+  {
+    "header": ":TRIGger:DELay:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "886"
+  },
+  {
+    "header": ":TRIGger:NEDGe:SOURce",
+    "group": "TRIGger Commands",
+    "page": "888"
+  },
+  {
+    "header": ":TRIGger:NEDGe:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "889"
+  },
+  {
+    "header": ":TRIGger:NEDGe:IDLE",
+    "group": "TRIGger Commands",
+    "page": "890"
+  },
+  {
+    "header": ":TRIGger:NEDGe:EDGE",
+    "group": "TRIGger Commands",
+    "page": "891"
+  },
+  {
+    "header": ":TRIGger:NEDGe:LEVel",
+    "group": "TRIGger Commands",
+    "page": "892"
+  },
+  {
+    "header": ":TRIGger:NEDGe:HOLDoff",
+    "group": "TRIGger Commands",
+    "page": "893"
+  },
+  {
+    "header": ":TRIGger:NEDGe:HLDTime",
+    "group": "TRIGger Commands",
+    "page": "894"
+  },
+  {
+    "header": ":TRIGger:NEDGe:HLDEVent",
+    "group": "TRIGger Commands",
+    "page": "896"
+  },
+  {
+    "header": ":TRIGger:NEDGe:HSTart",
+    "group": "TRIGger Commands",
+    "page": "897"
+  },
+  {
+    "header": ":TRIGger:NEDGe:NREJect",
+    "group": "TRIGger Commands",
+    "page": "898"
+  },
+  {
+    "header": ":TRIGger:SHOLd:TYPE",
+    "group": "TRIGger Commands",
+    "page": "900"
+  },
+  {
+    "header": ":TRIGger:SHOLd:CSource",
+    "group": "TRIGger Commands",
+    "page": "901"
+  },
+  {
+    "header": ":TRIGger:SHOLd:CTHReshold",
+    "group": "TRIGger Commands",
+    "page": "902"
+  },
+  {
+    "header": ":TRIGger:SHOLd:SLOPe",
+    "group": "TRIGger Commands",
+    "page": "903"
+  },
+  {
+    "header": ":TRIGger:SHOLd:DSource",
+    "group": "TRIGger Commands",
+    "page": "904"
+  },
+  {
+    "header": ":TRIGger:SHOLd:DTHReshold",
+    "group": "TRIGger Commands",
+    "page": "905"
+  },
+  {
+    "header": ":TRIGger:SHOLd:LEVel",
+    "group": "TRIGger Commands",
+    "page": "906"
+  },
+  {
+    "header": ":TRIGger:SHOLd:LIMit",
+    "group": "TRIGger Commands",
+    "page": "907"
+  },
+  {
+    "header": ":TRIGger:SHOLd:TUPPer",
+    "group": "TRIGger Commands",
+    "page": "908"
+  },
+  {
+    "header": ":TRIGger:SHOLd:TLOWer",
+    "group": "TRIGger Commands",
+    "page": "909"
+  },
+  {
+    "header": ":TRIGger:IIC:ADDRess",
+    "group": "TRIGger Commands",
+    "page": "911"
+  },
+  {
+    "header": ":TRIGger:IIC:ALENgth",
+    "group": "TRIGger Commands",
+    "page": "912"
+  },
+  {
+    "header": ":TRIGger:IIC:CONDition",
+    "group": "TRIGger Commands",
+    "page": "913"
+  },
+  {
+    "header": ":TRIGger:IIC:DAT2",
+    "group": "TRIGger Commands",
+    "page": "914"
+  },
+  {
+    "header": ":TRIGger:IIC:DATA",
+    "group": "TRIGger Commands",
+    "page": "915"
+  },
+  {
+    "header": ":TRIGger:IIC:DLENgth",
+    "group": "TRIGger Commands",
+    "page": "916"
+  },
+  {
+    "header": ":TRIGger:IIC:LIMit",
+    "group": "TRIGger Commands",
+    "page": "917"
+  },
+  {
+    "header": ":TRIGger:IIC:RWBit",
+    "group": "TRIGger Commands",
+    "page": "918"
+  },
+  {
+    "header": ":TRIGger:IIC:SCLSource",
+    "group": "TRIGger Commands",
+    "page": "919"
+  },
+  {
+    "header": ":TRIGger:IIC:SCLThreshold",
+    "group": "TRIGger Commands",
+    "page": "920"
+  },
+  {
+    "header": ":TRIGger:IIC:SDASource",
+    "group": "TRIGger Commands",
+    "page": "921"
+  },
+  {
+    "header": ":TRIGger:IIC:SDAThreshold",
+    "group": "TRIGger Commands",
+    "page": "922"
+  },
+  {
+    "header": ":TRIGger:SPI:BITorder",
+    "group": "TRIGger Commands",
+    "page": "924"
+  },
+  {
+    "header": ":TRIGger:SPI:CLKSource",
+    "group": "TRIGger Commands",
+    "page": "925"
+  },
+  {
+    "header": ":TRIGger:SPI:CLKThreshold",
+    "group": "TRIGger Commands",
+    "page": "926"
+  },
+  {
+    "header": ":TRIGger:SPI:CSSource",
+    "group": "TRIGger Commands",
+    "page": "927"
+  },
+  {
+    "header": ":TRIGger:SPI:CSThreshold",
+    "group": "TRIGger Commands",
+    "page": "928"
+  },
+  {
+    "header": ":TRIGger:SPI:CSTYpe",
+    "group": "TRIGger Commands",
+    "page": "929"
+  },
+  {
+    "header": ":TRIGger:SPI:DATA",
+    "group": "TRIGger Commands",
+    "page": "930"
+  },
+  {
+    "header": ":TRIGger:SPI:DLENgth",
+    "group": "TRIGger Commands",
+    "page": "931"
+  },
+  {
+    "header": ":TRIGger:SPI:LATChedge",
+    "group": "TRIGger Commands",
+    "page": "932"
+  },
+  {
+    "header": ":TRIGger:SPI:MISOSource",
+    "group": "TRIGger Commands",
+    "page": "933"
+  },
+  {
+    "header": ":TRIGger:SPI:MISOThreshold",
+    "group": "TRIGger Commands",
+    "page": "934"
+  },
+  {
+    "header": ":TRIGger:SPI:MOSISource",
+    "group": "TRIGger Commands",
+    "page": "936"
+  },
+  {
+    "header": ":TRIGger:SPI:MOSIThreshold",
+    "group": "TRIGger Commands",
+    "page": "937"
+  },
+  {
+    "header": ":TRIGger:SPI:NCSSource",
+    "group": "TRIGger Commands",
+    "page": "939"
+  },
+  {
+    "header": ":TRIGger:SPI:NCSThreshold",
+    "group": "TRIGger Commands",
+    "page": "940"
+  },
+  {
+    "header": ":TRIGger:SPI:TTYPe",
+    "group": "TRIGger Commands",
+    "page": "941"
+  },
+  {
+    "header": ":TRIGger:UART:BAUD",
+    "group": "TRIGger Commands",
+    "page": "943"
+  },
+  {
+    "header": ":TRIGger:UART:BITorder",
+    "group": "TRIGger Commands",
+    "page": "944"
+  },
+  {
+    "header": ":TRIGger:UART:CONDition",
+    "group": "TRIGger Commands",
+    "page": "945"
+  },
+  {
+    "header": ":TRIGger:UART:DATA",
+    "group": "TRIGger Commands",
+    "page": "946"
+  },
+  {
+    "header": ":TRIGger:UART:DLENgth",
+    "group": "TRIGger Commands",
+    "page": "947"
+  },
+  {
+    "header": ":TRIGger:UART:IDLE",
+    "group": "TRIGger Commands",
+    "page": "948"
+  },
+  {
+    "header": ":TRIGger:UART:LIMit",
+    "group": "TRIGger Commands",
+    "page": "949"
+  },
+  {
+    "header": ":TRIGger:UART:PARity",
+    "group": "TRIGger Commands",
+    "page": "950"
+  },
+  {
+    "header": ":TRIGger:UART:RXSource",
+    "group": "TRIGger Commands",
+    "page": "951"
+  },
+  {
+    "header": ":TRIGger:UART:RXTHreshold",
+    "group": "TRIGger Commands",
+    "page": "952"
+  },
+  {
+    "header": ":TRIGger:UART:STOP",
+    "group": "TRIGger Commands",
+    "page": "953"
+  },
+  {
+    "header": ":TRIGger:UART:TTYPe",
+    "group": "TRIGger Commands",
+    "page": "954"
+  },
+  {
+    "header": ":TRIGger:UART:TXSource",
+    "group": "TRIGger Commands",
+    "page": "955"
+  },
+  {
+    "header": ":TRIGger:UART:TXTHreshold",
+    "group": "TRIGger Commands",
+    "page": "956"
+  },
+  {
+    "header": ":TRIGger:CAN:BAUD",
+    "group": "TRIGger Commands",
+    "page": "959"
+  },
+  {
+    "header": ":TRIGger:CAN:CONDition",
+    "group": "TRIGger Commands",
+    "page": "960"
+  },
+  {
+    "header": ":TRIGger:CAN:DAT2",
+    "group": "TRIGger Commands",
+    "page": "961"
+  },
+  {
+    "header": ":TRIGger:CAN:DATA",
+    "group": "TRIGger Commands",
+    "page": "962"
+  },
+  {
+    "header": ":TRIGger:CAN:ID",
+    "group": "TRIGger Commands",
+    "page": "963"
+  },
+  {
+    "header": ":TRIGger:CAN:IDLength",
+    "group": "TRIGger Commands",
+    "page": "964"
+  },
+  {
+    "header": ":TRIGger:CAN:SOURce",
+    "group": "TRIGger Commands",
+    "page": "965"
+  },
+  {
+    "header": ":TRIGger:CAN:THReshold",
+    "group": "TRIGger Commands",
+    "page": "966"
+  },
+  {
+    "header": ":TRIGger:LIN:BAUD",
+    "group": "TRIGger Commands",
+    "page": "969"
+  },
+  {
+    "header": ":TRIGger:LIN:CONDition",
+    "group": "TRIGger Commands",
+    "page": "970"
+  },
+  {
+    "header": ":TRIGger:LIN:DAT2",
+    "group": "TRIGger Commands",
+    "page": "971"
+  },
+  {
+    "header": ":TRIGger:LIN:DATA",
+    "group": "TRIGger Commands",
+    "page": "972"
+  },
+  {
+    "header": ":TRIGger:LIN:ERRor:CHECksum",
+    "group": "TRIGger Commands",
+    "page": "973"
+  },
+  {
+    "header": ":TRIGger:LIN:ERRor:DLENgth",
+    "group": "TRIGger Commands",
+    "page": "974"
+  },
+  {
+    "header": ":TRIGger:LIN:ERRor:ID",
+    "group": "TRIGger Commands",
+    "page": "975"
+  },
+  {
+    "header": ":TRIGger:LIN:ERRor:PARity",
+    "group": "TRIGger Commands",
+    "page": "976"
+  },
+  {
+    "header": ":TRIGger:LIN:ERRor:SYNC",
+    "group": "TRIGger Commands",
+    "page": "977"
+  },
+  {
+    "header": ":TRIGger:LIN:ID",
+    "group": "TRIGger Commands",
+    "page": "978"
+  },
+  {
+    "header": ":TRIGger:LIN:SOURce",
+    "group": "TRIGger Commands",
+    "page": "979"
+  },
+  {
+    "header": ":TRIGger:LIN:STANdard",
+    "group": "TRIGger Commands",
+    "page": "980"
+  },
+  {
+    "header": ":TRIGger:LIN:THReshold",
+    "group": "TRIGger Commands",
+    "page": "981"
+  },
+  {
+    "header": ":TRIGger:FLEXray:BAUD",
+    "group": "TRIGger Commands",
+    "page": "984"
+  },
+  {
+    "header": ":TRIGger:FLEXray:CONDition",
+    "group": "TRIGger Commands",
+    "page": "985"
+  },
+  {
+    "header": ":TRIGger:FLEXray:FRAMe:COMPare",
+    "group": "TRIGger Commands",
+    "page": "986"
+  },
+  {
+    "header": ":TRIGger:FLEXray:FRAMe:CYCLe",
+    "group": "TRIGger Commands",
+    "page": "987"
+  },
+  {
+    "header": ":TRIGger:FLEXray:FRAMe:ID",
+    "group": "TRIGger Commands",
+    "page": "988"
+  },
+  {
+    "header": ":TRIGger:FLEXray:FRAMe:REPetition",
+    "group": "TRIGger Commands",
+    "page": "989"
+  },
+  {
+    "header": ":TRIGger:FLEXray:SOURce",
+    "group": "TRIGger Commands",
+    "page": "990"
+  },
+  {
+    "header": ":TRIGger:FLEXray:THReshold",
+    "group": "TRIGger Commands",
+    "page": "991"
+  },
+  {
+    "header": ":TRIGger:CANFd:BAUDData",
+    "group": "TRIGger Commands",
+    "page": "993"
+  },
+  {
+    "header": ":TRIGger:CANFd:BAUDNominal",
+    "group": "TRIGger Commands",
+    "page": "994"
+  },
+  {
+    "header": ":TRIGger:CANFd:CONDition",
+    "group": "TRIGger Commands",
+    "page": "995"
+  },
+  {
+    "header": ":TRIGger:CANFd:DAT2",
+    "group": "TRIGger Commands",
+    "page": "996"
+  },
+  {
+    "header": ":TRIGger:CANFd:DATA",
+    "group": "TRIGger Commands",
+    "page": "997"
+  },
+  {
+    "header": ":TRIGger:CANFd:FTYPe",
+    "group": "TRIGger Commands",
+    "page": "998"
+  },
+  {
+    "header": ":TRIGger:CANFd:ID",
+    "group": "TRIGger Commands",
+    "page": "999"
+  },
+  {
+    "header": ":TRIGger:CANFd:IDLength",
+    "group": "TRIGger Commands",
+    "page": "1000"
+  },
+  {
+    "header": ":TRIGger:CANFd:SOURce",
+    "group": "TRIGger Commands",
+    "page": "1001"
+  },
+  {
+    "header": ":TRIGger:CANFd:THReshold",
+    "group": "TRIGger Commands",
+    "page": "1002"
+  },
+  {
+    "header": ":TRIGger:IIS:AVARiant",
+    "group": "TRIGger Commands",
+    "page": "1004"
+  },
+  {
+    "header": ":TRIGger:IIS:BCLKSource",
+    "group": "TRIGger Commands",
+    "page": "1005"
+  },
+  {
+    "header": ":TRIGger:IIS:BCLKThreshold",
+    "group": "TRIGger Commands",
+    "page": "1006"
+  },
+  {
+    "header": ":TRIGger:IIS:BITorder",
+    "group": "TRIGger Commands",
+    "page": "1007"
+  },
+  {
+    "header": ":TRIGger:IIS:CHANnel",
+    "group": "TRIGger Commands",
+    "page": "1008"
+  },
+  {
+    "header": ":TRIGger:IIS:COMPare",
+    "group": "TRIGger Commands",
+    "page": "1009"
+  },
+  {
+    "header": ":TRIGger:IIS:CONDition",
+    "group": "TRIGger Commands",
+    "page": "1010"
+  },
+  {
+    "header": ":TRIGger:IIS:DLENgth",
+    "group": "TRIGger Commands",
+    "page": "1011"
+  },
+  {
+    "header": ":TRIGger:IIS:DSource",
+    "group": "TRIGger Commands",
+    "page": "1012"
+  },
+  {
+    "header": ":TRIGger:IIS:DTHReshold",
+    "group": "TRIGger Commands",
+    "page": "1013"
+  },
+  {
+    "header": ":TRIGger:IIS:LATChedge",
+    "group": "TRIGger Commands",
+    "page": "1014"
+  },
+  {
+    "header": ":TRIGger:IIS:LCH",
+    "group": "TRIGger Commands",
+    "page": "1015"
+  },
+  {
+    "header": ":TRIGger:IIS:VALue",
+    "group": "TRIGger Commands",
+    "page": "1016"
+  },
+  {
+    "header": ":TRIGger:IIS:WSSource",
+    "group": "TRIGger Commands",
+    "page": "1017"
+  },
+  {
+    "header": ":TRIGger:IIS:WSTHreshold",
+    "group": "TRIGger Commands",
+    "page": "1018"
+  },
+  {
+    "header": ":TRIGger:SENT:SOURce",
+    "group": "TRIGger Commands",
+    "page": "1020"
+  },
+  {
+    "header": ":TRIGger:SENT:THReshold",
+    "group": "TRIGger Commands",
+    "page": "1021"
+  },
+  {
+    "header": ":WAVeform:ACCelerate",
+    "group": "WAVeform Commands",
+    "page": "1023"
+  },
+  {
+    "header": ":WAVeform:BYTeorder",
+    "group": "WAVeform Commands",
+    "page": "1024"
+  },
+  {
+    "header": ":WAVeform:SOURce",
+    "group": "WAVeform Commands",
+    "page": "1025"
+  },
+  {
+    "header": ":WAVeform:STARt",
+    "group": "WAVeform Commands",
+    "page": "1026"
+  },
+  {
+    "header": ":WAVeform:INTerval",
+    "group": "WAVeform Commands",
+    "page": "1027"
+  },
+  {
+    "header": ":WAVeform:POINt",
+    "group": "WAVeform Commands",
+    "page": "1028"
+  },
+  {
+    "header": ":WAVeform:MAXPoint",
+    "group": "WAVeform Commands",
+    "page": "1029"
+  },
+  {
+    "header": ":WAVeform:WIDTh",
+    "group": "WAVeform Commands",
+    "page": "1030"
+  },
+  {
+    "header": ":WAVeform:PREamble",
+    "group": "WAVeform Commands",
+    "page": "1031"
+  },
+  {
+    "header": ":WAVeform:DATA",
+    "group": "WAVeform Commands",
+    "page": "1034"
+  },
+  {
+    "header": ":WAVeform:SEQuence",
+    "group": "WAVeform Commands",
+    "page": "1041"
+  },
+  {
+    "header": "ARbWaVe",
+    "group": "WGEN Commands",
+    "page": "1044"
+  },
+  {
+    "header": "BaSic_WaVe",
+    "group": "WGEN Commands",
+    "page": "1046"
+  },
+  {
+    "header": "OUTPut",
+    "group": "WGEN Commands",
+    "page": "1048"
+  },
+  {
+    "header": "SToreList",
+    "group": "WGEN Commands",
+    "page": "1049"
+  },
+  {
+    "header": "SYNC",
+    "group": "WGEN Commands",
+    "page": "1052"
+  },
+  {
+    "header": "VOLTPRT",
+    "group": "WGEN Commands",
+    "page": "1053"
+  }
+]

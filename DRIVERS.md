@@ -201,7 +201,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
   `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
-  (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands.
+  (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands. `siglent_sds.py`
+  beside it defines `SiglentSDS`, model `siglent_sds`, which gives the scope's own samples.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).

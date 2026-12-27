@@ -280,6 +280,13 @@ def _takes_text(form: Form | None) -> bool:
     return form is not None and any(arg.type is ArgType.STRING for arg in form.args)
 
 
+def _lacks(last: Identity | None, text: str) -> bool:
+    """Whether ``text`` names a channel that this scope hasn't got."""
+    names = getattr(last and last.row, "channel_names", None)
+    channel = re.search(r"\bCH(?:AN(?:nel)?)?(\d)", text)
+    return bool(names and channel) and f"CH{channel[1]}" not in names()
+
+
 def _evidence(
     commands: _Commands,
     catalog: Catalog,
@@ -314,7 +321,11 @@ def _evidence(
 
     settings = [text for text in cited("set") if text not in commands.worked]
     queries = [text for text in cited("query") if text not in commands.worked]
-    missing = [text for text in queries if commands.can_query(text, profile)]
+    missing = [
+        text
+        for text in queries
+        if commands.can_query(text, profile) and not _lacks(last, text)
+    ]
     others = [text for text in queries if text not in missing]
     answered = len(cited("query")) - len(queries)
     for title, texts in (
