@@ -96,6 +96,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
+        "internal": "a gated output can give its signal while this says OFF. <unit>_status asks for both",
         "manual_by_profile": {"dg1000z": [":OUTPut1?", ":OUTPut2?"]}
       }
     },

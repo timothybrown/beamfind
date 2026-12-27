@@ -55,9 +55,9 @@ async def test_only_a_whole_answer_counts(rig, question, answer, known):
         one, two = (c["settings"] | c for c in found.data["channels"].values())
         assert {name: one[name] for name in known} == known, found.text
         assert (two["output"], two["frequency"], two["load"]) == ("on", 2000, 50)
-        # The switch alone says on, and never off.
-        await r.call("command_query", instrument="gen", command=":OUTPut1?")
-        assert r.live()["CH1"] == ("on" if answer == "ON" else "unknown")
+        # The switch alone would call a gated output off, so nobody asks it alone.
+        found = await r.call("command_query", instrument="gen", command=":OUTPut1?")
+        assert found.error and "gen_status asks for both" in found.text, found.text
 
 
 PAST = [("harmonics", True, "harmonics are on"), ("summed", True, "is added on top")]
