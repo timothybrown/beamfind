@@ -250,8 +250,12 @@ class SiglentSDM(TruevoltLike):
     # The scanner card
 
     # untested: sdm-scan-card
+    def _ask_card(self, ctx: SequenceContext) -> None:
+        if self._card:
+            self._scan = ctx.query("scan").strip()
+
     def _settings(self, ctx: SequenceContext) -> Settings:
-        self._scan = ctx.query("scan").strip() if self._card else "0"
+        self._ask_card(ctx)
         return super()._settings(ctx)
 
     def _scans(self) -> str | None:
@@ -264,7 +268,9 @@ class SiglentSDM(TruevoltLike):
             " Beamfind gives only its status while that's so."
         )
 
-    def _not_while_scanning(self) -> None:
+    def _not_while_scanning(self, ctx: SequenceContext) -> None:
+        """Asked now, since somebody may have switched it on since the call began."""
+        self._ask_card(ctx)
         if said := self._scans():
             raise ToolError(
                 said,
@@ -276,7 +282,8 @@ class SiglentSDM(TruevoltLike):
             )
 
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
-        self._not_while_scanning()
+        """The function is asked last, right before what goes out."""
+        self._not_while_scanning(ctx)
         return super()._guard(ctx, begun=begun)
 
     def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
@@ -292,7 +299,7 @@ class SiglentSDM(TruevoltLike):
     def _read(
         self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]
     ) -> ReadResult:
-        self._not_while_scanning()
+        self._not_while_scanning(ctx)
         now = self._seen
         assert now is not None
         if args.mode == "settled" and now.nplc and not self.resolution.get(now.nplc):

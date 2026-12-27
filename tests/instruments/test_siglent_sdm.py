@@ -260,10 +260,30 @@ async def test_nothing_is_set_or_measured_in_current_or_while_the_card_is_on(
             else:
                 await call()
             assert ("ROUTe:SCAN?" in rig.lines[count:]) is (card is not None)
-        if card == "OFF":  # and it comes on during a measurement
-            rig.after_reply("read", lambda n: setattr(sim, "scanning", True))
-            burst = await rig.read(mode="burst", count=3)
-            assert burst.readings == [] and "scanner card is on" in burst.reason
+        if card != "OFF":
+            return
+        # Somebody switches it on during a call: behind a setting, before a measurement and
+        # during one.
+        for entry, nth, call, went in (
+            (
+                "trigger.source",
+                2,
+                {"trigger": "immediate"},
+                ["TRIGger:SOURce IMMEDIATE"],
+            ),
+            ("function", 1, None, []),
+        ):
+            sim.scanning, count = False, len(rig.lines)
+            rig.after_reply(
+                entry, lambda n, nth=nth: n == nth and setattr(sim, "scanning", True)
+            )
+            with pytest.raises(ToolError, match="scanner card is on"):
+                await (configure(rig, **call) if call else rig.read())
+            assert acted(rig.lines[count:]) == went
+        sim.scanning = False
+        rig.after_reply("read", lambda n: setattr(sim, "scanning", True))
+        burst = await rig.read(mode="burst", count=3)
+        assert burst.readings == [] and "scanner card is on" in burst.reason
 
 
 async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_shift(
