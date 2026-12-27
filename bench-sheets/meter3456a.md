@@ -23,14 +23,14 @@ Ask the person to check that no other program is using the adapter, and to press
 ## Part 1: readings without a unit
 
 1. `dvm_status()`. **Expect:** the adapter's serial number as in the bench file, and `lock` unknown.
-2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**"
+2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**" <!-- untested: hp3456a-panel-free -->
 3. `dvm_status()`. **Expect:** `lock` is `taken` or `none`. Write down which.
-4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times: Beamfind marks every reading as one that may be old until this step has shown otherwise.
+4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times: Beamfind marks every reading as one that may be old until this step has shown otherwise. <!-- untested: hp3456a-may-be-old -->
 5. Wait a minute. Change it again, wait for the display, and at once `dvm_read(mode="latest")`. **Write down** whether that's the old value or the new one. Either is right.
-6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?"
+6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?" <!-- untested: hp3456a-panel-free -->
 7. Have the person press **HOLD**. `dvm_read()`. **Expect:** an error after 10 to 20 s that names Hold and **INT**. Then **INT**, and `dvm_read()` again. **Expect:** a reading.
 8. Have the person choose the 100 mV range, with more than 0.2 V on the input. `dvm_read()`. **Expect:** `validity` is `overload`, and no value. Then **AUTO** again.
-9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. That shows whether the reading is in ohms (p. 3-15).
+9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. That shows whether the reading is in ohms (p. 3-15). <!-- untested: hp3456a-ohms -->
 
 ## Part 2: readings that Beamfind orders
 
@@ -40,7 +40,7 @@ Ask the person to check that no other program is using the adapter, and to press
 11. Have the person press **LOCAL**. **Ask:** "Is the REMOTE light off, and do the keys work again?"
 12. Change to the other voltage and at once `dvm_measure(function="VDC")`. **Expect:** the new value. Do this three times, once with `speed=100`.
 13. Leads off the battery, and on the resistor, connected to nothing else. Have the person press **LOCAL** and choose 2-wire ohms. Wait a minute, then `dvm_measure(function="VDC", speed=100)`, and 5 s later `dvm_measure(function="OHMS_2WIRE")`. **Expect:** about 0 V, and not the resistor's value, then the resistor's value, and not 0.
-14. **Write down** that last value. **Is it the resistor's in ohms, or in kilohms?** Beamfind says ohms.
+14. **Write down** that last value. **Is it the resistor's in ohms, or in kilohms?** Beamfind says ohms. <!-- untested: hp3456a-ohms -->
 15. `dvm_measure(function="OHMS_2WIRE", range="1kohm", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s`. It should be about 12 s.
 16. Leads off, and touching each other. If a supply is in use, turn its output off. Have the person press **LOCAL**, then **HOLD**. `dvm_read(mode="latest")` until it says that no reading comes. `bench_release(instruments=["dvm"])`, then `bench_restart()` if they agree, and at once `dvm_measure(function="VDC")`. **Expect:** about 0 V, after some 7 s, and `SW1` in `bench_log(limit=50)`. That tries the question for a meter in Hold.
 17. `dvm_read()`. **Expect:** a reading with "No unit": the meter measures by itself again.
