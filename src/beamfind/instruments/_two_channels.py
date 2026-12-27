@@ -398,7 +398,8 @@ class TwoChannelGenerator(GeneratorDriver):
         period = 1 / hz
         duty, kept = after.get("pulse_duty"), after.get("pulse_hold") == "duty"
         kept = kept and duty is not None and "pulse_width" not in asked
-        if "pulse_duty" in asked or ("frequency" in asked and kept):
+        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
+        if by_duty:
             width = period * duty / 100
         least = row.shortest_pulse(edges) * (1 - 1e-6)
         gap = row.shortest_gap(edges, period) * (1 - 1e-6)
@@ -410,7 +411,8 @@ class TwoChannelGenerator(GeneratorDriver):
                 needs = f"it and the gap behind it take at least {least:.6g} s each"
             return (
                 f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
-                f" these edges {needs}. Give a pulse_width that fits."
+                f" these edges {needs}. Give a"
+                f" {'pulse_duty' if by_duty and kept else 'pulse_width'} that fits."
             )
         # untested: sdg-pulse-gap
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
