@@ -20,8 +20,10 @@ LINE = LineSettings(38400, 8, "none", 1, "none", LINE_FRAMING)
 # In remote, at most 5.5 V, 0.11 A and 0.605 W, from a source of 5 V and 2 A.
 LIMITS = "X20 1, X22 5500, X24 1100, X26 605"
 ON = f"{LIMITS}, X2A 1000, X21 1"
+# An ITECH with its own shutoff at 0.15 A and 2 s, and 0.2 A set.
+ITECH = "model IT8512+, X20 1, X80 1500, X82 2, X84 1, X2A 2000"
 STALE = bytes.fromhex("82 13 00 00 e8 03 00 00 f3 01 00 00 14").ljust(22, b"\0").hex()
-ITECH = (b"8512+\x03\x02" + b"1234567").ljust(22, b"\0").hex()
+NAME = (b"8512+\x03\x02" + b"1234567").ljust(22, b"\0").hex()
 
 
 class Bench:
@@ -60,6 +62,12 @@ class Bench:
                     self.clock.sleep(float(more))
                 case "key":
                     getattr(self.sim, f"panel_{more}")()
+                case "holds":
+                    self.sim.amps_limit_holds = bool(int(more))
+                case "steps":
+                    self.sim.shutoff_steps = int(more)
+                case "shutoff":
+                    self.sim.panel_shutoff(*map(float, more.split()))
                 case "model":
                     self.sim.model = more
                 case "trip" | "recall" | "shorted" | "address":
@@ -157,7 +165,33 @@ class Bench:
         (f"{ON}, mains off, X6A?, mains on, wait 2.1", "lost", "", 5, 0),
         (f"recall 1, {ON}, mains off, mains on, wait 2.1", "", "on CC", 4.994, 0.1),
         ("key short, X20 1, X5E?", "01" + "00" * 21, "remote", 5, 0),
-        ("model IT8512+, X6A?, X20 1, X30 99", ITECH, "remote", 5, 0),
+        # An ITECH's own shutoff for amps acts after its delay, and its flag stays until a
+        # key that isn't Local. Less current in between starts the delay again.
+        (f"{ITECH}, X21 1, wait 1.5", "", "remote on CC", 4.988, 0.2),
+        (f"{ITECH}, X21 1, wait 2.1, X21 1", "", "remote oc", 5, 0),
+        (f"{ITECH}, X21 1, wait 2.1, key local, key on_off", "", "", 5, 0),
+        (
+            f"{ITECH}, X21 1, wait 1.5, X2A 1000, X2A 2000, wait 1.5",
+            "",
+            "remote on CC",
+            4.988,
+            0.2,
+        ),
+        (f"{ITECH}, X84 0, X21 1, wait 9", "", "remote on CC", 4.988, 0.2),
+        # Its steps may be 1 mA, and its panel may have left it on.
+        (f"steps 1000, {ITECH}, X21 1, wait 9", "", "remote on CC", 4.988, 0.2),
+        (f"model IT8512+, shutoff 1 0.05 1, {ON}, wait 1.1", "", "remote oc", 5, 0),
+        (
+            "model IT8512+, X20 1, X80 300001, X82 256, X84 2",
+            "0xA0 0xA0 0xA0",
+            "remote",
+            5,
+            0,
+        ),
+        ("X20 1, X84 1, X85?", "0xC0 0xC0", "remote", 5, 0),
+        # Its amps limit may not hold, and then only the hardware's does.
+        (f"holds 0, {ON}, X24 500", "", "remote on CC", 4.994, 0.1),
+        ("model IT8512+, X6A?, X20 1, X30 99", NAME, "remote", 5, 0),
     ],
 )
 def test_the_load_does_what_the_manuals_and_the_list_say(

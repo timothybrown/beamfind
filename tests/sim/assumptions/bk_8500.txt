@@ -54,10 +54,28 @@ The most watts: the load goes into its over-power state and shows CW (M p. 44). 
 menu's list says that it shuts off (M p. 13). UM p. 42 has ITECH's hold and stay on. Guess: BK's
 does the same. Not yet settled on the bench.
 
+Without that limit: a switch lets 0x24 only cap the setting, since ITECH doesn't say that it
+holds (amps_limit_holds). Guess: then the hardware's limit holds, at 110 % of the most amps
+(UM p. 41). Not yet settled on the bench.
+
+ITECH's own shutoff for amps: if it's on and the current stays above its amps for longer than
+its delay, the input goes off, and the flag for amps stays (UM p. 41). FG p. 22 has its
+commands, 0x80 to 0x85, and a BK doesn't know them. Guess: current at exactly those amps isn't
+above them, one that drops in between starts the delay again, and the flag then goes with a
+key or a power cut, like the one for volts. It starts switched off, with the 30 A and 3 s that
+UM p. 25 shows, and a power cut leaves its settings as they are. The panel can set all three
+(panel_shutoff). Not yet settled on the bench.
+
+The numbers of that shutoff: FG p. 22 gives no unit for the amps or the delay. Guess: the amps
+are in 0.1 mA, as all others there, up to the rating. The other side is 1 mA, which acts at ten
+times the amps that were meant (shutoff_steps). The delay is whole seconds, as the panel shows
+them (UM p. 25), from 0 to 255 in its one byte. What's above is refused. Not yet settled on the
+bench.
+
 Flags for amps and watts: guess: each is set only while the load holds there, and the mode's
 flag is then that of constant current or constant power (M p. 44 for the display). The mode that
 0x29 reads stays as it was set, which is the easier side. UM p. 41 has the flag for amps clear
-itself. Not yet settled on the bench.
+itself, but not after ITECH's own shutoff. Not yet settled on the bench.
 
 Over the volts: about 5 % above the limit the input goes off (M p. 43). Guess: after 0.1 s, and
 only from an input that's on. Not yet settled on the bench.
@@ -96,6 +114,6 @@ The cable: guess: it has its own power from the computer, so the port stays when
 switched off. Not yet settled on the bench.
 
 Left out, so unknown here: too hot, reversed volts, missing sense wires, the start and stop
-voltages (M p. 42), the load's own timer (M p. 15), its password (M p. 43), ITECH's own shutoffs
-with a delay (UM pp. 41 and 42), and an input that's too low for the current that's set. Guess: none of
+voltages (M p. 42), the load's own timer (M p. 15), its password (M p. 43), ITECH's own shutoff
+for watts (UM p. 42), and an input that's too low for the current that's set. Guess: none of
 them turns the input on. Not yet settled on the bench.

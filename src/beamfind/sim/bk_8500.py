@@ -15,6 +15,9 @@ These play what no manual says, or what goes wrong, and can be changed at any ti
   off. ``"stays on"``: it goes on reading on, without current. ``"comes back"``: it goes
   off, and on again by itself after ``COMES_BACK_S``.
 - ``holds_in_cv``: whether its amps limit holds in constant voltage too.
+- ``amps_limit_holds``: whether 0x24 holds. If not, only the hardware's own limit does.
+- ``shutoff_steps``: how many of an ITECH's steps in 0x80 make one amp, 10000 or 1000.
+  Its panel shows amps (``panel_shutoff``).
 - ``shorted``: a broken transistor. It draws all the source gives, whatever the input says.
 - ``input_recall``: after a power cut the settings come back, and the input if it was on.
 - ``spoil_next_reply``: the next answer is lost, damaged, late or an old one.
@@ -41,6 +44,7 @@ START_S = 2.0
 TRIP_S = 0.1
 COMES_BACK_S = 3.0
 OVER = 1.05  # M p. 43
+HARDWARE = 1.1  # of the rating, ITECH's IT8500+ user manual, version 2.2, p. 41
 
 DONE, BAD_SUM, BAD_VALUE, NOT_NOW, INVALID = 0x80, 0x90, 0xA0, 0xB0, 0xC0
 # Volts, amps, watts and the least and most ohms. M pp. 16 and 17, and ITECH's IT8500+ user
@@ -61,7 +65,10 @@ _SETTINGS = {
     0x2E: ("POW", 1000),
     0x30: ("RES", 1000),
 }
-_QUESTIONS = {0x29, 0x57, 0x5E, 0x5F, 0x6A} | {code + 1 for code in _SETTINGS}
+# An ITECH's own shutoff for amps (F p. 22), and the next command reads each again.
+_SHUTOFF = {0x80: "amps", 0x82: "delay_s", 0x84: "on"}
+_QUESTIONS = {0x29, 0x57, 0x5E, 0x5F, 0x6A}
+_QUESTIONS |= {code + 1 for code in (*_SETTINGS, *_SHUTOFF)}
 
 Fault = Literal["lost", "sum", "half", "late", "previous"]
 
@@ -95,6 +102,10 @@ class SimBK8500:
         self.baud, self.address = baud, address
         self.after_trip: Literal["off", "stays on", "comes back"] = "off"
         self.holds_in_cv = True
+        self.amps_limit_holds = True
+        self.shutoff_steps = 10000
+        # Its user manual, version 2.2, p. 25, shows these amps and seconds.
+        self.shutoff: dict[str, float] = {"amps": 30.0, "delay_s": 3, "on": 0}
         self.input_recall = False
         self.sense = False
         self._log: list[SimEvent] = []
@@ -135,7 +146,7 @@ class SimBK8500:
         self.program = 0
         self._input_on = on
         self._flags: set[str] = set()  # the trip that stands
-        self._trip_at = self._back_at = math.inf
+        self._trip_at = self._back_at = self._shutoff_at = math.inf
 
     # --- What tests ask ---------------------------------------------------------
 
@@ -160,6 +171,14 @@ class SimBK8500:
     def amps(self) -> float:
         """What it really draws now."""
         return self._now[1]
+
+    @property
+    def itech(self) -> bool:
+        return self.model.startswith("IT")
+
+    @property
+    def _most_amps(self) -> float:
+        return RATINGS.get(self.model, RATINGS["8500"])[1]
 
     # --- The cable, the mains and the source ------------------------------------
 
@@ -296,6 +315,13 @@ class SimBK8500:
         if self._key("level", f"{quantity}:PROT {value}"):
             self._store(f"{quantity}:PROT", value)
 
+    @_up_to_now
+    def panel_shutoff(self, on: bool, amps: float, delay_s: int) -> None:
+        """The menu's A-LIMIT, which only an ITECH has."""
+        if self._key("shutoff", f"{on} {amps} {delay_s}"):
+            self.shutoff.update(amps=amps, delay_s=delay_s, on=on)
+            self._changed(self.clock())
+
     # --- What it draws ----------------------------------------------------------
 
     def _drawn(self) -> tuple[float, float, str | None]:
@@ -312,6 +338,8 @@ class SimBK8500:
             level = its[f"{name}:PROT"]
             if name == "CURR" and mode == "VOLT" and not self.holds_in_cv:
                 continue
+            if name == "CURR" and not self.amps_limit_holds:
+                level = self._most_amps * HARDWARE
             if (amps if name == "CURR" else volts * amps) > level + 1e-9:
                 (volts, amps), holds = source.terminal(name, level), name
         return volts, amps, holds
@@ -325,6 +353,12 @@ class SimBK8500:
             self._trip_at = math.inf
         elif self._trip_at == math.inf:
             self._trip_at = now + TRIP_S
+        above = self._now[1] > self.shutoff["amps"] + 1e-9
+        counts = self.itech and self.shutoff["on"] and self._input_on
+        if not (above and counts) or self._flags:
+            self._shutoff_at = math.inf
+        elif self._shutoff_at == math.inf:
+            self._shutoff_at = now + self.shutoff["delay_s"]
 
     def _switch(self, on: bool, origin: str, now: float) -> None:
         if on and self._flags:
@@ -342,10 +376,16 @@ class SimBK8500:
         self._changed(self.clock())
 
     def _advance(self, now: float) -> None:
-        while (at := min(self._trip_at, self._back_at, self._expires)) <= now:
+        while (
+            at := min(self._trip_at, self._back_at, self._expires, self._shutoff_at)
+        ) <= now:
             if at == self._expires:
                 self._log.append(SimEvent(at, "server", "partial", self._partial.hex()))
                 self._partial, self._expires = b"", math.inf
+            elif at == self._shutoff_at:
+                self._flags.add("CURR")
+                self._log.append(SimEvent(at, "load", "trip", "CURR"))
+                self._switch(False, "load", at)
             elif at == self._trip_at:
                 self._flags.add("VOLT")
                 self._log.append(SimEvent(at, "load", "trip", "VOLT"))
@@ -402,7 +442,7 @@ class SimBK8500:
         answer = b""
         status = BAD_SUM
         if sum(data[:-1]) % 256 == data[-1]:
-            if code in _QUESTIONS:
+            if code in _QUESTIONS and (self.itech or code - 1 not in _SHUTOFF):
                 answer = self._answer(code, now)
             else:
                 status = self._write(code, int.from_bytes(data[3:7], "little"))
@@ -416,7 +456,9 @@ class SimBK8500:
         """Do what a set asks for, all but the input, and give its status."""
         if code == 0x20 and value <= 1:
             self.remote = bool(value)
-        elif code not in (0x20, 0x21, 0x28, *_SETTINGS):
+        elif code not in (0x20, 0x21, 0x28, *_SETTINGS) and not (
+            self.itech and code in _SHUTOFF
+        ):
             return INVALID
         elif code != 0x20 and not self.remote:
             return NOT_NOW
@@ -431,6 +473,13 @@ class SimBK8500:
             if not least <= value / scale <= tops[name.removesuffix(":PROT")]:
                 return BAD_VALUE
             self._store(name, value / scale)
+        elif code in _SHUTOFF:
+            most = {0x80: self._most_amps * self.shutoff_steps, 0x82: 255}
+            if value > most.get(code, 1):
+                return BAD_VALUE
+            scale = self.shutoff_steps if code == 0x80 else 1
+            self.shutoff[_SHUTOFF[code]] = value / scale
+            self._changed(self.clock())
         elif code != 0x21 or value > 1:
             return BAD_VALUE
         return DONE
@@ -446,6 +495,9 @@ class SimBK8500:
         if code - 1 in _SETTINGS:
             name, scale = _SETTINGS[code - 1]
             return round(self.settings[name] * scale).to_bytes(4, "little")
+        if code - 1 in _SHUTOFF:
+            scale = self.shutoff_steps if code == 0x81 else 1
+            return round(self.shutoff[_SHUTOFF[code - 1]] * scale).to_bytes(4, "little")
         states = {0x29: _MODES.index(self.mode), 0x57: self.sense}
         return bytes((states.get(code, 1 if self.short else self.program),))
 
@@ -457,7 +509,8 @@ class SimBK8500:
         holds = self._now[2]
         readings = (volts * 1000, amps * 10000, volts * amps * 1000)
         states = self.remote << 2 | self._input_on << 3 | 1 << 4 | self.sense << 5
-        flags = bool(self._flags) << 1 | (holds == "CURR") << 2 | (holds == "POW") << 3
+        at_amps = holds == "CURR" or "CURR" in self._flags
+        flags = ("VOLT" in self._flags) << 1 | at_amps << 2 | (holds == "POW") << 3
         if self._input_on:
             flags |= 1 << 6 + _MODES.index(holds or self.mode)
         numbers = b"".join(round(each).to_bytes(4, "little") for each in readings)
