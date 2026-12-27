@@ -679,6 +679,9 @@ confirmed models beside it. For the driver they mean this:
   `absent_next_step`: the usual text only asks whether the instrument is on and connected.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
+- **Write down what's there only because nobody has tried it,** in the same change: a list of the driver's own in
+  `bench-sheets/untested/`, and a tag at every place that belongs to an entry. [How that works](bench-sheets/untested/README.md),
+  with the lists of other drivers beside it.
 
 **To confirm a model,** a person reads a bench report that covers every form the driver sends on that
 profile. Copy those texts into `verified_by_profile`, then add the firmware to `bench_checked`. From then
@@ -1406,7 +1409,10 @@ A model whose commands come from its manual (`from_manual`) is confirmed on one 
    number as its record.
 4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
    `checked_text` with it.
-5. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
+5. Go through the driver's list in [`bench-sheets/untested/`](bench-sheets/untested/README.md). For each precaution
+   that the report settles, change what its entry says, and take the entry and its tags out. A report can settle
+   one without confirming the model.
+6. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
 
 ## 11. Leave hardware and approvals to the person at the bench
 
