@@ -367,13 +367,35 @@ UNREAD = (
 async def test_harmonics_that_cant_be_read_are_named_each_time(
     tmp_path, monkeypatch, port
 ):
-    """One firmware may have no answer to that question, and then the link is lost."""
+    """One firmware may have no answer to that question, and then the link is lost. That's
+    remembered for it alone, and a link that drops later costs no running output."""
     async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+
+        async def away():
+            if port == "usb":
+                r.sim.connection += 1  # unplugged, and back before the next call
+            else:
+                r.reached(False)
+                assert (await r.call("gen_status")).error
+                r.reached(True)
+
         r.sim.panel_set("CH1", harmonics=True)
         odd = lambda q: (lambda _: b"C1:HARM\n") if "HARM" in q else None
         r.tap.rewrite = odd  # which doesn't count as an answer
-        await r.call("gen_status")
-        r.tap.rewrite, r.tap.drop = None, lambda message: "HARM" in message
+        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
+        assert "since harmonics couldn't be read" in found.text, found.text
+        # One that has answered it knows the question, so later its answer was lost.
+        r.tap.rewrite = None
+        assert "harmonics are on" in (await r.call("gen_status")).text
+        r.tap.drop = lambda message: "HARM" in message
+        found = await r.call("gen_status")
+        assert found.error and "goes on without it" not in found.text, found.text
+        assert not (await r.call("gen_output_off")).error
+        # The next firmware never answers it.
+        monkeypatch.setitem(
+            MODELS, r.sim.model, replace(MODELS[r.sim.model], firmware="9.9")
+        )
+        await away()
         found = await r.call("gen_status")
         assert found.error and "After gen_output_off, Beamfind goes on" in found.text
         assert not (await r.call("gen_output_off")).error
@@ -393,26 +415,10 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
                 found = await r.call(f"gen_{tool}", **given)
                 assert f"Use gen_{tool} without the grant" in found.text, found.text
             assert not (await r.call(f"gen_{tool}", **given)).error
-            r.reached(False)  # a link that opens again at once wasn't away
-            r.reached(True)
+            await away()
+        assert not (await r.call("gen_status")).error and r.sim.channels["CH1"].on
         assert not (await r.call("gen_output_off")).error
         r.tap.rewrite = lambda asked: lambda data: data.replace(b"STATE", b"STAGE")
         found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
         assert "since modulation couldn't be read" in found.text, found.text
         assert "C1:HARM?" not in r.tap.received
-        # Once it has been away, the question goes out again. An odd answer is a refusal.
-        if port == "usb":
-            r.sim.connection += 1  # unplugged, and back before the next call
-        else:
-            r.reached(False)
-            assert (await r.call("gen_status")).error
-            r.reached(True)
-        r.tap.drop, r.tap.rewrite = None, odd
-        found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
-        assert "since harmonics couldn't be read" in found.text, found.text
-        # One that has answered it knows the question, so later its answer was lost.
-        r.tap.rewrite = None
-        assert "harmonics are on" in (await r.call("gen_status")).text
-        r.tap.drop = lambda message: "HARM" in message
-        found = await r.call("gen_status")
-        assert found.error and "goes on without it" not in found.text, found.text
