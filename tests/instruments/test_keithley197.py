@@ -121,6 +121,7 @@ DB = 20 * 0.28705  # 1.5 V against 0.7746 V
         ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V")),
         ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
         ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
+        ("197", {"range": 3}, {"db": False}, "G0T1X", (NEW, "V")),  # it's off already
         ("197", {}, {"rel": True}, "Z0G0T1X|Z1X", (0, "V")),
         ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
         ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
@@ -137,7 +138,7 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
     Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
     read comes before all of them. On a slow adapter one more is done before Z1 comes."""
     async with bench(tmp_path, monkeypatch, model) as b:
-        if {"rel", "db"} & {*asked}:  # which has volts alone
+        if "rel" in asked or asked.get("db"):  # REL in volts, which dB doesn't share
             b.meter.hear(b"Z1X\n", True)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
@@ -165,7 +166,8 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             )
             assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
             assert ("not_the_input" in reading) is asked.get("rel", False)
-        assert said["range"] == asked.get("range", "auto")
+        stays = "20V" if asked == {"db": False} else "auto"
+        assert said["range"] == asked.get("range", stays)
         # Its display goes on by itself.
         assert b.meter.trigger == 0 and b.meter.running
 
