@@ -133,6 +133,13 @@ class Confirmed(Acme):
     identity_sequence = IdentitySequence()
 
 
+class ByAnUntriedLink(Confirmed):
+    """The same, and nobody has tried the driver over its link."""
+
+    reached_by = (Usbtmc(untried=True),)
+    identity_sequence = IdentitySequence()
+
+
 def write_catalog(folder, recorded):
     """The AFG2021's catalog with Acme's pages, and its index, in ``folder``. If
     ``recorded``, each query cited has its bench record too, as once it's confirmed."""

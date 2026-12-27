@@ -382,7 +382,9 @@ class SupportedModels(BaseModel):
     the words that bench_identify_port's prompt must show."""
 
     driver: str
-    connects_by: str = Field(description="USB, serial cable or network")
+    connects_by: str = Field(
+        description="USB, serial cable or network. For one with link, sends names it"
+    )
     models: list[str]
     from_manual: list[str] | None = Field(
         None,
@@ -1399,13 +1401,18 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
-    return None if kind == "usbtmc" else network_words(cls)
+    return None if kind == "usbtmc" else network_words(cls, kind)
 
 
-def network_words(cls: type[Driver]) -> dict[str, str] | None:
-    """The same in a prompt to contact an instrument over a network, or None if ``cls``
-    isn't for one."""
-    if "network" in kinds_of(cls):
+def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
+    """The same in a prompt to contact an instrument over a network, by its own port or
+    through an adapter, or None if ``cls`` has no such link or setup can't ask by it."""
+    asks = declared_sequence(cls) is not None or cls.first_listen is not None
+    if kind not in kinds_of(cls) or not asks:
+        return None
+    if kind == "network":
+        panel = " The question can put its panel in remote, which its {} key ends."
+        panel = panel.format(key) if (key := cls.local_key) else ""
         return {
             "sends": (
                 "*IDN? once, to whatever answers at this address, which should be the"
@@ -1413,12 +1420,9 @@ def network_words(cls: type[Driver]) -> dict[str, str] | None:
             ),
             "note": (
                 "Beamfind connects to this address on your network, whatever is there. If"
-                " another program is using the instrument, this can disturb it. The"
-                " question can put its panel in remote, which its Local key ends."
+                f" another program is using the instrument, this can disturb it.{panel}"
             ),
         }
-    if "adapter" not in kinds_of(cls):
-        return None
     if (listen := cls.first_listen) is None:
         question = cls.identity_question()
         then = f"{question} goes once to the instrument at link. Nothing else."
@@ -1992,6 +1996,8 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
             "link": "gpib0,1",
             "gateway_serial": "1234567",
         }
+    elif usual == "network":
+        connection["address"] = "192.0.2.1"
     elif by_port:
         connection["usb_port"] = "1-1"
     else:

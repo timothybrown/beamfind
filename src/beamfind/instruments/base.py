@@ -64,6 +64,7 @@ from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     BAUD_RATES,
+    CAN_FAIL,
     ENTRY_KINDS,
     IDN_FIELD,
     OPTIONAL_FIELDS,
@@ -97,6 +98,7 @@ from beamfind.transports.open import (
     kind_of,
     kinds_of,
     link_of,
+    link_untried,
 )
 from beamfind.transports.serial import (
     LineFraming,
@@ -451,6 +453,16 @@ class IdentitySequence:
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
 
 
+def sequence_over(
+    sequence: IdentitySequence | None, kind: Kind
+) -> IdentitySequence | None:
+    """What goes out over this kind of link. Over a network that's the question, once,
+    whatever ``sequence`` has for a driver's other links."""
+    if sequence is None or kind not in ("network", "adapter"):
+        return sequence
+    return IdentitySequence(question=sequence.question)
+
+
 def _asks_once(sequence: IdentitySequence | None) -> bool:
     """Whether its ``question`` goes out once and that's all."""
     return (
@@ -514,6 +526,7 @@ def untested_notice(
     model_name: str | None = None,
     instrument: str = "instrument",
     outputs: bool = True,
+    untried: str = "",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -522,7 +535,8 @@ def untested_notice(
     holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not.
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
-    ``idn_model``. None, the default, uses ``idn_model``."""
+    ``idn_model``. None, the default, uses ``idn_model``. ``untried`` is how a confirmed
+    one is reached, if nobody has tried that (``link_untried``)."""
     so_far = (
         f"hasn't been confirmed on any {instrument} yet"
         if checked is None
@@ -532,6 +546,10 @@ def untested_notice(
     manual = [FROM_MANUAL] if identity.unconfirmed else []
     if manual and outputs:
         manual += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
+    if untried:
+        sentence = f"It's reached {untried}, and nobody has tried it that way. " + (
+            f"{TURN_OFF_UNTESTED} {sentence}" if outputs else sentence
+        )
     return (
         f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
@@ -843,7 +861,7 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, ``Vxi11()``, without outputs so far. Each has the
+      a network port of its own, ``Vxi11()``. Each has the
       family's own transport if its wire isn't the plain one. With several, the fields of
       the entry in the bench file pick one. It opens the instrument for the worker, setup
       and the simulator alike.
@@ -858,8 +876,8 @@ class Driver:
       with outputs needs ``over_network`` for one.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
-    - ``over_network``: a class with outputs can turn them off behind a network adapter,
-      where a stop may have to wait for the bus. A class may say so once it passes
+    - ``over_network``: a class with outputs can turn them off over a network, where a
+      stop may have to wait for the bus or the port. A class may say so once it passes
       ``tests/test_behind_adapter.py``, with a rig of its own there. There the worker
       takes for a stop only what comes on the route "safe". So a class whose turn-on sends
       an OFF of its own (``taking_energy_away``) needs that counted first;
@@ -994,6 +1012,9 @@ class Driver:
         _check_unit(type(self), unit)
         self.validate_unit(unit)
         self.unit = unit
+        kind = kind_of(unit, type(self))
+        self.untried = link_untried(type(self), kind)
+        self.can_fail = CAN_FAIL.get(kind, ("USB",))
         self.sleep = sleep
 
     @classmethod
@@ -1251,10 +1272,10 @@ class Driver:
         return " ".join([after, *self.fixed_outputs().values()])
 
     def stop_asked(self, outputs: list[str]) -> Callable[[list[str]], list[str]]:
-        """Behind a network adapter ``TimerBook.stop_asked``. Else nothing goes on."""
+        """Over a network ``TimerBook.stop_asked``. Else nothing goes on."""
         book = getattr(self, "timer", None)
-        behind = book is not None and self.unit.link is not None
-        return book.stop_asked(outputs) if behind else lambda left: []
+        goes_on = book is not None and self.unit.address is not None
+        return book.stop_asked(outputs) if goes_on else lambda left: []
 
     async def own_stop(
         self,
@@ -1473,8 +1494,8 @@ class Driver:
             ctx._ambiguous = None  # dealt with, so a later fault is named by its own
 
         ask = partial(ctx.query, IDN_ENTRY)
-        by_line = kind_of(self.unit, type(self)) == "serial"
-        reply = ask_identity(self.identity_sequence, ask, quiet if by_line else None)
+        kind = kind_of(self.unit, type(self))
+        reply = ask_identity(sequence_over(self.identity_sequence, kind), ask, quiet)
         return self.check_identity(reply)
 
     @classmethod
@@ -1576,6 +1597,14 @@ class Driver:
         class with no instance, and reads only class attributes. No I/O."""
         if identity.bench_checked:
             return None
+        return cls._untested_notice(identity)
+
+    def untried_notice(self, identity: Identity) -> str:
+        """The same notice for a confirmed model on a link that nobody has tried."""
+        return self._untested_notice(identity, self.untried)
+
+    @classmethod
+    def _untested_notice(cls, identity: Identity, untried: str = "") -> str:
         return untested_notice(
             family=cls.family_label,
             checked=cls.checked_text,
@@ -1583,6 +1612,7 @@ class Driver:
             sentence=cls.untested_sentence,
             instrument=cls.instrument_label,
             outputs=cls.output_bearing,
+            untried=untried,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -2092,19 +2122,13 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     where = "behind a network adapter"
     if "network" in kinds:
         where = "on a network port of its own"
-        if "adapter" in kinds:
-            raise TypeError(f"{name} can't have both kinds of network link, for now")
-        if cls.output_bearing or cls.limits_model is not None:
-            raise TypeError(
-                f"{name} has outputs, so for now it can't be on a network port of its"
-                " own: nobody has shown that Beamfind can turn them off there"
-            )
-    # One that answers *IDN? is asked once on each connection, and says its model. Asking
-    # again after silence is for a serial line.
-    sequence = declared_sequence(cls)
-    asked = sequence is not None and _asks_once(
-        replace(sequence, again_if_silent=False)
-    )
+    # One that answers *IDN? is asked once on each connection, and says its model. Beside
+    # another link the rest of its sequence is for that, and it may be inherited, as there.
+    if {"usbtmc", "serial"} & {*kinds}:
+        asked = cls.identity_sequence is not None
+    else:
+        sequence = declared_sequence(cls)
+        asked = sequence is not None and sequence == sequence_over(sequence, "network")
     if not asked and kinds != ("adapter",):
         raise TypeError(
             f"{name} is {where}, so it must declare identity_sequence ="
@@ -2119,7 +2143,7 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
         if not cls.over_network:
             raise TypeError(
                 f"{name} has outputs, and its class doesn't say over_network: nobody"
-                " has shown that it can turn them off behind a network adapter"
+                " has shown that it can turn them off over a network"
             )
     unset = [] if "usbtmc" in kinds else ["vid", "no_class_requests"]
     unset += [] if "serial" in kinds else ["line_framing"]

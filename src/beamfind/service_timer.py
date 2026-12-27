@@ -45,7 +45,7 @@ route where the worker delegated identity, stamped as a sessionless stimulus.
 Until a stop is confirmed it retries every ``RETRY_S`` and at each new connection
 (``on_generation``), and a standing notice names the channel and the deadline.
 
-**A stop that somebody asked for** behind a network adapter, whose bus can be busy for longer
+**A stop that somebody asked for** over a network, whose bus or port can be busy for longer
 than a call waits, stands here from the moment it's asked for (``stop_asked``). If it's
 still there when the call is over, Beamfind goes on with it as with a timer that's due,
 until the output reads off after an OFF. Meanwhile the instrument takes no turn-on and no

@@ -688,7 +688,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 | `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
 | `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
 | `Vxi11(behind_adapter=True)` | an instrument on a GPIB bus, behind a network adapter |
-| `Vxi11()` | an instrument without outputs on a network port of its own that speaks VXI-11, found by the entry's `address` |
+| `Vxi11()` | an instrument on a network port of its own that speaks VXI-11, found by the entry's `address` |
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
@@ -712,11 +712,14 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
   `open_transport` or a `transport_to` of its own is refused.
 - **With several links** the entry in the bench file picks one, by its fields: line settings mean a cable, `link` an
-  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
-  `identity_sequence = IdentitySequence()`, and `again_if_silent` in it counts on the serial line only. A driver with
-  USB can't have that. With USB and a serial line the simulator needs the methods of both `SimDevice` and
+  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. Beside a network link it needs an
+  `identity_sequence`, and declares its own if setup is to ask through it. Over a network Beamfind asks only its question, once: an opening message, an error
+  list or a second try in it is for the other link. A driver with USB can't have `again_if_silent`. With USB and a serial line the simulator needs the methods of both `SimDevice` and
   `SimLineDevice`, for whichever link an entry picks. `hp34401a.py` has a network link and a serial line: ask
   `kind_of(unit, type(self))` in `__init__` for what differs between them, such as whether the panel can be given back.
+- **Say which link nobody has tried,** as `Vxi11(untried=True)`, until somebody's bench report shows that it works. A
+  confirmed model on such a link shows a notice that says so, and keeps its rules. A driver with one link leaves it out:
+  whoever confirms the model confirms the link.
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
@@ -811,7 +814,10 @@ is asked only once. The adapter still gets `*IDN?`, and the instrument never doe
   it reads counts only if the answer fits. The worker does that, so your driver needs nothing for it.
 - **Its class says `over_network = True`,** which it may once it passes `tests/test_behind_adapter.py`.
 
-**To add a class there,** write a rig like `SUPPLY` and put it in `RIGS`. The tests stay as they are. A rig names a
+**On a network port of its own** it's asked once on each connection, serial number included, since a connection leads to
+one instrument. A stop on a new connection asks first, as over USB. The same tests run on such a port.
+
+**To add a class there,** write a rig like `SUPPLY` and put it in `BUS_RIGS`, and `on_port` of it in `RIGS`. The tests stay as they are. A rig names a
 driver of the class, its limits, its simulator, the calls that set it up, turn it on and stop it, how its ON and OFF look
 on the wire, and the names of others that could sit at its address. The tests then hold the bus, refuse it, lose replies
 and swap instruments. For a family of a class that says it already, add a rig only if its commands work in another way.

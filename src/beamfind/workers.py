@@ -3212,10 +3212,12 @@ class InstrumentWorker:
                     log.exception("%s: %s", self.unit.name, message)
                     ctx._notes.append(message)
             let_go = getattr(self._transport, "let_go", None)
-            if let_go is not None:  # behind a network adapter, whose bus others share
+            if let_go is not None:  # on a network, whose bus or port others share
                 let_go(self._clock() + LET_GO_S)
-                # From here on anybody can put another instrument at that address.
-                self._ask_first = self._output_bearing
+                # From here on anybody can put another instrument at that address. A
+                # connection to a port of its own stays with the one that it leads to.
+                behind = getattr(self._transport, "asks_behind", False)
+                self._ask_first = self._output_bearing and behind
             with item.lock:
                 if item.state in (_ItemState.RUNNING, _ItemState.COMMITTED):
                     item.state = _ItemState.FINISHED
@@ -4182,6 +4184,8 @@ class InstrumentWorker:
             # itself goes to it any more, such as a hand-back.
             self._on_connect_done = False
         notice = self._driver.untested(identity)
+        if getattr(self._driver, "untried", "") and not identity.unconfirmed:
+            notice = self._driver.untried_notice(identity)
         if notice is not None and not self._accepted_by_user:
             notice += f" {self._way_to_accept()}"
         self._stand_untested(notice)

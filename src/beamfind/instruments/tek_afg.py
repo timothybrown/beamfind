@@ -488,7 +488,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         "changes and _trigger need this session's approved range. Empty "
         "_configure() restores the load and Vpp display without that range. "
         "Recheck settings. The timer needs Beamfind running, the computer awake "
-        "and USB connected. Use _output_off. Verify off. _arb_load takes 2–131072 "
+        "and the link up. Use _output_off. Verify off. _arb_load takes 2–131072 "
         "integers (0–16382). _arb_save replaces a user1–user4 slot."
     )
 

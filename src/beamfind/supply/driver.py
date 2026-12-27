@@ -841,7 +841,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 self.no_level.why,
                 self._standing_lines(),
                 untested=ctx.unit.identity.unconfirmed,
-                shared=self.unit.link is not None,
+                can_fail=self.can_fail,
             ),
         }
 

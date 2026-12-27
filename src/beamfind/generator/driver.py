@@ -3,11 +3,11 @@
 import json
 import math
 import time
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
-from typing import ClassVar, NoReturn
+from typing import Any, ClassVar, NoReturn
 
 import anyio.to_thread
 
@@ -106,7 +106,7 @@ from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
 from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
-from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeviceGone, NotSent, TransportError
 from beamfind.words import listed
 from beamfind.workers import (
     Health,
@@ -117,11 +117,13 @@ from beamfind.workers import (
 
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
+# Why a turn-on whose timer had started sent no ON, each part of a sentence.
+TIMER_GONE = ("the timer's deadline passed", "the service timer stopped")
 # The last of a grant's notes: what bounds an armed output's time on, and what its
 # turn-off depends on, kept short.
 GRANT_TIMER_NOTE = (
     "Each armed turn-on or live change sets a timer due by the grant's"
-    " expiry. Turning off needs Beamfind running, the computer awake and USB connected."
+    " expiry. Turning off needs Beamfind running, the computer awake and {} connected."
 )
 
 
@@ -137,6 +139,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     instrument_label = "generator"
     output_bearing = True
     quarantine_exit = "safe"
+    over_network = True  # shown by tests/test_behind_adapter.py
     limits_model = GENERATOR_LIMITS
     timer: TimerBook | None = None
     # The connection whose error queue was drained since the link's last clear.
@@ -282,8 +285,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return [
             *(f"{unit} {line}" for line in self.limit_lines(ranges=ranges)),
             *(f"{unit}: {line}" for line in self.always_live()),
-            f"{unit}: {GRANT_TIMER_NOTE}",
+            f"{unit}: {GRANT_TIMER_NOTE.format(listed(self.can_fail))}",
         ]
+
+    def _notes(self, *terms: Any, change: bool = False) -> list[str]:
+        """``approval_notes`` of this generator, by the link that it has."""
+        link = listed(self.can_fail)
+        return approval_notes(*terms, self.always_live(), change=change, link=link)
 
     def on_connect(self, ctx: SequenceContext) -> None:
         # The worker has already confirmed the identity on this connection.
@@ -866,25 +874,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self._record(ctx, {}, whole=True)
 
     def identify(self, ctx: SequenceContext) -> Identity:
-        # Until this identity is accepted, nothing read before it stands.
+        # Until this identity is accepted, nothing read before it stands. Then the covers
+        # of this same connection do: behind an adapter, each call asks who is there.
         self._held = self._held_cover = None
+        covers = self._covers().copy()
         self._end_covers()
         self._record(ctx, {}, whole=True)
         identity = super().identify(ctx)
+        for channel, cover in covers.items():
+            if cover.generation == ctx.unit.generation:
+                self._covers()[channel] = cover
         # It answered on a link that opened or cleared: the panel isn't needed.
         self._withdraw_panel_notice(ctx)
         return identity
-
-    def _recheck_identity(self, ctx: SequenceContext) -> None:
-        """``identify`` again on this same connection, keeping the covers it
-        ends once the identity is accepted, as a direct ``*IDN?`` does. A
-        failed or mismatched identity leaves them ended."""
-        covers = self._covers().copy()
-        generation = ctx.unit.generation
-        self.identify(ctx)
-        if ctx.unit.generation == generation:
-            for channel, cover in covers.items():
-                self._covers().setdefault(channel, cover)
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         self._read_outputs(ctx)
@@ -1125,7 +1127,25 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """A generator's outputs have a service timer, which every turn-on and
         live change arms: the App makes its book at start-up (``_new_timer``),
         and the timer's item turns a channel off with ``turn_off_channel``."""
-        return TimerHooks(new_book=self._new_timer, turn_off=self.turn_off_channel)
+        going = self.timer is not None and self.timer.stopping()
+        return TimerHooks(
+            new_book=self._new_timer,
+            turn_off=self.turn_off_channel,
+            clean_stop=self._clean_stop if going else None,
+        )
+
+    def _clean_stop(self, ctx: SequenceContext) -> bool:
+        """As the service stops, one more OFF for what somebody's stop hasn't read off
+        yet. Every other output stays as it is."""
+        going = self.timer.stopping()
+        if not going:
+            ctx.skip_error_collection()
+            return False
+        outputs = self._turn_off(ctx, going, emergency=ctx.identity_delegated).outputs
+        for channel in going:
+            if outputs[channel] == "off":
+                self.timer.stop_over(channel)
+        return True
 
     def _new_timer(
         self,
@@ -1348,7 +1368,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         if self.timer.is_stopped():
             raise self._timer_stopped()
+        if problem := self._stop_goes_on():
+            raise ToolError(problem, unit=self.unit.name)
         return self.timer
+
+    def _stop_goes_on(self) -> str | None:
+        """Why nothing goes on or changes live: an earlier stop could still end it."""
+        if not (left := self.timer.stopping()):
+            return None
+        return (
+            f"A stop of {listed(left)} hasn't been read off yet, and Beamfind goes on with"
+            f" it, so no output of {self.unit.name} can be turned on or changed live."
+            " bench_status says when that's over."
+        )
 
     def _timer_stopped(self) -> ToolError:
         """The refusal while the timer loop is stopped: with nothing to send a
@@ -1369,13 +1401,25 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _timer_problem(self) -> str | None:
         """Why a preview proposes no turn-on or live change: the service timer
-        isn't running, or its loop has stopped."""
+        isn't running, its loop has stopped or a stop still goes on."""
         if self.timer is None:
             return "the service timer isn't running: restart Beamfind"
         if self.timer.is_stopped():
             error = self._timer_stopped()
             return f"{error.what} {error.next_step}"
-        return None
+        return self._stop_goes_on()
+
+    @contextmanager
+    def _may_be_on(self, sent: list[str]) -> Iterator[None]:
+        """Say with a turn-on's error what was sent an ON. Over a network nothing reads
+        the outputs again by itself, as recovery does over USB."""
+        try:
+            yield
+        except TransportError as error:
+            if sent and self.unit.address is not None:
+                way = f"{self.unit.name}_output_off"
+                error.add_note(f"{listed(sent)} may be on. Use {way}.")
+            raise
 
     def _plan(self, channels: list[str], timer_s: float | str) -> TimerPlan:
         """The commit's timer, refused once the timer loop has stopped."""
@@ -1731,7 +1775,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 envelope=envelopes,
                 timer_s=timer_s,
                 expect=expect,
-                notes=approval_notes(row, levels, loads, timer_s, self.always_live()),
+                notes=self._notes(row, levels, loads, timer_s),
             )
         return PreviewOnResult(
             arguments=arguments, blocked=blocked, peaks=shown, notes=notes
@@ -1812,7 +1856,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         channels = list(args.channels)
         change = ApprovedChange(ctx, self._book())
-        with change, ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+        sent: list[str] = []
+        with (
+            change,
+            self._may_be_on(sent),
+            ctx.report_writes_on_error(),
+            self.write_sequence(ctx) as found,
+        ):
             currents: dict[str, ChannelStatus] = {}
             for channel in channels:
                 current = self._channel(ctx, channel)
@@ -1858,9 +1908,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 "expect",
                 "preview_output_on",
             )
-            notes = approval_notes(
-                row, envelopes, loads, args.timer_s, self.always_live()
-            )
+            notes = self._notes(row, envelopes, loads, args.timer_s)
             self._check_copied(args.notes, notes, "notes", "preview_output_on")
             identity = ctx.unit.identity
             assert identity is not None
@@ -1883,20 +1931,25 @@ class GeneratorDriver(GeneratorHooks, Driver):
             change.commit(plan, detail, values)
             # Until read on, each channel is unknown.
             self._record(ctx, dict.fromkeys(channels, "unknown"))
-            sent = []
             for channel in channels:
-                if stop := change.stop_line(
-                    "the timer's deadline passed", "the service timer stopped"
-                ):
+                if stop := change.stop_line(*TIMER_GONE):
                     break
-                self._send_on(ctx, channel)
                 sent.append(channel)
+                try:
+                    self._send_on(ctx, channel)
+                except NotSent as error:  # the port or the adapter refused it
+                    sent.remove(channel)
+                    stop = f"{error}."
+                    break
+            timed_out = stop in TIMER_GONE  # any other reason is a sentence of its own
             if not sent:
-                reason = f"{stop} before ON was sent"
+                reason = f"{stop} before ON was sent" if timed_out else stop
                 change.outcome("failed", {"reason": reason})
                 return FailedRaise(
                     ToolError(
-                        f"{reason.capitalize()}, so nothing was turned on.",
+                        f"{reason.capitalize()}, so nothing was turned on."
+                        if timed_out
+                        else f"Nothing was turned on. {reason}",
                         unit=unit,
                         next_step=self._timer_stopped().next_step
                         if self.timer.is_stopped()
@@ -1915,7 +1968,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             }
             for channel in channels:
                 if channel not in sent:
-                    ctx.note(f"{channel} wasn't turned on: {stop} first")
+                    why = f"{stop} first" if timed_out else stop
+                    ctx.note(f"{channel} wasn't turned on: {why}")
                 elif readings[channel] != "on":
                     ctx.note(
                         f"{channel} reads {readings[channel]} after ON;"
@@ -2000,7 +2054,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if why := stop():
                 stopped = self.timer is not None and self.timer.is_stopped()
                 raise ToolError(
-                    f"{why}, so {name} wasn't sent.",
+                    f"{why.rstrip('.')}, so {name} wasn't sent.",
                     unit=unit,
                     next_step=self._timer_stopped().next_step
                     if stopped
@@ -2019,7 +2073,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             previous = current
             self._forget(ctx, channel)
             sent.append(name)
-            expected = self.write_setting(ctx, channel, name, value, previous.settings)
+            try:
+                expected = self.write_setting(
+                    ctx, channel, name, value, previous.settings
+                )
+            except NotSent:  # the port or the adapter refused it
+                sent.pop()
+                raise
             self._check_errors(ctx)
             current = self._channel(ctx, channel)
             self._require_no_external(channel, current)
@@ -2316,13 +2376,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         next_step=f"{unit}_preview_set_live prepares it again.",
                     )
                 envelope = Levels(args.envelope.low, args.envelope.high)
-                notes = approval_notes(
-                    row,
-                    {channel: envelope},
-                    {channel: load},
-                    args.timer_s,
-                    self.always_live(),
-                    change=True,
+                notes = self._notes(
+                    row, {channel: envelope}, {channel: load}, args.timer_s, change=True
                 )
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
                 grant = (
@@ -2359,12 +2414,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     after, _ = self._live_writes(
                         ctx, channel, change, order, current, bound, stop, sent
                     )
-                except ToolError as error:
+                except (ToolError, NotSent) as error:
                     if sent:
                         raise
                     # Nothing of the change went out: it changed nothing, and any
                     # cover stands as it was.
                     approved.outcome("failed", {"reason": str(error)})
+                    if isinstance(error, NotSent):
+                        error = ToolError(
+                            f"Nothing was changed. {error}.",
+                            unit=unit,
+                            next_step=f"Check {unit}_status.",
+                        )
                     return FailedRaise(error)
                 if not after.within(row, envelope):
                     # The hull can include a starting peak outside the new
@@ -2504,13 +2565,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     before=describe(row, current.settings, current.nominal_peaks, load),
                     envelope=LevelRange(high=envelope.high, low=envelope.low),
                     timer_s=timer_s,
-                    notes=approval_notes(
-                        row,
-                        {channel: envelope},
-                        {channel: load},
-                        timer_s,
-                        self.always_live(),
-                        change=True,
+                    notes=self._notes(
+                        row, {channel: envelope}, {channel: load}, timer_s, change=True
                     ),
                 )
         return PreviewSetLiveResult(
@@ -2675,7 +2731,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_load_change(self._read_outputs(ctx))
 
             def recheck() -> str | None:
-                self._recheck_identity(ctx)
+                self.identify(ctx)
                 outputs = self._read_outputs(ctx)
                 if before != {ch: self.policy(ch) for ch in self.unit.limits}:
                     return (

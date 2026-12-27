@@ -138,7 +138,7 @@ from beamfind.transports.base import (
     ContractViolation,
     TransportError,
 )
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health, SequenceContext
 
@@ -416,7 +416,7 @@ class TekMSO2000Family(TekScope):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
     model = "tek_mso2000"
-    reached_by = (Usbtmc(),)
+    reached_by = (Usbtmc(), Vxi11(untried=True))  # the DPO2CONN module (Prog 1-2)
     models = TEK_ROWS
     trigger_state_notice = TRIGGER_STATE_NOTICE
     input_scales = _INPUT_SCALES
@@ -436,7 +436,7 @@ class TekMSO2000Family(TekScope):
     checked_text = "an MSO2024B on firmware v1.56"
     untested_sentence = (
         "The family shares one command set, so it should work; if the scope doesn't"
-        " answer a query, Beamfind quarantines it and tries to recover it."
+        " answer a query, Beamfind tries to recover it."
     )
     capabilities: ClassVar[ScopeCapabilities] = ScopeCapabilities(
         header_mode="off_command",

@@ -8,6 +8,9 @@ from any of three:
 - ``to_unit``: the entry in the bench file. It looks for the device each time.
 - ``to_node``: a device that setup has found, checked again once its port is open.
 - ``over``: a port that somebody brings, as the simulator does.
+
+A link is ``untried`` while nobody has used the driver over it (``link_untried``). A driver
+with one leaves that out: whoever confirms the model confirms the link.
 """
 
 import time
@@ -40,6 +43,7 @@ class Usbtmc:
     """USB, by the driver's USB IDs and the instrument's serial number."""
 
     transport: type[UsbtmcTransport] = UsbtmcTransport
+    untried: bool = False
     kind: ClassVar[Literal["usbtmc"]] = "usbtmc"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
@@ -89,6 +93,7 @@ class Serial:
 
     transport: type[Transport] = SerialTransport
     called: str = "USB-serial cable"
+    untried: bool = False
     kind: ClassVar[Literal["serial"]] = "serial"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
@@ -159,6 +164,7 @@ class Vxi11:
 
     behind_adapter: bool = False
     late_s: float = 0.0
+    untried: bool = False
 
     @property
     def kind(self) -> Literal["network", "adapter"]:
@@ -186,6 +192,13 @@ Link = Usbtmc | Serial | Vxi11
 def link_by(cls: type[Driver], kind: Kind) -> Link | None:
     """The link of this kind to ``cls``' instrument, if there is one."""
     return next((link for link in cls.reached_by if link.kind == kind), None)
+
+
+def link_untried(cls: type[Driver], kind: Kind) -> str:
+    """How this link reaches ``cls``' instrument, if nobody has tried it yet, else nothing.
+    The standing notice goes by it. No rule does."""
+    link = link_by(cls, kind)
+    return ENTRY_KINDS[kind].how if link is not None and link.untried else ""
 
 
 def kinds_of(cls: type[Driver]) -> tuple[Kind, ...]:

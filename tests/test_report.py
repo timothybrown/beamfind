@@ -249,6 +249,14 @@ BENCH_OF_ANNA = (
     .replace('"A1B2C3D4"', '"A10KLMNP"')
     .replace('instrument_serial = "1234567"   # the meter', 'instrument_serial = "1"')
 )
+BENCH_OF_ANNA += """
+[units.far]
+driver = "tek_mso2000"
+address = "10.0.0.1"
+instrument_serial = "C777777"
+wiring_date = 2026-12-26
+wiring = { CH1 = "nothing" }
+"""
 ANNA = SimpleNamespace(pw_name="annab", pw_gecos="Anna Berg,,,", pw_dir="/people/annab")
 SCOPE_IDN = "TEKTRONIX,MSO2024B,{},CF:91.1CT FV:v1.56"
 IN_THE_LOG = [
@@ -268,6 +276,7 @@ IN_THE_LOG = [
 ]
 LOGGED = ["coolant", "isotope", "reactor", "orion", "private", "88"]
 READINGS = "1.0 V, 1 A, 11 Ω, 12 V, 2026-12-23, 0.1234567 V, 4096, serial at 9600 baud"
+READINGS += ", 10.001 V, 110.0.0.1, 10.0.0.15"  # and no address of this bench
 # The instrument, the computer's name and Claude's words, then what must be gone from
 # them, compared without case, and what has to stay.
 PRIVATE = [
@@ -285,6 +294,9 @@ PRIVATE = [
     ("scope", "pc", "Annab ran it; Anna Berg watched", ["anna", "berg"], []),
     ("scope", "pc", "/people/annab/x.png", ["people", "x.png"], []),
     ("scope", "pc", "/home/zoe/Blue Project/plan", ["zoe", "blue", "plan"], []),
+    # Few different digits, which a serial number of them wouldn't be looked for by.
+    ("scope", "pc", "10.0.0.1:111, s-10-0-0-1.lan", ["10.0", "10-0"], []),
+    ("scope", "pc", "10_0_0_1 10 0 0 1 10.0.0.1.2026", ["10_0", "10 0", "10.0"], []),
     ("scope", "pc", "ssh lena@otherhost", ["lena", "otherhost"], []),
     # A computer called like something of Beamfind's own takes nothing of that away.
     ("scope", "scale", "on scale", ["on scale"], ["CH1:SCAle?"]),

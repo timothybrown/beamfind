@@ -278,11 +278,11 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, which has USB too. Ask the user which of the two they
-want, since only one can be in the bench file. For the network, ask for the meter's own
-IPv4 address, from its network menu. It should be a fixed one. Tell them that everybody
-on that network can operate the meter too, without a password and without Beamfind's
-prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
+For now that's a Keysight 34461A, or a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
+module. Both have USB too. Ask the user which of the two they want, since only one can be
+in the bench file. For the network, ask for the instrument's own IPv4 address, from its
+network menu. It should be a fixed one. Tell them that everybody on that network can
+operate it too, without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
 the driver's row in `supported` that connects by network. If nothing comes, follow
 `reason`. Each call needs another approval.
 

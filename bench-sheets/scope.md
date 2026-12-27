@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval. No step in this sheet needs a safety approval. Claude Code may still ask before ordinary Beamfind tools that you haven't allowed.
 
-**For:** any Tektronix MSO2000, DPO2000, MSO2000B or DPO2000B scope [listed as supported](../INSTRUMENTS.md#oscilloscopes). Part 5 is for the MSO models only.
+**For:** any Tektronix MSO2000, DPO2000, MSO2000B or DPO2000B scope [listed as supported](../INSTRUMENTS.md#oscilloscopes). Part 5 is for the MSO models only, and part 7 for a scope with a DPO2CONN module.
 
 **What it proves:** Beamfind reads your scope correctly, sets it up, records a real signal with the right voltages and times, catches a single event, and puts your setup back. The signal is the scope's own PROBE COMP output.
 
@@ -197,6 +197,28 @@ scope_configure(
 - **Then:** `scope_status()`. **Expect:** it connects again, with the same model and firmware.
 - **Ask:** "Does the screen match what Beamfind reads for CH1?"
 - **If not:** try once more after a minute. If it still fails, **Stop**.
+
+## Part 7: by its own network port (10 minutes)
+
+Only with Tektronix's DPO2CONN module in the scope. It can't be in the bench file twice, so remove its USB entry first, or do this part alone. This part has two approval prompts, for asking the scope who it is and for changing the bench file. Read the scope's IPv4 address in its network menu, and [what else can control it](../guide/scope.md#over-your-network): anybody on your network can.
+
+**21. Add it.** Leave the USB cable out. Have Claude ask the scope with `bench_identify_network`, with the address and no link, and add it.
+- **Expect:** its model, and the serial number on its label. After the restart, `scope_status()` reads the settings on the screen, and a notice says that nobody has tried the scope this way.
+- **If not:** if nothing answers, look in the scope's network menu for **OK Accept Settings** and press it. One owner had to.
+
+**22. Record and look.** Steps 5 to 7, then `scope_screenshot()`
+- **Expect:** as in steps 7 and 4. Write down how long the recording took.
+
+**23. Pull the network cable,** then `scope_status()`. Plug it back in, wait 10 seconds and call it again.
+- **Expect:** an error that says to look at its network menu, then an answer.
+
+**24. Switch it off and on,** wait until it has started, then `scope_status()` twice.
+- **Expect:** it answers, at the latest the second time.
+
+**25. Leave everything alone for 20 minutes,** then `scope_status()`.
+- **Expect:** an answer.
+
+**If the scope stops answering,** call `scope_status()` once more: that opens a new connection. Nothing resets the scope's USB here. If it still says nothing, **Stop**. If `scope_status()` gives null for most values, or a recording is refused because a setting couldn't be read, another program may have changed how the scope answers, over USB too: headers count for both. **Note it**, close that program and try again.
 
 ## Put it back
 

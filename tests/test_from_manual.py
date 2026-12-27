@@ -1,6 +1,8 @@
 """What holds for a model whose commands come from its manual, until somebody has
 confirmed them at their bench. ``tests.from_manual`` has the instrument."""
 
+from datetime import datetime
+
 import pytest
 
 from beamfind.catalog.scpi import parse
@@ -13,6 +15,7 @@ from tests.from_manual import (
     FIRMWARE,
     PAGE,
     Acme,
+    ByAnUntriedLink,
     Confirmed,
     acme_bench,
     use_acme,
@@ -527,3 +530,31 @@ async def test_its_notice_stands_until_somebody_confirms_it(
         await new_firmware(b, "power cycle")
         for shown in await notices(b):
             assert said in shown and (way in shown) is not line
+
+
+async def test_a_link_that_nobody_has_tried_shows_a_notice_and_changes_no_rule(
+    tmp_path, monkeypatch
+):
+    """The model and its firmware are confirmed, so it needs no yes, and a grant covers
+    it. The notice says nothing of a manual. On a firmware that nobody has confirmed, it's
+    that one's, as over any link."""
+    cls = ByAnUntriedLink
+    async with acme_bench(tmp_path, monkeypatch, cls=cls, line=False) as b:
+        for shown in await notices(b):
+            assert "reached by USBTMC, and nobody has tried it that way" in shown
+            assert "That includes the turn-off, so keep the panel in reach" in shown
+            assert "come from the manual" not in shown, shown
+            assert "`unconfirmed" not in shown
+        began = datetime.fromtimestamp(b.clock.wall()).astimezone().isoformat()
+        given = {"instrument": "acme", "began": began, "parts": "1", "result": "ok"}
+        given |= {"mismatch": "none", "safety_problem": False}
+        report = await b.call("bench_report", **given)
+        assert "Reached by USBTMC" in edited(report)["report"]
+        levels = {"CH1": {"high": 0.6, "low": -0.6}}
+        edited(await b.call("acme_configure", channel="CH1", amplitude=1))
+        preview = edited(await b.call("acme_preview_output_on", grant=levels))
+        arm = {"envelope": {"acme": levels}, "minutes": 10, "label": "a sweep"}
+        edited(await b.call("bench_arm", **arm, notes=preview["grant_notes"]))
+        await new_firmware(b, "power cycle")
+        for shown in await notices(b):
+            assert "come from the manual" in shown and "tried it that way" not in shown

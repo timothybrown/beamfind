@@ -54,7 +54,7 @@ from beamfind.setup_tools import (
     frozen,
     network_words,
 )
-from beamfind.transports.open import link_by
+from beamfind.transports.open import kinds_of, link_by
 from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
 from beamfind.workers import OWN_PORT_STEP
 
@@ -208,13 +208,14 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
                 )
             raise NothingSent(f"It's `{name}`, which is in the bench file.")
     cls = app.driver_classes.get(args.driver)
-    if cls is None or (words := network_words(cls)) is None:
-        others = [n for n, c in app.driver_classes.items() if network_words(c)]
+    kinds = ("network", "adapter")
+    others = [n for n, c in app.driver_classes.items() if {*kinds} & {*kinds_of(c)}]
+    if cls is None or args.driver not in others:
         raise NothingSent(
             f"{args.driver!r} isn't a driver for an instrument on a network."
             f" Those are {', '.join(others) or 'none'}."
         )
-    if (args.link is None) is not (link_by(cls, "network") is not None):
+    if (words := network_words(cls, kinds[args.link is not None])) is None:
         raise NothingSent(
             "Give link for a driver whose instrument is behind an adapter, and leave it"
             " out for one with a network port of its own."
@@ -286,7 +287,9 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                 port = partial(Vxi11Transport, args.address, OWN_PORT)
                 still_wanted()
                 try:
-                    asked = first_contact((cls,), port, audit=audit, clock=CLOCK)
+                    asked = first_contact(
+                        (cls,), port, audit=audit, clock=CLOCK, kind="network"
+                    )
                 except (NoFullAnswer, NothingSent) as e:
                     look = f"Have the user {OWN_PORT_STEP.format(args.address)}."
                     e.next_step = e.next_step or look

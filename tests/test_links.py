@@ -11,6 +11,9 @@ from beamfind.config import ConfigError, UnitConfig, load_bench_bytes
 from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.setup_tools import network_words
+from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.discovery import DeviceNode
@@ -21,7 +24,7 @@ from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
 from tests.conftest import FakeClock
 from tests.instruments.test_rigol_dp import BENCH
-from tests.test_adapter_asks import Answers, behind_one, reachable
+from tests.test_adapter_asks import LINK, Answers, behind_one, reachable
 from tests.test_adapter_asks import installed as by_adapter
 from tests.test_app_swap import write_bench
 from tests.test_identify_port import FTDI, ask, cables  # noqa: F401
@@ -66,6 +69,19 @@ class UsbOrPort(Keysight34461A):
     model = "answers"
     reached_by = (Usbtmc(), Vxi11(late_s=7))
     identity_sequence = IdentitySequence()
+
+
+class AnyWay(TekAFGFamily):
+    """A generator by its own network port, by USB or behind an adapter. Over USB more goes
+    out than the question."""
+
+    model = "answers"
+    reached_by = (
+        Vxi11(late_s=7),
+        Usbtmc(TekAFGTransport),
+        Vxi11(behind_adapter=True, late_s=7),
+    )
+    identity_sequence = TekAFGFamily.identity_sequence
 
 
 def installed(path: Path) -> Path:
@@ -164,6 +180,9 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     transport = cls.open_transport(unit)
     assert (transport.node, transport._late_s) == (opens, 7)
     assert transport.adapter_due is (cls is LineOrBus)
+    # Setup asks through no driver that only inherits how.
+    heir, kind = type("Heir", (cls,), {}), kind_of(unit, cls)
+    assert network_words(cls, kind) and network_words(heir, kind) is None
     asked = []
 
     def silent(entry):
@@ -182,12 +201,28 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
         cls(UnitConfig(**given, wiring=wiring, **other))
 
 
+AFG = {b"*IDN?\n": b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"}
+
+
+@pytest.mark.parametrize(
+    ("cls", "link", "says", "outcome"),
+    [
+        ("LineOrBus", LINK, {}, "no_answer"),
+        ("AnyWay", LINK, AFG, "identified"),
+        ("AnyWay", None, AFG, "identified"),
+    ],
+)
 async def test_setup_asks_at_the_link_that_the_tool_is_for(
     tmp_path,
     monkeypatch,
     cables,  # noqa: F811
+    cls,
+    link,
+    says,
+    outcome,
 ):
-    """Nobody answers, and only a serial line is asked again for that."""
+    """Over a network one question goes out, whatever its driver sends over USB. Only a
+    serial line is asked again if nobody answers."""
     silent = SimpleNamespace(
         gone=False,
         receive_bytes=lambda data, now: None,
@@ -196,23 +231,30 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     )
     cables.plug("ttyUSB0", "1-3", silent, **FTDI)
     b = behind_one(FakeClock())
-    b.meter.sim.handle = lambda message: None
-    path = by_adapter(write_bench(tmp_path), "LineOrBus", "tests.test_links")
+    there = b.server.devices[link or "inst0"] = SimAnswerer(says)
+    path = by_adapter(write_bench(tmp_path), cls, "tests.test_links")
     async with served(path) as (app, client):
-        call = await reachable(monkeypatch, b, app)(client.call_tool)
-        asked = edited(await client.call_tool("bench_identify_network", call))
-        assert (asked["outcome"], b.meter.heard) == ("no_answer", ["*IDN?"])
+        call = await reachable(monkeypatch, b, app)(client.call_tool) | {"link": link}
+        ways = {
+            (row["connects_by"], "the adapter" in str(row["sends"])): {
+                name: row[name] for name in ("sends", "note")
+            }
+            for row in edited(await client.call_tool("bench_scan"))["supported"]
+            if row["driver"] == "answers"
+        }
+        call |= ways["network", link is not None]
+        other = ways.get(("network", link is None), {"note": "nothing"})
+        for words, ends, heard in ((other, "not_asked", 0), ({}, outcome, 1)):
+            asked = await client.call_tool("bench_identify_network", call | words)
+            assert edited(asked)["outcome"] == ends, text(asked)
+            assert there.heard == [b"*IDN?\n"] * heard
         app.scan_root = cables.root
-        rows = edited(await client.call_tool("bench_scan"))["supported"]
-        [row] = [
-            row
-            for row in rows
-            if (row["driver"], row["connects_by"]) == ("answers", "serial cable")
-        ]
-        words = {name: row[name] for name in ("sends", "note")}
-        asked = await ask(client, "1-3", "answers", **words)
-        assert asked["outcome"] == "no_answer", asked
-        assert cables.log == ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+        lines = [words for way, words in ways.items() if way[0] == "serial cable"]
+        for words in lines:
+            asked = await ask(client, "1-3", "answers", **words)
+            assert asked["outcome"] == "no_answer", asked
+        twice = ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+        assert cables.log == twice * (cls == "LineOrBus")
 
 
 @pytest.mark.parametrize(
@@ -220,8 +262,7 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     [
         ((Usbtmc(), Usbtmc()), "two links of one kind"),
         ((Usbtmc(), Vxi11(behind_adapter=True)), "say over_network"),
-        ((Usbtmc(), Vxi11()), "on a network port of its own"),
-        ((Vxi11(), Vxi11(behind_adapter=True)), "both kinds of network link"),
+        ((Usbtmc(), Vxi11()), "say over_network"),
         ((), "a tuple of links"),
         ((Usbtmc(), "serial"), "a tuple of links"),
         (Usbtmc(), "a tuple of links"),  # a comma forgotten

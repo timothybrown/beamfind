@@ -125,7 +125,10 @@ class HP34401A(NoCurrentMeter):
         ),
     )
     vid = None
-    reached_by = (Vxi11(behind_adapter=True), Serial(LineTransport))
+    reached_by = (
+        Vxi11(behind_adapter=True, untried=True),
+        Serial(LineTransport, untried=True),
+    )
     allow_usb_port = True  # many cables have no serial number
     line_framing = LineFraming(
         line_ending=b"\n", prompts=(), clear_byte=None, after_set_s=_PAUSE_S
