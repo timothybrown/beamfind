@@ -14,6 +14,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 |---|---|---|---:|
 | **Short version** | 1 to 3 | About 15 minutes | 1 |
 | **Full sheet** | 1 to 5 | About 45 minutes | 6, and up to 3 more for the optional steps |
+| **By its own network port** | 6 | About 45 minutes | 6 |
 
 The short version is worth sending by itself.
 
@@ -230,6 +231,39 @@ This part gets no report of its own. The person adds what it showed to the issue
 - **Ask:** "Switch it on again, and tell me when it has started. Is anything on? What voltage and current settings does it show?"
 - **Then:** `supply_status(full=true)`. **Expect:** every output is `off`. `setup` has its power-on setting. With `DEFAULT` the settings are Rigol's own, 0 V and the full current. With `LAST` they are the ones from before.
 - **If not:** if an output came on, **Stop**. If it doesn't connect, try once more, then **Stop**.
+
+## Part 6: by its own network port (45 minutes)
+
+Only if the supply has a network port, and only after parts 1 to 3 went well over USB. It can't be in the bench file twice, so its USB entry goes first. **Read [what owners report](../guide/rigol-dp800.md#over-your-network) before you start: the port can hang, and then only the power switch turns an output off.** Stay beside it for the whole part. Nothing is connected to any output, and only CH1 comes on, at 1 V and 0.1 A.
+
+**Before each turn-on, tell the person:** "If the supply seems frozen, a call fails or an output isn't as you expect, switch the supply off at its power switch at once. Don't wait for me." Then this part ends there. A failed call is expected only while they've pulled the cable for a step, and in the minute after it's back.
+
+**25. Add it.** Have Claude remove the USB entry and ask the supply with `bench_identify_network`, with its address and no link. Then add it with the same limits. Two prompts for the bench file, and one for the question. Call `bench_release(instruments=["supply"])` before each `bench_restart`, and reserve it again as in step 5 after the last one. **The report's time begins after that restart,** so write it down.
+- **Expect:** its model, and the serial number that it gave over USB. After the restart, `supply_status()` reads every output `off`.
+- **If not:** if nothing answers, or another model or serial number does, **Note it** and end the part here.
+
+**26. On for 20 idle minutes, then a stop. Prompt.** `supply_configure(channel="CH1", volts=1, amps=0.1)`, then `supply_preview_output_on(channels=["CH1"], timer_s=1800)`, then `supply_output_on` with its `arguments`.
+- **Before the call, ask:** "The prompt should name CH1 only, at 1 V and 0.1 A. It should also say that the supply's network port is known to hang, and that only its power switch then turns it off. Do you see that line?"
+- **Expect:** CH1 `on`. Then call nothing for 20 minutes.
+- **Then:** `supply_output_off()`. **Expect:** every output reads `off`.
+- **Ask:** "Is every output off? Do the keys still select an output?"
+- **If not:** if the call can't confirm off, have the person use the power switch at once. Then write down whether the keys still worked, how long the port had been idle, and what `bench_status()` says.
+
+**27. Does an output change as the connection comes and goes? Prompt.** Turn CH1 on as in step 26, with `timer_s=600`.
+- **Ask:** "Watch CH1, and pull the network cable out of the supply. Did anything change? Wait 40 seconds and plug it back in. Did anything change now?"
+- **Then:** `supply_status()`, up to three times. **Expect:** CH1 reads `on`, and the screen says the same.
+- **Ask:** "Did CH1 change as I read it?" No manual says what happens here, so write down what the person saw, whatever it was.
+- **Then:** `supply_output_off()`. **Expect:** every output reads `off`.
+- **If not:** as in step 26.
+
+**28. The cable out until the timer is due. Prompt.** Turn CH1 on as in step 26, with `timer_s=60`.
+- **Ask:** "Pull the network cable out now and leave it out. Tell me when 90 seconds have passed since CH1 came on. Is it still on?"
+- **Then:** `bench_status()`. **Expect:** CH1 is `unknown`, never `off`, and a notice says that its turn-off was due.
+- **Ask:** "Plug the cable back in, and watch CH1. Does it go off by itself, and how long does it take?"
+- **Expect:** it goes off, usually within about 30 seconds. Then `supply_status()` reads every output `off`, and the notice in `bench_status()` is gone.
+- **If not:** if CH1 is still on after a minute, `supply_output_off()`. If that can't confirm off either, the power switch.
+
+**Afterwards,** make a report of this part as in step 21, from the time that you wrote down in step 25. It says by itself that the supply was reached by its network port. **Did it hang?** Then write into the report what else is on that network, such as iPhones, and whether the lab machine runs avahi-daemon. If you want USB back, have Claude remove this entry and add the old one.
 
 ## Put it back
 

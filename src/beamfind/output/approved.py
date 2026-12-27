@@ -40,16 +40,19 @@ class ApprovedChange:
         # Until the caller says more: the worker takes a call that returns for done.
         self.outcome("unknown", {"reason": "the call gave no outcome"})
 
-    def stop_line(self, passed: str, stopped: str, wait_s: float = 0.0) -> str:
+    def stop_line(
+        self, passed: str, stopped: str, wait_s: float = 0.0, own_s=APPROVED_WAIT_S
+    ) -> str:
         """Asked right before each ON or live write: ``passed`` if the deadline is no more
         than ``wait_s`` away, ``stopped`` if the timer loop has, that it's too late if a
-        busy bus has held the call up on a network, else empty."""
+        busy bus has held the call up on a network, else empty. ``own_s`` is when that is on
+        an instrument's own port. The call still needs time after it, to read back."""
+        most, why = APPROVED_WAIT_S, "The bus was busy"
+        if getattr(self.ctx.transport, "own_port", False):
+            most, why = own_s, "Its port was busy, or it answers slowly"
         networked = getattr(self.ctx.transport, "networked", False)
-        if networked and self.ctx.authority.waited() > APPROVED_WAIT_S:
-            return (
-                f"The bus was busy, and it's been more than {APPROVED_WAIT_S:g} s since"
-                " your Yes."
-            )
+        if networked and self.ctx.authority.waited() > most:
+            return f"{why}, and it's been more than {most:g} s since your Yes."
         if self.timer.expired(self.plan, wait_s):
             return passed
         return stopped if self.timer.is_stopped() else ""

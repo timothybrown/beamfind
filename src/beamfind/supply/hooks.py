@@ -48,6 +48,8 @@ class SupplyHooks(ABC):
     # a key nor a command for that. It has no ``local_key``, and ``release_panel`` sends
     # nothing. A status and a turn-on's prompt say it.
     keys_return: ClassVar[str | None] = None
+    # What a turn-on's prompt says too, if the supply is on a network port of its own.
+    own_port: ClassVar[str | None] = None
     # Whether the switch may go on reading on after a trip.
     trip_reads_on: ClassVar[bool] = False
 

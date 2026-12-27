@@ -22,7 +22,7 @@ from beamfind.supply.hooks import SupplyWords
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
@@ -88,7 +88,7 @@ _ROWS = tuple(
 
 class RigolDP800(SeparateSwitchSupply):
     model = "rigol_dp800"
-    reached_by = (Usbtmc(),)
+    reached_by = (Usbtmc(), Vxi11(untried=True))
     models = _ROWS
     vid = "1ab1"
     catalog_file = "rigol_dp800.json"
@@ -112,6 +112,10 @@ class RigolDP800(SeparateSwitchSupply):
             " clear that."
         ),
         within_reach="keys",
+    )
+    # Owners report it, and that the panel can freeze with the port.
+    own_port = (
+        "Its network port is known to hang. Then only its power switch turns it off."
     )
     bench_sheet = "rigol-dp800"
     identity_sequence = IdentitySequence()
@@ -347,6 +351,8 @@ class RigolDP800(SeparateSwitchSupply):
 
     def panel_stop(self) -> str:
         """The keys work in remote (DP800 PG p. 2-121), but they can be locked."""
+        if self.on_own_port:
+            return "Use the power switch. If the network port hangs, the keys may too."
         return (
             "Use the power switch if you aren't sure what's on. Otherwise press the On/Off"
             " key of each output that's on, and only of those: it toggles."

@@ -11,7 +11,7 @@ On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP8
 
 **Learn this before you turn anything on. Each output has two keys: one selects it, and the other, On/Off, switches it.** On/Off is a toggle: pressed while the output is off, it turns it on.
 
-**To stop a DP800 at the panel. Not sure what's on? Use the power switch.** Otherwise press the **On/Off** key of each output that's on, and only of those.
+**To stop a DP800 at the panel. Not sure what's on? Use the power switch.** The same if it's on [its network port](#over-your-network) and seems to hang, or its screen and Beamfind disagree: don't go by the screen or the keys then. Otherwise press the **On/Off** key of each output that's on, and only of those.
 
 - If a key does nothing, use the power switch. These keys work while a computer has control (PG p. 2-121), but somebody can have locked them (UG p. 2-70).
 - Don't use the key for all outputs. It can turn them all on (UG p. 1-5).
@@ -19,7 +19,7 @@ On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP8
 
 **To stop it through Claude,** ask for `supply_output_off` or `bench_safe`. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow). Both work while another session holds the supply.
 
-**An output can stay on if Beamfind stops, the lab machine sleeps or the USB cable comes out.** The timer is Beamfind's, not the supply's.
+**An output can stay on if Beamfind stops, the lab machine sleeps or the USB cable comes out.** [Over your network](#over-your-network) the supply's port can hang as well. The timer is Beamfind's, not the supply's.
 
 **Never connect a battery, a charged capacitor bank or another supply to an output.** The supply can only give power, not take it in (UG p. III).
 
@@ -101,6 +101,7 @@ Leave everything disconnected for a first try. These settings fit the [example l
 | "… stays at 3.6 V, give or take 0.52 V, tighter than your limit." | It's already set lower, at the panel or from an earlier limit. Beamfind leaves it |
 | "… stays at 5.2 V, give or take 0.53 V, set at the supply." | It's on at the supply, though the bench file doesn't ask for it. Beamfind leaves it |
 | "If one doesn't come on, the others stay on without it." | You're turning on more than one |
+| "Its network port is known to hang. Then only its power switch turns it off." | The supply is on [its network port](#over-your-network). Stay near its power switch |
 | `high_voltage`: "CH1: 48 V, above your 30 V high-voltage line" | The output is above the bench file's [high-voltage line](bench-file.md) |
 
 **If the result says that an output may be on, or reads unknown, treat it as on. The same goes for an error.** Call `supply_output_off`. If you still can't confirm off, use the power switch.
@@ -145,7 +146,7 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
 
 **Beamfind runs this timer, not the supply.** Choose `timer_s` from 30 to 60,000 seconds, or `"none"`. A preview proposes `timer_default_s` from the bench file.
 
-**An output can stay on past its deadline.** Beamfind can't turn it off while its service is stopped, the lab machine sleeps or the USB cable is out. It tries again every 10 seconds, when the supply is back and after a restart. Have `~/.local/bin/beamfind doctor` check that the service keeps running after you log out.
+**An output can stay on past its deadline.** Beamfind can't turn it off while its service is stopped, the lab machine sleeps, the cable is out or the supply doesn't answer. It tries again every 10 seconds, when the supply is back and after a restart. Have `~/.local/bin/beamfind doctor` check that the service keeps running after you log out.
 
 - **An output that you turn on at the panel has no timer,** unless Beamfind's is still running for it. Once read, it's under `no_timer` in `bench_status`. One that's switched off and on again keeps its timer: only a turn-off by Beamfind that reads off ends it, or a new turn-on or live change that worked.
 - **If a turn-on or a change is uncertain,** the earliest deadline holds.
@@ -179,6 +180,25 @@ While a computer has control (remote), Rigol says that only the On/Off keys, the
 
 What you change at the panel, Beamfind finds at its next call.
 
+## Over your network
+
+**Use USB if you can. Over the network, only the power switch may be left to turn an output off.** Owners report that this supply's network port hangs, and that some supplies froze altogether, panel included, until somebody switched them off and on. An output that's on then stays on, past its timer too.
+
+Beamfind can use that port in place of USB. The A models have it from the factory, and the others with Rigol's LAN option (PG p. 2-25). **Nobody has tried it with Beamfind yet.** If you want it all the same:
+
+- **Stay near the power switch while anything is on,** and connect only what can stay powered without harm.
+- **Keep mDNS off that network.** Devices use it to find each other, and it's the likely cause: two owners traced the hang to it, and one who then kept it off the network saw none for a day. iPhones send it, and so does avahi-daemon, which many Linux machines run. **The lab machine may be one of them,** so stop avahi-daemon there or keep it off the port that leads to the supply. A network of its own for the two is best.
+- **There may be other causes.** One owner saw a hang after a reply that never came, and one after a connection had been open for 15 minutes with nothing sent. Beamfind keeps one open while it runs. Firmware 1.16 helped some owners, but it's no full cure.
+- **Anybody on your network can turn an output on,** with another program and without Beamfind's prompts. Keep the supply on a network you trust.
+- **A turn-on can take longer.** The prompt says 30 seconds after your Yes there, not 15. After that Beamfind sends no ON any more.
+- **Its address** is under Utility > I/O Config > LAN (UG p. 2-52). It gets one by DHCP unless you change that (UG p. 2-53), and **Def Cfg** there puts the network settings back (UG p. 2-55). Its [entry in the bench file](bench-file.md#an-instrument-on-its-own-network-port) has the rest.
+
+**If it hangs while an output is on, switch the supply off at its power switch.** Beamfind can't turn that output off. Once a call or a timer finds the port dead, `bench_status` shows every output as unknown, never as off, and nothing can be turned on. A stop that you asked for, or a timer that's due, goes on every 10 seconds, with a notice there until the outputs read off. A restart of Beamfind ends such a stop, but not the timer.
+
+**Once it's on again, don't turn on an output at the panel while that notice stands.** If that output is one of those that Beamfind is trying to stop, its next try turns it off. If Beamfind still refuses other calls after that, have Claude call `supply_output_off`. If that doesn't help either, switch the supply off and on.
+
+[Part 6 of the bench sheet](../bench-sheets/rigol-dp800.md#part-6-by-its-own-network-port-45-minutes) tries all this at 1 V.
+
 ## If you also have a Keithley
 
 | | Keithley 2220 or 2230 | Rigol DP800 |
@@ -196,7 +216,7 @@ What you change at the panel, Beamfind finds at its next call.
 
 - **Outputs wired in series or parallel.** On a DP832 Rigol allows only CH1 with CH2 or with CH3, never CH2 with CH3 (UG p. 2-8). Beamfind doesn't know of the wiring, and switches the outputs one after the other. Choose limits whose sum is safe, and say so in `wiring`.
 - **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, saved settings and presets, the recorder, the analyzer and the monitor.
-- **USB only.** Not LAN, RS232 or GPIB.
+- **Not over RS232 or GPIB.**
 - **CH2 of a DP821 or DP822 has remote sense,** which Beamfind doesn't read. Check it at the panel.
 - **Trigger outputs stay live.** On a supply with the trigger option, D0 to D3 can go on giving up to 3.5 V after `bench_safe` (UG p. 2-40). Results list them under `cannot_switch`.
 - **With a stopped fan no output comes on** (UG p. 2-4), and with OTP on, the supply turns outputs off when it gets too hot (UG p. 2-57). Beamfind sees only that they're off. Look at the screen.

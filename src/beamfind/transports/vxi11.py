@@ -334,6 +334,7 @@ class Vxi11Transport(Transport):
         self.waits_for_bus = False
         self._sleep = sleep
         self._door = adapter or link  # the link that opens with the connection
+        self.own_port = adapter is None  # so there's no bus that others use
         self._asked = link if answers else self._door  # the one that *IDN? goes to
         self._late_s = late_s
         # Whether the adapter is the right one, on this connection.

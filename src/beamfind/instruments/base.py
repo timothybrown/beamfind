@@ -968,6 +968,7 @@ class Driver:
     reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
     allow_usb_port: ClassVar[bool] = False
     over_network: ClassVar[bool] = False
+    on_own_port: bool = False  # whether its entry picks its own network port
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
@@ -1015,6 +1016,7 @@ class Driver:
         kind = kind_of(unit, type(self))
         self.untried = link_untried(type(self), kind)
         self.can_fail = CAN_FAIL.get(kind, ("USB",))
+        self.on_own_port = kind == "network"
         self.sleep = sleep
 
     @classmethod

@@ -115,6 +115,7 @@ from beamfind.workers import (
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
+OWN_PORT_S = 30.0  # after the Yes: what a turn-on reads first can take over 15 s
 TURN_OFF_S = 30.0
 ERRORS_MAX = 25  # the most that a call takes from a supply's list
 # What to say of something that can move an output by itself, by how it read.
@@ -841,6 +842,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """The arguments of a turn-on that the server words: what these outputs hold,
         and the text that the person approves."""
         lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
+        port = [self.own_port] if self.own_port and self.on_own_port else []
+        words = self.words
+        if self.on_own_port:
+            later = words.comes_on.replace("15 seconds", f"{OWN_PORT_S:g} seconds")
+            words = words._replace(comes_on=later)
         return {
             "expect": {o.output: Expect(volts=o.volts, amps=o.amps) for o in found},
             "high_voltage": high_voltage_text(
@@ -852,9 +858,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 found,
                 timer_s,
                 self.rated,
-                self.words,
+                words,
                 self.no_level.why,
-                self._standing_lines(),
+                [*port, *self._standing_lines()],
                 untested=ctx.unit.identity.unconfirmed,
                 can_fail=self.can_fail,
             ),
@@ -1013,11 +1019,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
                     raise ToolError(f"{one.output} isn't as you approved it.{also}")
-            stopped = change.stop_line(*TIMER_GONE)
-            if not stopped:
+            for output in outputs:
+                if stopped := change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S):
+                    break
                 self._withdraw(ctx)  # or an off would count if the link goes now
                 with self._energizing(ctx), ctx.optional_io(sent):
-                    self.send_on(ctx, outputs)
+                    self.send_on(ctx, [output])
         except NOT_SENT as error:
             stopped = self._why(error)
         if sent:
@@ -1228,7 +1235,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 for quantity in sorted(
                     targets, key=lambda q: getattr(after, q) > getattr(before, q)
                 ):
-                    if stopped := change.stop_line(*TIMER_GONE):
+                    if stopped := change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S):
                         break
                     value = getattr(after, quantity)
                     with ctx.optional_io(sent):

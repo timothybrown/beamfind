@@ -149,6 +149,11 @@ PGH03109-1110.
 
 - **Say first that this driver is written from Rigol's manuals, and that nobody has tried
   it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **Propose USB, even if it's on the network.** Owners report that its network port hangs,
+  at times with the panel. Then only the power switch turns an output off. If the user
+  wants the network all the same, say that first. They should stay near that switch, and
+  keep mDNS (iPhones, avahi-daemon, on the lab machine too) off that network. Its address
+  is under Utility > I/O Config > LAN (UG p. 2-52). Without an A it needs an option.
 - **Never connect a battery, a charged capacitor bank or another supply to an output.**
   This supply can't take power in (UG p. III). Ask before going on.
 - **Have the user see at the panel that these are off.** Beamfind sets nothing and turns
@@ -184,7 +189,8 @@ PGH03109-1110.
   and choose limits whose sum is safe.
 - **Beamfind runs its timer.** Tell the user the generator's conditions and have them make
   its check here too. A turn-on proposes 3600 s. For another, give `timer_default_s`.
-- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press the
+- **Stopping it at the panel:** if unsure, use the power switch. The same if it's on its
+  network port and seems to hang, or its screen and Beamfind disagree. Otherwise press the
   On/Off key beside each output that's on, and only those. It toggles: on an output that's
   off, it turns it on. If a key does nothing, somebody may have locked it (UG p. 2-70): use
   the power switch. Don't use the key for all outputs: it can turn them all on (UG
@@ -279,13 +285,14 @@ Guide*, 34401-90004). Before the call:
 ## On a network port of its own
 
 For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module, an AFG3021B, or an AFG2021 with option GL. All have USB too, and the AFGs GPIB: see
-"Behind a network adapter". Ask the user which one they want, since only one can be
-in the bench file. For the network, ask for the instrument's own IPv4 address, from its
-network menu (an AFG's: Utility, I/O Interface, Ethernet). It should be a fixed one. Tell
-them that everybody on that network can operate it too, and turn a generator on, without a
-password and without Beamfind's prompts. Then call `bench_identify_network` without `link`,
-with `sends` and `note` from the driver's row in `supported` that connects by network. If
+module, an AFG3021B, an AFG2021 with option GL, or a Rigol DP800, for which you propose
+USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a
+network adapter". Ask the user which one they want, since only one can be in the bench
+file. For the network, ask for the instrument's own IPv4 address, from its network menu
+(an AFG's: Utility, I/O Interface, Ethernet). It should be a fixed one. Tell them that
+everybody on that network can operate it too, and turn an output on, without a password
+and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with
+`sends` and `note` from the driver's row in `supported` that connects by network. If
 nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter

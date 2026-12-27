@@ -1,18 +1,21 @@
-"""An instrument on a network port of its own: the 34461A, through the real service, the real
-transport and a pretend port."""
+"""An instrument on a network port of its own: the 34461A, and a Rigol supply whose port dies,
+through the real service, the real transport and a pretend port."""
 
 from contextlib import asynccontextmanager
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
 from beamfind import daemon
 from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.vxi11 import SimGateway
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus, reachable
 from tests.test_app_swap import write_bench
+from tests.test_behind_adapter import pass_time
 from tests.test_server import connected, new_session, running, settle
 from tests.test_setup_tools import edit, edited, served, text
 
@@ -42,15 +45,15 @@ def on_a_port(clock, serial=SERIAL, sim=Sim34461A):
 
 
 @asynccontextmanager
-async def bench(tmp_path, entry=ENTRY):
-    b = on_a_port(FakeClock())
+async def bench(tmp_path, entry=ENTRY, b=None, confirms=True):
+    b = b or on_a_port(FakeClock())
     path = tmp_path / "bench.toml"
     path.write_text(f'state_dir = "{tmp_path / "state"}"\n{entry}')
     b.app = daemon.build_app(
         path,
         drivers_dir=tmp_path / daemon.DRIVERS_FOLDER,
         simulate=True,
-        sims={"meter": b.server},
+        sims={"out" if entry == SUPPLY else "meter": b.server},
         monotonic=b.clock.monotonic,
         boot=b.clock.monotonic,
         sleep=b.clock.sleep,
@@ -58,7 +61,10 @@ async def bench(tmp_path, entry=ENTRY):
         hand_back_poll_s=None,
     )
     session = new_session()
-    async with running(b.app, session), connected(b.app, "legacy", session) as client:
+    async with (
+        running(b.app, session, confirms=confirms),
+        connected(b.app, "legacy", session) as client,
+    ):
         await settle(b.app)
 
         async def call(name, **arguments):
@@ -145,6 +151,61 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
             b.app.request_hand_backs()
             await settle(b.app)
             assert not b.meter.sim.remote
+
+
+SUPPLY = f"""
+[units.out]
+driver = "rigol_dp800"
+address = "{ADDRESS}"
+instrument_serial = "1234567"
+unconfirmed = true
+wiring_date = 2026-12-26
+limits = {{ CH1 = {{ volts = 5, amps = 1 }}, CH2 = {{ volts = 5, amps = 1 }} }}
+wiring = {{ CH1 = "nothing" }}
+"""
+HANGS = "Its network port is known to hang. Then only its power switch turns it off."
+
+
+@pytest.mark.parametrize("dead", ["opens a link", "takes nobody"])
+async def test_an_output_whose_port_died_is_not_off_until_the_supply_says_so(
+    tmp_path, dead
+):
+    """Also after a restart. Then the timer goes on until the supply is back."""
+    clock = FakeClock()
+    b = on_a_port(clock, "1234567", partial(SimRigolDP800, "DP821"))
+    sim, hears = b.meter.sim, b.meter.sim.handle
+    async with bench(tmp_path, SUPPLY, b, confirms=False):
+        await b.call("out_configure", channel="CH1", volts=1)
+        for timer in ("none", 60):
+            on = {"channels": ["CH1"], "timer_s": timer}
+            seen = await b.call("out_preview_output_on", **on)
+            args = seen.structured_content["arguments"]
+            assert HANGS in args["notes"] and "take 30 seconds" in args["notes"][1]
+        assert not (await b.call("out_output_on", **args)).is_error
+        if dead == "opens a link":
+            sim.handle = lambda message: None
+        else:
+            b.server.reachable = False
+            b.server.hang_up()
+        stopped = await b.call("bench_safe")
+        said = str(stopped.structured_content)
+        assert "'outputs': {'CH1': 'unknown'" in said, said
+        way = "Use the power switch. If the network port hangs, the keys may too."
+        way += "" if dead == "opens a link" else " Then check that"  # and not before it
+        assert way in said and "at its panel" not in said, said
+    left = b.app.unfinished["out"]  # of the timer and of the stop
+    assert "CH1 (due at" in left and ") and CH2 is off" in left, left
+    async with bench(tmp_path, SUPPLY, b):
+        await pass_time(b, b, 60)
+        [unit] = (await b.call("bench_status")).structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown"
+        sim.power_cycle()
+        sim.panel_output_key("CH1")  # too early, which the supply's page warns of
+        sim.handle, b.server.reachable = hears, True
+        b.server.hang_up()
+        for _ in range(2):
+            await pass_time(b, b, 10)
+        assert not sim.channel("CH1").output
 
 
 DVM = ENTRY.replace("units.meter", "units.dvm")

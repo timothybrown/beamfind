@@ -264,6 +264,8 @@ PREPARE_S = 30.0
 # The most that a setting may wait on a network, where its instrument's bus can be busy, for
 # one with outputs. So no turn-on comes on late. A stop has all of its time.
 NETWORK_SET_S = 5.0
+# The same for sending a question on a port of its own, which may be dead: a stop waits too.
+NETWORK_ASK_S = 10.0
 # What to look at when nobody answers at an instrument's own network port.
 OWN_PORT_STEP = (
     "check that it's switched on, that its network menu shows {}, and that no other"
@@ -1956,16 +1958,17 @@ class SequenceContext:
         else:
             send = transport.send
             message = payload
-        deadline = self._io_deadline(text)
+        send_by = deadline = self._io_deadline(text)
         if (
-            kind == "set"
+            (kind == "set" or getattr(transport, "own_port", False))
             and isinstance(payload, str)
             and self._worker._networked
             and self._worker._output_bearing
             and not takes_time
             and self.authority.route != "safe"
         ):
-            deadline = min(deadline, self._worker._clock() + NETWORK_SET_S)
+            most = NETWORK_SET_S if kind == "set" else NETWORK_ASK_S
+            send_by = min(deadline, self._worker._clock() + most)
         self._tell_if_stop(transport)
         contract = expect
         if contract is not None and deadline_s is not None:
@@ -1981,7 +1984,7 @@ class SequenceContext:
         if look is not None and hasattr(transport, "last_look"):
             transport.last_look = look  # last, since only ``send`` takes it out
         try:
-            send(message, deadline)
+            send(message, min(send_by, deadline))
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
@@ -3786,8 +3789,13 @@ class InstrumentWorker:
 
     def _by_hand(self) -> str:
         """How to stop an instrument that Beamfind can't."""
-        way = "Stop it at its panel, or switch its power off."
-        return f"{way} {self._driver.panel_stop()}".rstrip()
+        way = "Stop it at its panel, or switch its power off. "
+        return f"{'' if self._port_hangs else way}{self._driver.panel_stop()}".rstrip()
+
+    @property
+    def _port_hangs(self) -> bool:
+        """Whether its own network port is known to, and then its panel may be dead too."""
+        return bool(getattr(self._driver, "own_port", "")) and self._driver.on_own_port
 
     def _may_go(self, item: _Item) -> bool:
         """Whether an instrument whose commands the user hasn't accepted takes this."""
@@ -3853,11 +3861,14 @@ class InstrumentWorker:
                 raise
             generation = self.state.generation
             if item.writes:
+                by_hand = ", stop at the panel."
+                if self._port_hangs:
+                    by_hand = f": {self._by_hand()}"
                 # A unit with outputs: say what still turns them off (the turn-off
                 # rule); one without has none to turn off.
                 turning_off = (
                     ". Try bench_safe to stop all switchable outputs. Check that they"
-                    " read off. If that fails, stop at the panel."
+                    f" read off. If that fails{by_hand}"
                     if self._output_bearing
                     else ""
                 )
@@ -4649,7 +4660,9 @@ class InstrumentWorker:
         if health is Health.QUARANTINED and self._reopens:
             return A_STOP_OPENS_IT
         if health is Health.ABSENT and self.unit.address and not self.unit.link:
-            return f"{OWN_PORT_STEP.format(self.unit.address)}. The next call connects again"
+            first = f"{self._by_hand()} Then " if self._port_hangs else ""
+            look = OWN_PORT_STEP.format(self.unit.address)
+            return f"{first}{look}. The next call connects again"
         if health is Health.ABSENT and self._driver.absent_next_step is not None:
             return self._driver.absent_next_step
         return NEXT_STEPS[health]

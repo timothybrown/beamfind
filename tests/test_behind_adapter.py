@@ -74,8 +74,8 @@ CH2 = { volts = 8, amps = 1 }
 CH1 = "nothing"
 """,
     sim=lambda clock: SimRigolDP800("DP821", serial="0", clock=clock.monotonic),
-    on=lambda sim: sim._switch_one("CH1", True),
-    live=lambda sim: sim.channel("CH1").output,
+    on=lambda sim, names=("CH1", "CH2"): [sim._switch_one(n, True) for n in names],
+    live=lambda sim: any(sim.channel(name).output for name in ("CH1", "CH2")),
     set_up=("configure", {"channel": "CH1", "volts": 5, "amps": 0.5}),
     turn_on=("output_on", {"channels": ["CH1"]}),
     stop="output_off",
@@ -123,7 +123,7 @@ CH1 = { high = 5, low = -5, load = 50 }
 CH1 = "nothing"
 """,
         sim=lambda clock: generator_there(clock, model),
-        on=lambda sim: sim._set_output(True, "panel"),
+        on=lambda sim, names=(): sim._set_output(True, "panel"),
         live=lambda sim: sim.output_on,
         set_up=("configure", {"amplitude": 0.5, "frequency": 1000}),
         turn_on=("output_on", {"channels": ["CH1"]}),
@@ -156,6 +156,9 @@ def on_port(rig, cls, needs):
     return SimpleNamespace(**{**vars(rig), **own})
 
 
+SUPPLY_PORT = on_port(
+    SUPPLY, "SupplyOnPort", "if Beamfind, the computer or the network fails."
+)
 BUS_RIGS = [
     pytest.param(SUPPLY, id="supply"),
     pytest.param(GENERATOR, id="generator"),
@@ -163,12 +166,7 @@ BUS_RIGS = [
 ]
 RIGS = [
     *BUS_RIGS,
-    pytest.param(
-        on_port(
-            SUPPLY, "SupplyOnPort", "if Beamfind, the computer or the network fails."
-        ),
-        id="supply-port",
-    ),
+    pytest.param(SUPPLY_PORT, id="supply-port"),
     *(
         pytest.param(
             on_port(rig, rig.cls, "computer awake and the network connected."),
@@ -198,6 +196,7 @@ class Bus:
         self.in_use = {}  # procedures that get error 11, each until then
         self.muted = False  # whether the instrument hears and does nothing
         self.stuck = False  # whether its output comes on again after an OFF
+        self.slow = []  # how long it takes for each of the next messages, in seconds
         self.names = []  # what it answers first when it's asked who it is, None for nothing
         self.hears, self.sim.handle = self.sim.handle, self._handle
         self.when = {}  # what happens as a message with these bytes comes
@@ -225,6 +224,7 @@ class Bus:
     def _handle(self, message):
         if self.muted:
             return
+        self.clock.sleep(self.slow.pop() if self.slow else 0)
         if message != b"*IDN?\n" or not self.names:
             self.hears(message)
             if self.stuck and self.rig.is_off(message.decode().strip()):
@@ -573,10 +573,13 @@ async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
 
 
 @pytest.mark.parametrize("rig", RIGS)
-@pytest.mark.parametrize("how", ["held", "in use", "held before", "in use, live"])
+@pytest.mark.parametrize(
+    "how", ["held", "in use", "held before", "in use, live", "slow", "too slow"]
+)
 async def test_no_turn_on_comes_late(bench, rig, how):
     """Another instrument takes the bus just as the approved turn-on is sent, or an
-    approved live change."""
+    approved live change. On a port of its own a supply may also be slower to answer, but a
+    question that isn't taken ends the call soon."""
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus)
@@ -592,14 +595,24 @@ async def test_no_turn_on_comes_late(bench, rig, how):
             assert not (await call(tool, **args)).is_error
             tool, args = "set_live", await rig.to_042(call)
             bus.when[b"0.42"] = taken
+        elif "slow" in how:
+            bus.slow = [4] * (5 if how == "slow" else 8)
         elif how == "held before":  # at a question on the way there
             bus.when[rig.asks_on] = lambda: bus.hold(25)
         else:
             bus.when[rig.on_bytes] = taken
         began = now()
         said = text(await call(tool, **args))
-        assert now() - began < (35 if how == "held before" else 15)
+        own, slow = rig.link != LINK, "slow" in how
+        dropped = own and how == "held before"  # its question isn't taken in time
+        if slow or dropped:
+            assert now() - began < (45 if slow else 15)
+        else:
+            assert now() - began < (35 if how == "held before" else 15)
         ended = [each["status"] for each in call.app.journal.operations()]
+        if how == "slow" and rig.cls == "SupplyOnPort":
+            assert ended == ["done"] and bus.live, said
+            return
         if how == "in use, live":
             assert ended == ["done", "failed"] and "Nothing was changed" in said, said
             return
@@ -607,10 +620,29 @@ async def test_no_turn_on_comes_late(bench, rig, how):
             assert "may be on" in said and "bus was busy" in said, said
         else:
             assert ended in ([], ["failed"]) and "may be on" not in said, said
+            why = "or it answers slowly" if own else "The bus was busy"
+            assert why in said or dropped or not (slow or how == "held before"), said
         bus.hold(0)
         bus.in_use.clear()
         assert not (await call(rig.stop)).is_error
         assert not bus.live and not bus.heard(rig.is_on)
+
+
+async def test_no_second_on_comes_late(bench):
+    """A supply's port takes the first ON in time, but so slowly that the next is too late."""
+    bus = Bus(SUPPLY_PORT)
+    async with bench(bus) as call:
+        for name in ("CH1", "CH2"):
+            await call("configure", channel=name, volts=1, amps=0.5)
+        seen = await call("preview_output_on", channels=["CH1", "CH2"], timer_s=300)
+        assert not seen.is_error, text(seen)
+        late = bus.clock.monotonic() + 31
+        bus.slow = [3] * 6
+        bus.when[b"CH1,ON"] = lambda: bus.clock.sleep(late - bus.clock.monotonic())
+        said = text(await call("output_on", **seen.structured_content["arguments"]))
+        assert "CH1 is on, CH2 is not" in said and "30 s since your Yes" in said, said
+        assert bus.sim.channel("CH1").output and not bus.sim.channel("CH2").output
+        assert not (await call("output_off")).is_error
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)
@@ -629,7 +661,7 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
         there = rig.another_there(bus.clock, *rig.others[which])
         ours, other = bus.device, OnTheBus(there, bus.clock)
         bus.server.devices[LINK] = other
-        rig.on(there)
+        rig.on(there, ["CH1"])  # the timer's
         state = call.app.workers["out"].state
         connection = state.generation
         state.remote = "unknown"  # a panel not given back, which isn't this one's

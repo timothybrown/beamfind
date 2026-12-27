@@ -135,7 +135,7 @@ Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#
 
 ## An instrument on its own network port
 
-The [Keysight 34461A](meter.md#the-keysight-34461a), the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network) and the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that, and an AFG2021 option GL. The instrument has to speak VXI-11, as these do. The entry then looks like this:
+The [Keysight 34461A](meter.md#the-keysight-34461a), the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network), the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib) and the [Rigol DP800 supplies](rigol-dp800.md#over-your-network) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that, an AFG2021 option GL, and a DP800 without an A Rigol's LAN option. For a DP800, use USB if you can. The instrument has to speak VXI-11, as these do. The entry then looks like this:
 
 ```toml
 [units.meter]
@@ -154,10 +154,11 @@ vm_comp = "nothing"
 
 - **For a scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so.
 - **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel.
+- **For a Rigol DP800,** use USB if you can: [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB. Leave out `current_jack`.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
-- **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator on.** Keep it on a network you trust, and don't make it reachable from the internet.
+- **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator or a supply on.** Keep it on a network you trust, and don't make it reachable from the internet.
 - **Give it a fixed address,** in your router or on the instrument. If its address changes, tell Claude the new one. If another instrument gets the old one, Beamfind asks that one who it is, and nothing else.
-- **Other programs can use it between Beamfind's calls,** unless it allows only one connection at a time: Beamfind keeps one open while it runs. During a call Beamfind asks for its lock, which stops only other VXI-11 programs, and not on every instrument. If another program changes a setting while Beamfind holds the instrument, up to 3 minutes after a setting of its own, Beamfind takes that for somebody at the panel: approve `bench_reclaim` to go on. On a generator it doesn't notice.
+- **Other programs can use it between Beamfind's calls,** unless it allows only one connection at a time: Beamfind keeps one open while it runs. During a call Beamfind asks for its lock, which stops only other VXI-11 programs, and not on every instrument. If another program changes a setting while Beamfind holds the instrument, up to 3 minutes after a setting of its own, Beamfind takes that for somebody at the panel: approve `bench_reclaim` to go on. On a generator or a Rigol supply it doesn't notice.
 - **Use one way at a time,** USB or network. A second entry for the same instrument is refused.
 - **No USB field, line setting, `link` or `gateway_serial`** goes with these.
 
