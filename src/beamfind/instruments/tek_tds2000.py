@@ -114,6 +114,7 @@ def _rows(
 # product numbers. These are from programs that people have published, each beside the
 # model's name, but for 0369, which only stands beside "TDS2000". A TBS 1032B was seen with
 # 0368, the TDS 2014B's. Any model is found by any of them, and *IDN? says which it is.
+# untested: tds2000-usb-ids
 _ROWS = (
     *_rows("TDS 1001B", 2, 40, 500e6, "0362"),
     *_rows("TDS 1002B", 2, 60, 1e9, "0363"),
@@ -190,6 +191,7 @@ _IN_A_WINDOW = (
     ),
 )
 _CURRENT_PROBES = (0.2, 1, 2, 5, 10, 50, 100, 1000)  # PM p. 2-53
+# untested: tds2000-count
 _STEP_DIV = 0.2  # how far a position goes, and back, to set the count to 0
 BUSY_S, BUSY_POLL_S = (
     3.0,
@@ -226,6 +228,7 @@ class TekTDS2000(TekTDSScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    # untested: tds2000-count
     unsure = "whether its count of recordings goes back to 0 when it should"
     absent_next_step = (
         "check that the scope is switched on and its rear USB port is connected. An early"
@@ -388,6 +391,7 @@ class TekTDS2000(TekTDSScope):
     def zero_count(self, ctx: SequenceContext) -> None:
         """The manual speaks of a new position, so the first channel that's on goes a little
         way off and back. Its old record is about to be replaced."""
+        # untested: tds2000-count
         names = self._row(ctx).channel_names()
         ch = next((name for name in names if self.channel_on(ctx, name)), names[0])
         n = self._channel(ctx, ch)
@@ -581,6 +585,7 @@ class TekTDS2000(TekTDSScope):
     # Screen
 
     def _picture(self, ctx: SequenceContext) -> dict[str, str]:
+        # untested: tds2000-picture
         return {"port": "USB", "format": "BMP", "layout": "PORTRait"}
 
     def outputs_inventory(self) -> list[str]:

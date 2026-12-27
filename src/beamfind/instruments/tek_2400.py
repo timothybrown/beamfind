@@ -609,6 +609,7 @@ class Tek2400(AnalogScope):
                 " after the delay, and it waits for its trigger"
             )
         shown = _shown(s) or [""]
+        # untested: tek-2465b-cursors-on-ch3
         # Whose they are with only CH3 or CH4 shown, nobody has seen.
         of = shown[0] if volts and shown[0] in CHANNELS[:2] else None
         if reading.value is not None and divisions is not None:
@@ -633,6 +634,7 @@ class Tek2400(AnalogScope):
         """What a cursor reading is in, if the settings account for it: divisions times a
         scale, or with RATIO in the readout percent of five divisions."""
         if ratio:
+            # untested: tek-2465b-degrees
             if mode == "frequency":
                 return None  # degrees, says the guide's user manual; nobody has seen it
             return "%" if _close(value, divisions / 5 * 100) else None
@@ -651,6 +653,7 @@ class Tek2400(AnalogScope):
         of_five = divisions / 5 * (100 if mode == "time" else 360)
         if ratio is None and _close(value, of_five):
             return None
+        # untested: tek-2465b-magnifier
         # Whether the scope counts the magnifier into its number, nobody has seen.
         scales = (
             (scale, scale / 10) if _switch(s.get("HORizontal MAGnify")) else (scale,)

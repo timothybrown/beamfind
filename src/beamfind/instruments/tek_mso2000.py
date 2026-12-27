@@ -416,6 +416,7 @@ class TekMSO2000Family(TekScope):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
     model = "tek_mso2000"
+    # untested: mso2000-network
     reached_by = (Usbtmc(), Vxi11(untried=True))  # the DPO2CONN module (Prog 1-2)
     models = TEK_ROWS
     trigger_state_notice = TRIGGER_STATE_NOTICE
@@ -518,6 +519,7 @@ class TekMSO2000Family(TekScope):
                 unit=self.unit.name,
                 command=f"{ch}:PRObe:ID:TYPE?",
             )
+        # untested: mso2000-probe-ratio
         if probe != NO_PROBE:
             raise ToolError(
                 f"{ch} reports {probe!r}. Beamfind assumes this probe sets its own"
@@ -526,6 +528,7 @@ class TekMSO2000Family(TekScope):
             )
 
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
+        # untested: mso2000-probe-ratio
         return self._probe_type(ctx, ch) == NO_PROBE
 
     def _probe_type(self, ctx: SequenceContext, ch: str) -> str | None:
@@ -654,6 +657,7 @@ class TekMSO2000Family(TekScope):
         refer to auxiliary hardware (Prog 2-314–315), which no Plan 2 row
         establishes (Design 5.2, 6)."""
         text = _upper(reply)
+        # untested: mso2000-aux-trigger
         if text == "LINE":
             return "line"
         return text if self._row(ctx).source_number(text) is not None else None
@@ -1203,6 +1207,7 @@ class TekMSO2000Family(TekScope):
         off."""
         for line in lines:
             n = self._line(ctx, line)
+            # untested: mso2000-lines-off
             on = _word(self._q(ctx, "digital.select", n), _LINE_SELECTION)
             if on is None:
                 raise ToolError(

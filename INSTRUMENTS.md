@@ -85,7 +85,7 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
 
-The `tek_mso2000` driver uses USBTMC, or VXI-11 [over your network](guide/scope.md#over-your-network) with Tektronix's DPO2CONN module, which nobody has tried yet. The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
+The `tek_mso2000` driver uses USBTMC, or VXI-11 [over your network](guide/scope.md#over-your-network) with Tektronix's DPO2CONN module, which nobody has tried yet. <!-- untested: mso2000-network --> The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
 
 | Model | Analog channels | Bandwidth | Bench-checked firmware |
 |---|---:|---:|---|
@@ -138,9 +138,9 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 **Tried on one TDS 784C,** a 754C that was upgraded to a 784C, with firmware v5.0e (2026-12-25): settings, recordings, screenshots and setups, and an input at 50 Ω (2026-12-26), but not Force Trig at the panel. Nobody has tried a TDS 540C or an ordinary 754C: their commands come from Tektronix's manual. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds.md) would confirm another one.
 
-- **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet.
+- **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet. <!-- untested: tek-tds-540c-picture -->
 - **An input at 50 Ω takes 5 V rms and no more.** Claude can switch it on, without an approval prompt, and has to give the highest voltage there.
-- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
+- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model. <!-- untested: tek-tds-other-models -->
 
 ### Tektronix TDS1000B to TBS1000B (`tek_tds2000` driver)
 
@@ -181,7 +181,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 **Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's manual. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds2000.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds2000.md) would confirm it.
 
-- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
+- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes). <!-- untested: tds2000-usb-ids -->
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
 
 ### Rigol DS1000Z (`rigol_ds1000z` driver)
@@ -196,7 +196,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 **We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-ds1000z.md) says what it can do, and the [bench sheet](bench-sheets/scope-ds1000z.md) would confirm it.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
+- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
 
 ### Rigol DHO800 and DHO900 (`rigol_dho800` driver)
 

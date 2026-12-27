@@ -15,6 +15,8 @@ point, a guess. They end at 500 ps a division, and their lower sample rates put 
 acquisition at 25, 50, 100 and 100 ns, and at 25, 25, 50 and 50 ns. The rates are from p. 2-10
 of the Performance Verification and Specifications, 070-9874-02, and that 50 points a
 division need them is what the bench's 784C showed. Not yet settled on the bench.
+untested: tek-tds-fast-limits
+untested: tek-tds-540c-picture
 
 One message can have several commands. A word that isn't known gets event 113, and the rest
 of that message is lost with it. A question that is lost that way is never answered, and
