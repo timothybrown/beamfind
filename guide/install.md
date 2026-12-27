@@ -157,7 +157,7 @@ For a **Rigol DHO800 or DHO900 scope**, plug its USB cable in, or tell Claude th
 
 For a **Siglent SDS800X HD scope**, plug its USB cable in. The same goes for it as for the Rigols, and [its page](siglent-sds800x-hd.md) has the rest.
 
-For a **Siglent SDG2000X or SDG1000X generator**, connect its network port and tell Claude its IPv4 address: [here's where to find it](siglent-sdg.md#connect-it). USB works too, but owners have had trouble with it on Linux. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Read [how to stop it](siglent-sdg.md#read-this-first) first, and find its two Output keys.
+For a **Siglent SDG2000X or SDG1000X generator**, connect its network port and tell Claude its IPv4 address: [here's where to find it](siglent-sdg.md#connect-it). USB works too, but owners have had trouble with it on Linux. <!-- untested: sdg-network-first --> We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Read [how to stop it](siglent-sdg.md#read-this-first) first, and find its two Output keys.
 
 For a **Keysight 34461A**, plug its USB cable straight in: it needs no serial cable. Or connect its network port, and tell Claude the IPv4 address from its network menu. Claude Code then asks you before Beamfind connects. Its driver is written from Keysight's manual, and nobody has tried it on a real one. Claude asks whether you accept that. Look which current jack holds a lead, front and rear, and what's on the rear VM Comp connector. Beamfind doesn't measure current with it ([why](meter.md#the-keysight-34461a)). <!-- untested: k34461a-no-current -->
 

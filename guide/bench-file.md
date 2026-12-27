@@ -92,7 +92,7 @@ AUX_OUT = "nothing"                  # Aux In/Out on the back
 CLOCK_OUT = "nothing"                # 10 MHz In/Out on the back
 ```
 
-Over USB it has `usb_serial` in place of `address`. **The two sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. What's said above about `load` holds here too, for each channel. [Its page](siglent-sdg.md) has the rest.
+Over USB it has `usb_serial` in place of `address`. **The two sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. <!-- untested: sdg-rear-sockets --> With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. What's said above about `load` holds here too, for each channel. [Its page](siglent-sdg.md) has the rest.
 
 ## Load limits and USB port
 
@@ -181,7 +181,7 @@ vm_comp = "nothing"
 - **For a Tektronix scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so. <!-- untested: mso2000-network -->
 - **For a Rigol DHO800 or DHO900,** `driver` is `"rigol_dho800"`, with `unconfirmed = true` and `[units.scope.wiring]` as over USB. Leave out `current_jack`.
 - **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
-- **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB.
+- **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB. <!-- untested: sdg-network-first -->
 - **For a Rigol DP800,** use USB if you can: [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB. Leave out `current_jack`.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
 - **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator or a supply on.** Keep it on a network you trust, and don't make it reachable from the internet.

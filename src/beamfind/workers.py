@@ -389,6 +389,7 @@ class UnitState:
     # Set under the worker's lock (``commit_barrier``), before anything can use that
     # identity: ``App.retire_unidentified`` goes by it.
     ever_identified: bool = False
+    # untested: sdg-harmonics-unread
     # How often it was gone from USB, or no connection to it could be opened. A link that's
     # let go after a lost reply doesn't count.
     away: int = 0
@@ -3392,6 +3393,7 @@ class InstrumentWorker:
         """
         self._close()
         state = self.state
+        # untested: sdg-harmonics-unread
         state.away += not self._networked
         state.snapshot = None
         state.snapshot_at = None
@@ -4308,6 +4310,7 @@ class InstrumentWorker:
         tried: str | None = None
         command = ctx._in_flight
         opening = error is not None and stage == "open"
+        # untested: sdg-harmonics-unread
         self.state.away += opening or (gone is not None and not self._networked)
         if gone is not None:
             tried = self._lost(item, ctx, gone)
