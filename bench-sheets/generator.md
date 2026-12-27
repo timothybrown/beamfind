@@ -182,7 +182,7 @@ You can do this part alone, or after the others. It needs a generator with a net
 **18. Add it.**
 - **Ask:** "Is CH1's light off, and is nothing connected to CH1 but a high-impedance input? Take the USB cable out and plug the network cable in. Press **Utility**, **I/O Interface**, **Ethernet**. If there's no IP address, set DHCP to On. What's the address?"
 - If the generator is in the bench file already, plug its USB cable in once more, remove that entry with CH1 off, and take the cable out again.
-- **Then:** `bench_identify_network` with that address and no link, and add it as `afg`, with CH1 from −0.5 V to +0.5 V and `high_z`. Claude asks whether you accept a link that nobody has tried. Restart Beamfind when Claude says so.
+- **Then:** `bench_identify_network` with that address and no link, and add it as `afg`, with CH1 from −0.5 V to +0.5 V and `high_z`. On an AFG3021B Claude asks whether you accept a driver that nobody has confirmed. Restart Beamfind when Claude says so.
 - **Expect:** its model, and the serial number on its label. `afg_status()` gives the settings on the screen, with CH1 `off`, and `bench_status()` has a notice that nobody has tried it that way (on an AFG3021B, that its driver is from the manual).
 - **Ask:** "Did CH1's light or the screen change as Beamfind connected? Do the keys still work? Try **Utility**."
 - **If not:** if CH1 came on, **Stop**. If nothing answers, check the address and the cable, try once more, and **Note it**.
@@ -190,10 +190,10 @@ You can do this part alone, or after the others. It needs a generator with a net
 **19. On and off. Prompt.** Steps 2 to 4, then 6 to 8.
 - **Expect:** as there. The prompt says that turning off needs the network connected, and doesn't mention USB.
 
-**20. Load a long waveform, with CH1 off.** Claude writes a text file on the lab machine with 131,072 lines, whole numbers that rise evenly from 0 to 16382. Then `afg_arb_load(file="<its full path>")` and `afg_configure(channel="CH1", shape="edit")`
+**20. Load a long waveform, with CH1 off.** This replaces the waveform in the generator's edit memory: if it's still needed, save it to a free user slot with `afg_arb_save` first, which has a prompt of its own. Claude writes a text file on the lab machine with 131,072 lines, whole numbers that rise evenly from 0 to 16382. Then `afg_arb_load(file="<its full path>")` and `afg_configure(channel="CH1", shape="edit")`
 - **Expect:** `points` is 131072, with no error. Write down how long the load took.
 - **Ask:** "Does the screen show a rising ramp?"
-- **If not:** switch the generator off and on, and **Note it**.
+- **If not:** switch the generator off and on, check that CH1's light is off before you go on, and **Note it**.
 
 **21. Pull the network cable while CH1 is on. Prompt.** Step 4, then step 15, with the network cable in place of the USB cable.
 - **Expect:** CH1 is `unknown` with the cable out, never `off`. Its light stays on past the 120 seconds.
@@ -209,7 +209,7 @@ Then go to [Put it back](#put-it-back), and say in the report that this was the 
 
 ## Part 7: by GPIB (20 minutes)
 
-You can do this part alone too. It needs a generator with a GPIB socket and an adapter that speaks VXI-11 and answers `*IDN?` itself. Close every other program that uses the bus.
+You can do this part alone too. It needs a generator with a GPIB socket and an adapter that speaks VXI-11 and answers `*IDN?` itself. [Anybody on your network can turn it on](../guide/generator.md#over-your-network-or-gpib), so use a network you trust. Close every other program that uses the bus. **Nothing else on that adapter may be on:** step 24 pulls its cable, and then Beamfind can't turn off any of them.
 
 **23. Add it.**
 - **Ask:** "Is CH1's light off, and is nothing connected to CH1 but a high-impedance input? Press **Utility**, **I/O Interface**, **GPIB**. What's the address there? Does **Configuration** say **Talk/Listen**? What's the adapter's IP address?"
@@ -222,7 +222,7 @@ You can do this part alone too. It needs a generator with a GPIB socket and an a
 - **If not:** as there.
 
 **25. Switch it off and on,** as in step 17.
-- **Expect:** `afg_status()` fails while it's off, and answers once it has started. If it says that the generator was set aside, call `afg_output_off()` first.
+- **Expect:** `afg_status()` fails while it's off, and answers once it has started. CH1's light is off before you go on. If it says that the generator was set aside, call `afg_output_off()` first.
 - **If not:** as in step 17.
 
 Then go to [Put it back](#put-it-back), and say in the report that this was GPIB, and which adapter. What part 6 says at its end about an upload cut short holds here too: nobody knows, so don't try it on purpose.

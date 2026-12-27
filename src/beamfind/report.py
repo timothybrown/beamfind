@@ -379,9 +379,9 @@ _WRITTEN = (
 
 def _pattern(word: str, kind: str) -> str | None:
     """A pattern that finds ``word`` in any case, with or without separators, or an address
-    with ``.``, ``-``, ``_`` or a space between its numbers. A short one
-    is found only as a whole word, and a number never inside a longer one. None for a
-    serial number that would match ordinary words or readings."""
+    with ``.``, ``-``, ``_`` or a space between its numbers. A short one is found only as a
+    whole word, and a number never inside a longer one. None for a serial number that would
+    match ordinary words or readings."""
     if kind == ADDRESS:
         return r"(?<!\d)(?<!\d\.)" + r"[._ -]".join(word.split(".")) + r"(?!\d)"
     plain = "".join(c for c in word if c.isalnum())

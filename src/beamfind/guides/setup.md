@@ -235,7 +235,7 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
   `bench_file_edit`, with the same driver and limits in `after`. If either changes,
   preview again.
 - **Beamfind runs its timer,** normally 600 s. It can turn CH1 off only while the
-  service runs, the computer is awake and USB is connected. Have the user check with
+  service runs, the computer is awake and the link to it is up. Have the user check with
   `~/.local/bin/beamfind doctor` on the lab machine that the service keeps running after
   they log out (lingering).
 - **Stopping it at the panel:** if unsure, use the power switch, which stops both
@@ -335,7 +335,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
-  `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
+  `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way. But an
+  instrument with outputs is removed and added again for that.
 
 ## Meter
 
@@ -434,7 +435,8 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   Tighten and loosen in separate calls.
 - **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
-  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter is silent, first check its power, cable and menu.
+  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter
+  is silent, first check its power, cable and menu.
 - **To remove one,** keep it connected and on, and verify that each switchable output is
   off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
   change a USB serial number, cable or driver, remove it, then add it again.
