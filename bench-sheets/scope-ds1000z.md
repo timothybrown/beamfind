@@ -58,7 +58,7 @@ It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an appro
 9. `scope_configure(run=true)`. **At the scope:** the person presses **SINGLE**, and says when the scope has stopped. Then `command_query(instrument="scope", command=":TRIGger:STATus?")`, and the same with `:ACQuire:SRATe?` and `:TRIGger:POSition?`.
 10. `scope_configure(timebase={"offset_s": 0.001})`, then `command_query` with `:TRIGger:POSition?` again. **Did the number change?**
 11. **At the scope:** the person takes the probe off the test signal, holds its tip to its own ground clip, and presses **SINGLE**. The scope should wait now. Ask `:TRIGger:STATus?` and `:TRIGger:POSition?`, three times.
-12. **At the scope:** the person presses **RUN/STOP** while it still waits. Ask for both once more. Then `scope_capture(record="on_screen")`. **Is it the square wave from before, or something else?**
+12. **At the scope:** the person presses **RUN/STOP** while it still waits. Ask for both once more. Then `scope_capture(record="on_screen")`. **Is it the square wave from before, or something else?** **If a call gets no answer here,** write that down, since it's an answer too. The report can't confirm the driver then, and is just as welcome.
 13. **At the scope:** the probe goes back on the test signal, and the person presses **SINGLE**. Once the scope has stopped, ask for both again. Then `scope_configure(timebase={"offset_s": 0})`.
 
 **That's the short version.** To end here, go to [Put it back](#put-it-back).
@@ -71,9 +71,15 @@ It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an appro
 17. `scope_configure(channels={"CH2": {"enabled": true}}, run=true)`, then `scope_configure(run=false)` and `scope_capture(record="on_screen")`. **Expect:** both channels, CH2 about 0 V.
 18. `scope_configure(acquisition={"mode": "peak"}, run=true)`, then `high_resolution`, then `sample`. **Expect:** each is taken.
 19. **At the scope:** the person turns the zoom on (press the horizontal scale knob). `scope_capture(record="on_screen")`. **Expect: refused,** and it says that the zoom is on. Then the zoom off again.
-20. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
-21. `scope_configure(run=false)`, `scope_configure(channels={"CH3": {"enabled": true}})`, then `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes: nobody knows what the scope sends for a channel that wasn't on. It's the last step because it may cost the connection.
+20. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then step 6 again. The top of the wave is now above the screen. **Write down** the highest volts and `clipped`: we don't know where the points of a real scope stop. Then `scale_per_div` 1 again.
+21. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
 
 ## Put it back
 
 22. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
+
+## One more, if you have a minute
+
+**Only after the report.** This may cost the connection, and a report with a lost answer in it can't confirm the driver.
+
+23. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on.

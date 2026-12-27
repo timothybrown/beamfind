@@ -383,6 +383,7 @@ def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> boo
 class UncountedScope(DigitalScope, metaclass=ABCMeta):
     """The scopes that have no count of their records. See the module docstring."""
 
+    instrument_label = "scope"
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     # The only ones that it takes. A wrong one that it rounds has moved other settings by
     # the time that it's read back, so it's refused first.
