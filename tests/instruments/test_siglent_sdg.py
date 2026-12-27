@@ -209,11 +209,16 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         assert (f"answered {question} with" in found.text) is odd
         if odd or "modulation" in known:
             assert channel["output"] != "off" or channel["peaks"] is None
-        # The other channel's own answer still counts, and a direct one for either too.
+        # The other channel's own answer still counts, and a direct one for either too,
+        # which says nothing of the other.
         assert found.data["channels"]["CH2"]["output"] == "on"
-        for query in ("C2:OUTP?", "C1:OUTP?"):
+        own = known.get("output", "off")
+        for query, live in (
+            ("C2:OUTP?", {"CH1": "unknown", "CH2": "on"}),
+            ("C1:OUTP?", {"CH1": own, "CH2": "unknown"}),
+        ):
             await r.call("command_query", instrument="gen", command=query)
-            assert r.live() == {"CH1": known.get("output", "off"), "CH2": "on"}
+            assert r.live() == live
 
 
 @pytest.mark.parametrize("newer", [False, True])
@@ -390,3 +395,31 @@ async def test_timers_that_find_no_link_turn_both_off_once_it_is_back(
         assert r.timer.view("CH1") is r.timer.view("CH2") is None
         assert r.live() == {"CH1": "off", "CH2": "off"}
         assert r.tap.received[0] == "*IDN?"
+
+
+@pytest.mark.parametrize(
+    "name,given,then",
+    [
+        ("gen_status", {}, "on"),
+        ("gen_preview_output_on", {"channels": ["CH1"]}, "on"),
+        ("gen_limits_lower", {"limits": {"CH1": {"high": 4.0}}}, "on"),
+        ("gen_output_off", {"channels": ["CH1"]}, "on"),
+        ("command_query", {"instrument": "gen", "command": "C1:OUTP?"}, "unknown"),
+        ("command_query", {"instrument": "gen", "command": "*IDN?"}, "off"),
+        ("bench_status", {}, "off"),
+    ],
+)
+async def test_an_old_off_is_never_shown_as_a_new_one(
+    tmp_path, monkeypatch, name, given, then
+):
+    """Somebody pressed CH2's key since. A call that reads no output leaves both readings
+    with their old time, which the log goes by."""
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        await r.call("gen_status")
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        r.clock.sleep(5)
+        r.sim.panel_output("CH2")
+        r.clock.sleep(5)
+        found = await r.call(name, **given)
+        assert not found.error and r.live() == {"CH1": "off", "CH2": then}, found.text
+        await r.call("bench_status")
