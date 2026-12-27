@@ -131,6 +131,8 @@ class RigolDG1000Z(GeneratorDriver):
     locks_panel = False  # its lock is refused in the catalog
     # untested: dg1000z-off-gap
     off_gap_s = 0.3
+    # untested: dg1000z-pause-before-on
+    settle_s = 0.5
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a DG1000Z but a stop's last resort,"

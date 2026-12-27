@@ -16,6 +16,9 @@ class GeneratorHooks(ABC):
     # Seconds between one channel's first OFF of a stop and the next one's, for a family
     # that can lose one that comes too soon after another. The first waits for nothing.
     off_gap_s = 0.0
+    # Seconds that a turn-on waits before it reads anything that it goes by, for a family
+    # whose output can still give the signal from before the last setting.
+    settle_s = 0.0
     # Whether each waveform comes with values of its own, so that what else a change asks
     # for can only be judged and put in order once the new waveform has been read.
     waveform_first = False

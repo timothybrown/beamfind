@@ -32,6 +32,7 @@ ones, while the answers and the panel had the new ones. With 0.5 s in between it
 Guess: that goes for every setting, for 0.5 s from the last one, and then the new signal
 comes. A doesn't say whether it ever came by itself. The log has an "old" for it, with the
 signal from before. Not yet settled on the bench.
+untested: dg1000z-pause-before-on
 
 A setting in a hurry: nobody says that a DG1000Z loses one. Guess: it does, as an SDG2042X did
 (B in siglent_sdg.txt). What comes while another setting runs is lost without an error, an ON

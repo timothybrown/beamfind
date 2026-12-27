@@ -11,6 +11,7 @@ from beamfind.instruments._rigol_dg1000z import RigolDG1000Z
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from tests.instruments import test_siglent_sdg as siglent
+from tests.instruments.test_siglent_sdg_set import approved
 
 pytestmark = pytest.mark.anyio
 LEVELS, WAVE = {"low": -2.5, "high": 2.5}, b":SOUR1:FUNC SQU"
@@ -101,3 +102,26 @@ async def test_a_stop_sends_its_offs_first_and_gets_through(rig, port, stop, bef
         await r.wait(11)
         await r.call("gen_status")
         assert r.live() == {"CH1": "off", "CH2": "off"}
+
+
+MOVED = [("amplitude", 4.2, "expect must be"), ("on", True, "CH1 is on")]
+MOVED += [("load", 50, "declared load"), ("combined", True, "depend on each other")]
+MOVED += [("phase", 0, "")]
+
+
+@pytest.mark.parametrize("name,value,why", MOVED)
+async def test_a_turn_ons_pause_comes_first(tmp_path, monkeypatch, name, value, why):
+    """On the Siglent, which asks for no pause itself."""
+    async with siglent.sdg_rig(tmp_path, monkeypatch) as r:
+        given = await approved(r, "output_on", channels=["CH1"])
+        r.tap.received.clear()
+
+        def pause(seconds):
+            assert (seconds, r.tap.received) == (0.5, [])
+            r.sim.panel_set("CH1", **{name: value})
+
+        driver = r.app.drivers["gen"]
+        driver.settle_s, driver.sleep = 0.5, pause
+        found = await r.call("gen_output_on", **given)
+        sent = [message for message in r.tap.received if "?" not in message]
+        assert sent == ["C1:OUTP ON"] * (not why) and why in found.text

@@ -9,6 +9,13 @@
 - **What settles it:** No step yet. It takes a scope on CH1 and a signal for the rear panel, with CH1 set to Gated at the panel. What comes out after `:OUTP1 OFF`, with that signal high, low and unplugged, and with a positive and a negative gate?
 - **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too.
 
+## dg1000z-pause-before-on
+
+- **What we do:** Each turn-on waits half a second first. Only then does it read all that it goes by. It sends no setting after that, so with the wrong load or unit it's refused.
+- **What isn't known:** How long an output that's turned on right behind a setting gives the old signal. One owner's DG1022Z did that, on firmware 03.01.12, and half a second in between cured it.
+- **What settles it:** No step yet. It takes a scope on CH1 that catches the first moment, and a small program: a square of 1 MHz, then a sine of 1 kHz, then the ON after 0, 0.1, 0.2 and 0.5 s, ten times each. Which one comes out, and for how long?
+- **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and DRIVERS.md can lose it too, and a turn-on puts the load and the unit right by itself again.
+
 ## dg1000z-off-gap
 
 - **What we do:** A stop of both channels sends CH2's OFF 0.3 s after CH1's. The notice says that we aren't sure whether a turn-off gets through right behind a new waveform.
