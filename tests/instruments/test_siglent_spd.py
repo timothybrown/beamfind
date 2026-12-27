@@ -148,9 +148,7 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
         assert report["cannot_switch"] == [CH3] and OFF_CAVEAT in report["notes"]
         held, said = before == "a battery", " ".join(report["notes"])
         assert report["outputs"] == reads | ({"CH1": "unknown"} if held else {})
-        assert (
-            "such as a battery. Press the On/Off key of each output" in said
-        ) is held, said
+        assert ("such as a battery. If CH1's light is on" in said) is held, said
         lifted = "CH2 is off, but 1.2 V is still" in said
         assert lifted is (before == "two rails"), said
 

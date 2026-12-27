@@ -218,9 +218,9 @@ class SiglentSPD(SeparateSwitchSupply):
     def __init__(self, *args: Any, **how: Any) -> None:
         super().__init__(*args, **how)
         self._word: int | None = None  # the last status word, if it could be read
-        # By output: what its last read said, and why it came out unknown.
+        # By output: what its last read said, and why it came out unknown, with the way out.
         self._said: dict[str, Said] = {}
-        self._reasons: dict[str, str] = {}
+        self._reasons: dict[str, tuple[str, str]] = {}
         # The volts setting that the last read asked for, and when that was (``_moment``).
         self._asked: tuple[tuple[Any, ...], float] | None = None
         self._sets = 0  # how many went out
@@ -331,12 +331,15 @@ class SiglentSPD(SeparateSwitchSupply):
             before, last = after, abs(volts)
         self._said[output] = said
         if why is not None:
-            self._reasons[output] = why
+            way = (
+                f"If {output}'s light is on, press its On/Off key once, or use the power"
+                " switch. If it's off, take away what holds it up."
+            )
+            self._reasons[output] = why, way if held else BY_HAND
         return live
 
     def why_unknown(self, output: str) -> tuple[str, str] | None:
-        why = self._reasons.get(output)
-        return why and (why, BY_HAND)
+        return self._reasons.get(output)
 
     def read_measured(self, ctx: SequenceContext, output: str, on: bool) -> Measured:
         """From the read of this output right before this, so nothing is asked twice."""
