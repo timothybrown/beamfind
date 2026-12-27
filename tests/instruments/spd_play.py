@@ -59,7 +59,8 @@ class Player(korad_play.Player):
             lambda: r.call("bench_status"): 1,
             lambda: r.wait(rnd.choice([1, 25, 65])): 3,
         }
-        loads = [NOTHING, Load(10), Load(0.0), BATTERY]
+        rail = Load(100, 1.2)  # the other output, through the board
+        loads = [NOTHING, Load(10), Load(0.0), BATTERY, rail]
         any_output = partial(rnd.choice, [*PAIR, "CH3"])
         self.acts = {
             lambda: self.sim.panel_output(any_output()): 3,

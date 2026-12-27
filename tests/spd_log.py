@@ -35,6 +35,7 @@ from supply_check import SupplyLog, _Checker
 STATUS = "SYSTem:STATus?"
 PAIR = "CH1", "CH2"
 _SETTING = re.compile(r"CH([12]):(VOLTage|CURRent)(\?| \S+)")
+NUMBER = re.compile(r"-?\d+\.\d+")
 _MEASURED = re.compile(r"MEASure:(VOLTage|CURRent)\? (CH[12])")
 
 
@@ -54,40 +55,51 @@ def answer_in_its_words(sent: str, answer: str) -> str:
     return answer
 
 
+def _alone(word: str) -> bool:
+    return int(word, 16) & 0x0C == 0x04
+
+
 def _said(asked: str, answer: str, dead: bool) -> str:
     """What a status word (QS pp. 30, 31) answers to one of the DP800's questions. ``dead``
-    is whether the volts and the amps of the same read are next to nothing."""
+    is whether the volts and the amps of the same read speak for off."""
     if not re.fullmatch(r"0x[0-9a-f]{1,4}", answer):
         return answer
     word, nth = int(answer, 16), PAIR.index(asked[-3:])
     if "TRACk" in asked:
-        return "OFF" if word & 0x0C == 0x04 else "ON"
+        return "OFF" if _alone(answer) else "ON"
     if word & (0x40 if "TIMEr" in asked else 0x10) << nth:
         return "ON"
     return "OFF" if dead or "TIMEr" in asked else "off, but it gives something"
 
 
-def _gives(exchange: list[Seen], channel: str, what: str) -> float | None:
-    """The volts or the amps in this exchange, if it asked for those. A number that isn't
-    one is more than any."""
-    if exchange[0].detail["sent"] != f"MEASure:{what}? {channel}":
+def _answer(exchange: list[Seen], sent: str) -> str | None:
+    """What came back in this exchange, if this was sent in it."""
+    if exchange[0].detail["sent"] != sent:
         return None
     said = [event.detail["data"] for event in exchange if event.kind == "read"]
-    number = re.fullmatch(r"-?(\d+\.\d+)\n", said[0]) if said else None
-    return float(number[1]) if number else 1e9
+    return said[0].strip() if said else ""
 
 
-def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[int, bool]:
-    """How many status words after the first belong to one read of this output, each behind
-    its volts and amps, and whether the last of those were next to nothing."""
-    rounds, dead = 0, False
-    while len(three := exchanges[1 + 3 * rounds : 4 + 3 * rounds]) == 3:
-        volts = _gives(three[0], channel, "VOLTage")
-        amps = _gives(three[1], channel, "CURRent")
-        if None in (volts, amps) or three[2][0].detail["sent"] != STATUS:
+def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[list[int], bool]:
+    """Where the status words behind the first are that belong to one read of this output,
+    each behind its volts and amps, and whether the last of those speak for off: no amps, and
+    volts that are next to nothing or clearly below what it's set to, if that was asked."""
+    words, at, dead, most = [], 1, False, 0.5
+    questions = f"MEASure:VOLTage? {channel}", f"MEASure:CURRent? {channel}", STATUS
+    while len(three := exchanges[at : at + 3]) == 3:
+        volts, amps, word = map(_answer, three, questions)
+        if None in (volts, amps, word):
             break
-        rounds, dead = rounds + 1, volts < 0.5 and amps < 0.02
-    return rounds, dead
+        words, at = [*words, at + 2], at + 3
+        behind = exchanges[at : at + 1]
+        if set_to := behind and _answer(behind[0], f"{channel}:VOLTage?"):
+            at += 1
+            if NUMBER.fullmatch(set_to) and word.startswith("0x") and _alone(word):
+                most = max(0.5, float(set_to) * 0.99 - 0.2)
+        dead = all(map(NUMBER.fullmatch, (volts, amps))) and (
+            float(volts) < most and abs(float(amps)) < 0.02
+        )
+    return words, dead
 
 
 def _told_apart(events: list[Seen]) -> list[Seen]:
@@ -102,11 +114,11 @@ def _told_apart(events: list[Seen]) -> list[Seen]:
             found += exchange
             continue
         for channel in PAIR if nth not in about else ():
-            rounds, dead = _read_from(exchanges[nth:], channel)
-            for each in range(rounds + 1 if rounds else 0):
-                whole = (":OUTPut?", *moves) if each in (0, rounds) else moves
+            words, dead = _read_from(exchanges[nth:], channel)
+            for word in [0, *words] if words else ():
+                whole = (":OUTPut?", *moves) if word in (0, words[-1]) else moves
                 asks = [f"{ask} {channel}" for ask in whole]
-                about[nth + 3 * each] = asks, dead or not each
+                about[nth + word] = asks, dead or not word
         both = [f"{ask} {channel}" for ask in moves for channel in PAIR], False
         asks, dead = about.get(nth, both)
         one = {event.kind: event.detail for event in reversed(exchange)}

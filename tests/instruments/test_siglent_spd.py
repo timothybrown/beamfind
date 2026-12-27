@@ -19,7 +19,6 @@ from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.siglent_spd import Sides, SimSiglentSPD
 from beamfind.transports.open import Usbtmc
 from tests.conftest import FakeClock
-from tests.instruments.korad_play import BATTERY
 from tests.instruments.spd_play import Player, any_supply
 from tests.instruments.spd_rig import spd_rig
 
@@ -37,8 +36,16 @@ LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
         ("CH1", (0x14, 0.0, 0.0, 0x14), "on", None),  # set to 0 V, or after a trip
         ("CH1", (0x04, 5.0, 0.0, 0x04), "unknown", "off, but it measures 5.000 V"),
         ("CH1", (0x04, 0.5, 0.0, 0x04), "unknown", "such as a battery"),
-        ("CH1", (0x04, -12.1, 0.0, 0x04), "unknown", "such as a battery"),
+        ("CH1", (0x04, -12.1, 0.0, 0x04), "off", None),  # which it can't make itself
         ("CH1", (0x04, 0.0, 0.02, 0x04), "unknown", "0.020 A"),
+        # The last one is what it's set to. One that's on holds that, or gives amps.
+        ("CH2", (0x14, 1.2, 0.0, 0x14, 3.3), "off", None),  # the other rail's
+        ("CH1", (0x04, 12.6, 0.0, 0x04, 14.4), "off", None),  # a battery's
+        ("CH1", (0x04, 3.06, 0.0, 0x04, 3.3), "off", None),
+        ("CH1", (0x04, 3.07, 0.0, 0x04, 3.3), "unknown", "such as a battery"),
+        ("CH1", (0x04, 14.6, 0.0, 0x04, 14.4), "unknown", "such as a battery"),
+        ("CH1", (0x04, 1.2, 0.02, 0x04, 3.3), "unknown", "0.020 A"),
+        ("CH2", (0x0C, 5.0, 0.0, 0x0C, 12.0), "unknown", "such as a battery"),
         ("CH2", (0x24, 0.0, 0.0, 0x04), "unknown", "0x24 and 0x4, which don't agree"),
         ("CH2", (0x04, 0.0, 0.0, 0x24), "unknown", "don't agree on CH2"),
         # In series and in parallel CH1 drives both, whatever CH2's own bit says.
@@ -48,7 +55,7 @@ LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
     ],
 )
 def test_only_answers_that_agree_say_off(output, answers, live, why):
-    found, reason = judged(Said(*answers), int(output[2:]) - 1)
+    found, reason = judged(Said(*answers[:4]), int(output[2:]) - 1, *answers[4:])
     assert found == live and (reason is None if why is None else why in reason), reason
 
 
@@ -78,6 +85,7 @@ ALL = "CH1 CH2 CH3"
         ("bench_safe", None, "a stop of CH1", f"CH1 {ALL} {ALL}"),
         ("psu_output_off", ["CH2"], "series", f"CH2 {ALL}"),  # CH1 drives both
         ("psu_output_off", ["CH1"], "a battery", f"CH1 {ALL}"),
+        ("psu_output_off", ["CH2"], "two rails", "CH2"),
         ("psu_output_off", None, "locked keys", ALL),
     ],
 )
@@ -86,10 +94,20 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
 ):
     """CH3's last, and only if it's a stop of both others. The volts still fall then."""
     async with spd_rig(tmp_path, monkeypatch) as r:
-        await turned_on(r, volts=14)
+        slowly = before == "a stop of CH1"  # its volts fall, as with a large capacitor
+        if slowly:
+            monkeypatch.setattr("beamfind.sim.siglent_spd.CAPACITOR_F", 0.01)
+        await turned_on(r, volts=1 if slowly else 14)
         r.sim.panel_output("CH3")
-        if before == "a battery":
-            r.sim.connect("CH1", BATTERY)
+        if before == "a battery":  # one that's fuller than what CH1 is set to
+            r.sim.connect("CH1", Load(0.5, 14.1))
+        elif before == "two rails":  # CH1 lifts CH2 through the board
+            await r.call("psu_output_off", channels=["CH2"])
+            r.sim.connect("CH2", Load(100, 1.2))
+            found = await r.call("psu_configure", channel="CH2", volts=3.3)
+            assert not found.error, found.text
+            assert (await r.turn_on("CH2")).data["outputs"]["CH2"] == "on"
+            r.sent.clear()
         elif before == "series":
             r.sim.panel_mode("series")
         elif before == "locked keys":
@@ -97,7 +115,7 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
         elif before == "a lost answer":
             r.lose = ["MEASure:VOLTage? CH1"]
             assert (await r.call("psu_status")).error
-        if before == "a stop of CH1":
+        if slowly:
             waiting = r.stop_behind(stop, "MEASure:VOLTage? CH1")
             ask = r.act
             r.act = lambda: (ask(), r.queued())
@@ -133,6 +151,8 @@ async def test_a_stop_sends_each_output_one_off_with_its_whole_pause(
         assert (
             "such as a battery. Press the On/Off key of each output" in said
         ) is held, said
+        lifted = "CH2 is off, but 1.2 V is still" in said
+        assert lifted is (before == "two rails"), said
 
 
 @pytest.mark.parametrize(

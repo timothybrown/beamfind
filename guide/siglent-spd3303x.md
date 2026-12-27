@@ -20,17 +20,16 @@ On this page, QS is Siglent's *SPD3303X/3303X-E Quick Start* (EN_02A).
 **To stop it through Claude,** ask for `psu_output_off` or `bench_safe`, where `psu` is your supply's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 
 - **The OFFs go out one after the other, 0.3 seconds apart.** An owner sent two in quick succession, and CH2 stayed on while the supply said that it was off. Beamfind says "off" about 3 seconds after you ask. <!-- untested: spd-pauses -->
-- **An output is called off only if everything fits:** the supply says so twice, and gives under 0.5 V and 20 mA. Otherwise it's `unknown`. <!-- untested: spd-volts-witness -->
+- **An output is called off only if everything fits:** the supply says so twice, it gives under 20 mA, and its volts are under 0.5 V or clearly below what it's set to. Otherwise it's `unknown`. <!-- untested: spd-volts-witness -->
 
 **An output can stay on if Beamfind stops, the lab machine sleeps or the USB cable comes out.** The [timer](rigol-dp800.md#the-timer) is Beamfind's, not the supply's.
 
 ## With a battery
 
-**A battery keeps an output from reading off,** since it holds the terminals up. <!-- untested: spd-volts-witness --> So does another supply.
+**A battery, or another supply, keeps an output from reading off only if its volts are about those the output is set to, or more.** <!-- untested: spd-volts-witness -->
 
-- **Once its timer has run out, Beamfind goes on with the stop every 10 seconds until the output reads off. Each time CH1, CH2 and CH3 all get an OFF.** So with a battery on CH1, CH2 and CH3 don't stay on either.
-- **To end that, take the battery off.** Better, take it off before you turn the output off, and before the timer runs out.
-- **Connect it only after the turn-on.** Beamfind doesn't turn on an output that something else holds up.
+- **Take such a battery off before the timer runs out.** Otherwise Beamfind goes on with the stop every 10 seconds until it's off, and each time CH1, CH2 and CH3 all get an OFF.
+- **Connect it only after the turn-on.** Beamfind doesn't turn on an output that reads `unknown`.
 
 ## CH3
 

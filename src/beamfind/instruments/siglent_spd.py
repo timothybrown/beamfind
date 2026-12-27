@@ -39,8 +39,10 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 OUTPUTS: Final = ("CH1", "CH2")
 
 # untested: spd-volts-witness
-# With this much an output isn't called off. An SPD3303X-E's amps go in steps of 0.01.
+# Under both an output that says off is off. An SPD3303X-E's amps go in steps of 0.01. With
+# more volts it's off if they're further than this below what it's set to.
 LIVE_VOLTS, LIVE_AMPS = 0.5, 0.02
+BELOW_VOLTS, BELOW_SHARE = 0.2, 0.01
 # untested: spd-volts-fall
 FALL_ROUNDS = 8  # about 3 s, as each takes 0.36 s with the link's pauses
 STILL_FALLING = 0.95  # of the volts of the round before, at most
@@ -80,9 +82,15 @@ def _switch(word: int, nth: int) -> OutputState:
     return "off" if alone or not word & (_ON | _ON << 1) else "unknown"
 
 
-def judged(said: Said, nth: int) -> tuple[OutputState, str | None]:
+def judged(
+    said: Said, nth: int, volts_set: float | None = None
+) -> tuple[OutputState, str | None]:
     """What an output is by these answers, and if that's unknown, why. Only both status words
-    together can say on or off, and the volts and amps can only speak against off."""
+    together can say on or off, and the volts and amps can only speak against off.
+
+    One that's on all the same holds the volts it's set to, or gives amps. Something else that
+    lifts it, such as the other rail of a board, mostly gives less than ``volts_set``. In series
+    and in parallel CH2's own setting says nothing, so that counts only outside of them."""
     says, codes = _switch(said.before, nth), f"0x{said.before:x} and 0x{said.after:x}"
     held, name = f"{said.volts:.3f} V and {said.amps:.3f} A", OUTPUTS[nth]
     if says != _switch(said.after, nth):
@@ -92,7 +100,10 @@ def judged(said: Said, nth: int) -> tuple[OutputState, str | None]:
             f"Its status calls only the other output on. {name} counts as on with it, since"
             " in series and in parallel mode CH1 drives both."
         )
-    if says == "on" or (abs(said.volts) < LIVE_VOLTS and abs(said.amps) < LIVE_AMPS):
+    least = LIVE_VOLTS
+    if volts_set is not None and said.after & _MODE == _ALONE:
+        least = max(least, volts_set * (1 - BELOW_SHARE) - BELOW_VOLTS)
+    if says == "on" or (said.volts < least and abs(said.amps) < LIVE_AMPS):
         return says, None
     return "unknown", (
         f"Its status calls {name} off, but it measures {held} there. Either it's on all the"
@@ -210,6 +221,9 @@ class SiglentSPD(SeparateSwitchSupply):
         # By output: what its last read said, and why it came out unknown.
         self._said: dict[str, Said] = {}
         self._reasons: dict[str, str] = {}
+        # The volts setting that the last read asked for, and when that was (``_moment``).
+        self._asked: tuple[tuple[Any, ...], float] | None = None
+        self._sets = 0  # how many went out
 
     @staticmethod
     def simulator(
@@ -287,11 +301,13 @@ class SiglentSPD(SeparateSwitchSupply):
 
     def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
         """Asked again while it says off and its volts still fall, unless another stop waits
-        behind this one. If one answer hasn't its form, none counts."""
+        behind this one. If one answer hasn't its form, none counts. After a lost answer a
+        stop asks no more than it must, so what the output is set to doesn't count then."""
         self._said.pop(output, None)
         self._reasons.pop(output, None)
+        self._asked = None
         at, nth = {"channel": output}, OUTPUTS.index(output)
-        before, last = self._read_word(ctx), None
+        before, last, volts_set = self._read_word(ctx), None, None
         for _ in range(FALL_ROUNDS):
             # Always by its name: without one it's whichever is selected at the panel.
             volts = self._number(ctx, "measure.voltage", at)
@@ -300,7 +316,14 @@ class SiglentSPD(SeparateSwitchSupply):
             if None in (before, volts, amps, after):
                 return "unknown"
             said = Said(before, volts, amps, after)
-            live, why = judged(said, nth)
+            live, why = judged(said, nth, volts_set)
+            held = _switch(before, nth) == _switch(after, nth) == "off" != live
+            if held and volts_set is None and not ctx.set_aside:
+                volts_set = self._number(ctx, "source.voltage", {"n": nth + 1})
+                if volts_set is None:
+                    return "unknown"
+                self._asked = self._moment(ctx, output), volts_set
+                live, why = judged(said, nth, volts_set)
             falls = last is None or abs(volts) <= STILL_FALLING * last
             again = live == "unknown" and _switch(after, nth) == "off" and falls
             if not again or ctx.turn_off_waiting:
@@ -325,9 +348,18 @@ class SiglentSPD(SeparateSwitchSupply):
     def read_setpoints(
         self, ctx: SequenceContext, output: str
     ) -> tuple[float | None, float | None]:
-        at = {"n": int(output[2:])}
-        volts = self._number(ctx, "source.voltage", at)
+        """The volts from the read right before this, if it asked for them. An approval may
+        show them, so they serve once, and only while nothing of ``_moment`` changed."""
+        at, asked, self._asked = {"n": int(output[2:])}, self._asked, None
+        if asked and asked[0] == self._moment(ctx, output):
+            volts = asked[1]
+        else:
+            volts = self._number(ctx, "source.voltage", at)
         return volts, self._number(ctx, "source.current", at)
+
+    def _moment(self, ctx: SequenceContext, output: str) -> tuple[Any, ...]:
+        """The call, the connection, the output and the sets so far."""
+        return ctx, ctx.unit.generation, output, self._sets
 
     def movers(
         self, ctx: SequenceContext, outputs: Sequence[str]
@@ -359,6 +391,7 @@ class SiglentSPD(SeparateSwitchSupply):
         sends what goes down first, and if that got lost, what goes up would meet the old one."""
         self._require_alone(output)
         at, entry = {"n": int(output[2:])}, _SETTINGS[quantity]
+        self._sets += 1
         ctx.send(entry, {**at, quantity: value})
         if _switch(self._word, OUTPUTS.index(output)) == "off":
             return  # the class reads both back

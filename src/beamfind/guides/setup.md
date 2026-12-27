@@ -251,8 +251,9 @@ Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
   `supply_amps_cap` aren't possible.
 - **Ask what's on CH3 too, and put it in `wiring`.** Beamfind can't read CH3 and never turns it
   on, but a stop of the whole supply turns it off.
-- **Ask whether a battery will ever be on it.** An output with one never reads off. Once its timer
-  has run out, Beamfind sends all three outputs an OFF every 10 seconds, until the battery is off.
+- **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
+  more, keeps that from reading off. Once the output's timer has run out, Beamfind sends all three
+  outputs an OFF every 10 seconds, until the battery is off.
 - **Have the user see that Ser, Para and the supply's own timers are off.** With one of them on,
   Beamfind sets nothing and turns nothing on.
 - **Beamfind runs its timer.** An output stays on if the computer, the service or the cable fails.

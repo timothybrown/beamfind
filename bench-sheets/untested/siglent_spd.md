@@ -11,9 +11,9 @@
 
 ## spd-volts-witness
 
-- **What we do:** An output that says "off" is called `unknown` if it still has 0.5 V or 20 mA. So with a battery connected no stop reads off. One with a timer is then turned off again every 10 seconds, and CH1, CH2 and CH3 all get an OFF each time.
-- **What isn't known:** Whether the supply's word can be trusted without that, if each command has its pause. Also how far its amps are from 0 while an output is off. An SPD3303X-E shows them in steps of 10 mA, so one step passes.
-- **What settles it:** The sheet, step 4 for its word, and step 1 for the amps. No step for a battery: the sheet keeps batteries away until "off" itself is settled.
+- **What we do:** An output that says "off" is called `unknown` if it still gives 20 mA. It's also `unknown` if it has 0.5 V or more, unless that's clearly below what it's set to: by more than 0.2 V and 1 %. So only a battery or a rail at about the set volts, or above, keeps it from reading off.
+- **What isn't known:** Whether the supply's word can be trusted without that, if each command has its pause. How near its volts are to the setting while an output is on. Also how far its amps are from 0 while an output is off. An SPD3303X-E shows them in steps of 10 mA, so one step passes.
+- **What settles it:** The sheet, step 4 for its word, step 3 for the volts, and step 1 for the amps. No step for a battery: the sheet keeps batteries away until "off" itself is settled.
 - **If it turns out fine:** Let the two status words decide in `judged`, and leave the volts to the class, which names them on an output that's off (`voltage_line`). If the amps of one that's off come to 20 mA, raise `LIVE_AMPS`. The page's part on batteries then changes.
 
 ## spd-pauses
