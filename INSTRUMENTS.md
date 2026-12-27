@@ -29,7 +29,7 @@ Every other model and firmware combination gets the untested notice. For example
 
 If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#clocks-and-other-tools) first, with the outputs off. The supply has to be in your bench file, and the Beamfind service stopped. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
 
-The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
+The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report. <!-- untested: keithley-2220-usb-id -->
 
 - **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](guide/supply.md#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
@@ -259,7 +259,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - A meter has no output limits, output timer or output-off tool. `bench_safe` skips it. Resistance, continuity and diode tests inject current. A current measurement can close a circuit and leaving it can open one. Never wire both current jacks.
 - The unmarked 10 A exceptions apply only on the `dmm4020` profile. A primary entry can switch the path before the jack probe runs. On `fluke45`, even a range or rate change with current on either display needs approval. Autorange can switch inputs (Fluke 45 *Users Manual*, p. 2-5).
 - With current on either display on `fluke45`, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`, `MAXSET`, `DB` or `DBPOWER`. Use the meter's panel or leave current measurement with `meter_current_path` first. The marked tool can clear REL, MIN MAX or dB. `SET` appears only as a suffix in these commands. `MNMX` and `MNMXSET` are unavailable on this profile even after leaving current. Use the panel for MIN MAX or use supported commands when out of current (pp. 5-23 to 5-25).
-- Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. `DIODE2` is specific to `fluke45` (p. 5-22).
+- Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. <!-- untested: fluke45-two-queries --> `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
 
 ### Keysight 34461A (`keysight34461a` driver)
@@ -271,8 +271,8 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Nobody has tried this driver on a real 34461A.** It was written from Keysight's manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. To help get it confirmed, run its [bench sheet](bench-sheets/meter34461a.md).
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status`, the last reading and direct queries work. [The guide](guide/meter.md#the-keysight-34461a) says why.
-- **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use.
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status`, the last reading and direct queries work. [The guide](guide/meter.md#the-keysight-34461a) says why. <!-- untested: k34461a-no-current -->
+- **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use. <!-- untested: k34461a-usb-id -->
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
 
@@ -285,7 +285,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Nobody has tried this driver on a real 34401A.** It was written from the manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. Claude adds it with you, [behind an adapter](guide/bench-file.md#an-instrument-behind-a-network-adapter) or [on a serial cable](guide/bench-file.md#an-hp-34401a-on-a-serial-cable). To help get it confirmed, run its [bench sheet](bench-sheets/meter34401a.md).
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a) says why, and has the input's limits.
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a) says why, and has the input's limits. <!-- untested: hp34401a-no-current -->
 - **Over GPIB its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back. Over RS-232 Beamfind does after each call, but not in current or while a session holds the meter.
 - **Never use its RS-232 port if the meter was changed to give pass/fail signals there:** [it can be damaged](guide/meter.md#its-rs-232-port).
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
@@ -308,7 +308,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 | HP 5335A with Option 040 | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Frequency, period, totals over a gate time and trigger levels, from its manual | Tried on one. It can't report its firmware |
 | HP 5335A without Option 040 | The same | Only `counter_read` | — |
 
-**Tried on one 5335A** (2026-12-26): frequency on both inputs, period, totals, trigger levels and 50 Ω. Nobody has tried a count by the MANUAL key. It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. The counter can't say which one it has, so Beamfind treats each as confirmed. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) tries the rest.
+**Tried on one 5335A** (2026-12-26): frequency on both inputs, period, totals, trigger levels and 50 Ω. Nobody has tried a count by the MANUAL key. <!-- untested: hp5335a-manual-count --> It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. The counter can't say which one it has, so Beamfind treats each as confirmed. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) tries the rest.
 
 ## Function generators
 
@@ -318,7 +318,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | AFG2021 | CH1 | Trigger Out | `1.1.9` |
 
-The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on one with option GL, VXI-11 [over your network or GPIB](guide/generator.md#over-your-network-or-gpib), which nobody has tried yet. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
+The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on one with option GL, VXI-11 [over your network or GPIB](guide/generator.md#over-your-network-or-gpib), which nobody has tried yet. <!-- untested: afg2021-links --> The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
 
 - **CH1** has a [service timer](guide/generator.md#the-generator-timer). A lost link can leave CH1 on past the deadline. Know the [panel stop action](guide/generator.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
@@ -334,7 +334,7 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 **Nobody has tried this driver on a real AFG3021B.** It was written from Tektronix's manuals, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry, and you approve every turn-on. It works like the AFG2021's, with [these differences](guide/generator.md#the-afg3021b). Its network and GPIB ports are built in. To help get it confirmed, run the [generator sheet](bench-sheets/generator.md).
 
-- **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need.
+- **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need. <!-- untested: afg3000-name-and-id -->
 - **The other AFG3000 models** are only known by name. Their USB IDs aren't in Tektronix's manuals, so `bench_scan` can't tell which one it is. Send its `support_request` with the model from the front panel.
 
 ### Siglent SDG2000X and SDG1000X (`siglent_sdg` driver)
@@ -378,7 +378,7 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 
 **What the OEL1520's bench check covers.** Test scripts checked its commands, replies, automatic shutoff and panel lock. Then Beamfind drove it in all four modes. [Tested setup](guide/simulator.md#tested-setup) lists what was tried and what wasn't. Most of it ran on a 5 V supply limited to 0.2 A. Constant current also ran at 60 V and up to 1.5 A, and nothing higher has been tried. On an OEL1520 with V1.5.0 Beamfind shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
 
-**An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](guide/install.md#forcing-a-restart). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
+**An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. <!-- untested: owon-oel85 --> To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](guide/install.md#forcing-a-restart). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 **What to know about the supported models**
 

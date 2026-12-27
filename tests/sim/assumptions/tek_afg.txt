@@ -246,6 +246,7 @@ messages. The AFG takes every later byte, *IDN? and OFF included, as block data,
 reply and no effect, until the length is reached; the whole is then handled as one
 message. Only a power cycle ends it. The bench never cut an upload. Not yet settled on
 the bench.
+untested: afg-cut-upload
 
 Waveform refusals: assume 2 to 131072 points initialized to 8191. Refuse a byte count
 mismatch with -104, including excess bytes apart from a final LF or CR LF. After a
@@ -257,6 +258,8 @@ settled on the bench.
 Over a network or GPIB: guess: everything works as over USB, but for the read requests,
 which are USB's own. A block cut short stays open across connections too, though END may
 well end it there. Nobody has tried either port. Not yet settled on the bench.
+untested: afg2021-links
+untested: afg-panel-over-link
 
 USB unplug: a new connection invalidates old descriptors and drops replies. Power,
 panel, output and unanswered requests survive. Run 1 found the wedge survived USB reset

@@ -70,6 +70,7 @@ def _row(cls: type[MeterModelRow], maker: str, model: str, pid: str | None = Non
 
 # The names are at pp. 265 and 266: newer firmware can still give Agilent's. The guide
 # has no USB ID. Several projects on GitHub use this one for a 34461A.
+# untested: k34461a-usb-id
 ROWS = (
     _row(MeterModelRow, KEYSIGHT, "34461A", "1301"),
     _row(MeterModelRow, AGILENT, "34461A", "1301"),
@@ -77,6 +78,7 @@ ROWS = (
     _row(_NamedRow, AGILENT, "34460A"),
 )
 
+# untested: k34461a-no-current
 NOT_GIVEN_BACK = (
     "Beamfind doesn't give the meter's panel back now, since that might start it measuring"
     " by itself. Press Local at the meter when the circuit can take it."
@@ -86,6 +88,7 @@ NOT_GIVEN_BACK = (
 class Keysight34461A(NoCurrentMeter):
     model = "keysight34461a"
     # VXI-11 is on from the factory (p. 403).
+    # untested: k34461a-network
     reached_by = (Usbtmc(), Vxi11(untried=True))
     models = ROWS
     vid = "2a8d"
@@ -97,6 +100,7 @@ class Keysight34461A(NoCurrentMeter):
         "Check the first readings against another meter. Before hazardous voltages, the"
         " manual asks for a full self-test at the panel with every lead off (p. 15)."
     )
+    # untested: k34461a-no-current
     unsure = "whether a circuit in its amps jack stays closed as the function changes"
     # No instructions_paragraph: a bench with every family has no room for one more
     # (``beamfind.server``), so the tools' descriptions say it all.
@@ -107,6 +111,7 @@ class Keysight34461A(NoCurrentMeter):
     )
     local_key = "Local"  # p. 150
     identity_sequence = IdentitySequence()
+    # untested: k34461a-usb-clear
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a 34461A, since nobody has seen"
         " what one does there"
@@ -114,6 +119,7 @@ class Keysight34461A(NoCurrentMeter):
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
     current_jacks = frozenset({"3A", "10A", "none"})
     # From the same reports as the 34461A's own ID.
+    # untested: k34461a-usb-id
     named_ids: ClassVar[Mapping[str, str]] = {
         "2a8d:0101": "It's probably a Keysight 34465A, which Beamfind doesn't support yet.",
         "0957:1a07": "It's probably an older 34461A, from Agilent. Beamfind knows only the"
@@ -154,6 +160,7 @@ class Keysight34461A(NoCurrentMeter):
             return f"Beamfind doesn't support the {row.idn_model} yet"
         return None
 
+    # untested: k34461a-panel-back
     def connection_notes(self, identity: Identity) -> list[str]:
         note = (
             "Asking the meter who it is may have put its panel in remote. The next call"

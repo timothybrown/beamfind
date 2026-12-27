@@ -122,6 +122,7 @@ The power switch stops the draw. At 5 V, 0.0998 A fell to 0.0001 A. Settled on t
 
 Assume a power cycle also clears OVP and OPP. Not yet settled on the bench (OEL1520,
 V1.5.0, 2026-12-21).
+untested: owon-other-trips
 
 Lose ordinary key presses during a remote grab. Locking by key preserves menus and
 edits. Panel levels work like serial levels. Not yet settled on the bench (OEL1520,
@@ -137,6 +138,7 @@ and ENTER. ENTER didn't clear one. Settled on the bench (OEL1520, V1.5.0, 2026-1
 Short also blocks setpoint writes, survives a power cycle and draws all available
 current with the input on. No protection acts during short. Not yet settled on the bench
 (OEL1520, V1.5.0, 2026-12-21).
+untested: owon-short-live
 
 Ignore commands and keys until 250 ms past the last startup line. Switching off discards
 partial commands and unsent bytes. Not yet settled on the bench (OEL1520, V1.5.0,
@@ -221,6 +223,7 @@ Drop the second write under 20 ms for the two tested pairs and under 250 ms othe
 even INP 0 after SYST:REM. Count dropped and refused writes for pacing, including a
 write discarded after a partial line. A panel action between writes ends the 20 ms
 exception. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+untested: owon-write-gap
 
 Join fragments below 100 ms. Discard through the next terminator on expiry, even for a
 complete write. Ignore blank lines, reject unsupported forms in remote with ERR. Use 10
@@ -238,6 +241,7 @@ Reserve fast protection polls for lowering a nonzero level across the live readi
 restoring that exact level after a trip. Allow one floating-point step at an absolute
 query deadline, capped at 1 ms. Not yet settled on the bench (OEL1520, V1.5.0,
 2026-12-21).
+untested: owon-write-gap
 
 Losing a reply does not wedge the load. This establishes no safe recovery procedure. Not
 yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).

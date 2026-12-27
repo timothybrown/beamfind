@@ -459,6 +459,7 @@ def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
     # Its network and GPIB ports come only with option GL (Quick Start pp. 1 and 16).
+    # untested: afg2021-links
     reached_by = (
         Usbtmc(TekAFGTransport),
         Vxi11(untried=True),
@@ -515,6 +516,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         versions = [s[3:] for s in field.split() if s.startswith("FV:")]
         return versions[0] if len(versions) == 1 and versions[0] else None
 
+    # untested: afg-panel-over-link
     def panel_locked(self, ctx: SequenceContext) -> bool | None:
         # The panel stays local throughout USB control on the bench.
         ctx.record_remote("local")

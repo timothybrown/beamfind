@@ -63,7 +63,7 @@ CH1 = "scope CH1"
 TRIGGER_OUT = "scope CH3"
 ```
 
-**Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V, or 5 V on an AFG3021B.
+**Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V, or 5 V on an AFG3021B. <!-- untested: afg3000-trigger-out -->
 
 Set `low` and `high` to the lowest and highest safe peak voltages at the declared load. The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](../deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
 
@@ -180,7 +180,7 @@ vm_comp = "nothing"
 
 - **For a Tektronix scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so. <!-- untested: mso2000-network -->
 - **For a Rigol DHO800 or DHO900,** `driver` is `"rigol_dho800"`, with `unconfirmed = true` and `[units.scope.wiring]` as over USB. Leave out `current_jack`.
-- **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel.
+- **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
 - **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB.
 - **For a Rigol DP800,** use USB if you can: [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB. Leave out `current_jack`.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
@@ -207,7 +207,7 @@ wiring_date = 2026-12-24
 input = "supply CH1"
 ```
 
-An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB. An AFG2021's takes no `unconfirmed`, but nobody has tried it by GPIB yet, its turn-off included: a notice says so, and you stay near its panel.
+An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB. An AFG2021's takes no `unconfirmed`, but nobody has tried it by GPIB yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
 
 - **The adapter's serial number and the GPIB address say which instrument it is.** On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`. An instrument that can say who it is also gets asked once on each connection, and its make and model have to fit the driver. Its serial number isn't checked, so there's no `instrument_serial` here. If the answer doesn't fit or doesn't come, Beamfind doesn't ask that address again by itself, except to turn it off, which a due timer or a stop that goes on tries every 10 seconds. Check the address, then have Claude ask it with `bench_identify_network`.
 - **Restart Beamfind after you give a GPIB address to another instrument.** One without outputs it asks only when it connects to the adapter, so it wouldn't notice. One that turns power on is asked in each call.

@@ -151,6 +151,7 @@ _FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
 _AC = ("VAC", "VACDC")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
+# untested: hp3456a-may-be-old
 SHOULD_BE_NEW = (
     "Beamfind dropped the reading that waited in the meter, so this one should have been"
     " finished after the call began. It may have begun before: after a change, wait for one"
@@ -167,10 +168,12 @@ LOOK_AT_IT = (
     "Have the user look at its display: an E and a number is an error, such as a setting"
     " that it refused. Then check that it's still on, and call again"
 )
+# untested: hp3456a-ohms
 OHMS_NOT_CHECKED = (
     "By its manual the meter sends ohms, not kilohms, but no one has checked that on a"
     " real 3456A yet. Compare the value with the display."
 )
+# untested: hp3456a-refused-code
 NOT_CONFIRMED = (
     "The meter confirms no setting. Ask the user whether its display shows this function,"
     " and no E with a number. If there's an E, don't use this reading: it may be an old one,"
@@ -184,6 +187,7 @@ ZERO_OFF = (
     "Auto zero is off, and stays off. That adds a little error, and more as the meter's"
     " temperature changes. In 4-wire ohms a change of the leads isn't corrected either."
 )
+# untested: hp3456a-panel-free
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
 OVERWRITTEN = (
     "What was set at the meter's panel is overwritten, and Beamfind couldn't tell what it"
@@ -410,6 +414,7 @@ class HP3456A(MeterDriver):
             validity="overload" if value is None else "ok",
             read_at=wall(),
             acquisition="latest" if latest else "fresh",
+            # untested: hp3456a-may-be-old
             may_be_arbitrarily_old=True,  # see the module docstring
             sample_index=index,
         )
@@ -485,6 +490,7 @@ class HP3456A(MeterDriver):
         settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
         if index == 1:
             self._hold(ctx, settings)
+            # untested: hp3456a-quick-first
             ctx.send_codes(codes(chosen, *_SPEEDS[0.01], "T3"))
             try:
                 ctx.listen(_READING)  # whatever it is, a slow old one too
@@ -502,6 +508,7 @@ class HP3456A(MeterDriver):
         # reading once more, 96 ms after the message. No measurement of 10 power line
         # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
         # there only NOT_CONFIRMED says it.
+        # untested: hp3456a-refused-code
         if args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60:
             raise NothingHeard(
                 f"{self.unit.name} sent a reading sooner than it can measure one, so it"

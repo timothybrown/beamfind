@@ -70,6 +70,7 @@ _PROTECTION = {
     "watts": "power.protection",
 }
 _PROGRAMS = {"0": "normal", "2": "ocp", "3": "opp", "4": "battery"}  # P pp. 15–16
+# untested: owon-oel85
 _UNSUPPORTED = (
     "The OEL85 is not supported yet. Only identification is verified."
     " To help add support, send a bench report. Turn the input off at the panel"
@@ -273,6 +274,7 @@ class OwonOELFamily(LoadDriver):
             )
         return super().untested(identity)
 
+    # untested: owon-oel85
     def read_problem(self) -> str | None:
         """None for compact loads. No OEL85 setting or reading is verified."""
         return (
