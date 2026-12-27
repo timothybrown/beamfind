@@ -53,7 +53,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.scope.capture import _distinct
 from beamfind.scope.captures import CaptureStaging, CaptureStore
-from beamfind.scope.configure import ConfigureOut, Number, Setting
+from beamfind.scope.configure import ConfigureOut, Number, Setting, check_models
 from beamfind.scope.driver import (
     DigitalScope,
     ScopeModelRow,
@@ -656,6 +656,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         with them. After an error, look at what it says was changed."""
 
         def check(row: ScopeModelRow | None) -> None:
+            source = {args.trigger.source} - {None, "line"}
+            check_models(self, row, channels=(*args.channels, *source))
             for ch, asked in args.channels.items():
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
                 taken = ratio in ratios
@@ -890,7 +892,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             return self._screen(ctx, reference.channels, *keep, (reference, forced))
 
         most = SCREEN_S + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
-        return await self._keeping(call, take, "capture", most)
+        return await self._keeping(call, take, "capture", most, args.channels)
 
     @tool(name="arm", title="Arm the scope", effect=Effect.CONFIGURE)
     async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
@@ -920,7 +922,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
         most = READING_S + 4 * LONGEST_S
         return await self.sequence_call(
-            call, wait, label="arm", deadline_s=most, writes=True
+            call,
+            wait,
+            label="arm",
+            deadline_s=most,
+            writes=True,
+            before_framing=self._channels_check(args.channels or []),
         )
 
     @tool(name="fetch", title="Fetch an armed recording", effect=Effect.CONFIGURE)
@@ -966,6 +973,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         take: Callable[[SequenceContext, _Keep], ScreenOut],
         label: str,
         deadline_s: float,
+        channels: list[Channel] | None = None,
     ) -> ScreenOut:
         unit = self.unit.name
         store = call.app.capture_store
@@ -982,7 +990,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 ) from error
 
         return await self.sequence_call(
-            call, kept, label=label, deadline_s=deadline_s, writes=True
+            call,
+            kept,
+            label=label,
+            deadline_s=deadline_s,
+            writes=True,
+            before_framing=self._channels_check(channels or []),
         )
 
     # A new recording
