@@ -661,9 +661,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             # Move the end in the direction of travel first. This leaves
             # the wider intermediate swing, even at the minimum amplitude.
             total = Decimal(str(changes["high"])) + Decimal(str(changes["low"]))
-            if total < 2 * Decimal(str(old)):
-                order.remove("low")
-                order.insert(order.index("high"), "low")
+            first = "low" if total < 2 * Decimal(str(old)) else None
+            if first := self.first_end(changes, current.settings) or first:
+                order.remove(first)
+                order.insert(order.index("low" if first == "high" else "high"), first)
         if {"amplitude", "offset"} <= changes.keys():
             requested, present = changes["amplitude"], current.settings["amplitude"]
             offset_first = requested > present

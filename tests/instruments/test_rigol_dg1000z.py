@@ -147,7 +147,9 @@ SETTINGS = [
     ({}, of(high=3.3, low=0.0), "VOLTage:HIGH 3.3; VOLTage:LOW 0"),
     ({}, FAST | of(offset=5.0), "VOLTage:OFFSet 5; VOLTage 10; FREQuency 25000000"),
     (FAST, of(frequency=1e3, amplitude=20.0), "FREQuency 1000; VOLTage 20"),
-    (FAST, of(high=10.0, low=2.0), "would be 15 V apart, and the most here is 10 Vpp"),
+    (FAST, of(high=6.6, low=0.0), "VOLTage:LOW 0; VOLTage:HIGH 6.6"),
+    (FAST, of(high=0.0, low=-6.6), "VOLTage:HIGH 0; VOLTage:LOW -6.6"),
+    (FAST, of(high=10.0, low=6.0), "would be 15 V apart, and the most here is 10 Vpp"),
     # Rounded up, this amplitude leaves less for the offset, which then turns positive.
     ({}, of(amplitude=12.346, offset=-3.827), "VOLTage:OFFSet -3.827; VOLTage 12.346"),
     (FAST, of(offset=5.1), "±10 V at High Z above 10 MHz, not 10.1 V"),

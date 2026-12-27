@@ -83,6 +83,12 @@ class GeneratorHooks(ABC):
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
         """Preflight the command and return the normalized value that will be sent."""
 
+    def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
+        """Whether only "high" or only "low" can go out first when both change, or None if
+        that's all the same. For a family whose amplitude can have a lower limit than its
+        peaks allow."""
+        return None
+
     @abstractmethod
     def setting_order(
         self, changes: dict[str, Setting], current: Settings

@@ -442,26 +442,36 @@ class RigolDG1000Z(TwoChannelGenerator):
         self, changes: dict[str, Setting], settings: Settings, shape: str
     ) -> str | None:
         """High and low go out one by one, and in between the amplitude has to fit too."""
-        if found := super().level_problem(changes, settings, shape):
+        found = super().level_problem(changes, settings, shape)
+        known = None not in (settings.get("high"), settings.get("low"))
+        if found or not known or "shape" in changes or not changes.keys() >= ENDS:
             return found
-        old = settings.get("high"), settings.get("low")
-        if not changes.keys() >= ENDS or "shape" in changes or None in old:
-            return None
-        high, low = changes["high"], changes["low"]
-        apart = high - old[1]
-        # The class sends the low one first on the way down.
-        if high + low < 2 * settings["offset"]:
-            apart = old[0] - low
-        both = {settings["frequency"], changes.get("frequency", settings["frequency"])}
-        most = max(self._row.step(hz)[1] for hz in both)
-        most = at_load(self._row, most, "high_z", settings["load"])
-        if apart <= most * (1 + 1e-6):
+        ways, apart, most = self._ways(changes, settings)
+        if ways:
             return None
         return (
             f"On the way there the high and the low level would be {apart:.6g} V apart, and"
             f" the most here is {most:.6g} Vpp at {load_text(settings['load'])}. Give"
             " amplitude and offset in place of high and low."
         )
+
+    def _ways(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> tuple[list[str], float, float]:
+        """Which of high and low can go out first, how far apart they get at most in between,
+        and the most Vpp there."""
+        row, load = self._row, settings["load"]
+        both = {settings["frequency"], changes.get("frequency", settings["frequency"])}
+        most = at_load(row, max(row.step(hz)[1] for hz in both), "high_z", load)
+        between = {"high": changes["high"] - settings["low"]}
+        between["low"] = settings["high"] - changes["low"]
+        least = row.minimum_amplitude(load)
+        ways = [n for n, v in between.items() if least <= v <= most * (1 + 1e-6)]
+        return ways, max(between.values()), most
+
+    def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
+        ways = [] if settings["low"] is None else self._ways(changes, settings)[0]
+        return ways[0] if len(ways) == 1 else None
 
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
