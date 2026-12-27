@@ -427,7 +427,8 @@ class IdentitySequence:
     1. what opening the link sends by itself: ``opening``, the text the transport
        reports it by (``opening_clear``), or None for nothing;
     2. ``question``, once, which is ``*IDN?`` but for an instrument behind a network
-       adapter whose manual has another one in its place, such as ``ID?``. The family's
+       adapter or on a serial line whose manual has another one in its place, such as
+       ``ID?``. The family's
        catalog has the same as ``common.idn``, and ``identity_fields`` reads the reply.
        It goes out once more only if the reply raised one of ``again_after``,
        which are replies read to their end, so nothing is left unread, or, with
@@ -2223,10 +2224,13 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             "give again_if_silent only over a serial line with no clear_byte, where"
             " nothing but silence comes between the two questions"
         )
-    if sequence.question != IDENTITY and kinds_of(cls) != ("adapter",):
+    if sequence.question != IDENTITY and kinds_of(cls) not in (
+        ("adapter",),
+        ("serial",),
+    ):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
-            " network adapter may have another question"
+            " network adapter or on a serial line may have another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")

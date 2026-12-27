@@ -1,0 +1,410 @@
+{
+  "model": "bk_8500",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "BK 8500 manual 032218",
+  "notes": "A direct command can only ask. It's X with the maker's command byte in hex, such as X5F?. The reply is 22 bytes in hex, the lowest byte of a number first. Use <unit>_status for readings, <unit>_configure for settings and <unit>_input_on or <unit>_input_off for the input.",
+  "entries": [
+    {
+      "id": "common.idn", "header": "0x6A", "page": "69", "group": "Product information",
+      "description": "Reads who it is: the model as 5 characters, the firmware as 2 bytes with the low one first, and the serial number as 10 characters. ITECH's guide doesn't list it.",
+      "pattern": "X6A",
+      "query": {
+        "wire": "X6A?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X6A?"], "itech": {"X6A?": "BK 8500 manual 032218 p. 69"}}
+      }
+    },
+    {
+      "id": "system.remote", "header": "0x20", "page": "54", "group": "Remote",
+      "description": "Remote control: 1 takes it and leaves only the panel's Local key working (p. 12), 0 gives the panel back. ITECH's guide wants it before any other setting (p. 12).",
+      "pattern": "X20",
+      "set": {
+        "wire": "X20", "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1}],
+        "internal": "Beamfind manages panel control. Use <unit>_status to read the load",
+        "manual_by_profile": {"bk": ["X20"], "itech": {"X20": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "input", "header": "0x21", "page": "54", "group": "ON/OFF",
+      "description": "Switches the load's input: 1 is on, 0 is off. Whether it's on is in 0x5F.",
+      "pattern": "X21",
+      "set": {
+        "wire": "X21", "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1, "safety": true}],
+        "internal": "use <unit>_input_on or <unit>_input_off to switch the input",
+        "manual_by_profile": {"bk": ["X21"], "itech": {"X21": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "measure.all", "header": "0x5F", "page": "68", "group": "Read display values",
+      "description": "Reads volts (mV), amps (0.1 mA) and watts (mW) in 4 bytes each, lowest first. Then one byte of states: bit 2 remote, bit 3 input on, bit 4 Local key works, bit 5 remote sense, bit 6 timer. Then two bytes of flags, the low one first: bit 0 reversed volts, bit 1 over the volts, bits 2 and 3 at the amps or watts limit, bit 4 too hot, bit 5 no sense wires, bits 6 to 9 the mode that it works in. ITECH adds bits 10 to 12 for its autotest (p. 21).",
+      "pattern": "X5F",
+      "query": {
+        "wire": "X5F?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X5F?"], "itech": {"X5F?": "8500-401 p. 20"}}
+      }
+    },
+    {
+      "id": "voltage.protection", "header": "0x22", "page": "54", "group": "Maximum parameter values",
+      "description": "The most volts, in mV. About 5 % above it the load turns its input off (p. 43). It also caps the voltage setting (p. 14).",
+      "pattern": "X22",
+      "set": {
+        "wire": "X22", "effect": "ENERGIZE",
+        "args": [{"name": "volts", "type": "int", "unit": "mV", "min": 0, "max": 800000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"bk": ["X22"], "itech": {"X22": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "voltage.protection.read", "header": "0x23", "page": "54", "group": "Maximum parameter values",
+      "description": "Reads the most volts, in mV.",
+      "pattern": "X23",
+      "query": {
+        "wire": "X23?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X23?"], "itech": {"X23?": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "current.protection", "header": "0x24", "page": "55", "group": "Maximum parameter values",
+      "description": "The most amps, in steps of 0.1 mA. The load holds there and stays on (p. 44), though the menu's list says that it shuts off (p. 13). It also caps the current setting.",
+      "pattern": "X24",
+      "set": {
+        "wire": "X24", "effect": "ENERGIZE",
+        "args": [{"name": "amps", "type": "int", "unit": "x 0.1 mA", "min": 0, "max": 2400000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"bk": ["X24"], "itech": {"X24": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "current.protection.read", "header": "0x25", "page": "55", "group": "Maximum parameter values",
+      "description": "Reads the most amps, in steps of 0.1 mA.",
+      "pattern": "X25",
+      "query": {
+        "wire": "X25?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X25?"], "itech": {"X25?": "8500-401 p. 13"}}
+      }
+    },
+    {
+      "id": "power.protection", "header": "0x26", "page": "55", "group": "Maximum parameter values",
+      "description": "The most watts, in mW. The load holds there (p. 44), though the menu's list says that it shuts off (p. 13). It also caps the power setting.",
+      "pattern": "X26",
+      "set": {
+        "wire": "X26", "effect": "ENERGIZE",
+        "args": [{"name": "watts", "type": "int", "unit": "mW", "min": 0, "max": 5000000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"bk": ["X26"], "itech": {"X26": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "power.protection.read", "header": "0x27", "page": "56", "group": "Maximum parameter values",
+      "description": "Reads the most watts, in mW.",
+      "pattern": "X27",
+      "query": {
+        "wire": "X27?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X27?"], "itech": {"X27?": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "current.shutoff", "header": "0x80", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: the amps of its own shutoff. Above them for longer than its delay, the load turns its input off (IT8500+ manual 2.2 p. 41). ITECH's guide gives no unit here (p. 22). This takes the 0.1 mA of its other currents (p. 13).",
+      "pattern": "X80",
+      "set": {
+        "wire": "X80", "effect": "ENERGIZE",
+        "args": [{"name": "amps", "type": "int", "unit": "x 0.1 mA", "min": 0, "max": 2400000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X80": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.read", "header": "0x81", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads the amps of its own shutoff, in the unit of 0x80, which ITECH's guide doesn't give (p. 22).",
+      "pattern": "X81",
+      "query": {
+        "wire": "X81?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X81?": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.delay", "header": "0x82", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: how long the current may be above the amps of its own shutoff. It's one byte, and ITECH's guide gives neither its unit nor its range (p. 22). The panel has seconds (IT8500+ manual 2.2 p. 25).",
+      "pattern": "X82",
+      "set": {
+        "wire": "X82", "effect": "ENERGIZE",
+        "args": [{"name": "delay", "type": "int", "min": 0, "max": 255, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X82": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.delay.read", "header": "0x83", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads the delay of its own shutoff for amps, in the unit of 0x82, which ITECH's guide doesn't give (p. 22).",
+      "pattern": "X83",
+      "query": {
+        "wire": "X83?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X83?": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.state", "header": "0x84", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: switches its own shutoff for amps: 1 is on, 0 is off.",
+      "pattern": "X84",
+      "set": {
+        "wire": "X84", "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X84": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "current.shutoff.state.read", "header": "0x85", "page": "8500-401 p. 22", "group": "ITECH only",
+      "description": "ITECH only: reads whether its own shutoff for amps is on: 0 off, 1 on.",
+      "pattern": "X85",
+      "query": {
+        "wire": "X85?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X85?": "8500-401 p. 22"}}
+      }
+    },
+    {
+      "id": "function", "header": "0x28", "page": "56", "group": "Operation mode",
+      "description": "Selects the quantity to hold constant: 0 current, 1 voltage, 2 power, 3 resistance.",
+      "pattern": "X28",
+      "set": {
+        "wire": "X28", "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "int", "min": 0, "max": 3}],
+        "internal": "use <unit>_input_off before changing mode with <unit>_configure",
+        "manual_by_profile": {"bk": ["X28"], "itech": {"X28": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "function.read", "header": "0x29", "page": "56", "group": "Operation mode",
+      "description": "Reads the mode: 0 current, 1 voltage, 2 power, 3 resistance.",
+      "pattern": "X29",
+      "query": {
+        "wire": "X29?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X29?"], "itech": {"X29?": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "current", "header": "0x2A", "page": "56", "group": "Mode parameters",
+      "description": "The constant current setting, in steps of 0.1 mA.",
+      "pattern": "X2A",
+      "set": {
+        "wire": "X2A", "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "int", "unit": "x 0.1 mA", "min": 0, "max": 2400000, "safety": true}],
+        "internal": "use <unit>_configure to change the active setting",
+        "manual_by_profile": {"bk": ["X2A"], "itech": {"X2A": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "current.read", "header": "0x2B", "page": "56", "group": "Mode parameters",
+      "description": "Reads the constant current setting, in steps of 0.1 mA.",
+      "pattern": "X2B",
+      "query": {
+        "wire": "X2B?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X2B?"], "itech": {"X2B?": "8500-401 p. 14"}}
+      }
+    },
+    {
+      "id": "voltage", "header": "0x2C", "page": "57", "group": "Mode parameters",
+      "description": "The constant voltage setting, in mV.",
+      "pattern": "X2C",
+      "set": {
+        "wire": "X2C", "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "int", "unit": "mV", "min": 0, "max": 800000, "safety": true}],
+        "internal": "use <unit>_configure to change the active setting",
+        "manual_by_profile": {"bk": ["X2C"], "itech": {"X2C": "8500-401 p. 15"}}
+      }
+    },
+    {
+      "id": "voltage.read", "header": "0x2D", "page": "57", "group": "Mode parameters",
+      "description": "Reads the constant voltage setting, in mV.",
+      "pattern": "X2D",
+      "query": {
+        "wire": "X2D?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X2D?"], "itech": {"X2D?": "8500-401 p. 15"}}
+      }
+    },
+    {
+      "id": "power", "header": "0x2E", "page": "57", "group": "Mode parameters",
+      "description": "The constant power setting, in mW.",
+      "pattern": "X2E",
+      "set": {
+        "wire": "X2E", "effect": "CONFIGURE",
+        "args": [{"name": "watts", "type": "int", "unit": "mW", "min": 0, "max": 5000000, "safety": true}],
+        "internal": "use <unit>_configure to change the active setting",
+        "manual_by_profile": {"bk": ["X2E"], "itech": {"X2E": "8500-401 p. 15"}}
+      }
+    },
+    {
+      "id": "power.read", "header": "0x2F", "page": "57", "group": "Mode parameters",
+      "description": "Reads the constant power setting, in mW.",
+      "pattern": "X2F",
+      "query": {
+        "wire": "X2F?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X2F?"], "itech": {"X2F?": "8500-401 p. 15"}}
+      }
+    },
+    {
+      "id": "resistance", "header": "0x30", "page": "58", "group": "Mode parameters",
+      "description": "The constant resistance setting, in milliohms. ITECH gives the unit only by an example (p. 16).",
+      "pattern": "X30",
+      "set": {
+        "wire": "X30", "effect": "CONFIGURE",
+        "args": [{"name": "ohms", "type": "int", "unit": "mohm", "min": 50, "max": 7500000, "safety": true}],
+        "internal": "use <unit>_configure to change the active setting",
+        "manual_by_profile": {"bk": ["X30"], "itech": {"X30": "8500-401 p. 16"}}
+      }
+    },
+    {
+      "id": "resistance.read", "header": "0x31", "page": "58", "group": "Mode parameters",
+      "description": "Reads the constant resistance setting, in milliohms.",
+      "pattern": "X31",
+      "query": {
+        "wire": "X31?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X31?"], "itech": {"X31?": "8500-401 p. 16"}}
+      }
+    },
+    {
+      "id": "system.sense", "header": "0x56", "page": "66", "group": "Remote sensing",
+      "description": "Turns remote sensing on or off.",
+      "pattern": "X56",
+      "refused": "changing remote sense is not supported yet. Turn it off at the panel and check <unit>_status"
+    },
+    {
+      "id": "system.sense.read", "header": "0x57", "page": "66", "group": "Remote sensing",
+      "description": "Reads remote sensing: 0 off, 1 on.",
+      "pattern": "X57",
+      "query": {
+        "wire": "X57?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X57?"], "itech": {"X57?": "8500-401 p. 19"}}
+      }
+    },
+    {
+      "id": "mode", "header": "0x5D", "page": "67", "group": "Function",
+      "description": "Selects the function: fixed (normal operation), SHORT (a short circuit), transient, list or battery test.",
+      "pattern": "X5D",
+      "refused": "never sent because a short circuit draws all the source gives, and the others change what the load draws by themselves. Select FIXED at the panel and use <unit>_configure"
+    },
+    {
+      "id": "mode.read", "header": "0x5E", "page": "68", "group": "Function",
+      "description": "Reads the function: 0 fixed (normal operation), 1 SHORT, 2 transient, 3 list, 4 battery test.",
+      "pattern": "X5E",
+      "query": {
+        "wire": "X5E?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"bk": ["X5E?"], "itech": {"X5E?": "8500-401 p. 20"}}
+      }
+    },
+    {
+      "id": "panel.local_key", "header": "0x55", "page": "66", "group": "LOCAL",
+      "description": "Turns the panel's Local key on or off.",
+      "pattern": "X55",
+      "refused": "never sent because without its Local key nobody could turn the input off at the panel. Leave it on"
+    },
+    {
+      "id": "timer.time", "header": "0x50", "page": "65", "group": "LOAD ON",
+      "description": "Sets the time of the load's own timer (LOAD ON), in seconds.",
+      "pattern": "X50",
+      "refused": "never sent because nobody has checked that this timer counts after an on by command. <unit>_input_on has a timer of its own, timer_s"
+    },
+    {
+      "id": "timer", "header": "0x52", "page": "65", "group": "LOAD ON",
+      "description": "Turns the load's own timer (LOAD ON) on or off.",
+      "pattern": "X52",
+      "refused": "never sent because nobody has checked that this timer counts after an on by command. <unit>_input_on has a timer of its own, timer_s"
+    },
+    {
+      "refused": "reading the load's own timer (LOAD ON) is not supported yet. <unit>_input_on has a timer of its own, timer_s",
+      "commands": [
+        {"0x51": ["X51"]}, {"0x53": ["X53"]}
+      ]
+    },
+    {
+      "id": "memory.recall", "header": "0x5C", "page": "67", "group": "Store/Recall",
+      "description": "Recalls one of 25 stored setups.",
+      "pattern": "X5C",
+      "refused": "never sent because it replaces every setting at once. Use <unit>_configure for individual settings"
+    },
+    {
+      "refused": "never sent because it overwrites a stored setup. A setup is saved at the panel",
+      "commands": [
+        {"0x5B": ["X5B"]}
+      ]
+    },
+    {
+      "refused": "transient operation is not supported yet. Use <unit>_configure for a constant mode",
+      "commands": [
+        {"0x32": ["X32"]}, {"0x33": ["X33"]}, {"0x34": ["X34"]}, {"0x35": ["X35"]}, {"0x36": ["X36"]},
+        {"0x37": ["X37"]}, {"0x38": ["X38"]}, {"0x39": ["X39"]}
+      ]
+    },
+    {
+      "refused": "never sent because a list changes what the load draws by itself. Use <unit>_configure for a constant mode",
+      "commands": [
+        {"0x3A": ["X3A"]}, {"0x3B": ["X3B"]}, {"0x3C": ["X3C"]}, {"0x3D": ["X3D"]}, {"0x3E": ["X3E"]},
+        {"0x3F": ["X3F"]}, {"0x40": ["X40"]}, {"0x41": ["X41"]}, {"0x42": ["X42"]}, {"0x43": ["X43"]},
+        {"0x44": ["X44"]}, {"0x45": ["X45"]}, {"0x46": ["X46"]}, {"0x47": ["X47"]}, {"0x48": ["X48"]},
+        {"0x49": ["X49"]}, {"0x4A": ["X4A"]}, {"0x4B": ["X4B"]}, {"0x4C": ["X4C"]}, {"0x4D": ["X4D"]}
+      ]
+    },
+    {
+      "refused": "the battery test is not supported yet. Use <unit>_configure for a constant mode",
+      "commands": [
+        {"0x4E": ["X4E"]}, {"0x4F": ["X4F"]}
+      ]
+    },
+    {
+      "refused": "triggers are not supported yet, since one can change what the load draws. Use <unit>_configure for the setting",
+      "commands": [
+        {"0x58": ["X58"]}, {"0x59": ["X59"]}, {"0x5A": ["X5A"]}
+      ]
+    },
+    {
+      "refused": "never sent because a new address cuts the link. Beamfind needs address 0, which is set at the panel",
+      "commands": [
+        {"0x54": ["X54"]}
+      ]
+    },
+    {
+      "refused": "never sent because it can spoil the load's calibration, or reads a part of it",
+      "commands": [
+        {"0x60": ["X60"]}, {"0x61": ["X61"]}, {"0x62": ["X62"]}, {"0x63": ["X63"]}, {"0x64": ["X64"]},
+        {"0x65": ["X65"]}, {"0x66": ["X66"]}, {"0x67": ["X67"]}, {"0x68": ["X68"]}, {"0x69": ["X69"]}
+      ]
+    },
+    {
+      "refused": "reading the bar code is not needed. <unit>_status gives the model and the serial number",
+      "commands": [
+        {"0x6B": ["X6B"]}
+      ]
+    },
+    {
+      "refused": "never sent because ITECH's guide has no command that switches its shutoff for watts on. It's set at the panel, and a BK load doesn't have it",
+      "commands": [
+        {"0x86": ["X86"]}, {"0x87": ["X87"]}, {"0x88": ["X88"]}, {"0x89": ["X89"]}
+      ]
+    },
+    {
+      "refused": "ITECH's measuring points and its LED mode are not supported yet, and clearing a trip is for the user. They are set at the panel, and a BK load doesn't have them",
+      "commands": [
+        {"0x8A": ["X8A"]}, {"0x8B": ["X8B"]}, {"0x8C": ["X8C"]}, {"0x8D": ["X8D"]}, {"0x8E": ["X8E"]},
+        {"0x8F": ["X8F"]}, {"0x90": ["X90"]}
+      ]
+    }
+  ]
+}

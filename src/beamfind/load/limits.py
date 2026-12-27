@@ -55,6 +55,13 @@ def matches(value: float, actual: float | None, step: float) -> bool:
     )
 
 
+def held_to(value: float, actual: float, step: float) -> bool:
+    """Whether a shutoff setting reads as approved. A load may round it down, by less than a
+    step, and never up."""
+    under = Decimal(str(value)) - Decimal(str(actual))
+    return 0 <= under < Decimal(str(step))
+
+
 _SETTINGS = {
     "cc": ("amps", "A"),
     "cv": ("volts", "V"),

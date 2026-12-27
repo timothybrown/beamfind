@@ -1,0 +1,119 @@
+# What the simulator in src/beamfind/sim/bk_8500.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. M is BK Precision's 8500 manual,
+# version 032218. ITECH's frame guide, 8500-401 version 1.1, is FG, and its IT8500+ user
+# manual, version 2.2, UM. What none of them says is marked as a guess. It's the one that's
+# harder for a driver, except where the entry says otherwise. A name in brackets, such as
+# (after_trip), is what plays the other side.
+
+Line: 4800, 9600, 19200 or 38400 baud, 8 data bits, 1 stop bit (M p. 46). Parity can be set at
+the panel (M p. 13), and here there's none. Guess: at another speed nothing gets through. Not
+yet settled on the bench.
+
+Frames: 26 bytes with a sum at the end, and every one gets an answer (M pp. 46 and 47). Guess:
+the answer starts 10 ms after the last byte of the question, a frame that comes before 10 ms
+after an answer isn't heard, and one that stops for 100 ms is dropped. A command counts as soon
+as its bytes are handed to the port, which is up to 55 ms early. Not yet settled on the bench.
+
+Address: from 0 to 254 (M p. 47), or to 31 (FG p. 9), with 0 as it comes (FG p. 7). With a wrong
+one nothing gets through (FG p. 7), and 0xFF is for any load (FG p. 9). BK's manual calls it
+optional (M p. 47). Guess: a BK is silent at a wrong one too, and an answer has the load's own
+(address). Not yet settled on the bench.
+
+Status: 0x80 is done, 0x90 a wrong sum, 0xA0 a wrong parameter (M p. 47, FG p. 31). BK has 0xB0
+for an unrecognized command and 0xC0 for an invalid one, and ITECH has 0xB0 for one that isn't
+carried out. Guess: 0xB0 means not now, and 0xC0 a command that it doesn't know. Those that
+Beamfind never sends count as such here. Not yet settled on the bench.
+
+In local: ITECH wants remote before any other setting (FG p. 12), and BK's manual doesn't say.
+Guess: every set but 0x20 is refused with 0xB0 and does nothing, a turn-off too, while questions
+are answered. Not yet settled on the bench.
+
+Remote: only the panel's Local key works then (M p. 12). Guess: a change between remote and
+local leaves the input and the settings as they are. Not yet settled on the bench.
+
+Settings: whole numbers in 1 mV, 0.1 mA, 1 mW and 1 milliohm (M pp. 54 to 58). Guess: one above
+the rating is refused, and all others are kept to the last digit. That's the easier side, since
+the panel's own steps are coarser in the high ranges (M pp. 16 and 17). Not yet settled on the
+bench.
+
+Its limits cap the settings: at the panel a setpoint above one becomes that limit (M p. 43).
+Guess: over the line too, with the answer that it's done. A lower limit leaves a setpoint that's
+there already. Not yet settled on the bench.
+
+Starting settings: guess: the ratings as limits, constant current, and setpoints that draw the
+least. Not yet settled on the bench.
+
+The most amps: in constant current, resistance and power the load holds there and its input
+stays on (M pp. 43 and 44). The menu's list says that it shuts off (M p. 13). Constant voltage
+isn't named. ITECH's manual has a limit at 110 % of the range (UM p. 41) and says nothing of a
+lower one. Guess: each holds there, in constant voltage too, which is the easier side. In the
+other one it doesn't hold in constant voltage (holds_in_cv). Not yet settled on the bench.
+
+The most watts: the load goes into its over-power state and shows CW (M p. 44). Here too the
+menu's list says that it shuts off (M p. 13). UM p. 42 has ITECH's hold and stay on. Guess: BK's
+does the same. Not yet settled on the bench.
+
+Without that limit: a switch lets 0x24 only cap the setting, since ITECH doesn't say that it
+holds (amps_limit_holds). Guess: then the hardware's limit holds, at 110 % of the most amps
+(UM p. 41). Not yet settled on the bench.
+
+ITECH's own shutoff for amps: if it's on and the current stays above its amps for longer than
+its delay, the input goes off, and the flag for amps stays (UM p. 41). FG p. 22 has its
+commands, 0x80 to 0x85, and a BK doesn't know them. Guess: current at exactly those amps isn't
+above them, one that drops in between starts the delay again, and the flag then goes with a
+key or a power cut, like the one for volts. It starts switched off, with the 30 A and 3 s that
+UM p. 25 shows, and a power cut leaves its settings as they are. The panel can set all three
+(panel_shutoff). Not yet settled on the bench.
+
+The numbers of that shutoff: FG p. 22 gives no unit for the amps or the delay. Guess: the amps
+are in 0.1 mA, as all others there, up to the rating. The other side is 1 mA, which acts at ten
+times the amps that were meant (shutoff_steps). The delay is whole seconds, as the panel shows
+them (UM p. 25), from 0 to 255 in its one byte. What's above is refused. Not yet settled on the
+bench.
+
+Flags for amps and watts: guess: each is set only while the load holds there, and the mode's
+flag is then that of constant current or constant power (M p. 44 for the display). The mode that
+0x29 reads stays as it was set, which is the easier side. UM p. 41 has the flag for amps clear
+itself, but not after ITECH's own shutoff. Not yet settled on the bench.
+
+Over the volts: about 5 % above the limit the input goes off (M p. 43). Guess: after 0.1 s, and
+only from an input that's on. Not yet settled on the bench.
+
+After that trip: nobody says what the input's bit does. By default it goes off. The other sides:
+it stays on without current, or the input comes back by itself after 3 s, if the volts are right
+again (after_trip). Not yet settled on the bench.
+
+The flag for volts: a key at an ITECH's panel clears it (UM p. 41). Guess: only that or a power
+cut does, on both makes, and until then a turn-on is answered as done and does nothing. If the
+input's bit stayed on, the current comes back with that key. Not yet settled on the bench.
+
+Off with current left: guess: a broken transistor draws all that the source gives, with the
+input's bit off (shorted). Not yet settled on the bench.
+
+Readings: how often they're renewed can be set (M p. 13), with no number. Guess: they're 0.1 s
+behind, and the states and flags aren't. Not yet settled on the bench.
+
+Current: guess: it's there at once after a turn-on, and gone at once after a turn-off. M p. 22
+has slopes of 0.5 A per microsecond and more. Not yet settled on the bench.
+
+SHORT: it draws all the source gives, in each mode (M p. 34). Guess: the limits hold it too, and
+the function reads 1. Of the transient, list and battery functions only the number is there. Not
+yet settled on the bench.
+
+Who it is: 5 characters for the model, 2 bytes for the firmware with the low one first and 10
+characters for the serial number (M p. 69). Guess: what's too short is filled up with NULs, the
+firmware's digits are hex digits, and an ITECH's name comes without the IT. ITECH's frame guide
+doesn't have this command. Not yet settled on the bench.
+
+A power cut: it comes back with the input off, unless both of the menu's recall settings are on.
+Then the settings are kept, and the input is on again if it was (M p. 12) (input_recall). Guess:
+it comes back in local, and says nothing for 2 s. Not yet settled on the bench.
+
+The cable: guess: it has its own power from the computer, so the port stays when the load is
+switched off. Not yet settled on the bench.
+
+Left out, so unknown here: too hot, reversed volts, missing sense wires, the start and stop
+voltages (M p. 42), the load's own timer (M p. 15), its password (M p. 43), ITECH's own shutoff
+for watts (UM p. 42), and an input that's too low for the current that's set. Guess: none of
+them turns the input on. Not yet settled on the bench.
