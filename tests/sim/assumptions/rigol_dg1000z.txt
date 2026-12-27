@@ -70,8 +70,10 @@ ohms (UG p. 5-3). Not yet settled on the bench.
 
 What's too high: it takes the nearest that it can do (PG pp. 2-97, 2-182 and 2-185) without an
 error (B and C). The amplitude is limited by the load and the frequency, and the offset by
-what the amplitude leaves, so a higher amplitude moves the offset. A level or a frequency that
-was clipped stays so. Guess: the high and the low level keep each other, 2 mV apart at least.
+what the amplitude leaves, so a higher amplitude moves the offset. An offset that no longer
+fits then goes to the upper limit (PG p. 2-185), so one below zero changes its sign. An offset
+that's asked for and too low goes to the lower one. A level or a frequency that was clipped
+stays so. Guess: the high and the low level keep each other, 2 mV apart at least.
 Not yet settled on the bench.
 
 The other limits: the frequency of each waveform (PG p. 2-67), a pulse's width from 16 ns to
@@ -100,8 +102,9 @@ doesn't drop then. B's clipped its levels to the range it was in, and went to -1
 quarter of a second at a new waveform. Neither is modelled. Not yet settled on the bench.
 
 Gated output: set at the panel only. A signal at the back then controls the output (PG p.
-2-57). Guess: it alone decides, so the signal can be there while the switch reads OFF. The
-guide doesn't say which of the two wins. Not yet settled on the bench.
+2-57). With a negative gate it's there while that signal is low (PG p. 2-55), so with nothing
+connected too. Guess: the gate alone decides, so the signal can be there while the switch
+reads OFF. The guide doesn't say which of the two wins. Not yet settled on the bench.
 
 The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
 What it makes of the signal isn't modelled. Not yet settled on the bench.
