@@ -1,5 +1,5 @@
 """Rigol's DG1022Z, DG1032Z and DG1062Z generators. Nobody on the project owns one, and
-nobody can choose this driver yet. So far Beamfind reads them and turns them off.
+nobody can choose this driver yet.
 
 Every command is from Rigol's DG1000Z Programming Guide, PGB09106-1110 (PG). What holds at
 the panel, and the figures, are from the DG1000Z User's Guide (UG).
@@ -10,25 +10,34 @@ follows, and only if it has the guide's whole form.
 An output's mode can be Gated. Then a signal at the back lets the output's signal out or
 stops it (PG p. 2-57), and with a negative gate that's so with nothing connected (PG p.
 2-55). The guide doesn't say whether the switch wins. So the mode is asked with the switch,
-and only an output that isn't gated reads off."""
+and only an output that isn't gated reads off.
+
+It takes the nearest that it can do to what's asked, without an error, and then an offset
+can move with the amplitude (PG pp. 2-182 and 2-185). An owner's could jump while its output
+was on and its level changed. So no level goes out then."""
 
 import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from math import radians
-from typing import Any, Final, NoReturn
+from typing import Any, ClassVar, Final
 
-from beamfind.catalog.model import Form
-from beamfind.catalog.scpi import ParsedCommand, render
+from beamfind.catalog.scpi import render
 from beamfind.config import UnitConfig
-from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import GeneratorModelRow, Settings
+from beamfind.generator.levels import Load, Setting, Settings, at_load, load_text
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.instruments._two_channels import (
+    ENDS,
+    MOVES,
+    SWING,
+    TwoChannelGenerator,
+    TwoChannelRow,
+)
+from beamfind.instruments.base import IdentitySequence, OutputState
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.transports.open import Usbtmc, Vxi11
-from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
 # Seven digits and an exponent, on every page with a number.
@@ -59,8 +68,36 @@ _OWN: Final = {
         "pulse_trailing": "source.pulse.fall",
     },
 }
-# With what on the levels that it shows aren't the signal's peaks, by its catalog entry's
-# second word.
+_ALWAYS: Final = {"frequency", "amplitude", "offset", "high", "low", "phase"}
+_TAKES: Final = {
+    shape: _ALWAYS | ({*_OWN.get(shape, ())} - {"square_duty"})
+    for shape in ("sine", "square", "ramp", "pulse")
+} | {"dc": {"offset"}}
+# Each setting's catalog entry, and its argument's name there.
+_SETTINGS: Final = {
+    "shape": ("source.function", "shape"),
+    "polarity": ("output.polarity", "polarity"),
+    "ramp_symmetry": ("source.ramp.symmetry", "symmetry"),
+    "pulse_width": ("source.pulse.width", "width"),
+    "pulse_duty": ("source.pulse.duty", "duty"),
+    "pulse_leading": ("source.pulse.rise", "rise"),
+    "pulse_trailing": ("source.pulse.fall", "fall"),
+    **{name: (f"source.{name}", name) for name in _ALWAYS},
+}
+_WORDS: Final = {
+    "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
+    | {"pulse": "PULSE", "dc": "DC"},
+    "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
+}
+# A new amplitude can move the offset too (PG p. 2-185).
+_MOVES: Final = MOVES | {"amplitude": SWING}
+_INSTEAD: Final = {
+    "pulse_period": "Give the frequency.",
+    "pulse_hold": "Choose Width or Duty for a pulse at its panel: the one that's highlighted"
+    " there stays when the frequency changes.",
+    "pulse_delay": "Give a pulse a phase.",
+}
+# With what on the levels that it shows aren't the signal's peaks.
 _OUTPUT_SET = "Utility > Channel Set > Output Set"
 _NOT_PEAKS: Final = {
     "modulation": "modulation is on, and AM goes past the levels that are shown. Turn it"
@@ -73,7 +110,7 @@ _NOT_PEAKS: Final = {
     " Turn them off under Sine > Harm at the generator.",
     "sum": "another waveform is added on top of this one. Turn that off under Utility >"
     " Channel Set > Sum Wforms at the generator.",
-    "range": "the range is on hold, and an owner's generator then went to -13 V for a"
+    "range_hold": "the range is on hold, and an owner's generator then went to -13 V for a"
     f" moment. Set it to Auto under {_OUTPUT_SET} at the generator.",
 }
 _COUPLED: Final = ("frequency coupling", "phase coupling", "amplitude coupling")
@@ -86,16 +123,36 @@ _GATED = (
 
 
 @dataclass(frozen=True)
-class DG1000ZRow(GeneratorModelRow):
+class DG1000ZRow(TwoChannelRow):
     profile: str
+    may_change: ClassVar[str] = "frequency, phase, symmetry and pulse settings"
+    digits: ClassVar[int] = 7
+    hz_near: ClassVar[float] = 6e-7
+    steps_halve_peak: ClassVar[bool] = False  # UG p. 5-3
+
+    def minimum_amplitude(self, load: Load) -> float:
+        """PG p. 2-182, which names no load. UG p. 5-3 has half of it at 50 ohms."""
+        return 0.002
+
+    def shortest_pulse(self, edges: list[float]) -> float:
+        """PG p. 2-157 for the edges."""
+        return max(self.min_pulse_s, max(edges) / 0.625)
+
+    # untested: dg1000z-fast-pulse
+    def shortest_gap(self, edges: list[float], period: float) -> float:
+        """Twice the shortest pulse (PG p. 2-159). That leaves no room for any pulse at 25
+        MHz, the highest for one (UG p. 5-1), so there it's what the shortest one leaves."""
+        left = period - self.shortest_pulse(edges)
+        return min(2 * self.min_pulse_s, max(self.min_pulse_s, left))
 
     def load_problem(self, load: float) -> str | None:
         """PG p. 2-56, and p. 1-5 on a decimal for a whole number."""
         return "load must be whole ohms" if load % 1 else None
 
 
-# UG pp. 5-3 and 2-19 for the levels and PG p. 2-56 for the load. Owners have seen the USB ID
-# on a DG1022Z, and the guide has it for a DG1062Z (PG p. 2-197).
+# UG pp. 5-1 to 5-3 for the ranges, UG p. 2-19 for the levels at High Z and PG p. 2-56 for
+# the load. Owners have seen the USB ID on a DG1022Z, and the guide has it for a DG1062Z (PG
+# p. 2-197).
 _ROWS = tuple(
     DG1000ZRow(
         idn_maker="Rigol Technologies",
@@ -110,12 +167,20 @@ _ROWS = tuple(
         resolution_v=0.0001,
         profile="dg1000z",
         from_manual=True,
+        shape_max_hz={"sine": sine, "square": 25e6, "ramp": ramp, "pulse": pulse},
+        steps=((10e6, 10.0), (30e6, 5.0)),
+        min_pulse_s=16e-9,
+        min_edge_s=10e-9,
     )
-    for model in ("DG1022Z", "DG1032Z", "DG1062Z")
+    for model, sine, ramp, pulse in (
+        ("DG1022Z", 25e6, 500e3, 15e6),
+        ("DG1032Z", 30e6, 500e3, 15e6),
+        ("DG1062Z", 60e6, 1e6, 25e6),
+    )
 )
 
 
-class RigolDG1000Z(GeneratorDriver):
+class RigolDG1000Z(TwoChannelGenerator):
     model = "rigol_dg1000z"
     reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
     models = _ROWS
@@ -127,6 +192,23 @@ class RigolDG1000Z(GeneratorDriver):
     unsure = (
         "whether it takes a turn-off right behind a new waveform, and whether one stops an"
         " output that's gated"
+    )
+    settings = _SETTINGS
+    words = _WORDS
+    high_z = "INF"
+    takes = _TAKES
+    instead = _INSTEAD
+    moves = _MOVES
+    off_only = ("shape", "polarity")
+    not_peaks = _NOT_PEAKS
+    turn_off = ""  # each of them says how
+    no_peaks = _NO_PEAKS
+    menus = ("Utility > Coupling Set, where Track is too",)
+    waveform_first = True
+    approval_caveat = (
+        "Only Beamfind limits the levels. A PA1011 amplifier on this output could give ten"
+        " times these levels: Beamfind can't see one. If the generator's own protection"
+        " turns the output off, Beamfind sees that it's off, but not why."
     )
     locks_panel = False  # its lock is refused in the catalog
     # untested: dg1000z-off-gap
@@ -222,10 +304,10 @@ class RigolDG1000Z(GeneratorDriver):
             "polarity": self._word(ctx, "output.polarity", polarities, channel),
         }
         settings |= self._wave(ctx, channel)
-        for name in _NOT_PEAKS:
+        for name in ("modulation", "sweep", "burst", "harmonics", "sum"):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
-        auto = settings.pop("range")
-        settings["range_hold"] = None if auto is None else not auto
+        held = {"ON": False, "OFF": True}
+        settings["range_hold"] = self._word(ctx, "source.range", held, channel)
         return settings | {"gated": self._gate(ctx, channel)}
 
     def _wave(self, ctx: SequenceContext, channel: str) -> Settings:
@@ -255,6 +337,9 @@ class RigolDG1000Z(GeneratorDriver):
         }
         for name, entry in _OWN.get(shape, {}).items():
             settings[name] = self._number(ctx, entry, channel)
+        if shape == "pulse":
+            kept = {"WIDT": "width", "DUTY": "duty"}
+            settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
         return settings
 
     def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
@@ -262,39 +347,14 @@ class RigolDG1000Z(GeneratorDriver):
         modes = ("modulation", "sweep", "burst")
         return {mode: False if settings[mode] is False else None for mode in modes}
 
-    def peaks_unknown(self, settings: Settings) -> str | None:
-        for name, why in _NOT_PEAKS.items():
-            state = settings["range_hold" if name == "range" else name]
-            if state is None:
-                return f"The peaks aren't known, since the {name} couldn't be read."
-            if state:
-                return f"The peaks aren't known: {why}"
-        if settings["shape"] in _NO_PEAKS:
-            return (
-                f"The peaks aren't known: no answer says how high {settings['shape']} goes."
-                " Choose another waveform at the generator."
-            )
-        return None
-
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 2-22 and 2-180."""
-        name, way = self.unit.name, "Utility > Coupling Set, where Track is too"
         said = self._ask(ctx, "coupling", "FREQ:(ON|OFF),PHASE:(ON|OFF),AMPL:(ON|OFF)")
         states = dict(zip(_COUPLED, said.groups() if said else (None,) * 3))
         words = {"ON": "ON", "INVERTED": "ON", "OFF": "OFF"}
         tracks = [self._word(ctx, "source.track", words, ch) for ch in self.unit.limits]
         states["tracking"] = next((one for one in tracks if one != "OFF"), "OFF")
-        if on := [what for what, state in states.items() if state == "ON"]:
-            return (
-                f"{name}'s channels depend on each other ({listed(on)}): what's done to one"
-                f" can change the other, until that's off under {way}."
-            )
-        if set(states.values()) != {"OFF"}:
-            return (
-                f"Beamfind couldn't read whether {name}'s channels depend on each other, so"
-                f" what's done to one may change the other: check {way}."
-            )
-        return None
+        return self.depend(states)
 
     def power_on(self, ctx: SequenceContext) -> str | None:
         words = {"DEFAULT": "default", "LAST": "last"}
@@ -338,21 +398,84 @@ class RigolDG1000Z(GeneratorDriver):
     def leave_write(self, ctx: SequenceContext) -> None:
         ctx.record_remote("unknown")
 
-    def send_off(self, ctx: SequenceContext, channel: str) -> None:
-        ctx.send("output.state", {"n": int(channel[2:]), "state": False})
+    release_panel = TwoChannelGenerator._never  # it's never locked
 
-    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
-        """The catalog has a form only for what Beamfind may send."""
+    def set_vpp(self, ctx: SequenceContext, channel: str) -> None:
+        ctx.send("source.unit", {"n": int(channel[2:]), "unit": "VPP"})
 
-    def check_parsed(self, parsed: ParsedCommand) -> None:
-        self.check_wire(parsed.form, parsed.args)
+    def write_setting(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
+    ) -> set[str]:
+        """An owner's gave no answer for 0.35 s after a new waveform."""
+        moved = super().write_setting(ctx, channel, name, value, current)
+        # untested: dg1000z-new-waveform
+        if name == "shape":
+            self.sleep(0.5)
+        return moved
 
-    def _not_yet(self, *args: Any, **kwargs: Any) -> NoReturn:
-        raise ToolError("Beamfind can't set this generator yet. Set it at its panel.")
+    # untested: dg1000z-level-steps
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        """An amplitude has steps of 0.1 mVpp or four digits, whichever is more (UG p. 5-3).
+        The guides don't say whether a program's is rounded to them, or another level."""
+        if name not in SWING or None in (after[name], after["amplitude"]):
+            return super().setting_matches(name, value, after)
+        most = Decimal(str(max(abs(value), after["amplitude"])))
+        step = max(1e-4, 10.0 ** (most.adjusted() - 3))
+        return abs(after[name] - value) <= step * 1.001
 
-    send_on = set_load = set_vpp = check_setting = write_setting = _not_yet
-    setting_order = setting_matches = send_trigger = release_panel = _not_yet
-    live_predicates = check_limits = _not_yet
+    def level_problem(
+        self, changes: dict[str, Setting], settings: Settings, shape: str
+    ) -> str | None:
+        """High and low go out one by one, and in between the amplitude has to fit too."""
+        if found := super().level_problem(changes, settings, shape):
+            return found
+        old = settings.get("high"), settings.get("low")
+        if not changes.keys() >= ENDS or "shape" in changes or None in old:
+            return None
+        high, low = changes["high"], changes["low"]
+        apart = high - old[1]
+        # The class sends the low one first on the way down.
+        if high + low < 2 * settings["offset"]:
+            apart = old[0] - low
+        both = {settings["frequency"], changes.get("frequency", settings["frequency"])}
+        most = max(self._row.step(hz)[1] for hz in both)
+        most = at_load(self._row, most, "high_z", settings["load"])
+        if apart <= most * (1 + 1e-6):
+            return None
+        return (
+            f"On the way there the high and the low level would be {apart:.6g} V apart, and"
+            f" the most here is {most:.6g} Vpp at {load_text(settings['load'])}. Give"
+            " amplitude and offset in place of high and low."
+        )
+
+    def live_problem(
+        self, channel: str, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """An owner's DG1022Z dropped to 0 V for up to 43 ms when its range changed by itself,
+        and went to -10 V for 20 ms on the way from 0 to -5 V."""
+        # untested: dg1000z-gated-unknown
+        if settings["gated"] is None:
+            return f"Beamfind couldn't read {channel}'s output mode."
+        if settings["gated"]:
+            return _GATED
+        # untested: dg1000z-levels-off-only
+        if "load" in changes:
+            return (
+                f"{channel} isn't off, and it shows its levels for another load or unit than"
+                f" the bench file has. Turn {channel} off, and Beamfind sets that right with"
+                " your next change."
+            )
+        if changes.keys() & SWING:
+            return (
+                "A level change can make this generator's output jump, once to -10 V on the"
+                f" way to -5 V. Turn {channel} off, set it, and turn it on again."
+            )
+        return super().live_problem(channel, changes, settings)
 
     # The front and the rear panel
 

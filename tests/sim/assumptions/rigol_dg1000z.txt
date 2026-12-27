@@ -68,7 +68,9 @@ High Z (PG p. 2-56). It starts with High Z (PG p. 5-10). Not yet settled on the 
 The three steps: at 50 ohms the amplitude goes to 10 Vpp up to 10 MHz, 5 Vpp up to 30 MHz and
 2.5 Vpp above, and the peak to 5 V at any frequency (UG p. 5-3). Open, that's twice as much,
 as B's 20 Vpp and UG p. 2-19 have it. The least is 2 mVpp open (PG p. 2-182) and 1 mVpp at 50
-ohms (UG p. 5-3). Not yet settled on the bench.
+ohms (UG p. 5-3). Its steps are 0.1 mVpp or four digits (UG p. 5-3). Guess: an amplitude is
+rounded to them, whichever is more, and no other level is. Not yet settled on the bench.
+untested: dg1000z-level-steps
 
 What's too high: it takes the nearest that it can do (PG pp. 2-97, 2-182 and 2-185) without an
 error (B and C). The amplitude is limited by the load and the frequency, and the offset by
@@ -80,10 +82,16 @@ Not yet settled on the bench.
 
 The other limits: the frequency of each waveform (PG p. 2-67), a pulse's width from 16 ns to
 the period less 32 ns (PG p. 2-159), its edges from 10 ns to 0.625 of the width (PG p. 2-157)
-and a square's duty cycle from 0.01 to 99.99 % (UG p. 5-2). A pulse keeps its width as the
-frequency changes, and its duty cycle moves (PG p. 2-156). Guess: a square's high and low part
-are 16 ns at least, and a stored waveform's frequency isn't limited by the model here. Not yet
-settled on the bench.
+and a square's duty cycle from 0.01 to 99.99 % (UG p. 5-2). Guess: a square's high and low part
+are 16 ns at least, and a stored waveform's frequency isn't limited by the model here. A pulse
+can have 25 MHz (UG p. 5-1), where 32 ns less leave nothing. Guess: 16 ns go there all the
+same. Not yet settled on the bench.
+untested: dg1000z-fast-pulse
+
+A pulse's width and duty cycle: one is highlighted, by the factory the duty cycle, and
+:PULSe:HOLD? says which (PG p. 2-157). Guess, by that name: the highlighted one stays as the
+frequency changes. The guide only says that the other one changes with the period (PG p.
+2-156). Not yet settled on the bench.
 
 DC: from -10 to 10 V open (UG p. 2-19). Guess: it has an offset of its own, as the Siglent, and
 an amplitude, high or low level for it does nothing. Not yet settled on the bench.

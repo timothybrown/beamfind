@@ -84,6 +84,7 @@ _COMMANDS = {
     "symmetry": f"{_SOUR}:FUNCtion:RAMP:SYMMetry",
     "width": f"{_SOUR}:PULSe:WIDTh",
     "pulse_duty": f"{_SOUR}:PULSe:DCYCle",
+    "hold": f"{_SOUR}:PULSe:HOLD",
     "rise": f"{_SOUR}:PULSe:TRANsition[:LEADing]",
     "fall": f"{_SOUR}:PULSe:TRANsition:TRAiling",
     "track": f"{_SOUR}:TRACK",
@@ -98,7 +99,8 @@ _SPELT = [(_header(pattern), key) for key, pattern in _COMMANDS.items()]
 
 @dataclass
 class RigolChannel(Channel):
-    """``load`` is None for High Z, and ``mode`` is MOD, SWE or BURS. While it's ``gated``,
+    """``load`` is None for High Z, and ``mode`` is MOD, SWE or BURS. ``hold`` is DUTY or WIDT,
+    which a pulse keeps as its frequency changes. While it's ``gated``,
     only ``gate`` decides whether the signal gets out, which is the level at the back. With
     a ``negative`` gate it does while that's low, so also with nothing connected there."""
 
@@ -106,6 +108,7 @@ class RigolChannel(Channel):
     width: float = 500e-6
     rise: float = 20e-9
     fall: float = 20e-9
+    hold: str = "DUTY"
     unit: str = "VPP"
     held: bool = False
     gated: bool = False
@@ -263,12 +266,15 @@ class SimRigolDG1000Z(SimSiglentSDG):
         elif number is None:
             return None
         elif key in _NUMBERS:
+            if key == "frequency" and channel.hold == "DUTY":
+                top = self.models[self.model].top(channel.shape)
+                channel.width *= channel.frequency / _clip(number, 1e-6, top)
             setattr(channel, key, number)
         elif key == "pulse_duty":
             channel.width = number / 100 / channel.frequency
         elif key in ("AMP", "OFST", "HLEV", "LLEV"):
-            if key == "AMP":
-                number /= self._effective(channel)
+            if key == "AMP":  # in steps of 0.1 mVpp or four digits
+                number = float(f"{round(number, 4):.4g}") / self._effective(channel)
             if channel.shape != "DC" or key == "OFST":
                 self._level(channel, key, number / self._part(channel))
         else:
@@ -289,7 +295,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
         channel.offset = offset if abs(offset) <= most + 1e-9 else most
         channel.duty = _clip(channel.duty, 0.01, 99.99)
         if channel.shape == "PULSE":
-            channel.width = min(channel.width, 1 / channel.frequency - 32e-9)
+            most = max(16e-9, 1 / channel.frequency - 32e-9)
+            channel.width = min(channel.width, most)
             channel.rise = min(channel.rise, 0.625 * channel.width)
             channel.fall = min(channel.fall, 0.625 * channel.width)
 

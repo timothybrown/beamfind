@@ -536,6 +536,28 @@
       }
     },
     {
+      "id": "source.pulse.hold",
+      "header": "[:SOURce[<n>]]:PULSe:HOLD",
+      "page": "2-157",
+      "group": ":SOURce:PULSe Commands",
+      "description": "Reads which of a pulse's two settings is highlighted, its width (WIDT) or its duty cycle (DUTY). That one stays as the frequency changes.",
+      "pattern": "SOURce<n>:PULSe:HOLD",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PULSe:HOLD",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes what a new frequency does to a pulse. Choose Width or Duty for the pulse at the generator, with the output off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:PULSe:HOLD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:HOLD?", ":SOURce2:PULSe:HOLD?"]}
+      }
+    },
+    {
       "id": "source.pulse.rise",
       "header": "[:SOURce[<n>]]:PULSe:TRANsition[:LEADing]",
       "page": "2-157",

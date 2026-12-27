@@ -1,6 +1,6 @@
 # Rigol DG1000Z (`rigol_dg1000z`)
 
-[How to use this list](README.md). There's no bench sheet for these generators yet, and nobody can choose their driver: so far Beamfind can only read them and turn them off. PG is Rigol's *DG1000Z Programming Guide* (PGB09106-1110), and UG the *DG1000Z User's Guide*. All that we know from owners is from the DG1022Z. Some of the code is in the class that the Siglent and the Tektronix generators use too.
+[How to use this list](README.md). There's no bench sheet for these generators yet, and nobody can choose their driver. PG is Rigol's *DG1000Z Programming Guide* (PGB09106-1110), and UG the *DG1000Z User's Guide*. All that we know from owners is from the DG1022Z. Some of the code is in the class that the Siglent and the Tektronix generators use too, and some in `_two_channels.py`.
 
 ## dg1000z-gated-unknown
 
@@ -15,6 +15,34 @@
 - **What isn't known:** How long an output that's turned on right behind a setting gives the old signal. One owner's DG1022Z did that, on firmware 03.01.12, and half a second in between cured it.
 - **What settles it:** No step yet. It takes a scope on CH1 that catches the first moment, and a small program: a square of 1 MHz, then a sine of 1 kHz, then the ON after 0, 0.1, 0.2 and 0.5 s, ten times each. Which one comes out, and for how long?
 - **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and DRIVERS.md can lose it too, and a turn-on puts the load and the unit right by itself again.
+
+## dg1000z-levels-off-only
+
+- **What we do:** While a channel is on, no level goes out: not the amplitude, the offset, the high or the low level, and not the load or the unit that they're shown for. Beamfind refuses it and says to turn the channel off.
+- **What isn't known:** Where the generator changes its range, and what comes out then. One owner's DG1022Z, on firmware 03.01.12, dropped to 0 V for 23 to 43 ms near an offset of 2 V, and with the amplitude too. Once it went to at least −10 V for about 20 ms on the way from 0 to −5 V. Nobody has measured what happens if the range changes only as the output comes on.
+- **What settles it:** No step yet. It takes a scope on CH1 that catches single events, and a small program: 0.5 V, 1 V, 3 V and −5 V DC, one after the other with the output on. Then the same steps with the output off in between, to see the first moment after each ON.
+- **If it turns out fine:** Let `live_problem` take the levels that stay inside one range, and add them to `may_change`. If the first moment after an ON overshoots, say so in the approval.
+
+## dg1000z-new-waveform
+
+- **What we do:** After a new waveform Beamfind waits half a second before it asks anything.
+- **What isn't known:** How long the generator stays silent. One owner's DG1022Z gave no answer for 0.35 s. A question in that time costs the connection.
+- **What settles it:** No step yet. A small program, with both outputs off: a new waveform, then a question after 0, 0.1, 0.2 and 0.4 s, for each of the five waveforms.
+- **If it turns out fine:** Shorten the wait in `write_setting`.
+
+## dg1000z-level-steps
+
+- **What we do:** A level counts as taken if it reads back within 0.1 mV or one step of its fourth digit, whichever is more.
+- **What isn't known:** Whether the generator rounds what a program sets. The guide gives an amplitude's steps as 0.1 mVpp or four digits (UG p. 5-3), and says nothing of the other levels. Its answers have seven digits.
+- **What settles it:** No step yet. Both outputs off, an amplitude of 12.345 Vpp and an offset of 1.2345 V, each read back.
+- **If it turns out fine:** If both read back exactly, take `setting_matches` out of the driver.
+
+## dg1000z-fast-pulse
+
+- **What we do:** Above about 20 MHz, a pulse gets the 16 ns that are its shortest, though the guide's own limit leaves no room for any.
+- **What isn't known:** How long a pulse can be at 25 MHz. The guide has that as its highest frequency on a DG1062Z (UG p. 5-1), and wants 32 ns of the 40 ns to stay free (PG p. 2-159).
+- **What settles it:** No step yet. On a DG1062Z at the panel, with both outputs off: a pulse of 25 MHz. What are the shortest and the longest width that it takes?
+- **If it turns out fine:** Put the numbers that were seen in `shortest_gap`.
 
 ## dg1000z-off-gap
 
