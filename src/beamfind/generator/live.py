@@ -282,8 +282,8 @@ def envelope_note(
     row: GeneratorModelRow, channel: str, envelope: Levels, load: Load
 ) -> str:
     return (
-        f"Within {format_range(row, channel, envelope, load)}, levels, frequency,"
-        " shape and modulation may change without asking."
+        f"Within {format_range(row, channel, envelope, load)}, {row.may_change} may"
+        " change without asking."
     )
 
 

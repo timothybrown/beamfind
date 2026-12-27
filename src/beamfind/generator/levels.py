@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from math import isfinite
-from typing import Literal
+from typing import ClassVar, Literal
 
 from beamfind.instruments.base import ModelRow
 from beamfind.limits import (
@@ -29,6 +29,9 @@ class GeneratorModelRow(ModelRow):
     open_peak_v: float
     load_range: tuple[float, float]
     resolution_v: float
+
+    # What an approved range lets change without asking.
+    may_change: ClassVar[str] = "levels, frequency, shape and modulation"
 
     def __post_init__(self) -> None:
         if (
