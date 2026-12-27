@@ -26,7 +26,7 @@ The short version is worth sending by itself.
 
 ## Wiring
 
-**Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. Nothing on Aux In/Out and 10 MHz In/Out on the back, but for the scope in step 14: they can be live with both outputs off.
+**Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. Nothing on Aux In/Out and 10 MHz In/Out on the back, but for the scope in step 14: they can be live with both outputs off. <!-- untested: sdg-rear-sockets -->
 
 ## How to stop
 
@@ -54,7 +54,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **If not:**
   - A channel is on: **Stop**.
   - The channels depend on each other, or a mode such as AM or a sweep is on: ask the person to write down how it's set, and to switch it off at the panel. Then read again.
-  - The first call fails, and says that `gen` may not know a question: write that down, call `gen_output_off()`, and read again. From then on each approval says that harmonics can't be read, so the person checks **Waveforms**, **Sine**, **Harmonic** on the screen first.
+  - The first call fails, and says that `gen` may not know a question: write that down, call `gen_output_off()`, and read again. From then on each approval says that harmonics can't be read, so the person checks **Waveforms**, **Sine**, **Harmonic** on the screen first. <!-- untested: sdg-harmonics-unread -->
   - An answer that Beamfind couldn't make sense of: write it down, and end the sheet here. That's worth sending.
 
 **2. The Output keys.** Nothing is connected.
@@ -95,7 +95,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 ## Part 4: one by one, the timer and `bench_safe`
 
 **8. Both on again, and a live change. Prompt.** As step 6. Then `gen_configure(channel="CH1", amplitude=0.8)` and `gen_configure(channel="CH1", shape="square")`.
-- **Expect:** the first one goes without an approval prompt, and CH1 stays on. The second one is **Refused**: the shape changes only while the channel is off.
+- **Expect:** the first one goes without an approval prompt, and CH1 stays on. The second one is **Refused**: the shape changes only while the channel is off. <!-- untested: sdg-shape-off-only -->
 - **Ask:** "What does the scope show on input 1? Did it jump or drop out in between?" It should be a sine of 0.8 V peak to peak.
 
 **9. CH1 off, and CH2 stays.** `gen_output_off(channels=["CH1"])`
@@ -114,11 +114,11 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 ## Part 5: tracking
 
 **12. Tracking on, and Beamfind holds back.** Both off. Ask the person to press **Utility**, **CH Copy Coupling**, and to switch **Track** on. **CH2 can come on by itself in this part.** Only the scope may be connected.
-- **Then:** `gen_status()`. **Expect:** a notice that the channels depend on each other, with tracking named.
+- **Then:** `gen_status()`. **Expect:** a notice that the channels depend on each other, with tracking named. <!-- untested: sdg-coupled-refused -->
 - **Then:** `gen_configure(channel="CH1", amplitude=0.5)`. **Expect:** **Refused**, with the same reason.
 - **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says why.
 
-**13. Does CH2 switch along?** Nobody has told us, so this is one of the most useful answers.
+**13. Does CH2 switch along?** Nobody has told us, so this is one of the most useful answers. <!-- untested: sdg-coupled-refused -->
 - **Ask:** "Press CH1's Output key once. Which keys are lit now? What does the scope show on each input?"
 - **Then:** `gen_status()`, and compare. Then `gen_output_off(channels=["CH1"])`. **Ask:** "Which keys are lit now?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`, though tracking is on. **Ask:** "Are both keys dark?"
@@ -126,14 +126,14 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 6: two more looks with the scope
 
-**14. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then.
+**14. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: sdg-rear-sockets -->
 - **At the panel,** the person presses **Utility**, goes to page 2, then **Sync**. **Write down** how it's set. Then **State** to **On**, **Channel** to **CH1**, and **Accept**. If **Clock** on the same page has a **10MOut**, write that down too, and set it to **Enable**.
 - **At the scope,** they move the cable from CH2 to Aux In/Out, and set that input to 1 V and 100 ns a division. They look with the trigger on auto first, for a steady voltage, and then on normal at 0.5 V, for pulses. Those of Sync are only about 50 ns wide (user manual p. 121).
 - **Ask:** "What does the scope show: nothing, a steady voltage, or pulses? From how many volts to how many?" Then the same at 10 MHz In/Out.
 - **Then:** `gen_status()`. **Expect:** both `off`, whatever the scope showed.
 - Ask the person to put Sync and 10MOut back as they were, and to take the cable off the back.
 
-**15. A new waveform while it's on. Prompt.** Beamfind refuses that, so the person does it at the panel. Both off, and only the scope's input 1 on CH1.
+**15. A new waveform while it's on. Prompt.** Beamfind refuses that, so the person does it at the panel. <!-- untested: sdg-shape-off-only --> Both off, and only the scope's input 1 on CH1.
 - **First,** `gen_configure(channel="CH1", shape="dc", offset=0.2)`, since DC has an offset of its own and an old one could be high. Then `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **Then:** `gen_preview_output_on(channels=["CH1"], timer_s=600)`, and `gen_output_on` with its `arguments`. **Expect:** CH1 `on`.
 - **At the scope,** the person sets input 1 to 0.5 V and 1 ms a division, with a normal trigger at 0.8 V. The sine only reaches 0.5 V, so the scope should wait.
@@ -143,10 +143,10 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 7: over USB, if you like
 
-Owners have had trouble with this port on Linux, so a sheet that stops here tells us a lot. **If a call gets no answer, use the Output keys, not Claude.**
+Owners have had trouble with this port on Linux, so a sheet that stops here tells us a lot. <!-- untested: sdg-network-first --> **If a call gets no answer, use the Output keys, not Claude.**
 
 **16. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
-- **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed.
+- **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. <!-- untested: sdg-usb-ids -->
 
 **17. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 6 and 7.
 - **Expect:** as there, and no call fails.
