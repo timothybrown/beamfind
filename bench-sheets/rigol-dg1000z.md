@@ -8,12 +8,12 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **You may be the first to try this.** Beamfind's commands for these generators come from Rigol's guide, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the two Output keys the whole time.** In doubt, use the power switch.
 
-**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, an output that's inverted or gated, and how high AM goes. USB if you like.
+**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries whether two phases fit together, and tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, an output that's inverted or gated, and how high AM goes. USB if you like.
 
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
 | **Short version** | 1 to 3 | About 15 minutes | 1 |
-| **Full sheet** | 1 to 6 | About an hour | 6 |
+| **Full sheet** | 1 to 6 | About 65 minutes | 7 |
 | **Over USB** | 7 | About 15 minutes more | 3 |
 
 The short version is worth sending by itself.
@@ -23,11 +23,11 @@ The short version is worth sending by itself.
 - The generator, already in Beamfind's bench file, by its network port. If it isn't there, type `/mcp__beamfind__setup` first.
 - **Bench limits of −1 V to +1 V or wider for CH2, and for CH1 −1 V to +5 V or wider, with the load `high_z`.** The short version needs only −1 V to +1 V for both. Step 1 checks.
 - **A scope** with two inputs at 1 MΩ that can wait for a single event, and two BNC cables. Set its probe factor to 1X. No 50 Ω terminator anywhere.
-- **If you have one, for step 17:** a signal of 3.3 to 5 V that you can switch on and off, such as a small supply, and a BNC cable for it.
+- **If you have one, for step 18:** a signal of 3.3 to 5 V that you can switch on and off, such as a small supply, and a BNC cable for it.
 
 ## Wiring
 
-**Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. No amplifier. Nothing on the three sockets on the back, but in steps 14 and 17: they can be live with both outputs off. <!-- untested: dg1000z-rear-sockets -->
+**Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. No amplifier. Nothing on the three sockets on the back, but in steps 15 and 18: they can be live with both outputs off. <!-- untested: dg1000z-rear-sockets -->
 
 ## How to stop
 
@@ -77,6 +77,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 **5. Fine steps, and more than it can do.** `gen_configure(channel="CH1", amplitude=2.3456, offset=1.2345)`, then `gen_configure(channel="CH1", amplitude=16, offset=3)`, then `gen_configure(channel="CH1", amplitude=1, offset=0)`.
 - **Expect:** the first one passes. **Write down** the amplitude and the offset in its `after`, with all their digits: we don't know whether the generator rounds them. <!-- untested: dg1000z-level-steps --> The second one is **Refused**, since the peaks would reach 11 V. The third one passes.
 - **Ask:** "Does the screen show 1 Vpp and 0 V for CH1 now?"
+- **If not:** if the first one ends in "did not read back as requested", that isn't a **Stop**. Write down what it read, and go on.
 
 ## Part 3: both on, both off
 
@@ -114,9 +115,15 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
 - **If not:** `gen_output_off()`, and **Stop** if a key is still lit.
 
+**12. Two phases that belong together. Prompt.** By Rigol's guide, two sines may not stand as their phases say until somebody presses **Align Phase** (UG p. 2-9). <!-- untested: dg1000z-align-phase -->
+- **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0, phase=0)`, then `gen_configure(channel="CH2", shape="sine", frequency=1000, amplitude=1, offset=0, phase=3.14159)`. **Expect:** each result has a note on Align Phase.
+- **Then:** `gen_preview_output_on(channels=["CH1", "CH2"], timer_s=300)`, and `gen_output_on` with its `arguments`. **Expect:** both `on`.
+- **Ask:** "With both inputs on the screen, and the trigger on input 1: is one sine at its highest where the other one is at its lowest? If not, how far apart are they?" Then: "On the generator, press the key for the sine, and **Align Phase** in its menu. How do they stand now?"
+- **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Are both keys dark?"
+
 ## Part 5: tracking
 
-**12. Tracking on, and Beamfind holds back.** Both off, and only the scope connected. Ask the person to press **Utility**, **Coupling Set**, and to set **Track** to **On**.
+**13. Tracking on, and Beamfind holds back.** Both off, and only the scope connected. Ask the person to press **Utility**, **Coupling Set**, and to set **Track** to **On**.
 - **Then:** `gen_status()`. **Expect:** a notice that the channels depend on each other, with tracking named.
 - **Then:** `gen_configure(channel="CH1", amplitude=0.5)`. **Expect:** **Refused**, with the same reason.
 - **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says why.
@@ -128,7 +135,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 **From here on, only CH1 to the scope's input 1. Take the cable off CH2.** A scope's 1 MΩ input takes every voltage that this generator can give.
 
-**13. The moment it comes on. Three prompts.** Nobody has told us whether the voltage jumps then. <!-- untested: dg1000z-on-overshoot --> A trigger isn't a failure. It's what we want to know.
+**14. The moment it comes on. Three prompts.** Nobody has told us whether the voltage jumps then. <!-- untested: dg1000z-on-overshoot --> A trigger isn't a failure. It's what we want to know.
 - **At the scope,** the person sets input 1 to DC coupling and 1 ms a division, and the trigger to a single event.
 - **Three times,** with these values. The scope is set and waiting before the call:
 
@@ -142,7 +149,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask:** "Did the scope trigger? If it did, how far did the voltage go, and for how long?" Then: "With the trigger on auto, what does input 1 show?" It should be 0.5 V in a, and 4 V in b and c.
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
-**14. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: dg1000z-rear-sockets -->
+**15. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: dg1000z-rear-sockets -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Sync Set**. **Write down** how it's set. Then **Switch** to **On**.
 - **At the scope,** they move the cable from CH1 to **CH1/Sync/Ext Mod/Trig/FSK** on the back, and set that input to 2 V and 1 ms a division, with the trigger on auto.
@@ -151,7 +158,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Then:** `gen_status()`. **Expect:** both `off`, whatever the scope showed.
 - Ask the person to put Sync back as it was, and the cable back on CH1.
 
-**15. A level or a frequency that changes while it's on.** Beamfind refuses each of these, so the person does it at the panel. <!-- untested: dg1000z-levels-off-only --> <!-- untested: dg1000z-step-off-only --> Both off.
+**16. A level or a frequency that changes while it's on.** Beamfind refuses each of these, so the person does it at the panel. <!-- untested: dg1000z-levels-off-only --> <!-- untested: dg1000z-step-off-only --> Both off.
 - **First,** `gen_configure(channel="CH1", shape="dc", offset=0.5)`. Then the person presses CH1's Output key. The scope shows 0.5 V.
 - **At the scope,** 2 V and 10 ms a division, and the trigger to a single event.
 - **Four levels.** For each one the person sets the trigger first. Then they press **Offset/LoLevel** at the generator until **Offset** is highlighted, type the new value on its number keys, and choose **VDC**. The voltage then changes in one go:
@@ -168,13 +175,13 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask:** "Set the frequency at the generator to 11 MHz. Did the scope trigger?" Then: "Set the scope's trigger to auto, at 100 ms a division, and the frequency back to 9 MHz. Did the band on the screen break off for a moment?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
-**16. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays. <!-- untested: dg1000z-inverted-offset -->
+**17. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays. <!-- untested: dg1000z-inverted-offset -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0.5)`.
 - **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Output Set**, and sets **Output** to **Invert**. **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that the peaks aren't known.
 - **Ask:** "Press CH1's Output key. With the scope's input at DC coupling, 0.5 V a division: is the middle of the sine at +0.5 V or at −0.5 V?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. Ask the person to set **Output** back to **Normal**.
 
-**17. Gated.** Both off. Does Beamfind's turn-off still win when a socket on the back decides? <!-- untested: dg1000z-gated-unknown --> `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
+**18. Gated.** Both off. Does Beamfind's turn-off still win when a socket on the back decides? <!-- untested: dg1000z-gated-unknown --> `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **At the panel,** in the same menu, the person sets CH1's output mode to **Gated** and its polarity to **Pos**. **Nothing is on the back yet.**
 - **Then:** `gen_status()`. **Expect:** CH1 `unknown`, and its reason names the Gated mode. CH2 `off`.
 - **Ask:** "Press CH1's Output key once. Is it lit? What does the scope show?"
@@ -183,7 +190,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **If the person has a signal of 3.3 to 5 V:** they connect it to **CH1/Sync/Ext Mod/Trig/FSK** on the back, switched off. **Ask:** "What does the scope show with it off, and with it on? And with the polarity at **Pos**, off and on?" The key stays dark throughout. **Take that cable off before the mode goes back to Normal:** the socket is an output then.
 - Ask the person to set the mode back to **Normal**. Wait 15 seconds, then `gen_status()`. **Expect:** both `off`. **Ask:** "Are both keys dark, and is the scope at 0 V?"
 
-**18. How high AM goes.** Both off. By Rigol's guide it's as high as set at a depth of 100 %, and the guide doesn't say how high above that (UG p. 2-37). <!-- untested: dg1000z-am-refused -->
+**19. How high AM goes.** Both off. By Rigol's guide it's as high as set at a depth of 100 %, and the guide doesn't say how high above that (UG p. 2-37). <!-- untested: dg1000z-am-refused -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, and sets **AM Depth** to 50 % and **AM Freq** to 100 Hz.
 - **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that modulation is on.
@@ -192,10 +199,10 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 7: over USB, if you like
 
-**19. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
+**20. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. Rigol's guide has `1ab1` and `0642`.
 
-**20. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
+**21. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Then `gen_output_off()`. If that fails too, use the Output keys, unplug the cable and plug it in again, and call it once more.
 
