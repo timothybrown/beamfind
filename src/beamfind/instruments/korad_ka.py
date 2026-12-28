@@ -188,6 +188,7 @@ class KoradKA(SeparateSwitchSupply):
     # untested: korad-off-caveat
     off_caveat = OFF_CAVEAT
     allow_usb_port = True  # the number that its USB port gives looks the same on all
+    serial_preview_settings = {"usb_vid": "0416", "usb_pid": "5011"} | LINE
     # untested: korad-pauses
     line_framing = LineFraming(
         line_ending=b"",
