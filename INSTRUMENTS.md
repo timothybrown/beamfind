@@ -534,10 +534,3 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 
 - **It gives no serial number and no firmware version,** so that one report holds for all of them.
 - **Not supported:** scan lists, stored setups, paired cards and the external trigger.
-
-## Roadmap
-
-There are no dates.
-
-- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
-- **Network instruments:** VXI-11 works now for one meter behind a GPIB adapter, so far tried only with our own adapter. More follow before 1.0. Plain TCP sockets come later. Beamfind has no GPIB support of its own.
