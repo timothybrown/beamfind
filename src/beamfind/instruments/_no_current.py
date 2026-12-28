@@ -214,7 +214,7 @@ def _number(reply: str) -> float | None:
 
 
 def _switch(reply: str) -> bool | None:
-    return {"0": False, "1": True}.get(reply.strip())
+    return {"0": False, "OFF": False, "1": True, "ON": True}.get(reply.strip())
 
 
 def _differences(old: Settings, new: Settings) -> list[str]:
@@ -780,9 +780,10 @@ class NoCurrentMeter(MeterDriver):
         return steps
 
     def _reads_as(self, reply: str, sent: str | float) -> bool:
+        if sent in ("ON", "OFF"):
+            return _switch(reply) is (sent == "ON")
         if isinstance(sent, str):
-            said = self._own_name(reply.strip().strip('"'))
-            return said == {"ON": "1", "OFF": "0"}.get(sent, self._own_name(sent))
+            return self._own_name(reply.strip().strip('"')) == self._own_name(sent)
         value = _number(reply)
         return value is not None and math.isclose(value, sent, rel_tol=1e-6)
 

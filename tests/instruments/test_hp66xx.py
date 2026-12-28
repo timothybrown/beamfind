@@ -10,6 +10,8 @@ from supply_check import HPS
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.hp66xx import HP66xx
+from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.siglent_spd import SiglentSPD
 from tests.instruments.hp66xx_rig import BENCH, LINK, hp66xx_rig
 
 pytestmark = pytest.mark.anyio
@@ -55,6 +57,11 @@ def swapped(r):
     r.sim.reversed = True
 
 
+def swapped_and_listed_otherwise(r):
+    swapped(r)
+    r.sim.options = "1CM, 760\r"
+
+
 @pytest.mark.parametrize(
     ("what", "says"),
     [
@@ -66,6 +73,7 @@ def swapped(r):
         (armed, "An armed trigger is on"),
         (live_input, "The inhibit input at the back is on"),
         (swapped, "The relays' swap of plus and minus is on"),
+        (swapped_and_listed_otherwise, "The relays' swap of plus and minus is on"),
     ],
 )
 async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
@@ -76,7 +84,7 @@ async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
         await set_up(r)
         what(r)
         # The check has to know of whatever can move the output, too.
-        moves = what in (armed, live_input, swapped, hot, fuse)
+        moves = what not in (battery, hidden, garbled)
         assert bool(r.log.state()["lines"]) is moves
         r.server.hang_up()  # its options are read once on each connection
         found = await r.call("psu_preview_output_on", channels=["CH1"])
@@ -84,6 +92,12 @@ async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
         if moves:  # nor does a setting go out that a clear could bring up
             found = await r.call("psu_configure", channel="CH1", volts=6)
             assert found.error and says in found.text, found.text
+
+
+@pytest.mark.parametrize("family", [HP66xx, RigolDP800, SiglentSPD])
+def test_a_blank_or_a_cr_around_a_reply_is_no_part_of_it(family):
+    ctx = SimpleNamespace(query=lambda *asked: " 5.000\r")
+    assert family._ask(None, ctx, "", r"\d\.\d{3}")[0] == "5.000"
 
 
 @pytest.mark.parametrize(

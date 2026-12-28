@@ -1,10 +1,10 @@
 # Keithley 195A and 195 (`keithley195`)
 
-[How to use this list](README.md). The pages are those of the 195A's instruction manual, 195A-901-01 Rev F. "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 197 too. Nobody has tried the driver on a real meter. **A 197A has settled some of what they share, but only for itself** (2026-12-27). Those entries are here now, with what it showed. Two more, the first reading after `T1` and an overload in autorange, are in [keithley197.md](keithley197.md).
+[How to use this list](README.md). The pages are those of the 195A's instruction manual, 195A-901-01 Rev F. "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 197 too. Nobody has tried the driver on a real meter. **A 197A has settled some of what they share, but only for itself** (2026-12-27). Those entries are here now, with what it showed. Two more, the first reading after the settings and an overload in autorange, are in [keithley197.md](keithley197.md).
 
 ## keithley195-word
 
-- **What we do:** Only a status word that begins with 195A or 195, has 18 characters after that and fits the manual's table is taken for one of these meters. Its two bytes for the delay may be anything.
+- **What we do:** A status word is known by 195A or 195, a space and 18 characters. A digit that the manual's table doesn't have is given as unknown. Only an unknown function is refused, as current is.
 - **What isn't known:** What a real one sends there, whether the word always comes first after `U0X`, and whether every 195A says 195A. One owner's began with 195.
 - **What settles it:** The sheet, steps 1 and 2.
 - **If it turns out fine:** Set `name_seen` in the row, and take this entry out.
@@ -19,23 +19,16 @@
 ## keithley-read-may-be-old
 
 - **What we do:** On a 195, 195A and 175 each reading of `dmm_read` is marked as one that may be old, and a note says to go by the last. On a 197 in `T0` the note says half a second.
-- **What isn't known:** How long a finished reading waits in the meter. On a 197A the next one replaces it, about three times a second.
+- **What isn't known:** How long a finished reading waits in the meter, and whether it's sent only once. On a 197A the next one replaces it, about three times a second, and each goes out once. If a 195A sends one twice, what `dmm_measure` gives has still begun after the settings.
 - **What settles it:** The sheet, steps 4 and 5.
 - **If it turns out fine:** Give the model's row its `waits_s`. Once all have one, take out `MAY_BE_OLD`.
 
-## keithley-display-runs
-
-- **What we do:** At its end `dmm_measure` puts the trigger back and asks for one more reading, which it throws away. That takes about 0.5 s.
-- **What isn't known:** Whether the display goes on after that, and whether it would without that reading. On a 197A it went on, but for an overload, and nobody has tried it without. Its driver stays in `T0` now.
-- **What settles it:** The sheet, step 6. Whether `T0` alone is enough takes a driver without that last reading.
-- **If it turns out fine:** Take the `ctx.listen` out of `_run_again`.
-
 ## keithley195-overload-freeze
 
-- **What we do:** `dmm_measure` measures in `T1` and then goes back to `T0`, after an overload too. The tool and the page say what to do if the meter stands still.
-- **What isn't known:** Whether an overload may freeze it when `T0` follows `T1`, as on a 197A (2026-12-27, 3 times out of 7): one more reading, then no answer until it's switched off and on.
-- **What settles it:** The sheet, step 7, five times.
-- **If it turns out fine:** Take out the sentences in `dmm_measure` and on the page. If it freezes, do as the 197's driver does, and stay in `T0`.
+- **What we do:** The meter wakes up in `T6`, so the first `dmm_measure` after that sends `T0`, and the meter stays there. The tool and the page say what to do if it stands still.
+- **What isn't known:** Whether an overload may freeze it at that `T0`. A 197A froze when `T0` followed `T1` after an overload (2026-12-27, 3 times out of 7): one more reading, then no answer until it was switched off and on.
+- **What settles it:** The sheet, step 7.
+- **If it turns out fine:** Take out the sentences in `dmm_measure` and on the page.
 
 ## keithley-rel-baseline
 
@@ -64,13 +57,6 @@
 - **What isn't known:** Whether a 195A ignores it. A 197A does.
 - **What settles it:** The sheet, step 2.
 - **If it turns out fine:** Take this entry out.
-
-## keithley195-trigger-back
-
-- **What we do:** `dmm_measure` leaves the meter in `T0`, continuous on talk, and not in `T6`, in which it wakes up. It says so once.
-- **What isn't known:** Whether the display would go on by itself after `T6`. By the manual a continuous mode starts with its trigger (p. 4-18), and that of `T6` is the TRIG key or a pulse.
-- **What settles it:** The sheet, "After the report". It takes a program of its own.
-- **If it turns out fine:** Put back the trigger that the status word had before, and take out the note.
 
 ## keithley195-function-wait
 

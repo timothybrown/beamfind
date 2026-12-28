@@ -51,10 +51,9 @@ manual gives only 6.5 ms before each measurement (p. 4-20), and others who drive
 Not yet settled on the bench.
 untested: keithley195-function-wait
 
-T6 and T7 wait for the TRIG key or a pulse (p. 4-19), which nobody gives here. Guess, the
-stricter one: after T1, T6 alone doesn't start the measurements again. Not yet settled on the
-bench.
-untested: keithley195-trigger-back
+T6 and T7 wait for the TRIG key or a pulse (p. 4-19), which nobody gives here. From T6 it goes to T0
+without harm, also after an overload. Not yet settled on the bench.
+untested: keithley195-overload-freeze
 
 Z1 stores a new baseline also while zero is on (p. 4-18). Each function has its own (p. 4-18), and
 here only the last one is kept. Guess, the stricter one: the reading that's stored still goes out

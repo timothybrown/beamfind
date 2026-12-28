@@ -12,36 +12,37 @@ pytestmark = pytest.mark.anyio
 @pytest.mark.parametrize(
     ("panel", "asked", "sent", "expected"),
     [
-        ({}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "auto")),
+        ({}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
         (
             {"range": 3},
             {"function": "VDC", "range": "2V", "digits": 4.5, "average": 16},
-            "F0R3S5P0B0G4T1X",
+            "F0R3S5P0B0G4T0X",
             (1.5, "V", "2V"),
         ),
         (
             {"function": OHM, "range": 7},
             {"function": "VAC", "range": "700V", "digits": 3.5},
-            "F1R6S0P0B0G4T1X",
+            "F1R6S0P0B0G4T0X",
             (120, "V", "700V"),
         ),
         (
             {},
             {"function": "OHMS", "average": 8},
-            "F2R0S9P0B0G4T1X",
+            "F2R0S9P0B0G4T0X",
             (1e6, "ohm", "auto"),
         ),
-        ({"DCV": 2.5}, {"function": "VDC", "range": "2V"}, "F0R3S6P0B0G4T1X", None),
+        ({"DCV": 2.5}, {"function": "VDC", "range": "2V"}, "F0R3S6P0B0G4T0X", None),
         (
             {},
             {"function": "VDC", "rel": True},
-            "F0R0S6P0Z0B0G4T1X Z1X",
+            "F0R0S6P0Z0B0G4T0X Z1X",
             (0, "V", "auto"),
         ),
+        ({"trigger": 0}, {"function": "VDC"}, "F0R0S6P0B0G4X", (1.5, "V", "auto")),
         # In auto its word may have the range in use, as a 197A's has.
-        ({"range_in_use": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "2V")),
+        ({"range_in_use": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "2V")),
         # FILTER at the panel: one from before the call takes 4 s, and is still under way.
-        ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "auto")),
+        ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
         ({}, {"function": "VAC", "range": "20mV"}, "", "20mV isn't a range of VAC"),
         (
             {},
@@ -60,6 +61,7 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         panel = dict(panel)
         b.meter.filter = panel.pop("filter", 3)
         b.meter.range_in_use = panel.pop("range_in_use", False)
+        b.meter.trigger = woke = panel.pop("trigger", 6)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": 1.5, "ACV": 120.0, "OHM": 1e6} | panel))
         b.meter.source = 1
@@ -72,7 +74,8 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
             assert result.is_error and expected in text(result), text(result)
             assert messages == []
             return
-        assert [m for m in messages if m != "U0X"] == [*sent.split(), "T0X"]
+        assert [m for m in messages if m != "U0X"] == sent.split()
+        assert ("on the external trigger before" in text(result)) is (woke == 6)
         # It's asked right before each of them.
         assert all(messages[messages.index(m) - 1] == "U0X" for m in sent.split())
         said = result.structured_content
@@ -91,12 +94,12 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
 async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
     tmp_path, when, function
 ):
-    """AMPS is pressed before the call, before Z1 or before the trigger goes back."""
+    """AMPS is pressed before the call, before Z1 or after it."""
     async with bench(tmp_path, "195A") as b:
         say, talks = b.meter.say, []
 
         def pressed(size, wait_s):
-            talks.extend([1] * (b.meter.trigger == 1))
+            talks.extend([1] * (b.meter.trigger == 0))
             if len(talks) == when:
                 b.meter.panel(function=function)
             return say(size, wait_s)
@@ -114,8 +117,7 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
         assert refused.is_error and not b.meter.disturbed, text(refused)
         sent = [m for m in b.meter.written[written:] if m != b"U0X\n"]
         assert len(sent) == {1: 1, 3: 2}.get(when, 0)
-        # It says how to get the display going, and nothing of a Z1 that never went out.
-        assert ("PRGM and then 9" in text(refused)) is bool(sent)
+        # It says nothing of a Z1 that never went out.
         assert "ZERO may still be on" not in text(refused)
         if isinstance(when, str):
             return
@@ -134,6 +136,7 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
     [
         ({"average": 8}, 0.9),
         ({"filter": True}, 7.3),
+        ({"digits": 4.5}, 1),  # it keeps a filter of its own, of 32 readings
         ({"digits": 4.5, "average": 4, "filter": True}, 7.7),
         ({"average": 2, "filter": True}, None),
     ],
@@ -142,6 +145,8 @@ async def test_a_slow_reading_is_waited_for_and_one_too_slow_for_a_call_is_refus
     tmp_path, asked, takes_s
 ):
     async with bench(tmp_path, "195A") as b:
+        own, put = takes_s == 1, b.meter._set
+        b.meter._set = lambda letter, digit: own and letter == "P" or put(letter, digit)
         began, written = b.clock.monotonic(), len(b.meter.written)
         result = await b.call("measure", function="VDC", count=9, **asked)
         if takes_s is None:
@@ -156,6 +161,7 @@ async def test_a_slow_reading_is_waited_for_and_one_too_slow_for_a_call_is_refus
         said = result.structured_content
         assert not result.is_error and said["partial"] is (takes_s > 5), text(result)
         assert {r["value"] for r in said["readings"]} == {1.23456}
+        assert ("not all as asked" in text(result)) is own
         spent = b.clock.monotonic() - began
         assert spent > takes_s * said["samples"]
         assert (
