@@ -2,7 +2,8 @@
 and 44472A.
 
 It was written from the operating manual 03488-90003, whose printed pages are given here, and
-"SM p." are those of the service manual 03488-90012.
+"SM p." are those of the service manual 03488-90012. One with a 44470A, a 44471A and a 44472A has
+done most of the bench sheet (2026-12-28).
 
 **Its relays latch.** Without power they stay as they are (p. 10), and all open when it's
 switched on, reset or cleared (pp. 5, 78, 88). Nothing that it can be asked says that this has
@@ -10,7 +11,8 @@ happened, so each call reads the relays that it's about again.
 
 **It looks at a contact only after it closed a relay,** and after the reset of a card, when all
 should be open. After an ``OPEN`` it doesn't look (SM p. 8-18). The 44472A has no contacts for
-that (p. 42). ``VIEW`` probably says what the relay was told to be.
+that (p. 42). ``VIEW`` probably says what the relay was told to be: nobody has seen one that
+sticks yet.
 
 So on a 44470A, where one common is the whole card, a select resets the card (``CRESET``) before
 it closes anything, and a relay that sticks closed is noticed. On a 44471A that would open other
@@ -85,7 +87,6 @@ _SHOWN = "+-.,/()= "
 
 
 def _number(text: str) -> int | None:
-    # untested: hp3488a-numbers
     found = re.fullmatch(r"\+?(\d{1,5})", text.strip())
     return int(found[1]) if found else None
 
@@ -166,7 +167,6 @@ class HP3488A(SwitchDriver):
         return number, "empty" if number == "00000" else f"{number} {name}"
 
     def contact(self, ctx: SequenceContext, relay: str) -> Contact:
-        # untested: hp3488a-view
         said = self._ask(ctx, "channel.view", {"channel": int(relay)})
         return {"OPEN 1": "open", "CLOSED 0": "closed"}.get(said, "unknown")
 
@@ -179,7 +179,6 @@ class HP3488A(SwitchDriver):
         return ", ".join(words) or (f"error {errors}" if errors else None)
 
     def close(self, ctx: SequenceContext, relay: str) -> None:
-        # untested: hp3488a-in-order
         ctx.send("channel.close", {"channel": int(relay)})
 
     def open(self, ctx: SequenceContext, fit: Fit) -> None:

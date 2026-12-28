@@ -6,25 +6,24 @@
 ID? is answered HP3488A (p. 79), then CR and LF with the end signal on the LF. Settled on the
 bench (2026-12-23) for one switch.
 
-A number comes as a sign and five digits. The bench saw that for ERROR alone (2026-12-09).
-Guess: REV looks the same, and CPAIR sends its four numbers with commas and no signs (p. 64).
-Not yet settled on the bench.
-untested: hp3488a-numbers
+A number comes as a sign and five digits: +00000 for ERROR, +02330 for REV, and four of them with
+commas for CPAIR. Settled on the bench (2026-12-28) for one switch.
 
-CTYPE is answered with the card's name, one space and its number (p. 70). An empty slot says
-NO CARD 00000. Guess: the one space. Not yet settled on the bench.
+CTYPE is answered with the card's name filled up to 10 characters, one space and its number (p. 70).
+Settled on the bench (2026-12-28) for one switch, with a 44470A, a 44471A, a 44472A and two 44474A.
 
-VIEW is answered OPEN 1 or CLOSED 0 (p. 70). The service manual also prints OPEN 0 and CLOSED 1
-(SM p. 3-2). Not yet settled on the bench.
-untested: hp3488a-view
+Guess: an empty slot says NO CARD 00000 (p. 70) in the same form. Not yet settled on the bench.
+
+VIEW is answered OPEN, three spaces and 1, or CLOSED 0 (p. 70). The service manual also prints
+OPEN 0 and CLOSED 1 (SM p. 3-2), which didn't come. Settled on the bench (2026-12-28) for one switch.
 
 Guess, the stricter one: VIEW says what the relay was told to be, also where its contact sticks.
 Not yet settled on the bench.
-untested: hp3488a-view
+untested: hp3488a-checked
 
 After a CLOSE the switch looks at the contact on a 44470A and a 44471A, and after a reset it looks
 for closed ones. After an OPEN it doesn't look (SM p. 8-18). A 44472A has no such contacts
-(p. 42). Not yet settled on the bench.
+(p. 42). Good cards gave no error. Nobody has seen a relay that sticks. Not yet settled on the bench.
 untested: hp3488a-checked
 
 Guess, the stricter one: a question that it refuses gets no answer. Not yet settled on the bench.
@@ -33,15 +32,19 @@ Guess, the stricter one: of a list with a channel that it hasn't, those before t
 moved. Beamfind sends no lists. Not yet settled on the bench.
 
 Commands are carried out in their order, so an answer comes after what was sent before it. A
-message may end in LF alone, where the manual asks for CR LF (p. 86). Not yet settled on the
-bench.
-untested: hp3488a-in-order
+message may end in LF alone, where the manual asks for CR LF (p. 86). Settled on the bench
+(2026-12-28) for one switch.
 
-A relay takes 25 ms and a card's reset 120 ms, by the manual's table for two other cards
-(p. 282). Guess: the same for these. Not yet settled on the bench.
+The next question is answered 20 ms after an ordinary one, 33 ms after a CLOSE, 0.12 s after a
+CRESET and 0.12 to 0.16 s after a DISP. Settled on the bench (2026-12-28) for one switch.
+
+Guess: the contact has moved by the time of that answer. Not yet settled on the bench.
 untested: hp3488a-settles
 
-A device clear, a reset and power-on open every relay (pp. 5, 78, 88) and end each pair of
+Without power its relays stay as they are (p. 10), and when it's switched on all of them open
+(p. 5). Settled on the bench (2026-12-28) for one switch.
+
+A device clear and the RESET key open every relay too (pp. 78, 88), and end each pair of
 cards, and nothing that Beamfind asks says that there was one. Not yet settled on the bench.
 
 On a 44472A a CLOSE opens the group's other channel first (pp. 172, 187). Not yet settled on the
@@ -52,6 +55,8 @@ A pair of cards moves together (p. 64). Not yet settled on the bench.
 A CTYPE isn't exact: a 44477A says GP RELAY 44471 and a 44478A says VHF SW 44472 (p. 312).
 The pretend switch has neither. Not yet settled on the bench.
 
-A text on the display shows in capitals and stays until another text, DON, LOCAL or a reset
-(p. 44). Quotation marks are ignored (p. 83). Not yet settled on the bench.
+A text on the display shows in capitals, 13 characters at once and without its quotation marks
+(p. 83), and stays while relays close and open. Settled on the bench (2026-12-28) for one switch.
+
+DON, LOCAL or a reset ends it (p. 44). Not yet settled on the bench.
 untested: hp3488a-display

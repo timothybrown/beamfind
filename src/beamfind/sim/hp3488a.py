@@ -22,7 +22,8 @@ NAMES = {
 TENS, GROUPS = range(10), (0, 1, 2, 3, 10, 11, 12, 13)
 _RELAYS = {"44470": TENS, "44471": TENS, "44472": GROUPS}
 SYNTAX, EXECUTION, LOGIC = 1, 2, 8  # the error register's values (p. 81)
-RELAY_S, CARD_S, ANSWER_S = 0.025, 0.12, 0.01  # guesses
+# As one on the bench took, but for a relay's own time, which is what CLOSE added.
+RELAY_S, CARD_S, TEXT_S, ANSWER_S = 0.013, 0.1, 0.12, 0.02
 
 
 class _Failed(Exception):
@@ -43,7 +44,7 @@ class Sim3488A:
             dict(enumerate(["44472", "44471", "44470"], 1)) | {4: "44474", 5: "44474"}
         )
     )
-    rom: str = "2334"
+    rom: str = "2330"
     off: bool = False
     ordered: set[int] = field(default_factory=set)
     contacts: set[int] = field(default_factory=set)
@@ -115,6 +116,7 @@ class Sim3488A:
         if (
             word == "DISP"
         ):  # what would end the text has ended the command already (p. 83)
+            self._ready_at += TEXT_S
             self.display = values.replace('"', "").upper()
             return None
         numbers = [round(float(v)) for v in values.split(",")] if values else []
@@ -128,10 +130,10 @@ class Sim3488A:
                 return f"+{errors:05d}"
             case "CPAIR", []:
                 named = [*self.pairs, (0, 0), (0, 0)][:2]
-                return ",".join(str(slot) for pair in named for slot in pair)
+                return ",".join(f"+{slot:05d}" for pair in named for slot in pair)
             case "CTYPE", [slot] if slot in range(1, 6):
                 number = self.cards.get(slot, "00000")
-                return f"{NAMES.get(number, 'NO CARD')} {number}"
+                return f"{NAMES.get(number, 'NO CARD'):<10} {number}"
             case "DON", []:
                 self.display = None
                 return None
@@ -140,7 +142,7 @@ class Sim3488A:
                 return None
             case "VIEW", [channel]:
                 self._check(channel)
-                return "CLOSED 0" if channel in self.ordered else "OPEN 1"
+                return "CLOSED 0" if channel in self.ordered else "OPEN   1"
             case (("CLOSE" | "OPEN"), [_, *_]):
                 for channel in numbers:  # in this order, up to one that it hasn't
                     self._check(channel)

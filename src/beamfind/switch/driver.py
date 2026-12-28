@@ -124,8 +124,8 @@ class OpenAllArgs(ToolInput):
 class MessageArgs(ToolInput):
     text: str = Field(
         max_length=MESSAGE_MAX,
-        description="Letters, digits, spaces inside, and + - . , / ( ) =. Empty gives the"
-        " display back",
+        description="Letters, digits, spaces inside, and + - . , / ( ) =. 13 characters show"
+        " at once. Empty gives the display back",
     )
 
 
@@ -433,8 +433,8 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     @tool(name="message", title="Show a message", effect=Effect.CONFIGURE)
     async def message(self, call: CallContext, args: MessageArgs) -> MessageResult:
         """Put a short text on the switch's front panel, or give the display back with an empty
-        one. It moves no relay. About a dozen characters show at once, and the arrow keys
-        show the rest. The select tool shows its position by itself, over this text."""
+        one. It moves no relay. 13 characters show at once, in capitals, and the arrow keys show
+        the rest. The select tool shows its position by itself, over this text."""
         if problem := self.message_problem(args.text):
             raise ToolError(f"{problem}. Nothing was sent.", unit=self.unit.name)
 

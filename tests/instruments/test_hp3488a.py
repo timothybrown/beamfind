@@ -235,7 +235,7 @@ async def test_status_reads_every_position_again(tmp_path):
         at, got = await positions()
         want = {"meter": "+6 V", "scope": "none", "load": "plus", "reset": "closed"}
         assert at == want and got["also_closed"] == ["113", "209"]
-        assert got["firmware"] == "+02334" and got["cards"]["3"] == "44470 RELAY MUX"
+        assert got["firmware"] == "+02330" and got["cards"]["3"] == "44470 RELAY MUX"
         b.unit.off = True
         assert (await b.call("status")).is_error and b.unit.contacts
         b.unit.off = False

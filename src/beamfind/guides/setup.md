@@ -689,7 +689,7 @@ For an HP 3488A (`hp3488a`), once "Behind a network adapter" has found it:
 - **Ask what's on the common, and what's on each channel.** A 44470A is one selector, and
   a 44472A is two, `00` to `03` and `10` to `13`. Each relay of a 44471A is a part of its own.
   Use the user's own words as names. They show on the unit's display, which has letters,
-  digits, spaces and + - . , / ( ) = only.
+  digits, spaces and + - . , / ( ) = only, and room for 13 characters at once.
 - Ask whether two outputs come together on one common. Beamfind opens the old one first, but
   a relay can stick, so each source needs a current limit that its short can take. If two
   cards share a common, such as the same meter, only one of them can be a part for now.
