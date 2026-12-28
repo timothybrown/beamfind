@@ -11,7 +11,7 @@ On this page, "197" is the 197's interface manual (1973-901-01 Rev C), "197A" th
 
 **Never take one reading as proof that a circuit is dead.** Two things can make it wrong while the meter is fine:
 
-- **It can be old.** `dmm_read` only listens, and the first reading may be from before the call. On a 197 that's half a second at most. On a 175, 195 or 195A nobody knows how long. Take two or more after a change, and go by the last. `dmm_measure` orders new ones. <!-- untested: keithley-read-may-be-old -->
+- **It can be old.** `dmm_read` only listens, and the first reading may be from before the call. On a 197 that measures by itself that's half a second at most. If another program chose another trigger, or on a 175, 195 or 195A, nobody knows how long, and the result says so. Take two or more after a change, and go by the last. `dmm_measure` orders new ones. <!-- untested: keithley-read-may-be-old -->
 - **It can be relative.** With **REL** (on a 195A **ZERO**) on, the meter subtracts a baseline that it doesn't tell. The result says so. A reading of 0 V can then mean any voltage.
 
 **In current Beamfind only listens.** `dmm_status` and `dmm_read` work there, and `dmm_measure` is refused.
@@ -35,7 +35,7 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 
 **Beamfind's question who it is puts the meter in remote,** also each time Beamfind's service starts: a 197 shows RMT, and a 195A lights REMOTE. That stays on.
 
-- **On a 197 the range buttons and AC/DC work then, and the REL key does nothing.** Ask Claude for a baseline in its place: `dmm_measure` with `{"rel":true}`, or `{"rel":false}` to switch it off. Nobody has tried the dB key yet. `db` does the same. <!-- untested: keithley-remote-keys -->
+- **On a 197 the range buttons and AC/DC work then, and the REL key does nothing.** Ask Claude for a baseline in its place: `dmm_measure` with `{"rel":true}`, or `{"rel":false}` to switch it off. Whether the dB key works isn't known yet: `db` does the same. <!-- untested: keithley-remote-keys -->
 - **On a 195A nobody has tried the keys.** If they don't work, switch the meter off and on. **It then goes to DC volts,** so take care with a circuit on its amps jack. <!-- untested: keithley-remote-keys -->
 
 ## Take a reading

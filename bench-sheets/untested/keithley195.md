@@ -18,7 +18,7 @@
 
 ## keithley-read-may-be-old
 
-- **What we do:** On a 195, 195A and 175 each reading of `dmm_read` is marked as one that may be old, and a note says to go by the last. On a 197 the note says half a second.
+- **What we do:** On a 195, 195A and 175 each reading of `dmm_read` is marked as one that may be old, and a note says to go by the last. On a 197 in `T0` the note says half a second.
 - **What isn't known:** How long a finished reading waits in the meter. On a 197A the next one replaces it, about three times a second.
 - **What settles it:** The sheet, steps 4 and 5.
 - **If it turns out fine:** Give the model's row its `waits_s`. Once all have one, take out `MAY_BE_OLD`.

@@ -81,7 +81,7 @@ yet settled on the bench.
 untested: keithley-auto-overload
 
 With RMT on, the range buttons and AC/DC work, and the word shows them. The REL key does nothing,
-and nobody has tried dB or the buttons for V, ohms and A. The pretend panel does all of them. Not
+and what the dB key and the buttons for V, ohms and A do isn't known. The pretend panel does all of them. Not
 yet settled on the bench.
 untested: keithley-remote-keys
 

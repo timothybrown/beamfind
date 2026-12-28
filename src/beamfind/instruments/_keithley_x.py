@@ -17,8 +17,9 @@ What stands after an ``O`` may look like a number, and is never shown.
 **How old a reading is, the manuals don't say.** Being asked to talk is the trigger, but the
 meter may first send one that was done before. A 197A does that in ``T0``, and replaces it
 about three times a second (bench 2026-12-27), so there ``read`` gives one that's half a second
-old at most. Of the others nobody knows, and it marks each as one that may be old. ``_order``
-takes these steps:
+old at most. In another trigger mode it can wait for any time, and of the other models nobody
+knows. So ``read`` goes by the last status word on the connection, and otherwise marks each as
+one that may be old. ``_order`` takes these steps:
 
 1. the settings, with one measurement for each time that the meter is asked to talk (``T1``);
 2. a wait until a measurement that was under way must be done, since T1 may not end it;
@@ -123,7 +124,7 @@ STANDS_STILL = (
 @dataclass(frozen=True, kw_only=True)
 class KeithleyRow(MeterModelRow):
     """A model, with the digits in each of its readings, and how long one can wait in the
-    meter, if a bench has shown it."""
+    meter in T0, if a bench has shown it."""
 
     digits: int
     waits_s: float | None = None
@@ -175,6 +176,10 @@ class KeithleyX(MeterDriver):
     suggested_name = "dmm"
     wiring_keys = frozenset({"input"})
 
+    # The connection on which the meter is in T0, as its last status word said, or as we've
+    # put it back since.
+    _in_t0: int | None = None
+
     # Who it is
 
     @classmethod
@@ -220,6 +225,10 @@ class KeithleyX(MeterDriver):
         cls._check_form(reply)
         return super().found_identity(reply)
 
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == IDN_ENTRY and (word := self.word_form.fullmatch(reply.strip())):
+            self._in_t0 = ctx.unit.generation if word["trigger"] == "0" else None
+
     # Codes, the status word and readings
 
     def look_first(self, ctx: SequenceContext) -> None:
@@ -255,6 +264,11 @@ class KeithleyX(MeterDriver):
         identity = ctx.unit.identity
         assert identity is not None and isinstance(identity.row, KeithleyRow)
         return identity.row
+
+    def _waits_s(self, ctx: SequenceContext) -> float | None:
+        """How long a finished reading can wait in the meter now, or None for any time."""
+        in_t0 = self._in_t0 == ctx.unit.generation
+        return self._model(ctx).waits_s if in_t0 else None
 
     def _hear(self, ctx: SequenceContext) -> Heard:
         """The meter's next reading. Nothing else is ever taken, or shown, for one."""
@@ -306,7 +320,7 @@ class KeithleyX(MeterDriver):
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
         # untested: keithley-read-may-be-old
-        old = self._model(ctx).waits_s is None
+        old = self._waits_s(ctx) is None
         heard = self._hear(ctx)
         return [self._reading(heard, index, wall(), ordered=False, old=old)], before
 
@@ -357,6 +371,7 @@ class KeithleyX(MeterDriver):
             ], before
 
         try:
+            self._in_t0 = None
             self._send(ctx, *settings, "T1")
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
@@ -420,7 +435,7 @@ class KeithleyX(MeterDriver):
             with ctx.cleanup():
                 self._send(ctx, "T0")
                 ctx.listen(ReplyContract(ReplyKind.LINE, 256, self.wait_s))
-                again = True
+                again, self._in_t0 = True, ctx.unit.generation
         except TransportError, Refused, ToolError:  # the worker reports a fault
             pass
         if not again:
@@ -433,8 +448,8 @@ class KeithleyX(MeterDriver):
         """Take readings of whatever the meter is set to, current included, with their unit.
         No setting is sent, so all of them stay as they are. On a new connection the meter
         is asked who it is first, which puts it in remote.
-        The first reading may be from before the call: up to half a second on a 197, and
-        nobody knows how long on a 175, 195 or 195A. So take two or more after a change and
+        The first reading may be from before the call: up to half a second on a 197 that
+        measures by itself, and otherwise nobody knows how long. So take two or more after a change and
         go by the last. For one that surely began after the call, use the measure tool. A reading that's relative to a baseline says so, and the meter
         doesn't tell the baseline.
         If the meter waits for a trigger, no reading comes: the call ends within 10 s and
@@ -449,7 +464,7 @@ class KeithleyX(MeterDriver):
     ) -> ReadResult:
         taken = take_readings(self, ctx, self._burst(ctx, args.count), wall)
         taken.statistics.clear()  # an old one among them would spoil the mean
-        waits_s = self._model(ctx).waits_s
+        waits_s = self._waits_s(ctx)
         taken.notes.append(MAY_BE_OLD if waits_s is None else WAITED.format(waits_s))
         return self._explained(taken)
 

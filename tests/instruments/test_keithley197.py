@@ -79,6 +79,7 @@ async def bench(tmp_path, model="197"):
     ("sent", "expected"),
     [
         ("NDCV+1.23456E+2", ("VDC", 123.456, "V")),
+        ("T1 NDCV+1.23456E+2", ("VDC", 123.456, "V")),  # another program's trigger
         ("NACV-0.50000E-1", ("VAC", -0.05, "V")),
         ("NOHM+1.50000E+3", ("OHMS", 1500, "ohm")),
         ("NDCA+0.12300E-1", ("ADC", 0.0123, "A")),
@@ -101,6 +102,7 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
 ):
     """Read sends nothing. A status word that nobody has read comes first, and isn't one."""
     async with bench(tmp_path) as b:
+        b.meter.trigger, sent = int(sent[:3] == "T1 "), sent.removeprefix("T1 ")
         assert not (await b.call("status")).is_error
         written = len(b.meter.written)
         b.meter.sends = [b"1970200000000:", sent.encode()]
@@ -115,7 +117,9 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
         assert reading["validity"] == ("overload" if sent[0] == "O" else "ok")
         assert ("baseline" in reading.get("not_the_input", "")) is (sent[0] == "Z")
         assert ("baseline" in text(result)) is (sent[0] == "Z")
-        assert not reading["may_be_arbitrarily_old"] and "0.5 s old" in text(result)
+        waits = b.meter.trigger == 1  # for any time, and not half a second
+        assert reading["may_be_arbitrarily_old"] is waits
+        assert ("0.5 s old" in text(result)) is not waits
         assert "2.2" not in text(result)
         assert ("reference impedance" in text(result)) is (expected[2] == "dB")
 
@@ -189,6 +193,8 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
         assert said["range"] == expected[2]
         # Its display goes on by itself.
         assert b.meter.trigger == 0 and b.meter.running
+        # So a reading waits half a second there at most, which nobody has seen of a 175.
+        assert ("0.5 s old" in text(await b.call("read"))) is (model == "197")
 
 
 def panel(**buttons):
@@ -208,7 +214,7 @@ WRONG = {
     "REL": {2: rel((DCV, 0.5))},
     "REL for a moment": {2: rel((DCV, 0.5)), "word": rel(None)},
     "a refused code": {},
-    "silence": {2: lambda b: b.meter.sends.append(None)},
+    "silence": {2: lambda b: b.meter.sends.extend([None, None])},  # after T0 too
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
     "another function before Z1": {1: panel(function=ACV)},
@@ -260,17 +266,22 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
         lost = "a lost reply" in what
+        still = lost or what == "silence"
         key = "ZERO" if model == "195A" else "REL"
         assert (f"{key} is off again" in text(failed)) is (baseline and not lost)
         assert (f"{key} may still be on" in text(failed)) is (baseline and lost)
         assert lost or not baseline or b.meter.baseline is None
         assert (b"Z1X\n" in b.meter.written) is baseline
-        assert ("couldn't make the meter measure by itself" in text(failed)) is lost
-        assert (b.meter.trigger == 0 and b.meter.running) is not lost
+        assert ("couldn't make the meter measure by itself" in text(failed)) is still
+        assert (b.meter.trigger == 0 and b.meter.running) is not still
+        if still:  # so nobody knows how long a reading waits
+            [reading] = (await b.call("read", count=1)).structured_content["readings"]
+            assert reading["may_be_arbitrarily_old"]
         b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None
         b.meter.panel(function=DCV, range=0, DCV=1.5)
         status = await b.call("status")  # which shows no reading that wasn't given
-        assert not status.is_error and status.structured_content["last_reading"] is None
+        assert not status.is_error
+        assert still or status.structured_content["last_reading"] is None
         assert not (await b.call("measure", **asked)).is_error
         assert b.meter.trigger == 0 and b.meter.running
 
