@@ -250,6 +250,8 @@ class NoCurrentMeter(MeterDriver):
     # p. 333. It would round another one. Empty for one that takes any.
     gates: Sequence[float] = (0.01, 0.1, 1)
     rear: ClassVar[bool] = True  # whether it has a Front/Rear switch
+    # What it answers for each position.
+    sides: ClassVar[Mapping[str, str]] = {"FRON": "front", "REAR": "rear"}
     error_list: ClassVar[bool] = True  # whether it has one that can be read
     continuity_open: ClassVar[str] = "1 kohm"  # the fixed range of continuity (p. 242)
     # A name of ``functions`` as it's sent, if it's another. It may read back either way.
@@ -376,10 +378,9 @@ class NoCurrentMeter(MeterDriver):
 
         function = self._function(ctx)
         side = ctx.query("terminals").strip() if self.rear else ""
-        sides = {"FRON": "front", "REAR": "rear", "1": "front", "0": "rear"}
         now: dict[str, Any] = {
             "function": function,
-            "terminals": sides.get(side),
+            "terminals": self.sides.get(side),
             "trigger_source": ctx.query("trigger.source").strip() or None,
             "trigger_count": number("trigger.count"),
             "samples": number("sample.count"),

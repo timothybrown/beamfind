@@ -189,6 +189,7 @@ class Keithley2000(NoCurrentMeter):
         10.0: 1e-6,
     }
     gates = ()  # p. 5-40
+    sides: ClassVar[Mapping[str, str]] = {"1": "front", "0": "rear"}  # p. 5-62
     immediate = (
         ("trigger.source", "IMM"),
         ("sample.count", 1),
