@@ -94,7 +94,7 @@ AUX_OUT = "nothing"                  # Aux In/Out on the back
 CLOCK_OUT = "nothing"                # 10 MHz In/Out on the back
 ```
 
-Over USB it has `usb_serial` in place of `address`. **The two sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. <!-- untested: sdg-rear-sockets --> With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. What's said above about `load` holds here too, for each channel. [Its page](siglent-sdg.md) has the rest.
+Over USB it has `usb_serial` in place of `address`. **The two sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. <!-- untested: sdg-rear-sockets --> With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. What's said above about `load` holds here too, for each channel: `"high_z"`, or 50 to 100,000 ohms. [Its page](siglent-sdg.md) has the rest.
 
 ### A Rigol DG1000Z
 

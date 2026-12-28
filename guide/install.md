@@ -143,7 +143,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 
 **What's on a serial cable has to say who it is before you can add it.** Beamfind can't tell what's on a cable, so Claude asks you. Switch the instrument on, and make sure no other program uses the port. Claude then calls `bench_identify_port`, and Claude Code asks you each time. Check the port, driver, cable and line settings, and scroll up if the prompt says there are more lines. Opening a port can reset some boards, so say no if the cable might go to something else. If there's no answer, read the baud rate in the instrument's menu again, then close the menu: a meter doesn't answer while it's open. Each new try asks you again. If you haven't read a meter's speed in its menu, one approval can cover all the speeds the menu has. Beamfind opens the port once and tries them in the order the prompt gives, until one answers.
 
-**Most drivers are written from the maker's manual.** Where nobody has confirmed yours on a real one, Claude says so and asks whether you accept that. Every instrument has [a page of its own](../README.md#more): read its "Read this first" before the first turn-on. Have this ready:
+**Most drivers are written from the maker's manual.** Where nobody has confirmed yours on a real one, Claude says so and asks whether you accept that. Every instrument has [a page of its own](../README.md#is-my-instrument-supported): read its "Read this first" before the first turn-on. Have this ready:
 
 | Instrument | What to connect, and to look at first |
 |---|---|
