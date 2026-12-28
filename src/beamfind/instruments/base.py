@@ -980,6 +980,8 @@ class Driver:
     # notice another one in its place, so it's asked at the start of each call. A stop sends
     # its OFF first and asks right after, and goes on until it has read off.
     known_by_its_cable: ClassVar[bool] = False
+    # Whether it has no menu for its serial line's settings.
+    fixed_line: ClassVar[bool] = False
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
     turn_off_suffix: ClassVar[str] = "output_off"
@@ -2623,6 +2625,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         ),
     ),
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
+    "fixed_line": ("True or False", lambda v: type(v) is bool),
     "over_network": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (
         (

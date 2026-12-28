@@ -152,7 +152,7 @@ INPUT = "supply CH1"
 - `amps` is the highest current you can approve, and the highest the load's current shutoff is set to. **It isn't a ceiling on the current itself:** more can flow before the load shuts off, so limit the source too.
 - `watts` is the same for power.
 
-Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
+Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, the rating applies instead, and the status says so.
 
 ## A BK 8500 or ITECH IT8500+
 

@@ -156,6 +156,7 @@ from beamfind.first_contact import (
     not_alike,
 )
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUPPORT_FORM,
     CallContext,
     Driver,
@@ -390,7 +391,8 @@ class SupportedModels(BaseModel):
         None,
         exclude_if=lambda models: models is None,
         description="Those whose commands come from their manual, with the firmware that"
-        " somebody has confirmed them on, if any. Nobody here has tried one",
+        " somebody has confirmed them on, if any. Nobody has tried one that doesn't say"
+        " confirmed",
     )
     sends: str | None = Field(
         None,
@@ -623,9 +625,11 @@ def _supported(app: App) -> list[SupportedModels]:
                 model = f"{row.idn_maker} {row.idn_model}"
                 named.setdefault(name, []).append(model)
                 if row.from_manual:
-                    on = ", ".join(sorted(row.bench_checked))
-                    said = f"{model} (confirmed on {on})" if on else model
-                    manual.setdefault(name, []).append(said)
+                    on = ", ".join(sorted(row.bench_checked - {NOT_REPORTED}))
+                    said = (
+                        f" (confirmed{on and f' on {on}'})" if row.bench_checked else ""
+                    )
+                    manual.setdefault(name, []).append(model + said)
         rows += [
             SupportedModels(
                 driver=name,
@@ -669,6 +673,7 @@ SERIAL_PORT_NOTE = (
     "Beamfind can't tell what's behind it. bench_scan sends it nothing. Ask"
     " the user which instrument the cable goes to. Use the cable's `vid`, `pid`"
     " and `usb_serial` for `usb_vid`, `usb_pid` and `usb_serial`."
+    " For `korad_ka`, copy `usb_path` into `usb_port` in place of `usb_serial`."
     " Choose `dmm4020` for a DMM4020 or `fluke8808a` for an 8808A."
     " If the meter reports `FLUKE, 45`, use `fluke45`, including when it is"
     " emulating a Fluke 45."
@@ -1091,14 +1096,19 @@ class AskedDevice(BaseModel):
         else:
             tried = "" if self.tried_on_a_real_one else "not yet "
             head = (
-                f"{where}: {self.maker} {self.model}, serial {self.serial}, firmware"
-                f" {self.firmware}, {tried}tried on a real one."
+                f"{where}: {self.maker} {self.model},"
+                f" {f'serial {self.serial}' if self.serial else 'no serial number'},"
+                f" firmware {self.firmware}, {tried}tried on a real one."
             )
         parts = [*filter(None, (head, self.taken_out())), *self.notes]
         if self.add is not None:
+            check = "compare the serial number with the instrument's label or menus"
+            if self.serial is None:
+                check = (
+                    "compare the model with its front, and check that this is its cable"
+                )
             parts.append(
-                "To add it, first have the user compare the serial number with the"
-                " instrument's label or menus. If they differ, stop. Then ask for its"
+                f"To add it, first have the user {check}. If they differ, stop. Then ask for its"
                 f" {', '.join(self.add_also_needs)}, and put them in after beside the"
                 " values in add."
             )
@@ -1216,6 +1226,12 @@ class _OnPort:
     @property
     def if_silent(self) -> str:
         cls = self.app.driver_classes[self.args.driver]
+        if cls.fixed_line:
+            return (
+                "Ask the user whether it's switched on, and whether this cable goes to it"
+                " and is in firmly at both ends. Then call bench_identify_port once more,"
+                " as before. It has no menu for its line settings."
+            )
         untried = self.speeds is None and self.args.driver in cls.menu_speeds
         another = 4800 if self.args.baud == 9600 else 9600
         if cls.line_problem({**self.fields, "baud": another}) is None:
@@ -1780,7 +1796,10 @@ def _identify_one(
         outcome="identified",
         maker=identity.row.idn_maker,
         model=identity.row.idn_model,
-        serial=identity.serial,
+        # A Korad's own name can stand in for the number it doesn't give.
+        serial=None
+        if driver.known_by_its_cable and "/" in identity.serial
+        else identity.serial,
         firmware=identity.firmware,
         tried_on_a_real_one=identity.bench_checked,
         channels=list(identity.row.channel_names()),

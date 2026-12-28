@@ -24,6 +24,7 @@ from beamfind.setup_tools import IdentifyPortArgs
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.hp34401a import SimLine34401A
 from beamfind.sim.keithley2000 import SimLine2000
+from beamfind.sim.korad_ka import SimKoradKA
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import serial
@@ -198,6 +199,7 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "owon_oel": "OWON OEL1520",
         "hp34401a": "HEWLETT-PACKARD 34401A",
         "keithley2000": "KEITHLEY INSTRUMENTS INC. 2000",
+        "korad_ka": "KORAD KA3005P",
         "bk_8500": "BK Precision 8500",
         "itech_it8500": "ITECH IT8512+",
     }.get(driver)
@@ -248,6 +250,25 @@ async def test_a_port_opens_only_by_the_prompt(tmp_path, cables):
         assert refused.is_error and "cannot run under an arming grant" in text(refused)
         assert cables.log == []
         assert (await ask(client, "1-3", "dmm4020"))["outcome"] == "identified"
+
+
+async def test_an_older_korad_is_known_by_its_model_and_its_port(tmp_path, cables):
+    """It gives no serial number to compare, its cable's isn't used, and it has no menu."""
+    sim = cables.plug("ttyUSB0", "1-3", SimKoradKA(serial=None), **FTDI)
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        scan = edited(await client.call_tool("bench_scan"))
+        notes = " ".join(scan["serial_ports"][0]["notes"])
+        assert "For `korad_ka`, copy `usb_path` into `usb_port`" in notes
+        call = await approved(client, "1-3", "korad_ka")
+        result = await client.call_tool("bench_identify_port", call)
+        asked = edited(result)["asked"]
+        assert asked["serial"] is None and "compare the model" in text(result)
+        assert asked["add"]["instrument_serial"] == "KORAD/KA3005P/V2.0"
+        sim.switch_off()
+        silent = await ask(client, "1-3", "korad_ka")
+        assert silent["outcome"] == "no_answer" and "once more" in silent["reason"]
+        assert "baud" not in silent["reason"] and "SCPI" not in silent["reason"]
 
 
 def cable(**changes):
