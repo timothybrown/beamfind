@@ -192,7 +192,7 @@ async def test_nothing_more_goes_out_and_no_entry_comes_of_a_wrong_place(
         assert ("RESET" in asked["reason"]) is (what == "a meter in Hold")
         b.app.draining = False
         entry = {"driver": "hp3456a", **AT, "gateway_serial": SERIAL, **MINE}
-        refused = await edit(b.client, "dvm", after={**entry, "unconfirmed": True})
+        refused = await edit(b.client, "dvm", after=entry)
         assert "only once it has heard it there" in text(refused)
 
 
@@ -205,21 +205,21 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         assert there == ["*IDN?", "listened, nothing sent"]
         assert (asked["outcome"], asked["adapter_serial"]) == ("identified", SERIAL)
         assert float(asked["heard"]) == float(b.meter.shows)
-        assert asked["add_also_needs"] == ["wiring", "wiring_date", "unconfirmed"]
+        assert asked["add_also_needs"] == ["wiring", "wiring_date"]
         assert asked["suggested_name"] == "dvm"
         b.server.calls.clear()
 
         add = {**asked["add"], **MINE}
-        refused = await edit(b.client, "dvm", after=add)
-        assert "Ask the user whether they accept that" in text(refused)
+        refused = await edit(b.client, "dvm", after={**add, "unconfirmed": True})
+        assert "doesn't need `unconfirmed`" in text(refused)
         for name, wrong, why in (
             ("gateway_serial", "FEDCBA9876543210", "The entry's gateway_serial"),
             ("link", "gpib0,2", "only once it has heard it there"),
             ("usb_serial", "1", "through a network adapter, so after can't give"),
         ):
-            bad = {**add, "unconfirmed": True, name: wrong}
+            bad = {**add, name: wrong}
             assert why in text(await edit(b.client, "dvm", after=bad))
-        added = edited(await edit(b.client, "dvm", after={**add, "unconfirmed": True}))
+        added = edited(await edit(b.client, "dvm", after=add))
         assert "timer" not in " ".join(added["changes"])  # a meter has none
         filed = tomllib.loads(b.path.read_text())["units"]["dvm"]
         assert {name: filed[name] for name in asked["add"]} == asked["add"]
@@ -325,7 +325,6 @@ driver = "hp3456a"
 address = "{ADDRESS}"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
-unconfirmed = true
 wiring_date = 2026-12-25
 wiring = {{ input = "a battery" }}
 """

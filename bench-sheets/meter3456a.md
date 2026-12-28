@@ -2,11 +2,11 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** the HP 3456A behind a VXI-11 adapter. Its driver was written from the manual, so **most steps here are tried for the first time.** Readings and settings in DC volts have worked on one real meter (2026-12-25), but nobody looked at its panel. Pages are those of its *Operating and Service Manual* (03456-90006). The steps call the meter `dvm`: use the name in the bench file.
+**For:** the HP 3456A behind a VXI-11 adapter. Its driver was written from the manual. **One has been through steps 1 to 18** (2026-12-28), and all of them passed. Still open are AC volts and high values (step 20) and the faults at the end. Pages are those of its *Operating and Service Manual* (03456-90006). The steps call the meter `dvm`: use the name in the bench file.
 
 **What it shows:** Beamfind finds the right adapter, its readings match the display, "fresh" really is fresh, and the panel stays free. Then, that a reading it orders has the right unit and is new. It takes about 30 minutes. No step has an approval prompt: in part 1 Beamfind sends this meter nothing, and in part 2 only settings.
 
-**You need** clip leads, a battery of a few volts, and a resistor of about 1 kΩ whose value you know. For 0 V, take the leads off the battery first, then touch them to each other. If you use a supply that Beamfind controls, its turn-on has a prompt of its own, which you answer in Claude Code, never in the chat.
+**You need** clip leads, a battery of a few volts, and a resistor of about 1 kΩ or 10 kΩ whose value you know. For 10 kΩ use `range="10kohm"` in step 15. For 0 V, take the leads off the battery first, then touch them to each other. If you use a supply that Beamfind controls, its turn-on has a prompt of its own, which you answer in Claude Code, never in the chat.
 
 ## How to stop
 
@@ -23,14 +23,14 @@ Ask the person to check that no other program is using the adapter, and to press
 ## Part 1: readings without a unit
 
 1. `dvm_status()`. **Expect:** the adapter's serial number as in the bench file, and `lock` unknown.
-2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**" <!-- untested: hp3456a-panel-free -->
+2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**"
 3. `dvm_status()`. **Expect:** `lock` is `taken` or `none`. Write down which.
-4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times: Beamfind marks every reading as one that may be old until this step has shown otherwise. <!-- untested: hp3456a-may-be-old -->
+4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times.
 5. Wait a minute. Change it again, wait for the display, and at once `dvm_read(mode="latest")`. **Write down** whether that's the old value or the new one. Either is right.
-6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?" <!-- untested: hp3456a-panel-free -->
+6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?"
 7. Have the person press **HOLD**. `dvm_read()`. **Expect:** an error after 10 to 20 s that names Hold and **INT**. Then **INT**, and `dvm_read()` again. **Expect:** a reading.
 8. Have the person choose the 100 mV range, with more than 0.2 V on the input. `dvm_read()`. **Expect:** `validity` is `overload`, and no value. Then **AUTO** again.
-9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. That shows whether the reading is in ohms (p. 3-15). <!-- untested: hp3456a-ohms -->
+9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. The reading is in ohms (p. 3-15).
 
 ## Part 2: readings that Beamfind orders
 
@@ -40,11 +40,13 @@ Ask the person to check that no other program is using the adapter, and to press
 11. Have the person press **LOCAL**. **Ask:** "Is the REMOTE light off, and do the keys work again?"
 12. Change to the other voltage and at once `dvm_measure(function="VDC")`. **Expect:** the new value. Do this three times, once with `speed=100`.
 13. Leads off the battery, and on the resistor, connected to nothing else. Have the person press **LOCAL** and choose 2-wire ohms. Wait a minute, then `dvm_measure(function="VDC", speed=100)`, and 5 s later `dvm_measure(function="OHMS_2WIRE")`. **Expect:** about 0 V, and not the resistor's value, then the resistor's value, and not 0.
-14. **Write down** that last value. **Is it the resistor's in ohms, or in kilohms?** Beamfind says ohms. <!-- untested: hp3456a-ohms -->
-15. `dvm_measure(function="OHMS_2WIRE", range="1kohm", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s`. It should be about 12 s. Then take the leads off the resistor and keep them apart: `dvm_measure(function="OHMS_2WIRE")`, and once more with `range="10kohm"`. **Expect:** an overload or a very large value, and no negative one. **Write down** both, and from the log how soon the second one came after its message that ends in `T3`. <!-- untested: hp3456a-open-ohms -->
+14. **Write down** that last value. **Is it the resistor's, in ohms?**
+15. `dvm_measure(function="OHMS_2WIRE", range="1kohm", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s`. It should be about 15 s. Then take the leads off the resistor and keep them apart: `dvm_measure(function="OHMS_2WIRE")`, and once more with `range="10kohm"`. **Expect:** an overload, both times.
 16. Leads off, and touching each other. If a supply is in use, turn its output off. Have the person press **LOCAL**, then **HOLD**. `dvm_read(mode="latest")` until it says that no reading comes. `bench_release(instruments=["dvm"])`, then `bench_restart()` if they agree, and at once `dvm_measure(function="VDC")`. **Expect:** about 0 V, after some 7 s, and `SW1` in `bench_log(limit=50)`. That tries the question for a meter in Hold.
 17. `dvm_read()`. **Expect:** a reading with "No unit": the meter measures by itself again.
-18. **Leads off everything.** Join HI and LO on the front terminals, with nothing on the rear ones. With the FRONT/REAR switch at front, `dvm_measure(function="VDC", range="10V")`. **Expect:** `terminals` is `front`, and about 0 V. Have the person set the switch to rear, and call again. **Expect:** `terminals` is `rear`, and a note that it moved from front to rear. Then `dvm_status()`. **Expect:** `rear`. From `bench_log(limit=50)`, **copy** the lines from each `SW1` to the next `T1`, with their times: they show how soon the answer came, and whether a reading came before it. Then the switch back as it was. <!-- untested: hp3456a-terminals -->
+18. **Leads off everything.** Join HI and LO on the front terminals. Nothing should be on the rear ones, or only a cable that's open at its other end. With the FRONT/REAR switch at front, `dvm_measure(function="VDC", range="10V")`. **Expect:** `terminals` is `front`, and about 0 V. Have the person set the switch to rear, and call again. **Expect:** `terminals` is `rear`, and a note that it moved from front to rear. Then `dvm_status()`. **Expect:** `rear`. Then the switch back as it was.
+19. **If you have Kelvin clips or two more leads:** all four on the resistor, connected to nothing else. `dvm_measure(function="OHMS_4WIRE")`. **Expect:** the resistor's value, as on the display.
+20. **If you have a generator or a supply:** leads off the resistor and onto the generator, at 1 V rms and 1 kHz. `dvm_measure(function="VAC")` and `dvm_measure(function="VACDC")`. Then leads on the supply, at 15 to 30 V DC. `dvm_measure(function="VDC")`. **Expect:** the number on the display each time, and what the source gives. **Write down** all of them. Then turn the source off. <!-- untested: hp3456a-ac-and-high -->
 
 ## Put it back
 

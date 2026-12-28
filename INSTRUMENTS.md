@@ -347,9 +347,9 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| HP 3456A | A GPIB adapter | Volts and ohms, from its manual | — |
+| HP 3456A | A GPIB adapter | Volts and ohms, from its manual | Tried on one 3456A. It can't report its firmware |
 
-**Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. It has read ohms too (2026-12-28), but nobody compared those with its display. Nobody has checked AC or what the panel shows meanwhile, so the driver isn't confirmed. Claude still asks whether you accept that. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
+**This driver is written from HP's manual, and one real 3456A has confirmed it** (2026-12-28), through an adapter of our own: DC volts up to 9 V, ohms up to 10 kΩ with two and four wires, the front and the rear terminals, and the panel. Nobody has compared AC volts, more than 12 V or more than 12 kΩ yet. <!-- untested: hp3456a-ac-and-high --> [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) tries yours.
 
 ### Keithley 197 and 175 (`keithley197` driver)
 

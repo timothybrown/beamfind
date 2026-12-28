@@ -145,8 +145,8 @@
 <rect x="734" y="1280" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="1304" font-size="16" fill="#F2F5EF" font-weight="600">HP 3456A</text>
 <text x="748" y="1323" font-size="13" fill="#B6CDB9">3456A</text>
-<circle cx="753" cy="1337.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
-<text x="765" y="1342" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<circle cx="753" cy="1337.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="1342" font-size="13" fill="#42ED3A">3456A tried on a real bench</text>
 <rect x="734" y="1364" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="1388" font-size="16" fill="#F2F5EF" font-weight="600">HP 5335A</text>
 <text x="748" y="1407" font-size="13" fill="#B6CDB9">5335A</text>
