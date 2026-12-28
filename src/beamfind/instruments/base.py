@@ -1002,6 +1002,9 @@ class Driver:
     reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
     allow_usb_port: ClassVar[bool] = False
     over_network: ClassVar[bool] = False
+    # Whether one behind an adapter is asked who it is at each call, as one with outputs is.
+    asked_each_call: ClassVar[bool] = False
+    takes_parts: ClassVar[bool] = False  # whether its entry has ``parts``
     on_own_port: bool = False  # whether its entry picks its own network port
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
@@ -2385,6 +2388,8 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         )
     elif picked == "usbtmc" and not unit.usb_serial.strip():
         raise ConfigError(f"{where}: usb_serial can't be blank")
+    if unit.parts and not cls.takes_parts:
+        raise ConfigError(f"{where}: only a switch unit's entry has parts")
     if cls.wiring_keys is not None and unit.wiring.keys() != cls.wiring_keys:
         wanted = ", ".join(sorted(cls.wiring_keys))
         extra = sorted(unit.wiring.keys() - cls.wiring_keys)
@@ -2627,6 +2632,8 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
     "fixed_line": ("True or False", lambda v: type(v) is bool),
     "over_network": ("True or False", lambda v: type(v) is bool),
+    "asked_each_call": ("True or False", lambda v: type(v) is bool),
+    "takes_parts": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (
         (
             "None or a mapping with the line settings in LINE_FIELDS, and with both of the"
