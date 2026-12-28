@@ -3,7 +3,9 @@
 This page is for the Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and for the 195 and 195A. They connect through a GPIB adapter that speaks VXI-11.
 
 > [!WARNING]
-> **We haven't tested this on a real meter yet.** Beamfind's commands come from Keithley's manuals, and we've tested them only on simulated ones. We still have some questions, above all whether each reading that Beamfind orders is a new one, and whether the meter's keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> **So compare the first readings with the display. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter-keithley.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+> **Nobody has tried a 175, 195 or 195A yet.** Beamfind's commands for those come from Keithley's manuals alone, and we still have some questions, above all whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> **So compare the first readings with the display. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter-keithley.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for these until then.
+
+**A 197 and a 197A are confirmed.** We've tried one 197A (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC amps Beamfind only listened, as it should. Nobody has tried AC amps. The meter can't say which firmware it has, so Beamfind reports it as `not reported` and treats every 197 as confirmed.
 
 On this page, "197" is the 197's interface manual (1973-901-01 Rev C), "197A" the 197A's users manual (197A-901-01 Rev C) and "195A" its instruction manual (195A-901-01 Rev F). The steps call the meter `dmm`.
 
@@ -11,7 +13,7 @@ On this page, "197" is the 197's interface manual (1973-901-01 Rev C), "197A" th
 
 **Never take one reading as proof that a circuit is dead.** Two things can make it wrong while the meter is fine:
 
-- **It can be old.** `dmm_read` only listens, and the first reading may have waited in the meter for any time. Take two or more after a change, and go by the last. `dmm_measure` orders new ones. <!-- untested: keithley-read-may-be-old -->
+- **It can be old.** `dmm_read` only listens, and the first reading may be from before the call. On a 197 that measures by itself that's half a second at most. If another program chose another trigger, or on a 175, 195 or 195A, nobody knows how long, and the result says so. Take two or more after a change, and go by the last. `dmm_measure` orders new ones. <!-- untested: keithley-read-may-be-old -->
 - **It can be relative.** With **REL** (on a 195A **ZERO**) on, the meter subtracts a baseline that it doesn't tell. The result says so. A reading of 0 V can then mean any voltage.
 
 **In current Beamfind only listens.** `dmm_status` and `dmm_read` work there, and `dmm_measure` is refused.
@@ -33,7 +35,10 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 
 **A 195A** shows its address as it's switched on. Or press **PRGM**, then **3**, and **ENT** to leave it as it is. It's 16 from the factory. If it shows 40 or 41, the meter only talks: key in an address, then **ENT** (195A p. 4-9). The INPUTS switch at the back chooses the front or the rear jacks, and Beamfind can't see it.
 
-**Beamfind's question who it is puts the meter in remote,** also each time Beamfind's service starts: a 197 shows RMT, and a 195A lights REMOTE. That stays on. If its keys don't work then, switch the meter off and on. **A 195A then goes to DC volts,** so take care with a circuit on its amps jack. <!-- untested: keithley-remote-keys -->
+**Beamfind's question who it is puts the meter in remote,** also each time Beamfind's service starts: a 197 shows RMT, and a 195A lights REMOTE. That stays on.
+
+- **On a 197 the buttons for the function, AC/DC and the ranges work then. The REL and dB keys do nothing.** Ask Claude for those in their place: `dmm_measure` with `rel` or `db`, true or false.
+- **On a 195A nobody has tried the keys.** If they don't work, switch the meter off and on. **It then goes to DC volts,** so take care with a circuit on its amps jack. <!-- untested: keithley-remote-keys -->
 
 ## Take a reading
 
@@ -46,15 +51,17 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 | **Speed** | Fixed | `digits` (3.5, 4.5 or 5.5), `average` (up to 16 samples), and `filter`, the meter's own, which averages 64 of those |
 | **dB** | `db` | None |
 | **Baseline** | `rel` | `rel` |
-| **One call takes** | About 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
+| **One call takes** | About 2 s, on a 175 up to 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
 
+- **In `auto` you see the range in use.** A 197 doesn't tell whether AUTO is on, so neither `dmm_status` nor a result can. <!-- untested: keithley195-auto-digit -->
 - **What you set stays after the call.** On a 197 or 175 the range buttons then don't show the range. Switching the meter off and on goes back to them (197 p. 4-5). On a 195A every call overwrites the function, range, speed and filter that you had, and the result says which function, range and digits those were.
 - **`rel` true makes what's connected now the baseline,** so that call reads about 0, and later ones the difference. After an overload it's switched off again. Left out, REL or ZERO stays as you had it. <!-- untested: keithley-rel-baseline -->
 - **Leave the panel alone during a call.** Afterwards Beamfind asks the meter for its settings again. If they aren't the ones that it sent, no number is given.
 - **An overload is never given as a number.** In `auto` the meter may still have been looking for its range, so measure once more. <!-- untested: keithley-auto-overload -->
 - **dB is against 1 mW in 600 ohms,** unless somebody chose another impedance at a 197A's panel (197A p. 2-13). The meter doesn't tell.
 - **With a 195A's `filter` on,** nobody has checked yet that a reading has nothing in it from before the call. <!-- untested: keithley195-filter --> The filter also slows the next call, and so does the FILTER key: Beamfind first waits until a reading from before must be done.
-- **If the display stands still afterwards,** the result says so. On a 195A press **PRGM**, then **9**, and take a reading. Switch a 197 off and on.
+- **A 197A's diode test comes as DC volts on the 2V range,** with the drop in volts. The meter doesn't tell the two apart, so neither can Beamfind. You choose it with the ohms button, then the ones for 2k and 200k together.
+- **If a 195A's display stands still afterwards,** press **PRGM**, then **9**, and take a reading. An overload may even freeze it, as it did our 197A until Beamfind left that one's trigger alone. If it doesn't answer any more, switch it off and on, once nothing is on its amps jack. <!-- untested: keithley195-overload-freeze -->
 - **If no reading comes,** the meter is off, or it waits for a trigger that another program chose. The call ends within 10 s and says what to check.
 
 The 197's data logger, the 195A's buffer and its temperature ranges aren't supported.

@@ -15,9 +15,12 @@ In current ``read`` and ``status`` work, and ``measure`` is refused.
 function brings a rate and a filter of its own (p. 2-5): function, range, rate, filter, zero,
 the readings from the converter and not from its buffer, and their form.
 
-**The trigger goes back to T0,** not to T6, with which the meter wakes up. A continuous mode
-starts with its trigger (p. 4-18), and that of T6 is the TRIG key or a pulse, which Beamfind
-can't give.
+**It measures in T1,** once for each time that it's asked to talk, so that each reading is
+ordered. **The trigger then goes back to T0,** not to T6, with which the meter wakes up. A
+continuous mode starts with its trigger (p. 4-18), and that of T6 is the TRIG key or a pulse,
+which Beamfind can't give. So one more reading is taken after ``T0``, and thrown away: it starts
+the measurements again, and with them the display. An overload froze a 197A there, and that's
+why the 197 stays in ``T0``. Nobody has tried a 195A.
 
 **Two bytes of the status word are no text:** those of the delay (p. 4-20, note 8).
 
@@ -62,7 +65,8 @@ from beamfind.meter.types import (
 )
 from beamfind.sim.keithley_x import SimKeithley195, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.workers import SequenceContext
+from beamfind.transports.base import ReplyContract, ReplyKind, TransportError
+from beamfind.workers import Refused, SequenceContext
 
 # By the number after F (p. 4-15).
 _FUNCTIONS = ("VDC", "VAC", "OHMS", "ADC", "AAC", "TEMPERATURE", "TEMPERATURE")
@@ -95,6 +99,11 @@ _FILTERS = (
 )  # what each averages, by the number after P (Table 4-14, p. 4-18)
 LONGEST_S = (
     8.0  # one reading that still fits in a call twice, with all that's around it
+)
+STANDS_STILL = (
+    "Beamfind couldn't make the meter measure by itself again, so its display may stand still at"
+    " an old value. If its decimal point doesn't flash, the user presses PRGM and then 9, and you"
+    " take a reading."
 )
 # untested: keithley195-function-wait
 FUNCTION_S = 2.0  # until a new function has settled, as others who drive a 195 wait
@@ -150,7 +159,9 @@ class _Settings(MeterResult):
     """What the status word says."""
 
     function: str
-    range: str | None = Field(description="None in temperature")
+    range: str | None = Field(
+        description="The one in use, or auto if the meter says so. None in temperature"
+    )
     digits: float = Field(description="How many digits of a value are worth reading")
     average: int = Field(description="Samples in each reading")
     filter: int = Field(
@@ -249,10 +260,6 @@ class Keithley195(KeithleyX):
         " one in the bench file's link. If the decimal point on its display stands still, it"
         " waits for a trigger: PRGM and then 9 at its panel ends that"
     )
-    if_it_stands_still = (
-        "If its decimal point doesn't flash, the user presses PRGM and then 9, and you take"
-        " a reading."
-    )
     # The model, a space, then trigger, function, range, end signal, two of the buffer, rate,
     # service requests, zero, two of the delay, multiplexing, self-test, format, source, filter
     # and two for how a reply ends (Table 4-15, p. 4-20).
@@ -321,11 +328,15 @@ class Keithley195(KeithleyX):
         ranges = _RANGES[args.function]
         asked = {
             "function": args.function,
-            "range": args.range,
             "digits": args.digits,
             "average": args.average,
             "filter": 64 if args.filter else 1,
         }
+        # In autorange a 197A's word has the range in use, where the manual has 0. Nobody has
+        # seen a 195A's, so there any range fits.
+        # untested: keithley195-auto-digit
+        if args.range != "auto":
+            asked["range"] = args.range
         same = was["function"] == args.function
         # Each function has a baseline of its own (p. 4-18).
         rel = was["relative"] if args.rel is None and same else args.rel
@@ -337,6 +348,7 @@ class Keithley195(KeithleyX):
             *(["Z0"] if args.rel is not None else []),
             "B0",
             "G4",
+            "T1",
         ]
 
         def chosen(word: re.Match[str]) -> bool:
@@ -355,18 +367,21 @@ class Keithley195(KeithleyX):
                 )
             )
 
-        taken, after = self._order(
-            ctx,
-            settings,
-            args.count,
-            wall,
-            chosen,
-            fits,
-            baseline=bool(args.rel),
-            range_code=ranges.index(args.range) or None,
-            settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
-            hint=NO_OPTION if args.function == "VAC" else "",
-        )
+        try:
+            taken, after = self._order(
+                ctx,
+                settings,
+                args.count,
+                wall,
+                chosen,
+                fits,
+                baseline=bool(args.rel),
+                range_code=ranges.index(args.range) or None,
+                settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
+                hint=NO_OPTION if args.function == "VAC" else "",
+            )
+        finally:
+            self._run_again(ctx)
         if was | asked != was:
             taken.notes.append(
                 f"The meter keeps these settings. Before the call it was in"
@@ -383,6 +398,23 @@ class Keithley195(KeithleyX):
         if after["multiplex"] != "0":
             taken.notes.append(NOT_ZEROED)
         return MeasureResult(**dict(self._explained(taken)), **_said(after))
+
+    # untested: keithley-display-runs
+    # untested: keithley195-overload-freeze
+    def _run_again(self, ctx: SequenceContext) -> None:
+        """Let the meter measure by itself again, and its display with it."""
+        if not ctx.wrote:  # nothing reached it, so nothing changed
+            return
+        again = False
+        try:
+            with ctx.cleanup():
+                self._send(ctx, "T0")
+                ctx.listen(ReplyContract(ReplyKind.LINE, 256, self.wait_s))
+                again = True
+        except TransportError, Refused, ToolError:  # the worker reports a fault
+            pass
+        if not again:
+            ctx.note(STANDS_STILL)
 
     # The tools
 
@@ -406,8 +438,10 @@ class Keithley195(KeithleyX):
         A call takes about 2 s, and 1 s more after a change of function. The filter makes each
         reading take 1 to 8 s, and what would take longer is refused. After a call with the
         filter, or with FILTER on at the panel, the next one waits up to 9 s first, so that
-        nothing from before comes in. No new reading begins after 45 s. Check validity,
-        partial, reason and notes before using a value."""
+        nothing from before comes in. No new reading begins after 45 s. If the display stands
+        still after an overload and the meter doesn't answer any more, have the user switch it
+        off and on, once nothing is on its amps jack. Check validity, partial, reason and notes
+        before using a value."""
         name, ranges = self.unit.name, _RANGES[args.function]
 
         def refuse(what: str, step: str) -> None:

@@ -350,7 +350,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| 197, 197A with the Model 1973 or 1972 interface | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in every function, and range, REL and dB in volts and ohms, from its manual | — |
+| 197, 197A with the Model 1973 or 1972 interface | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in every function, and range, REL and dB in volts and ohms, from its manual | Tried on one 197A. It can't report its firmware |
 | 175, 175A with the Model 1753 interface | The same | The same | — |
 
 ### Keithley 195 and 195A (`keithley195` driver)
@@ -359,7 +359,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | 195, 195A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO in volts and ohms, from its manual | — |
 
-**We haven't tested either driver on a real meter yet.** Their commands come from Keithley's manuals. We aren't sure yet whether each reading that Beamfind orders is a new one, and whether the meter's keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
+**Tried on one real 197A so far** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC amps Beamfind only listened, as it should. So a 197 and a 197A are confirmed. Nobody has tried a 175, 195 or 195A. We aren't sure yet whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and for those three asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
 
 - **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
 - **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.

@@ -153,8 +153,8 @@
 <rect x="734" y="1448" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="1472" font-size="16" fill="#F2F5EF" font-weight="600">Keithley 197/175</text>
 <text x="748" y="1491" font-size="13" fill="#B6CDB9">197, 175</text>
-<circle cx="753" cy="1505.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
-<text x="765" y="1510" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<circle cx="753" cy="1505.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="1510" font-size="13" fill="#42ED3A">197 tried on a real bench</text>
 <rect x="734" y="1532" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="1556" font-size="16" fill="#F2F5EF" font-weight="600">Keithley 2000</text>
 <text x="748" y="1575" font-size="13" fill="#B6CDB9">2000</text>

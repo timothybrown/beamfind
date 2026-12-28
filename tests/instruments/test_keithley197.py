@@ -34,7 +34,7 @@ driver = "{{driver}}"
 address = "192.0.2.10"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
-unconfirmed = true
+{{line}}
 wiring_date = 2026-12-27
 wiring = {{{{ input = "a 1.5 V cell" }}}}
 """
@@ -48,9 +48,10 @@ async def bench(tmp_path, model="197"):
         driver, sim = Keithley195, SimKeithley195
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
+    line = "" if model == "197" else "unconfirmed = true"  # which is confirmed
     meter = server.devices[LINK] = sim(model, clock=clock.monotonic)
     app = daemon.build_app(
-        write_bench(tmp_path, ENTRY.format(driver=driver.model)),
+        write_bench(tmp_path, ENTRY.format(driver=driver.model, line=line)),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
         sims={"dmm": server},
@@ -79,6 +80,7 @@ async def bench(tmp_path, model="197"):
     ("sent", "expected"),
     [
         ("NDCV+1.23456E+2", ("VDC", 123.456, "V")),
+        ("T1 NDCV+1.23456E+2", ("VDC", 123.456, "V")),  # another program's trigger
         ("NACV-0.50000E-1", ("VAC", -0.05, "V")),
         ("NOHM+1.50000E+3", ("OHMS", 1500, "ohm")),
         ("NDCA+0.12300E-1", ("ADC", 0.0123, "A")),
@@ -86,6 +88,7 @@ async def bench(tmp_path, model="197"):
         ("NDCD-0.52000E+1", ("VDC_DB", -5.2, "dB")),
         ("NACD+1.00000E+1", ("VAC_DB", 10, "dB")),
         ("ZDCV-0.00012E+0", ("VDC", -0.00012, "V")),
+        ("ZOHM+0.01105E+2", ("OHMS", 1.105, "ohm")),
         ("ODCV+2.20000E+0", ("VDC", None, "V")),
         ("OOHM", ("OHMS", None, "ohm")),
         ("NDCV+1.2345E+0", None),  # a digit was lost
@@ -101,6 +104,7 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
 ):
     """Read sends nothing. A status word that nobody has read comes first, and isn't one."""
     async with bench(tmp_path) as b:
+        b.meter.trigger, sent = int(sent[:3] == "T1 "), sent.removeprefix("T1 ")
         assert not (await b.call("status")).is_error
         written = len(b.meter.written)
         b.meter.sends = [b"1970200000000:", sent.encode()]
@@ -115,26 +119,44 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
         assert reading["validity"] == ("overload" if sent[0] == "O" else "ok")
         assert ("baseline" in reading.get("not_the_input", "")) is (sent[0] == "Z")
         assert ("baseline" in text(result)) is (sent[0] == "Z")
-        assert reading["may_be_arbitrarily_old"] and "2.2" not in text(result)
+        hidden = {"ZDCV": "at any voltage", "ZOHM": "any resistance"}.get(sent[:4], "")
+        assert hidden in text(result)
+        waits = b.meter.trigger == 1  # for any time, and not half a second
+        assert reading["may_be_arbitrarily_old"] is waits
+        assert ("0.5 s old" in text(result)) is not waits
+        assert "2.2" not in text(result)
         assert ("reference impedance" in text(result)) is (expected[2] == "dB")
 
 
-NEW, OVER = 1.5, 1000.0
-DB = 20 * 0.28705  # 1.5 V against 0.7746 V
+NEW, OVER, OHMS = 1.5, 1000.0, {"function": OHM}
+DB = 5.7404  # 1.5 V against 0.7746 V
 
 
 @pytest.mark.parametrize(
     ("model", "panel", "asked", "sent", "expected"),
     [
-        ("197", {}, {}, "G0T1X", (NEW, "V")),
-        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0T1X", (NEW, "V")),
-        ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V")),
-        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
-        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
-        ("197", {"range": 3}, {"db": False}, "G0T1X", (NEW, "V")),  # it's off already
-        ("197", {}, {"rel": True}, "Z0G0T1X|U0X|Z1X", (0, "V")),
-        ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
-        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
+        ("197", {}, {}, "G0X", (NEW, "V", "2V")),
+        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0X", (NEW, "V", "2V")),
+        # In auto the word has the range in use, and that can change as the call runs.
+        ("197", {"range": 3}, {"range": "auto"}, "R0G0X", (NEW, "V", "2V")),
+        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0X", (9, "V", "20V")),
+        ("197", {"DCV": 9.0}, {}, "G0X", (9, "V", "20V")),
+        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0X", (1e6, "ohm", "Mohm")),
+        # The three ranges of that button are 5, 6 and 7 in the word.
+        ("197", {**OHMS, "OHM": 3e7}, {"range": "Mohm"}, "R5G0X", (3e7, "ohm", "Mohm")),
+        ("197", {**OHMS, "OHM": 1e9}, {}, "G0X", (None, "ohm", "Mohm")),  # open leads
+        ("197", {}, {"db": True}, "D1G0T0X", (DB, "dB", "200V")),  # another's trigger
+        ("197", {"range": 3}, {"db": True}, "D1G0X", (DB, "dB", "200V")),
+        (
+            "197",
+            {"range": 3},
+            {"db": False},
+            "G0X",
+            (NEW, "V", "20V"),
+        ),  # it's off already
+        ("197", {}, {"rel": True}, "Z0G0X|U0X|Z1X", (0, "V", "2V")),
+        ("197", {}, {"rel": False}, "Z0G0X", (NEW, "V", "2V")),
+        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0X", (None, "V", "2V")),
         ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
         ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
         ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
@@ -144,12 +166,14 @@ DB = 20 * 0.28705  # 1.5 V against 0.7746 V
 async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
     tmp_path, model, panel, asked, sent, expected
 ):
-    """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
+    """The pretend meter keeps an old reading, and has another under way that no code ends.
     Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
     read comes before all of them. On a slow adapter one more is done before Z1 comes."""
     async with bench(tmp_path, model) as b:
         if "rel" in asked or asked.get("db"):  # REL in volts, which dB doesn't share
             b.meter.hear(b"Z1X\n", True)
+        if other := "T0" in (sent or ""):
+            b.meter.hear(b"T1X\n", True)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
         written = len(b.meter.written)
@@ -161,12 +185,9 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             assert result.is_error and expected in text(result)
             assert "No setting was sent" in text(result) and set(messages) == {"U0X"}
             return
-        assert messages[-4 - sent.count("|") :] == [
-            "U0X",
-            *sent.split("|"),
-            "U0X",
-            "T0X",
-        ]
+        # T1 with an overload and then T0 would freeze it, so it stays in T0.
+        assert messages[-3 - sent.count("|") :] == ["U0X", *sent.split("|"), "U0X"]
+        assert ("one-shot on talk before" in text(result)) is other
         said = result.structured_content
         readings = said["readings"]
         assert len(readings) == asked.get("count", 1) and not said["partial"]
@@ -176,35 +197,41 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             )
             assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
             assert ("not_the_input" in reading) is asked.get("rel", False)
-        stays = "20V" if asked == {"db": False} else "auto"
-        assert said["range"] == asked.get("range", stays)
-        # Its display goes on by itself.
-        assert b.meter.trigger == 0 and b.meter.running
+        assert said["range"] == expected[2]
+        assert b.meter.trigger == 0 and b.meter.running  # and its display with it
+        # So a reading waits half a second there at most, which nobody has seen of a 175.
+        assert ("0.5 s old" in text(await b.call("read"))) is (model == "197")
 
 
 def panel(**buttons):
     return lambda b: b.meter.panel(**buttons)
 
 
+def later(**buttons):
+    """Once the reading that was under way before is done, and the next one too."""
+    return lambda b: (b.clock.sleep(0.7), b.meter.panel(**buttons))
+
+
 def rel(baseline):
     return lambda b: setattr(b.meter, "baseline", baseline)
 
 
-# What goes wrong as the meter is asked for a reading after T1: for the first, which is dropped,
-# for the second, or for the status word after them.
+# What goes wrong as the meter is asked for a reading after the settings: for the first, which is
+# dropped, for the second, or for the status word after them.
 WRONG = {
     "another function": {2: panel(function=ACV)},
-    "for a moment": {1: panel(function=ACV), 2: panel(function=DCV)},
-    "another range": {2: panel(range=3)},
+    "for a moment": {1: panel(function=ACV), 2: later(function=DCV)},
+    "another range": {2: panel(range=4)},
     "REL": {2: rel((DCV, 0.5))},
     "REL for a moment": {2: rel((DCV, 0.5)), "word": rel(None)},
     "a refused code": {},
-    "silence": {2: lambda b: b.meter.sends.append(None)},
+    # On a 195A, which is in T1 then, after T0 too.
+    "silence": {2: lambda b: b.meter.sends.extend([None] * (1 + b.meter.trigger))},
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
     "another function before Z1": {1: panel(function=ACV)},
     "stored readings": {1: lambda b: setattr(b.meter, "source", 1)},
-    "a baseline over the range": {1: panel(DCV=1500.0)},
+    "a baseline over the range": {1: panel(DCV=1500.0), 2: later()},
     "a baseline that never came": {2: lambda b: b.meter.sends.append(None)},
     "a baseline and a lost reply": {
         2: lambda b: setattr(b.server, "spoil", lambda answer: None)
@@ -229,13 +256,16 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
     tmp_path, what, model
 ):
     asked = {"function": "VDC"} if model == "195A" else {}
+    asked |= {"range": "2V"} if what == "another range" else {}
+    if what == "a refused code" and model == "197":
+        asked["range"] = "20V"
     async with bench(tmp_path, model) as b:
-        b.meter.refuses = {"T1"} if what == "a refused code" else set()
+        b.meter.refuses = {"T1", "R3"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
         say, talks = b.meter.say, []
 
         def goes_wrong(size, wait_s):
-            if b.meter.trigger == 1:
+            if b.meter.trigger == (model == "195A"):
                 word = b.meter._word_due
                 talks.extend([] if word else [1])
                 now = len(talks) if not word else "word" if len(talks) == 2 else None
@@ -250,17 +280,22 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
         lost = "a lost reply" in what
+        still = model == "195A" and (lost or what == "silence")
         key = "ZERO" if model == "195A" else "REL"
         assert (f"{key} is off again" in text(failed)) is (baseline and not lost)
         assert (f"{key} may still be on" in text(failed)) is (baseline and lost)
         assert lost or not baseline or b.meter.baseline is None
         assert (b"Z1X\n" in b.meter.written) is baseline
-        assert ("couldn't make the meter measure by itself" in text(failed)) is lost
-        assert (b.meter.trigger == 0 and b.meter.running) is not lost
+        assert ("couldn't make the meter measure by itself" in text(failed)) is still
+        assert (b.meter.trigger == 0 and b.meter.running) is not still
+        if still:  # so nobody knows how long a reading waits
+            [reading] = (await b.call("read", count=1)).structured_content["readings"]
+            assert reading["may_be_arbitrarily_old"]
         b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None
         b.meter.panel(function=DCV, range=0, DCV=1.5)
         status = await b.call("status")  # which shows no reading that wasn't given
-        assert not status.is_error and status.structured_content["last_reading"] is None
+        assert not status.is_error
+        assert still or status.structured_content["last_reading"] is None
         assert not (await b.call("measure", **asked)).is_error
         assert b.meter.trigger == 0 and b.meter.running
 
@@ -300,7 +335,8 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
             return
         said = (await b.call("status")).structured_content
         found = said["model"], said["function"], said["range"], said["trigger"]
-        assert found == (model, "VDC", "auto", "continuous on talk")
+        in_use = "auto" if model.startswith("195") else "2V"
+        assert found == (model, "VDC", in_use, "continuous on talk")
     for name in ("keithley197", "keithley195"):
         for entry in sim_assumptions(name):
             assert not INTERNAL.search(entry), entry
@@ -309,7 +345,7 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
 @pytest.mark.parametrize(
     ("driver", "sim"), [(Keithley197, SimKeithley197), (Keithley195, SimKeithley195)]
 )
-async def test_setup_asks_for_the_status_word_once_and_adds_it_only_with_a_yes(
+async def test_setup_asks_for_the_status_word_once_and_a_yes_if_nobody_confirmed_it(
     tmp_path, monkeypatch, driver, sim
 ):
     clock = FakeClock()
@@ -328,7 +364,9 @@ async def test_setup_asks_for_the_status_word_once_and_adds_it_only_with_a_yes(
         assert asked["suggested_name"] == "dmm"
         needs = {"wiring_date": "2026-12-27", "wiring": {"input": "a battery"}}
         entry = asked["add"] | needs
-        refused = await edit(client, "dmm", after=entry)
-        assert "Ask the user whether they accept that" in text(refused)
-        edited(await edit(client, "dmm", after=entry | {"unconfirmed": True}))
+        if driver is Keithley195:  # a 197A has been, and a 197 gives the same word
+            refused = await edit(client, "dmm", after=entry)
+            assert "Ask the user whether they accept that" in text(refused)
+            entry["unconfirmed"] = True
+        edited(await edit(client, "dmm", after=entry))
         assert meter.written == [b"U0X\n"]

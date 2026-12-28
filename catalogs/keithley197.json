@@ -19,7 +19,8 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "internal": "only the driver sends it: use <unit>_status",
-        "manual_by_profile": {"keithley197": ["U0X"], "keithley175": {"U0X": "1753-901-01 p. 3-11"}}
+        "manual_by_profile": {"keithley197": ["U0X"], "keithley175": {"U0X": "1753-901-01 p. 3-11"}},
+        "verified_by_profile": {"keithley197": {"U0X": "2026-12-27 bench, a 197A, whose firmware is not reported"}}
       }
     },
     {
@@ -188,20 +189,6 @@
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, as part of one message",
         "manual_by_profile": {"keithley197": ["T0"], "keithley175": {"T0": "1753-901-01 p. 3-11"}}
-      }
-    },
-    {
-      "id": "code.t1",
-      "header": "T1",
-      "page": "4-6",
-      "group": "Trigger",
-      "description": "One-shot on talk: one measurement each time that the meter is asked to talk.",
-      "pattern": "T1",
-      "set": {
-        "wire": "T1",
-        "effect": "CONFIGURE",
-        "internal": "only <unit>_measure sends it, as part of one message",
-        "manual_by_profile": {"keithley197": ["T1"], "keithley175": {"T1": "1753-901-01 p. 3-11"}}
       }
     },
     {

@@ -38,6 +38,8 @@ pytestmark = pytest.mark.anyio
             "F0R0S6P0Z0B0G4T1X Z1X",
             (0, "V", "auto"),
         ),
+        # In auto its word may have the range in use, as a 197A's has.
+        ({"range_in_use": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "2V")),
         # FILTER at the panel: one from before the call takes 4 s, and is still under way.
         ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "auto")),
         ({}, {"function": "VAC", "range": "20mV"}, "", "20mV isn't a range of VAC"),
@@ -57,6 +59,7 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
     async with bench(tmp_path, "195A") as b:
         panel = dict(panel)
         b.meter.filter = panel.pop("filter", 3)
+        b.meter.range_in_use = panel.pop("range_in_use", False)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": 1.5, "ACV": 120.0, "OHM": 1e6} | panel))
         b.meter.source = 1
@@ -121,7 +124,8 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
         status = (await b.call("status")).structured_content
         assert status["function"] == ("ADC" if function == DCA else "AAC")
         [_, last] = (await b.call("read")).structured_content["readings"]
-        assert last["unit"] == "A" and not b.meter.disturbed
+        assert last["unit"] == "A" and last["may_be_arbitrarily_old"]
+        assert not b.meter.disturbed
         assert b.meter.function == function
 
 
