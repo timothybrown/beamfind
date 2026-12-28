@@ -15,11 +15,11 @@ that switches it on."""
 from decimal import Decimal
 from typing import Final
 
-from beamfind.instruments._bk_8500 import FramedLoad, State, load_row, simulated
-from beamfind.instruments.base import IdentitySequence
+from beamfind.instruments.bk_8500 import WHO, FramedLoad, State, load_row, simulated
 from beamfind.load.limits import LoadModelRow, matches, with_symbol
 from beamfind.workers import SequenceContext
 
+# untested: itech-amps-delay
 # F gives no unit (p. 22). The panel has seconds (U p. 25).
 DELAY_S: Final = 1
 
@@ -58,13 +58,18 @@ class ITECHIT8500(FramedLoad):
         _row("IT8516C+", 120, 240, 3000, 0.01),
     )
     family_label = "ITECH IT8500+"
-    identity_sequence = IdentitySequence(question="X6A?")
+    # untested: itech-name
+    identity_sequence = WHO
+    # untested: itech-watts-hold
     holds = frozenset({"watts"})
     amps_setting = "shutoff"
+    # untested: itech-amps-delay
     trip_time = (
         "a second for the amps, if its delay counts in seconds as at its panel, and a time"
         " that its manual doesn't give for the volts"
     )
+    # untested: itech-amps-unit
+    # untested: bk-after-a-trip
     unsure = (
         "whether it shuts off at the amps that Beamfind sets, what its input reads after"
         " that, or whether it then comes on again by itself"
@@ -87,10 +92,12 @@ class ITECHIT8500(FramedLoad):
     def identity_fields(cls, reply: str) -> list[str]:
         """Only five characters of the name fit, without the IT (a guess). They tell the 14
         apart, "8511+" from "8511A". Any other name stays as it came, and is refused."""
+        # untested: itech-name
         names = {row.idn_model[2:7]: row.idn_model for row in cls.models}
         maker, *rest = super().identity_fields(reply) or [""]
         return [maker, names.get(rest[0], rest[0]), *rest[1:]] if rest else []
 
+    # untested: itech-amps-unit
     def amps_doubt(self, amps: float) -> str:
         if self.identity is not None and not self.identity.unconfirmed:
             return ""
@@ -100,6 +107,7 @@ class ITECHIT8500(FramedLoad):
             f" {most}."
         )
 
+    # untested: itech-shutoff-flag
     def holds_now(self, said: State) -> frozenset[str]:
         return self.holds | {"amps"} if said.on else self.holds
 
@@ -126,6 +134,7 @@ class ITECHIT8500(FramedLoad):
             )
         return levels if on == 1 else levels | {"amps": None}
 
+    # untested: itech-shutoff-order
     def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:
         """It's switched on last, so that it never runs with what the panel left."""
         self._set_number(ctx, "shutoff", amps)

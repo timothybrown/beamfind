@@ -414,6 +414,12 @@ Set four facts from the bench:
 - `cc_margin_steps`: how many steps a constant current setpoint stays under the current shutoff
   setting, at least 1.
 
+`hooks.py` has a few more, whose defaults are the OWON's. **`holds` is the one to look up first:** the
+quantities at which the load doesn't shut off but holds, and goes on drawing. The prompt then says so.
+`amps_hold_in` has the modes in which its manual says that for amps. `limits_first` is for a load that takes
+no setting above its own limits, so that a turn-on sends those first. `src/beamfind/instruments/bk_8500.py`
+sets them all, from a manual.
+
 Implement the synchronous hooks in `src/beamfind/load/hooks.py`. Four are optional:
 `read_problem`, `unit_problem`, `limit_notices` and `check_query_reply`. They do no I/O, and nor do
 `reads_input`, `input_state`, `found_local`, `observe_protection`, `read_messages`, `restarted` and
@@ -774,7 +780,7 @@ Anything else counts as not plugged in. The port says nothing about what is behi
 `clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
 accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
-with those USB IDs.
+with those USB IDs. Leave the IDs out if its cables have no usual ones.
 
 **An instrument that gives nothing but zeros as its serial number** isn't told from another of its kind by that,
 so Beamfind goes by the cable. You need do nothing for it, and the entry has the zeros as `instrument_serial`.
@@ -855,6 +861,8 @@ each connection asks `*IDN?` once and setup can't identify the instrument, so `b
 without checking the entry against it, and says so.
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
+- `question` is for an instrument on a serial line or behind an adapter whose manual has another one in its
+  place. On a serial line, `in_words` says in setup's prompt what it is, as for the BK 8500's `X6A?`.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
   serial family that's the `clear_byte` in its `line_framing`. A transport of your own must report it in
   `opening_clear`, also when the open fails. Otherwise setup takes the failure for one with nothing sent,

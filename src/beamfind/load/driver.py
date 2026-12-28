@@ -1375,6 +1375,7 @@ class LoadDriver(LoadHooks, Driver):
             raise ToolError(why, next_step=self._check())
         return readback
 
+    # untested: bk-limits-first
     def _check_own_limit(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
         """Refuse a setting outside a turn-on that the load's own shutoff setting would
         cap (``limits_first``), since only a turn-on sets that one."""

@@ -50,6 +50,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | Generator | Tektronix AFG2021 and AFG3021B, by USB, [their own network port or GPIB](guide/generator.md#over-your-network-or-gpib). An AFG2021 has the last two only with option GL | AFG2021 over USB, firmware 1.1.9, but not its panel or a stuck USB link. Nobody has tried a generator over the network or GPIB. Not tested yet: the [AFG3021B](bench-sheets/generator.md) |
 | Generator | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md), both channels, by their own network port or USB, from Siglent's programming guide: sine, square, ramp, pulse and DC, without modulation, sweep, burst or stored waveforms | Not tested yet. [Run its test](bench-sheets/siglent-sdg.md) |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, up to 60 V and 1.5 A |
+| Load | [BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+](guide/bk-8500.md), on the makers' USB adapter, from their manuals. **Never on an ordinary RS-232 cable,** which can damage them | Not tested yet. [Run its test](bench-sheets/bk-8500.md) |
 
 **Not tested yet?** Where the last column says so, we wrote the driver from the maker's manual and haven't tried it on a real one. We still have some questions about how some of these work, and most of their pages name the biggest. **If something's off, please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its [bench test](bench-sheets/README.md) with your Claude,** so that we can improve the driver. Beamfind asks you before it uses such a driver.
 
@@ -141,7 +142,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 **Check the bench.**
 
 - You are responsible for what's connected, for the limits you set and for every approval you give. Check the wiring yourself, and approve at the bench or within reach of it.
-- Use fuses and current limits that suit the circuit. Check that whatever you power can take the instrument's full output if something goes wrong. Limit the source that feeds a load too: more current can flow before the load shuts itself off. If it does, find the cause, then switch it off and on at its power switch: Beamfind won't turn it on before that.
+- Use fuses and current limits that suit the circuit. Check that whatever you power can take the instrument's full output if something goes wrong. Limit the source that feeds a load too: more current can flow before the load shuts itself off. If it does, find the cause, then switch it off and on at its power switch: Beamfind won't turn it on before that. At some of its limits a BK 8500 or ITECH IT8500+ only holds, and goes on drawing.
 - A limit of `"none"` allows the instrument's full rating.
 - A generator, a load or a Rigol supply can stay on, even past its timer, if Beamfind stops, the lab machine sleeps or its link drops. Don't leave a battery on a load unattended.
 - Before you touch the wiring, run `bench_safe`, which ends every grant. Check that everything reads off, treat unknown as on, and isolate the circuit from its sources.
@@ -150,7 +151,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 - **A meter:** `bench_safe` skips it, and its power switch may not open a current path, so isolate the circuit from its sources.
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The two sockets on the back of a Siglent SDG can stay live too.
-- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [Keithley](guide/supply.md) or [Rigol](guide/rigol-dp800.md) supply, [Tektronix](guide/generator.md) or [Siglent](guide/siglent-sdg.md) generator or [load](guide/load.md) first.
+- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [Keithley](guide/supply.md) or [Rigol](guide/rigol-dp800.md) supply, [Tektronix](guide/generator.md) or [Siglent](guide/siglent-sdg.md) generator or load ([OWON](guide/load.md), [BK or ITECH](guide/bk-8500.md)) first.
 
 ## Contributing
 
@@ -161,6 +162,6 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 ## More
 
 - **Guides:** [safety](guide/safety.md), [install and update](guide/install.md), [bench file](guide/bench-file.md), [simulator and testing](guide/simulator.md)
-- **By instrument:** [Keithley supply](guide/supply.md), [Rigol supply](guide/rigol-dp800.md), [HP and Agilent supply](guide/hp66xx.md), [Korad supply](guide/korad-ka3005p.md), [scope](guide/scope.md), [TDS 540C, 754C and 784C](guide/tek-tds.md), [small TDS and TBS scopes](guide/tek-tds2000.md), [Rigol DS1000Z](guide/rigol-ds1000z.md), [Rigol DHO800 and DHO900](guide/rigol-dho800.md), [Siglent SDS800X HD](guide/siglent-sds800x-hd.md), [analog 2465B](guide/tek-2465b.md), [meter](guide/meter.md), [Siglent SDM](guide/siglent-sdm.md), [counter](guide/counter.md), [generator](guide/generator.md), [Siglent SDG](guide/siglent-sdg.md), [load](guide/load.md)
+- **By instrument:** [Keithley supply](guide/supply.md), [Rigol supply](guide/rigol-dp800.md), [HP and Agilent supply](guide/hp66xx.md), [Korad supply](guide/korad-ka3005p.md), [scope](guide/scope.md), [TDS 540C, 754C and 784C](guide/tek-tds.md), [small TDS and TBS scopes](guide/tek-tds2000.md), [Rigol DS1000Z](guide/rigol-ds1000z.md), [Rigol DHO800 and DHO900](guide/rigol-dho800.md), [Siglent SDS800X HD](guide/siglent-sds800x-hd.md), [analog 2465B](guide/tek-2465b.md), [meter](guide/meter.md), [Siglent SDM](guide/siglent-sdm.md), [counter](guide/counter.md), [generator](guide/generator.md), [Siglent SDG](guide/siglent-sdg.md), [load](guide/load.md), [BK 8500 and ITECH IT8500+](guide/bk-8500.md)
 
-**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Siglent, Tektronix, Fluke, HP, Agilent, Keysight, OWON, Korad, RND and Tenma are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.
+**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Siglent, Tektronix, Fluke, HP, Agilent, Keysight, OWON, BK Precision, ITECH, Korad, RND and Tenma are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.

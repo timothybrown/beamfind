@@ -196,6 +196,8 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "dmm4020": "TEKTRONIX DMM4020",
         "owon_oel": "OWON OEL1520",
         "hp34401a": "HEWLETT-PACKARD 34401A",
+        "bk_8500": "BK Precision 8500",
+        "itech_it8500": "ITECH IT8512+",
     }.get(driver)
     rows = [
         row

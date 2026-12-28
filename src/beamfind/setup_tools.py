@@ -1372,7 +1372,9 @@ def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
     sequence, framing = declared_sequence(cls), cls.line_framing
     if sequence is None or framing is None:
         return None
-    asks = "*IDN? twice" if sequence.twice else "*IDN? once"
+    asks = f"{sequence.question} {'twice' if sequence.twice else 'once'}"
+    if sequence.in_words:
+        asks += f", {sequence.in_words}"
     if sequence.again_after:
         asks += ", and once more only if another message garbles the reply"
     if sequence.again_if_silent:
@@ -2021,7 +2023,9 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
     else:
         connection["usb_serial"] = "1234567"
     if usual == "serial" and cls.serial_preview_settings is not None:
-        connection.update(cls.serial_preview_settings)
+        # IDs that no cable has, for a family whose cables have no usual ones.
+        none = {"usb_vid": "0000", "usb_pid": "0000"}
+        connection.update(none | cls.serial_preview_settings)
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,

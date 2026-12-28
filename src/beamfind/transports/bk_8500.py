@@ -46,11 +46,13 @@ from beamfind.transports.serial import LineFraming, LineSettings, SerialPort
 
 FRAME_BYTES = 26
 START = 0xAA
+# untested: bk-address-0
 ADDRESS = 0
 STATUS = 0x12
 DONE = 0x80
 # M pp. 47 and 53. F says the same of the first two, that 0xB0 is a command that isn't
 # carried out, and that 0xC0 is an invalid one (p. 31).
+# untested: bk-refusals
 REFUSALS = {
     0x90: "a wrong checksum",
     0xA0: "a wrong parameter",
@@ -62,6 +64,7 @@ BAUDS = (4800, 9600, 19200, 38400)  # M p. 46, F p. 7
 # manual gives a pause between frames, so these are guesses. After a lost reply the pause
 # is as long as a question at 4800 baud with its answer (108 ms) and twice that, so that
 # the answer has come and half a frame that the load may hold is forgotten.
+# untested: bk-link-times
 LINE_FRAMING = LineFraming(
     line_ending=b"",
     prompts=(),
@@ -72,6 +75,7 @@ LINE_FRAMING = LineFraming(
 )
 # How long a set's answer may take. At 4800 baud a frame alone takes 55 ms each way, and a
 # question's own time is in the catalog.
+# untested: bk-link-times
 ANSWER = ReplyContract(ReplyKind.COUNT, FRAME_BYTES, deadline_s=1.0)
 
 _COMMAND = re.compile(r"X([0-9A-F]{2})(?:\?| (0|[1-9][0-9]{0,9}))")
@@ -170,6 +174,7 @@ class BK8500Transport(LineTransport):
                 raise self._broken("its checksum is wrong")
             if address != ADDRESS:
                 raise self._broken(f"it's from address {address}")
+            # untested: bk-link-times
             if answers != expected and not (answers == STATUS and whole[3] in REFUSALS):
                 self._keep(whole)
             elif answer:

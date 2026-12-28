@@ -536,13 +536,16 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
   arrow keys (M p. 70). An ITECH shows it with Shift and 7 (U p. 14).
 - **At its limits it doesn't always shut off.** A BK shuts off only above its volts. At its amps and
   watts it holds and goes on drawing (M pp. 43 and 44). An ITECH shuts off at volts and amps, and
-  holds at its watts (U pp. 41 and 42). So the source needs a current limit of its own.
+  holds at its watts (U pp. 41 and 42). So the source needs a current limit of its own. Its settings
+  round down to 0.01 V, to 0.001 A or 0.01 A by the model, and to 0.001 W on a BK or 0.01 W on an
+  ITECH.
 - **Each turn-on leaves the load's own limits low.** Its panel then takes no higher setting until
   the user sets them again (M pp. 13, 43 and 72).
 - **An ITECH, before its first turn-on, with nothing connected:** have the user switch A-LIMIT on,
   under Shift and 9, PROTECT, and set A-LIM POIN to 3.000 A and A-LIM DELAY to 3 s (U p. 25). Then
-  call `load_status`. **If it doesn't say 3 A and 3 s, turn nothing on,** and help the user send
-  that as a report. Nobody has checked the unit of that shutoff yet.
+  call `load_status`. It has to say "The load's shutoff for amps (A-LIMIT) is on: 3 A, 3 s." **If it
+  says anything else, turn nothing on,** and help the user send that as a report. Nobody has checked
+  the unit of that shutoff yet.
 - **Stopping it at the panel:** if unsure, disconnect the source. Otherwise, if it shows Rmt, press
   Shift and Local on a BK (M p. 50), or Local on an ITECH (U p. 19). Then press On/Off once, only if
   the display doesn't show OFF. It toggles.

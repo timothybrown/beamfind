@@ -53,6 +53,8 @@ _LINE: Final = {
     "stop_bits": 1,
     "flow_control": "none",
 }
+# Without USB IDs, since neither maker gives those of its adapter.
+_PREVIEW: Final = {"baud": 9600, **_LINE}
 # By the maker's numbers (M p. 56).
 _MODES: tuple[Mode, ...] = ("cc", "cv", "cp", "cr")
 # Each setting's entry, its argument, and how many of the maker's units make one.
@@ -69,10 +71,17 @@ _SETTINGS: Final = {
 _LEVEL_WIRES: Final = ("X22", "X24", "X26", "X80", "X82", "X84")
 # The function that 0x5E gives (M p. 68). SHORT is asked about on its own.
 _PROGRAMS: Final = ("normal", "normal", "transient", "list", "battery")
+# The question for who it is (M p. 69), also ITECH's.
+WHO: Final = IdentitySequence(
+    question="X6A?",
+    in_words="a message of 26 bytes that asks for model, firmware and serial number",
+)
+# untested: bk-off-needs-no-current
 # Less than this isn't taken for current, or less than 1 % of the rating if that's more.
 STILL_A: Final = 0.05
 # The readings are renewed at a rate that the manual doesn't give (M p. 13). So a stop that
 # still reads a current looks once more after this long.
+# untested: bk-off-needs-no-current
 SECOND_LOOK_S: Final = 0.5
 
 
@@ -126,11 +135,13 @@ class FramedLoad(LoadDriver):
 
     vid = None
     catalog_file = "bk_8500.json"
+    bench_sheet = "bk-8500"
     checked_text = None
     untested_sentence = (
         "Know how to stop the load at its panel, and watch it the first time its input"
         " turns on."
     )
+    # untested: bk-after-a-trip
     unsure = (
         "how fast it shuts off above its volts, what its input reads after that, or whether"
         " it then comes on again by itself"
@@ -139,12 +150,19 @@ class FramedLoad(LoadDriver):
     reached_by = (Serial(BK8500Transport),)
     allow_usb_port = True  # the load itself gives a serial number
     line_framing = LINE_FRAMING
+    serial_preview_settings = _PREVIEW
     trips_at_level = frozenset()
+    # untested: bk-after-a-trip
     off_lag_s = 1.5  # a guess
     cc_margin_steps = 1
+    # untested: bk-limits-first
+    # untested: bk-limit-under-setting
     limits_first = True  # its limits cap its settings (M pp. 13, 43 and 72)
+    # untested: bk-link-times
     answers_late = True
+    # untested: bk-refusals
     looks_last = True  # nobody says that it answers less in local
+    # untested: bk-link-times
     call_s = 20.0  # a status has 16 questions, and each may take 0.8 s and more
     panel_way = ""  # how to turn the input off at the panel
     amps_setting = "amps"  # which of its settings is the level for amps
@@ -244,6 +262,7 @@ class FramedLoad(LoadDriver):
     def read_input(self, ctx: SequenceContext) -> str | None:
         """Behind a stop's OFF a current gets a second look, since the reading can lag."""
         reply = self._state(ctx)
+        # untested: bk-off-needs-no-current
         current = reply is not None and self._draws_while_off(state_in(reply))
         if current and self._stopping(ctx):
             self.sleep(SECOND_LOOK_S)
@@ -253,6 +272,7 @@ class FramedLoad(LoadDriver):
     def reads_input(self, entry_id: str) -> bool:
         return entry_id == STATE
 
+    # untested: bk-off-needs-no-current
     def _draws_while_off(self, said: State) -> bool:
         rated = 0 if self.row is None else self.row.amps
         flows = abs(said.amps) >= max(STILL_A, rated / 100)
@@ -305,6 +325,7 @@ class FramedLoad(LoadDriver):
             "opp": "watts" in at and "watts" not in holds,
             "otp": bool(said.warnings & TOO_HOT),
         }
+        # untested: bk-after-a-trip
         self._notice(
             ctx,
             f"{self.unit.name} may turn its input on again by itself after a shutoff",
@@ -401,6 +422,7 @@ class FramedLoad(LoadDriver):
                     f"Only {self.unit.name}_input_on sets the shutoff settings."
                 )
 
+    # untested: bk-refusals
     def _switch(self, ctx: SequenceContext, entry: str, state: int) -> None:
         """What it did is for the reading behind this to say. A refusal mustn't end a stop,
         with the input on or the panel locked."""
@@ -496,6 +518,7 @@ def load_row(
 class BK8500(FramedLoad):
     model = "bk_8500"
     simulator = simulated("8500")
+    # untested: bk-names
     models = (
         load_row("8500", 120, 30, 300, 0.001),
         load_row("8502", 500, 15, 300, 0.001),
@@ -509,10 +532,13 @@ class BK8500(FramedLoad):
         load_row("8526", 500, 120, 5000, 0.01),
     )
     family_label = "BK 8500"
-    identity_sequence = IdentitySequence(question="X6A?")
+    identity_sequence = WHO
+    # untested: bk-holds
+    # untested: bk-amps-in-cv
     # M pp. 43 and 44. Of the four modes, p. 43 leaves out constant voltage.
     holds = frozenset({"amps", "watts"})
     amps_hold_in = frozenset({"cc", "cr", "cp"})
+    # untested: bk-trip-above-volts
     # M p. 43 has the 5 %, and nobody gives a time.
     trip_time = (
         "a time that its manual doesn't give, and the volts can go about 5% above their"

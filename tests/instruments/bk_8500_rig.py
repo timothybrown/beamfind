@@ -13,11 +13,9 @@ from decimal import Decimal
 
 from bk_log import BKLog, ITECHLog
 
-from beamfind import app as app_module
 from beamfind.catalog.model import Catalog
-from beamfind.instruments._bk_8500 import BK8500, FramedLoad
-from beamfind.instruments._itech_it8500 import ITECHIT8500
-from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.bk_8500 import BK8500, FramedLoad
+from beamfind.instruments.itech_it8500 import ITECHIT8500
 from beamfind.sim.bk_8500 import DONE, NOT_NOW, SimBK8500, as_text
 from tests.load import conformance
 from tests.load.conformance import Adapter, Numbers, Tap
@@ -316,11 +314,8 @@ ITECH = replace(
 
 
 def use_bk(monkeypatch, *, confirmed=False, family=BK8500):
-    """Load the driver, which isn't offered yet, and have the rig know what each question is
-    for. ``confirmed`` is as if somebody had checked this one: grants, and a lost answer is
-    dealt with as the class does it."""
-    drivers = load_drivers(None) | {family.model: family}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+    """Have the rig know what each question is for. ``confirmed`` is as if somebody had
+    checked this one: grants, and a lost answer is dealt with as the class does it."""
     taps = []
 
     def tap(sim, words):

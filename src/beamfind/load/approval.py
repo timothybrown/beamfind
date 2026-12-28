@@ -275,6 +275,7 @@ def _shuts_off(
     it doesn't, but holds. Without ``amps_hold`` nobody says that it holds at its amps in
     this mode."""
     reached, passed, held = [], [], []
+    # untested: bk-amps-in-cv
     unsaid = "amps" in holds and not amps_hold
     for quantity in ("amps", "volts", "watts"):
         shown = with_symbol(quantity, getattr(levels, quantity))
@@ -424,6 +425,7 @@ def grant_notes(
         f"{name}: at its {at} setting it doesn't shut off: it holds there, and goes on"
         " drawing."
     )
+    # untested: bk-amps-in-cv
     unsaid = [mode for mode in MODES if "amps" in holds and mode not in amps_hold_in]
     if unsaid:
         held += (

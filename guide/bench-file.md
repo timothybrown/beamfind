@@ -155,7 +155,7 @@ INPUT = "supply CH1"
 
 - **If the adapter has a USB serial number,** the entry has `usb_serial` in place of `usb_port`. Claude puts in whichever it has.
 - **`baud`** is 4800, 9600, 19200 or 38400. The other four line settings are always these.
-- **The limits** bound what you can approve, as for the OWON. **They don't all make the load shut off:** a BK holds at its amps and watts and goes on drawing, and an ITECH at its watts. So limit the source too.
+- **The limits** bound what you can approve, as for the OWON. **They don't all make the load shut off:** a BK holds at its amps and watts and goes on drawing, and an ITECH at its watts. So limit the source too. They're rounded down to 0.01 V, to 0.001 A or 0.01 A by the model, and to 0.001 W on a BK or 0.01 W on an ITECH.
 - **`unconfirmed = true`** has to be there until somebody has [confirmed your model and firmware](safety.md#an-instrument-that-nobody-has-confirmed).
 
 ## Limits for a Rigol DP800

@@ -9,13 +9,18 @@ from bk_log import answers_in_its_words, in_its_words
 from load_check import assert_load_safe
 
 from beamfind.config import ChannelLimit
-from beamfind.instruments._bk_8500 import BK8500
-from beamfind.instruments._itech_it8500 import ITECHIT8500
 from beamfind.instruments.base import ToolError
+from beamfind.instruments.bk_8500 import BK8500
+from beamfind.instruments.itech_it8500 import ITECHIT8500
 from beamfind.sim import bk_8500
+from beamfind.sim.bk_8500 import SimBK8500
+from beamfind.transports.bk_8500 import frame
 from tests.instruments.bk_8500_rig import ADAPTER, INPUT, ITECH, MEASURE, use_bk
 from tests.load.conformance import CHECKS, load_rig, run_conformance
+from tests.test_app_swap import write_bench
+from tests.test_identify_port import Cables, approved, ask
 from tests.test_server import settle, text, wait_for
+from tests.test_setup_tools import edited, served
 
 pytestmark = pytest.mark.anyio
 STOPS = ["load_input_off", "bench_safe"]
@@ -90,6 +95,49 @@ def test_who_it_is_and_who_is_refused_by_name(family, name, serial, why):
     )
     found = [f"{row.volts} {row.amps} {row.watts}" for *_, row in NAMES]
     assert found == ratings.split(", ")
+
+
+@pytest.mark.parametrize(
+    "driver,model", [("bk_8500", "8500"), ("itech_it8500", "IT8512+")]
+)
+async def test_setup_asks_who_it_is_once_in_the_prompts_words_and_adds_it(
+    tmp_path, monkeypatch, driver, model
+):
+    """One frame for each call, whatever comes back, and none before the approval."""
+    cables = Cables(tmp_path, monkeypatch)
+    ids = {"vid": "067b", "pid": "2303", "serial": None}
+    sim = cables.plug("ttyUSB0", "1-2", SimBK8500(model), **ids)
+    path = write_bench(tmp_path)
+    async with served(path) as (app, client):
+        app.scan_root = cables.root
+        call = await approved(client, "1-2", driver)
+        assert call["sends"] == (
+            "X6A? once, a message of 26 bytes that asks for model, firmware and serial"
+            " number. Nothing else."
+        )
+        assert cables.log == []
+        for baud, name, outcome in (
+            (4800, model, "no_answer"),
+            (9600, "8600", "not_usable"),
+            (9600, model, "identified"),
+        ):
+            sim.model = name
+            cables.log.clear()
+            asked = await ask(client, "1-2", driver, baud=baud)
+            assert asked["outcome"] == outcome
+            assert cables.log == ["open, raised", frame("X6A?"), "close"]
+        limits = {"INPUT": {"volts": 6, "amps": 0.5, "watts": 3}}
+        load = asked["add"] | {"limits": limits, "wiring": {"INPUT": "supply CH1"}}
+        load |= {"wiring_date": "2026-12-27"}
+        proposed = {"driver": driver, "limits": limits}
+        preview = await client.call_tool("bench_file_read", {"proposed": proposed})
+        call = {"instrument": "load", "shown": edited(preview)["shown"]}
+        call["reason"] = "I wired it"
+        refused = await client.call_tool("bench_file_edit", call | {"after": load})
+        assert "nobody has confirmed" in text(refused)
+        load["unconfirmed"] = True
+        edited(await client.call_tool("bench_file_edit", call | {"after": load}))
+        assert cables.log == ["open, raised", frame("X6A?"), "close"]
 
 
 HOLDS = "it doesn't shut off: it holds there, and goes on drawing."
