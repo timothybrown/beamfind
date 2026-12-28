@@ -116,6 +116,7 @@ prompt. Their names start with the instrument's.
 - `meter_configure` can pass current in resistance, continuity and diode tests. On a
   DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
   ranges can break it briefly.
+- A relay switch's tools move its relays, whatever is wired to them.
 
 **11. Pass on the bench test that an add's notes offer.** Do it once. On a no, don't ask
 again. On a yes, it comes after step 12: the notes give the command to type.
@@ -126,8 +127,8 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 
 ## Supply
 
-Go by the supply's `driver`, and use only its part. The two makes are stopped at the
-panel in different ways. If the user has both, say which steps are for which.
+Go by the supply's `driver`, and use only its part. Each make is stopped at the panel in
+its own way. If the user has several, say which steps are for which.
 
 ### Keithley 2220 and 2230 (`keithley2230`)
 
