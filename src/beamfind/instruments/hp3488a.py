@@ -107,7 +107,8 @@ class HP3488A(SwitchDriver):
             idn_model="3488A",
             pid=None,
             name_seen=True,
-            bench_checked=frozenset(),
+            # It can't say which firmware it has here, so this holds for each one.
+            bench_checked=frozenset({NOT_REPORTED}),
             profile="hp3488a",
             from_manual=True,
         ),
@@ -119,7 +120,7 @@ class HP3488A(SwitchDriver):
     family_label = "HP 3488A"
     suggested_name = "switch"
     bench_sheet = "hp3488a"
-    checked_text = None
+    checked_text = "one 3488A, whose firmware is not reported"
     untested_sentence = (
         "Try each part once with nothing but a meter on it before you rely on it."
     )

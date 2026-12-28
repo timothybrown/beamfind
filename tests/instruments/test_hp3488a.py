@@ -27,7 +27,6 @@ driver = "hp3488a"
 address = "192.0.2.10"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
-unconfirmed = true
 wiring_date = 2026-12-28
 """
 PARTS = """
@@ -388,8 +387,8 @@ async def test_setup_adds_the_unit_and_then_names_its_parts(tmp_path, monkeypatc
         assert "ID? goes once to the instrument at link. Nothing else" in call["sends"]
         asked = edited(await client.call_tool("bench_identify_network", call))
         assert unit.received == ["ID?"] and asked["model"] == "HP 3488A"
-        assert asked["add_also_needs"] == ["parts", "wiring_date", "unconfirmed"]
-        entry = asked["add"] | {"wiring_date": "2026-12-28", "unconfirmed": True}
+        assert asked["add_also_needs"] == ["parts", "wiring_date"]
+        entry = asked["add"] | {"wiring_date": "2026-12-28"}
         edited(await edit(client, "switch", after=entry))
         pairs = {"+6 V": "306", "+18 V": "307", "-18 V": "308"}
         meter = {"common": "the 3456A", "positions": pairs}

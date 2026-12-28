@@ -19,7 +19,8 @@
         "max_bytes": 64,
         "deadline_s": 5.0,
         "internal": "only the driver sends it: use <unit>_status",
-        "manual_by_profile": {"hp3488a": ["ID?"]}
+        "manual_by_profile": {"hp3488a": ["ID?"]},
+        "verified_by_profile": {"hp3488a": {"ID?": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
       }
     },
     {
@@ -37,7 +38,16 @@
         "max_bytes": 64,
         "deadline_s": 5.0,
         "internal": "only the driver sends it: use <unit>_status",
-        "manual_by_profile": {"hp3488a": ["CTYPE"]}
+        "manual_by_profile": {"hp3488a": ["CTYPE"]},
+        "verified_by_profile": {
+          "hp3488a": {
+            "CTYPE 1": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 2": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 3": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 4": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 5": "2026-12-28 bench, a 3488A, whose firmware is not reported"
+          }
+        }
       }
     },
     {
@@ -54,7 +64,8 @@
         "max_bytes": 64,
         "deadline_s": 5.0,
         "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
-        "manual_by_profile": {"hp3488a": ["CPAIR"]}
+        "manual_by_profile": {"hp3488a": ["CPAIR"]},
+        "verified_by_profile": {"hp3488a": {"CPAIR": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
       }
     },
     {
@@ -75,7 +86,8 @@
           "hp3488a": {
             "REV": "03488-90012 p. 3-13"
           }
-        }
+        },
+        "verified_by_profile": {"hp3488a": {"REV": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
       }
     },
     {
@@ -92,7 +104,8 @@
         "max_bytes": 64,
         "deadline_s": 5.0,
         "internal": "only the driver sends it, before and after it moves a relay: use <unit>_select",
-        "manual_by_profile": {"hp3488a": ["ERROR"]}
+        "manual_by_profile": {"hp3488a": ["ERROR"]},
+        "verified_by_profile": {"hp3488a": {"ERROR": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
       }
     },
     {
@@ -110,7 +123,39 @@
         "max_bytes": 64,
         "deadline_s": 5.0,
         "internal": "only the driver sends it: use <unit>_status",
-        "manual_by_profile": {"hp3488a": ["VIEW"]}
+        "manual_by_profile": {"hp3488a": ["VIEW"]},
+        "verified_by_profile": {
+          "hp3488a": {
+            "VIEW 100": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 101": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 102": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 103": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 110": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 111": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 112": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 113": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 200": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 201": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 202": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 203": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 204": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 205": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 206": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 207": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 208": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 209": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 300": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 301": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 302": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 303": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 304": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 305": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 306": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 307": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 308": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 309": "2026-12-28 bench, a 3488A, whose firmware is not reported"
+          }
+        }
       }
     },
     {

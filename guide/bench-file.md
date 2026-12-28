@@ -227,7 +227,6 @@ driver = "hp3488a"
 address = "192.0.2.10"
 link = "gpib0,9"
 gateway_serial = "0123456789ABCDEF"
-unconfirmed = true
 wiring_date = 2026-12-28
 
 [units.switch.parts]

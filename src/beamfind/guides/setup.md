@@ -676,9 +676,9 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
 
 For an HP 3488A (`hp3488a`), once "Behind a network adapter" has found it:
 
-- **Say first that nobody has tried one with Beamfind yet.** Step 5's `unconfirmed` question
-  is about that.
-- **Say too that closing a relay never asks,** whatever is wired to it. A source that
+- It's confirmed on one 3488A with a 44470A, a 44471A and a 44472A, so it takes no
+  `unconfirmed`.
+- **Say first that closing a relay never asks,** whatever is wired to it. A source that
   feeds a board or a load through a relay is turned off first, and turning it on asks as
   always. One that only goes to a meter's volts input or a scope can stay on.
 - It has `parts` in place of `wiring`, and no limits. **It can be added with none:** if
