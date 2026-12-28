@@ -627,7 +627,7 @@ class SiglentSDG(TwoChannelGenerator):
 
     # untested: sdg-burst-rests
     def rests(self, channel: str, settings: Settings) -> str | None:
-        """An owner's waited at a sine's offset. Nobody says which level it is otherwise."""
+        """An owner's waited at 0 V with a sine and no offset. Nobody knows it otherwise."""
         said = f"Between bursts {channel} stands still at one level of its signal,"
         return f"{said} which can be its highest." if settings.get("burst") else None
 
