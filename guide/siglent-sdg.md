@@ -3,7 +3,7 @@
 This page is for the Siglent SDG2042X, SDG2082X and SDG2122X, and for the SDG1032X and SDG1062X. Each has two outputs, CH1 and CH2. They connect by their network port or by USB.
 
 > [!WARNING]
-> **We haven't tested this on a real generator yet.** Beamfind's commands come from Siglent's programming guide, and some of how it reads the answers from what owners have measured. We've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of its Output keys. We still have some questions, above all whether its USB connection holds up, and whether it takes every command that comes close behind another. <!-- untested: sdg-network-first --> <!-- untested: sdg-off-gap --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/siglent-sdg.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then, and no grant covers it.
+> **We haven't tested this on a real generator yet.** Beamfind's commands come from Siglent's programming guide, and some of how it reads the answers from what owners have measured on an SDG2000X. We've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of its Output keys. We still have some questions, above all whether its USB connection holds up, and whether it takes every command that comes close behind another. <!-- untested: sdg-network-first --> <!-- untested: sdg-off-gap --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/siglent-sdg.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then, and no grant covers it.
 
 On this page, UM is Siglent's *SDG2000X User Manual* (UM0202X-E02C). The SDG1000X has menus with the same names.
 
@@ -59,7 +59,11 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 - **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator. A higher frequency can change it, and then the result lists `square_duty` under `side_effects`.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. It keeps its width when the frequency changes. While the channel is on, give `pulse_width` along with a higher frequency.
 - **`phase`** is in radians. The generator takes it only while Utility > Mode says Phase-locked (UM p. 125).
-- **Not supported yet:** modulation other than FM, harmonics, noise, stored and your own waveforms. If the generator says that one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
+- **[A sweep](#sweep-the-frequency), [bursts](#send-a-few-cycles-at-a-time) and [FM](#modulate-the-frequency)** each have a part of their own below. This holds for all three:
+  - **Only one can be on.** To change over, give both in one call, such as `sweep=False, burst=True`.
+  - **They go on or off only while the channel is off,** since each comes on with settings that it had last. Look at them in the result. <!-- untested: sdg-sweep-off-only -->
+  - **A new waveform ends the one that's on.** The result says so. To keep it, give it along with the waveform, such as `sweep=True`.
+- **Not supported yet:** modulation other than FM, harmonics, noise, stored and your own waveforms, a sweep or a burst that a signal at the back starts, a burst that lasts as long as a gate is open or has no end, and FM that a signal at the back or the other channel moves. If the generator says that one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
 
 ## Two channels
 
@@ -83,13 +87,10 @@ gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, sweep=True, sw
 - **By itself or one at a time.** It starts again after each one, unless you ask for `sweep_mode="manual"`. Then it waits, and `gen_trigger(channel="CH1")` sends one, so that a scope catches it. Once you've approved the turn-on, that asks you nothing more.
 - **`sweep_spacing`** is `"linear"` or `"logarithmic"`, and `sweep_time` goes from 1 ms to 500 s.
 - **It only goes up.** `sweep_stop` can be as high as that waveform goes, and it counts for the levels: above 20 MHz, or 10 MHz on an SDG1000X, there's half as much.
-- **While the channel is on,** the start, the stop, the time and the spacing can change. The sweep itself goes on or off only while the channel is off, since it comes back with the settings that it had last. Look at them in the result. <!-- untested: sdg-sweep-off-only -->
+- **While the channel is on,** the start, the stop, the time and the spacing can change, but not `sweep_mode`. <!-- untested: sdg-sweep-off-only -->
 - **While it's on, the start and the stop set the frequency.** Beamfind refuses a plain `frequency` then. The status shows the middle of the two there.
-- **A new waveform ends the sweep.** The result says so. Give `sweep=True` along with it to keep it.
 - **Give the levels along with the sweep, or look at them in the result.** It comes on with the stop that it had last. If that was above 20 MHz (10 MHz), the generator may cut levels that were set before. The result then says to what, and you set them again.
 - **The voltage should stay inside the levels all the way.** On one owner's SDG2122X it did, from 1 kHz to 1 MHz: 1.04 V from peak to peak for 1 Vpp. We haven't measured it on another one. <!-- untested: sdg-sweep-peaks -->
-
-A sweep that a signal at the back starts isn't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
 
 ## Send a few cycles at a time
 
@@ -104,11 +105,7 @@ gen_configure(channel="CH1", shape="pulse", frequency=10000, pulse_duty=50, high
 - **Sine, square, ramp and pulse** can do it, from 2 mHz up to that waveform's highest frequency, with 1 to 1,000,000 cycles (EN02H and EN01I, p. 11). It always starts at phase 0, so the channel's phase goes to 0 with it, and the result lists `phase` under `side_effects`.
 - **One trigger is one burst, and it comes at once.** At the panel somebody can set a delay, and newer firmware can give several bursts for one trigger. As a burst comes on, Beamfind sets both back. If you change them while it's on, the status and the next approval say so.
 - **The timer** goes from 1 µs to 1000 s, and has to fit the cycles: at least their own length and 0.99 µs (UM p. 79). The generator would lengthen a shorter one and not say so. So Beamfind refuses it first and tells you the shortest that fits, also for more cycles or a lower frequency. <!-- untested: sdg-burst-timer -->
-- **While the channel is on,** the cycles, the timer and the frequency can change. The burst itself goes on or off only while the channel is off, and so does the choice between `"manual"` and `"timer"`.
-- **A sweep and a burst can't be on together.** To change over, give both in one call: `sweep=False, burst=True`.
-- **A new waveform ends the burst.** The result says so. Give `burst=True` along with it to keep it.
-
-A burst that a signal at the back starts, one that lasts as long as a gate is open, and one without an end aren't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
+- **While the channel is on,** the cycles, the timer and the frequency can change, but not `trigger_source`.
 
 **On an SDG2000X, one trigger can be set to start both channels.** Beamfind sends no trigger then, since the other channel may be on without your approval. The setting should be under **Utility**, **CH Copy Coupling**. <!-- untested: sdg-trigger-both -->
 
@@ -124,12 +121,8 @@ gen_configure(channel="CH1", shape="sine", frequency=10700000, amplitude=0.1, of
 - **Sine, square and ramp** can do it.
 - **The deviation can't be above the frequency,** and both together can't be above that waveform's highest (UM p. 58). `fm_frequency` goes up to 1 MHz, or 20 kHz on an SDG1000X (EN02H and EN01I, p. 10), and no higher than the frequency either: an owner's generator cut it there.
 - **The highest frequency that it reaches counts for the levels.** On an SDG2000X at 19 MHz, there's half as much with a deviation of 2 MHz as with none.
-- **While the channel is on,** the frequency, `fm_deviation` and `fm_frequency` can change. FM itself and its shape only change while the channel is off.
-- **A new waveform ends FM.** The result says so. Give `fm=True` along with it to keep it.
-- **A sweep, a burst and FM can't be on together.** To change over, give both in one call: `sweep=False, fm=True`.
+- **While the channel is on,** the frequency, `fm_deviation` and `fm_frequency` can change, but not `fm_shape`.
 - **The voltage should stay inside the levels,** since only the frequency moves. On one owner's SDG2122X it did: 2.05 V from peak to peak for 2 Vpp, and the same with FM as without. We haven't measured it on another one. <!-- untested: sdg-fm-peaks -->
-
-FM that a signal at the back or the other channel moves isn't supported, and neither is AM or any other modulation. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
 
 ## What the peaks don't cover
 
@@ -139,10 +132,3 @@ Beamfind works out the lowest and highest voltage from the amplitude and the off
 - **An inverted output with an offset is refused.** The manual says that the offset stays (UM p. 108), and an owner measured that it turns over too. <!-- untested: sdg-inverted-offset -->
 - **A jump as an output switches on or off** isn't covered. We don't know if there is one.
 - **Its overvoltage protection can turn an output off** when something else drives a voltage into it. The generator then shows a message (UM p. 126). Beamfind only sees that the output is off, not why.
-
-## Not checked yet
-
-- **Whether a command can get lost,** an OFF above all, when it comes close behind another one. Beamfind asks a question after each setting for that reason. <!-- untested: sdg-off-gap -->
-- **Whether CH2's output switches along with CH1's** while tracking is on. <!-- untested: sdg-coupled-refused -->
-- **Whether USB answers reliably,** and on which firmware. <!-- untested: sdg-network-first -->
-- **Everything on an SDG1000X.** What owners have told us is all from the SDG2000X.

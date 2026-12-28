@@ -12,7 +12,7 @@ On this page, UG is Rigol's *DG1000Z User's Guide* (UGB09109-1110), and PG the *
 **Learn this before you turn anything on. The Output keys toggle: pressed while a channel is off, its key turns it on.**
 
 **To stop it at the panel. Not sure? Switch off the generator.** Otherwise:<br>
-**1.** If the keys do nothing, press **Help** once, briefly. That gives the panel back (UG p. 1-9).<br>
+**1.** If the keys do nothing, press **Help** once, briefly. That gives the panel back (UG p. 1-9). We don't know whether they work while Beamfind uses it. On one owner's generator they didn't.<br>
 **2.** Press the channel's **Output1** or **Output2** key once, but only if it's lit (UG p. 1-6).
 
 - **Don't hold Help down.** That locks the keys, until you hold it down again (UG p. 1-9).
@@ -63,8 +63,11 @@ These are from Rigol's user's guide (UG pp. 5-1 to 5-3). At 50 Ω the levels are
 - **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. When the frequency changes, it keeps the one that's highlighted at the panel, which is the duty cycle from the factory (PG p. 2-157). So while the channel is on, give `pulse_duty` along with a higher frequency, or `pulse_width` if that's the one that's highlighted.
 - **`phase`** is in radians. **Between the two channels it's only certain once somebody has pressed Align Phase,** in the waveform's own menu. By Rigol's guide, two sines of the same frequency at 0 and 180 degrees may stand otherwise until then (UG p. 2-9). That matters for two signals that belong together, such as a two-phase clock. The key sets both channels up anew, and it's greyed out while one of them is modulated. So Beamfind leaves it to you, and each result that sets a phase says so. <!-- untested: dg1000z-align-phase -->
-- **A [sweep](#sweep-the-frequency), [bursts](#send-a-few-cycles-at-a-time) and [FM](#modulate-the-frequency)** each have a part of their own below.
-- **Not supported yet:** modulation other than FM, harmonics, a second waveform on top (Sum), noise, stored and your own waveforms. If one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
+- **[A sweep](#sweep-the-frequency), [bursts](#send-a-few-cycles-at-a-time) and [FM](#modulate-the-frequency)** each have a part of their own below. This holds for all three:
+  - **Only one can be on.** To change over, give both in one call, such as `sweep=False, burst=True`.
+  - **They go on or off only while the channel is off,** since each comes on with settings that it had last. Look at them in the result. <!-- untested: dg1000z-sweep-off-only -->
+  - **A new waveform ends the one that's on.** The result says so. To keep it, give it along with the waveform, such as `sweep=True`.
+- **Not supported yet:** modulation other than FM, harmonics, a second waveform on top (Sum), noise, stored and your own waveforms, a sweep, a burst or FM that a signal at the back starts or moves, and a burst that lasts as long as a gate is open or has no end. If one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
 
 ## Why the levels don't change while an output is on
 
@@ -108,13 +111,10 @@ gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, sweep=True, sw
 - **The higher end counts for the levels:** above 10 MHz there's half as much, and above 30 MHz a quarter.
 - **A sweep that passes 10 or 30 MHz may jump there for a moment, every time.** The most that the generator gives halves at both, so it may change its range there, and that made an owner's output [drop out or jump](#why-the-levels-dont-change-while-an-output-is-on). Each approval says so. If your circuit can't take that, stay on one side. <!-- untested: dg1000z-step-off-only -->
 - **In a wide sweep the amplitude may change,** says Rigol's guide, but not how much (PG p. 2-99). The approval has the levels that you set. <!-- untested: dg1000z-sweep-peaks -->
-- **While the channel is on,** the start, the stop, the time and the spacing can change, but not so that the sweep newly passes 10 or 30 MHz. The sweep itself goes on or off only while the channel is off, since it comes back with the settings that it had last. Look at them in the result. <!-- untested: dg1000z-sweep-off-only -->
+- **While the channel is on,** the start, the stop, the time and the spacing can change, but not `sweep_mode`, and not so that the sweep newly passes 10 or 30 MHz. <!-- untested: dg1000z-sweep-off-only -->
 - **While it's on, the start and the stop set the frequency.** Beamfind refuses a plain `frequency` then.
 - **It goes straight from one sweep to the next.** At the panel somebody can set times to wait at each end and to go back in, up to 500 s each (PG pp. 2-163 to 2-165). The status can't show them, so Beamfind sets them to 0 with each `sweep=True`. If somebody started the sweep at the panel, the approval doesn't name them either.
-- **A new waveform ends the sweep.** The result says so. Give `sweep=True` along with it to keep it.
 - **Give the levels along with the sweep, or look at them in the result.** It comes on with the ends that it had last. If one was above 10 MHz, the generator may cut levels that were set before. The result then says to what, and you set them again.
-
-A sweep that a signal at the back starts isn't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
 
 ## Send a few cycles at a time
 
@@ -131,11 +131,7 @@ gen_configure(channel="CH1", shape="pulse", frequency=10000, pulse_duty=50, high
 - **Sine, square, ramp and pulse** can do it, from 2 mHz up to that waveform's highest frequency (UG p. 5-4), with 1 to 1,000,000 cycles, or 500,000 with the timer (PG p. 2-85). It always starts at phase 0.
 - **One trigger is one burst, and it comes at once.** At the panel somebody can set a delay. As a burst comes on, Beamfind sets it back to 0. If you change it while it's on, the status and the next approval say so.
 - **The timer** goes from 2.0166 µs to 500 s, and has to fit the cycles: at least their own length and 2 µs (PG p. 2-83). The generator would lengthen a shorter one and not say so. So Beamfind refuses it first and tells you the shortest that fits, also for more cycles or a lower frequency. <!-- untested: dg1000z-burst-timer -->
-- **While the channel is on,** the cycles, the timer and the frequency can change. The burst itself goes on or off only while the channel is off, and so do `burst_idle` and the choice between `"manual"` and `"timer"`.
-- **A sweep and a burst can't be on together.** To change over, give both in one call: `sweep=False, burst=True`.
-- **A new waveform ends the burst.** The result says so. Give `burst=True` along with it to keep it.
-
-A burst that a signal at the back starts, one that lasts as long as a gate is open, and one without an end aren't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
+- **While the channel is on,** the cycles, the timer and the frequency can change, but not `burst_idle` or `trigger_source`.
 
 **Older firmware may not know the question for where a burst waits.** Then each call but a turn-off fails while a burst is on, and says why. Turn the burst off with the generator's **Burst** key, and ask for `gen_output_off`. Everything but bursts works on such a generator. <!-- untested: dg1000z-idle-question -->
 
@@ -152,12 +148,8 @@ gen_configure(channel="CH1", shape="sine", frequency=10700000, amplitude=0.1, of
 - **Sine, square and ramp** can do it.
 - **The deviation can't be above the frequency,** and both together can't be above that waveform's highest. Rigol's guide allows 1 kHz more, but then cuts a sine to 2 Vpp (PG p. 2-127). `fm_frequency` goes from 2 mHz to 1 MHz (PG p. 2-128).
 - **The highest frequency that it reaches counts for the levels.** At 9 MHz there's half as much with a deviation of 2 MHz as with none. If FM passes 10 or 30 MHz, the output may jump there each time, as in a [sweep](#sweep-the-frequency), and each approval says so.
-- **While the channel is on,** the frequency, `fm_deviation` and `fm_frequency` can change. FM itself and its shape only change while the channel is off.
-- **A new waveform ends FM.** The result says so. Give `fm=True` along with it to keep it.
-- **A sweep, a burst and FM can't be on together.** To change over, give both in one call: `sweep=False, fm=True`.
+- **While the channel is on,** the frequency, `fm_deviation` and `fm_frequency` can change, but not `fm_shape`, and not so that FM newly passes 10 or 30 MHz.
 - **The voltage should stay inside the levels,** since only the frequency moves. We haven't measured it. <!-- untested: dg1000z-fm-peaks -->
-
-FM that a signal at the back moves isn't supported, and neither is AM or any other modulation. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
 
 ## A PA1011 amplifier
 
@@ -170,12 +162,3 @@ Beamfind works out the lowest and highest voltage from the amplitude and the off
 - **Nobody knows whether the voltage jumps as an output comes on.** It can when a level changes, as [above](#why-the-levels-dont-change-while-an-output-is-on). If your circuit can't take that, look with a scope first. <!-- untested: dg1000z-on-overshoot -->
 - **An inverted output with an offset is refused.** Rigol's guide says that the offset stays (UG p. 2-87). Siglent's manual says the same of its generators, and an owner measured on one that it turns over too. <!-- untested: dg1000z-inverted-offset -->
 - **Its overvoltage protection can turn an output off** when something else drives a voltage into it, from about 3.5 V on at small levels. The generator then shows a message (UG p. 1-6). Beamfind only sees that the output is off, not why.
-
-## Not checked yet
-
-- **Whether an OFF can get lost** right behind a new waveform, or right behind another OFF. <!-- untested: dg1000z-off-gap -->
-- **What comes out of a gated output** after an OFF. <!-- untested: dg1000z-gated-unknown -->
-- **Whether the voltage jumps at the ON,** or as a sweep passes 10 or 30 MHz. <!-- untested: dg1000z-on-overshoot --> <!-- untested: dg1000z-step-off-only -->
-- **Where the output really waits between two bursts.** <!-- untested: dg1000z-burst-idle -->
-- **Whether its keys work while Beamfind uses it,** or only after **Help**. On one owner's generator they didn't.
-- **Everything on a DG1032Z and a DG1062Z.** What owners have told us is all from the DG1022Z.
