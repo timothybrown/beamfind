@@ -21,12 +21,14 @@ _RANGES = {1: (2, 6), 2: (3, 6), 3: (3, 6), 4: (2, 9), 5: (2, 9)}
 
 # After settings with Hold and no trigger it sends its last reading once more (bench).
 REPEATS_AFTER_S = 0.096
+# An overload on a set range comes this soon after its trigger (bench).
+OVERLOAD_S = 0.009
 
 
 class Sim3456A:
     """The meter at the end of its link. ``shows`` is what a measurement gives, as it goes
     out but for its end, and ``gives`` has others by function code. One takes ``takes_s``
-    at 10 power line cycles. Without ``restarts`` it ignores a single trigger while it
+    at 10 power line cycles, but an overload on a set range 9 ms. Without ``restarts`` it ignores a single trigger while it
     measures. ``refuses`` are codes that this meter doesn't take, and
     ``error`` is whether its display shows one. ``front`` is its FRONT/REAR switch."""
 
@@ -75,26 +77,32 @@ class Sim3456A:
     def _start(self) -> None:
         """Begin a measurement, in the settings of this moment."""
         self._under_way = dict(self.settings)
-        long = max(1.0, self.settings["I"] / 10)
-        self._ends: float | None = self._clock() + self.takes_s * long
+        self._ends: float | None = self._clock() + self._takes()
+
+    def _takes(self) -> float:
+        if self.settings["R"] != 1 and b"1999999" in self._sees(self.settings):
+            return OVERLOAD_S
+        return self.takes_s * max(1.0, self.settings["I"] / 10)
+
+    def _sees(self, settings: dict[str, float]) -> bytes:
+        return self.gives.get(int(settings["F"]), self.shows)
 
     def _finish(self) -> bytes:
         done = self._under_way
-        reading = self.gives.get(int(done["F"]), self.shows)
+        reading = self._sees(done)
         if done["S"] or done["M"]:  # a ratio, or the result of its math
             reading = b"+0.500000E+0"
         if self.settings["T"] == 1:
             self._under_way = dict(self.settings)
             assert self._ends is not None
-            self._ends += self.takes_s * max(1.0, self.settings["I"] / 10)
+            self._ends += self._takes()
         else:
             self._ends = None
         return b",".join([reading] * int(done["N"]))
 
     def _measure(self) -> None:
         while self._ends is not None and self._ends <= self._clock():
-            reading = self._finish()
-            self._waiting = self._waiting or reading
+            self._waiting = self._finish()
 
     def hear(self, data: bytes, end: bool) -> int:
         self.written.append(data)

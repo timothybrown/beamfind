@@ -6,20 +6,18 @@
 
 A reading: a sign, seven digits with a point, E, a sign and one digit, then CR and LF with
 the end of the message (p. 3-25). On the 10 V range the point comes one digit later.
-Settled on the bench (2026-12-25) for one meter, in DC volts.
+Settled on the bench for one meter, in DC volts (2026-12-25) and in ohms (2026-12-28), where
+10 kilohms came as +09.96885E+3.
 
 An overload: 1999999.E9 with either sign (p. 3-25). One came as +1999999.E+9, in ohms. Settled on
 the bench (2026-12-28) for one meter.
 
-An overload takes as long as a reading here. On the 10 kilohm range with open leads one came 9 ms
-after the trigger, at 10 power line cycles, from a meter that needed a repair (2026-12-28). Not
-yet settled on the bench.
-untested: hp3456a-open-ohms
+An overload on a set range comes 9 ms after its trigger, also at 10 power line cycles. With
+autorange it takes as long as a reading. Settled on the bench (2026-12-28) for one meter: 9 ms on
+the 10 kilohm and the 100 mV range, and 0.46 s with autorange.
 
-Guess: with open leads in ohms and autorange it's an overload. The same meter gave about -92 to
--100 megohms, which fits its fault: the two highest ranges calculate with a 10 megohm divider
-across the input (p. 8-18), and that one was too large. Not yet settled on the bench.
-untested: hp3456a-open-ohms
+With open leads in ohms and autorange it's an overload. Settled on the bench (2026-12-28) for one
+meter. The same one gave about -92 to -100 megohms before, while its high ranges had a fault.
 
 Several readings for one trigger come as one message, with commas between them (p. 3-25).
 Not yet settled on the bench.
@@ -39,10 +37,9 @@ T3 does the same, as the examples of the program memory show it (p. 3-28). The p
 can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
 untested: hp3456a-quick-first
 
-A finished reading waits until somebody reads it, for any time, and later ones are lost
-meanwhile. The manual says only that readings can be lost if they aren't fetched in time
-(p. 3-27). Guess, the stricter one: the oldest stays. Not yet settled on the bench.
-untested: hp3456a-may-be-old
+A finished reading waits until somebody reads it or the next one is finished, and then that one
+waits (p. 3-27: readings can be lost if they aren't fetched in time). Settled on the bench
+(2026-12-28) for one meter, in DC volts: after each of four changes the first one was new.
 
 A message to the meter doesn't drop a finished reading that nobody has fetched: it goes out
 before anything newer. It can come spoilt then, with one or two wrong characters: 3 of 61
@@ -59,9 +56,8 @@ next one to be finished. Settled on the bench (2026-12-25) for one meter: ten in
 After settings with Hold and no trigger it sends its last reading once more, 96 ms later: 29
 times out of 29. With T3 or T1 it never did. Settled on the bench (2026-12-25) for one meter.
 
-Being read leaves the panel to the user: only a message to the meter puts it in remote.
-Guess, from IEEE 488.1. Not yet settled on the bench.
-untested: hp3456a-panel-free
+Being read leaves the panel to the user: only a message to the meter puts it in remote. Settled
+on the bench (2026-12-28) for one meter, whose keys worked during a burst of 100.
 
 Its adapter answers *IDN? at inst0 with four fields, the serial number third. One real
 VXI-11 adapter did. Settled on the bench (2026-12-24) for that adapter.
@@ -85,10 +81,12 @@ A number stored in a register holds until another is stored: power line cycles, 
 readings for each trigger, and the delay, where a negative number means the meter's own
 (p. 3-11). Not yet settled on the bench.
 
-SW1 is answered with 1 or 0, CR and LF, also in Hold (p. 3-27). Guess: a finished reading
-goes out before it. The pretend meter doesn't send its last reading once more after SW1, as a real
-one might, and a test does that in its place. Not yet settled on the bench.
-untested: hp3456a-terminals
+SW1 is answered with 1 for front or 0 for rear, CR and LF, also in Hold (p. 3-27), and its last
+reading doesn't come once more before that. Settled on the bench (2026-12-28) for one meter: 92 ms
+after an ordered reading, and 160 ms in Hold. Here it comes at once.
+
+Guess: a finished reading that nobody has fetched goes out before the answer to SW1. Not yet
+settled on the bench.
 
 The analog filter changes neither the reading nor its time here. On a real one it adds 0.8 s
 in AC (p. 3-11). Not yet settled on the bench.

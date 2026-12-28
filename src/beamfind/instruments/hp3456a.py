@@ -8,18 +8,16 @@ It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says 
 
 **``status`` and ``read`` send the meter nothing.** Whoever addresses the meter to talk gets
 a reading (p. 3-26). On this bus an instrument goes to remote when it's addressed to
-listen, so its panel should stay the user's. Nobody has checked that yet.
+listen, so its panel stays the user's, also during a hundred readings (bench 2026-12-28).
 
 **A reading is a number and nothing else** (p. 3-25). The meter doesn't say its function,
 its range, or that its math has changed the number, and no command asks for them. So a
 result has no unit, and says to ask the user.
 
-**How old a reading is.** The manual doesn't say how long a finished one waits, nor that
-the meter sends each only once. "Fresh" drops the first one that it hears and gives the
-second, which should have been finished after the call began. That takes a meter that goes
-on measuring by itself, as it does from power-on (p. 3-8). On a real one each reading came
-once (bench 2026-12-25), but nobody has changed the voltage during a call yet, so every
-reading is marked as one that may be old.
+**How old a reading is.** The meter sends each one once (bench 2026-12-25), and the one that
+waits is the newest: after each change of the voltage it was a new one (bench 2026-12-28).
+"Fresh" drops it all the same, since it was finished before the call, and gives the next. That
+takes a meter that goes on measuring by itself, as it does from power-on (p. 3-8).
 
 **A reading that waits when the meter is sent settings is worth nothing, whatever it looks
 like.** The meter then writes its output anew, and can spoil it: 3 of 61 had a wrong
@@ -51,8 +49,8 @@ and each result says so.
 
 **It does say whether it measures its front or its rear terminals** (SW1, p. 3-27), and a
 reading from the wrong ones looks like any other. ``measure`` asks right after its last
-reading (``_ask_terminals``). The meter is in Hold then and has nothing else to say, but for
-its last reading once more.
+reading (``_ask_terminals``). The meter is in Hold then, and the answer was always the next
+thing that it sent (bench 2026-12-28).
 """
 
 import re
@@ -68,6 +66,7 @@ from pydantic import Field, StrictBool
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUMMARY_MAX,
     CallContext,
     FirstListen,
@@ -156,12 +155,10 @@ _FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
 _AC = ("VAC", "VACDC")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
-# untested: hp3456a-may-be-old
-SHOULD_BE_NEW = (
-    "Beamfind dropped the reading that waited in the meter, so this one should have been"
-    " finished after the call began. It may have begun before: after a change, wait for one"
-    " measurement first. No one has checked this on a real 3456A with a changing voltage"
-    " yet, so compare it with the display."
+FINISHED_AFTER = (
+    "Beamfind dropped the reading that waited in the meter, so this one was finished after"
+    " the call began. It may have begun before: after a change, wait for one measurement"
+    " first."
 )
 WHAT_TO_PRESS = (
     "Have the user check that it's on, that its cable is in, and that its address is the"
@@ -173,14 +170,16 @@ LOOK_AT_IT = (
     "Have the user look at its display: an E and a number is an error, such as a setting"
     " that it refused. Then check that it's still on, and call again"
 )
-# untested: hp3456a-ohms
-OHMS_NOT_CHECKED = (
-    "By its manual the meter sends ohms, not kilohms, but no one has checked that on a"
-    " real 3456A yet. Compare the value with the display."
+# The end of the ranges on which somebody has compared readings with a real meter's display:
+# 10 V and 10 kilohms.
+COMPARED_TO = {"V": 12, "ohm": 12e3}
+# untested: hp3456a-ac-and-high
+NOT_COMPARED = (
+    "No one has compared AC volts, more than 12 V or more than 12 kilohms with a real"
+    " 3456A's display yet. Do that before you rely on this value."
 )
 # On the two highest ranges the meter puts its 10 megohm divider across the input and calculates
 # (p. 8-18). One whose divider had a fault gave about -92 to -100 megohms with open leads.
-# untested: hp3456a-open-ohms
 NEGATIVE_OHMS = (
     "A negative value in ohms is no resistance. A large one means that nothing is connected,"
     " that it's beyond the range, or that the meter's high ranges have a fault: measure a"
@@ -201,9 +200,7 @@ ZERO_OFF = (
     "Auto zero is off, and stays off. That adds a little error, and more as the meter's"
     " temperature changes. In 4-wire ohms a change of the leads isn't corrected either."
 )
-# untested: hp3456a-panel-free
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
-# untested: hp3456a-terminals
 WHICH_TERMINALS = (
     "The meter didn't say whether it measures its front or its rear terminals. Ask the user"
     " how its FRONT/REAR switch stands, and whether the leads are on that side."
@@ -337,7 +334,8 @@ class HP3456A(MeterDriver):
             idn_model="3456A",
             pid=None,
             name_seen=False,
-            bench_checked=frozenset(),
+            # It can't say which firmware it has, so this holds for each one.
+            bench_checked=frozenset({NOT_REPORTED}),
             profile="hp3456a",
             from_manual=True,
         ),
@@ -348,11 +346,8 @@ class HP3456A(MeterDriver):
     family_label = "HP 3456A"
     suggested_name = "dvm"
     bench_sheet = "meter3456a"
-    checked_text = None
-    untested_sentence = (
-        "We've tried only DC volts, on one. Compare its first readings with the meter's"
-        " display."
-    )
+    checked_text = "one 3456A, whose firmware is not reported"
+    untested_sentence = "Compare its first readings with the meter's display."
     absent_next_step = (
         "check that the adapter has power and is on the network, and that the bench file"
         " has its address. It must answer *IDN? by itself. The next call opens the"
@@ -458,8 +453,7 @@ class HP3456A(MeterDriver):
             validity="overload" if value is None else "ok",
             read_at=wall(),
             acquisition="latest" if latest else "fresh",
-            # untested: hp3456a-may-be-old
-            may_be_arbitrarily_old=True,  # see the module docstring
+            may_be_arbitrarily_old=latest,
             sample_index=index,
         )
         return [reading], before
@@ -542,25 +536,19 @@ class HP3456A(MeterDriver):
                 raise NothingHeard(
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
                 ) from silent
-        for again in (False, True):
-            self._hold(ctx, settings)
-            began = ctx.clock()
-            ctx.send_codes([*settings, "code.t3"])
-            # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
-            # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
-            value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
-            # Had the meter refused a code and with it the trigger, it might send its last
-            # reading once more, 96 ms after the message. No measurement of 10 power line
-            # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
-            # there only NOT_CONFIRMED says it.
-            # untested: hp3456a-refused-code
-            early = args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60
-            # But an overload can: with open leads in ohms one came after 9 ms (bench
-            # 2026-12-28, a meter that needed a repair). So that's ordered once more, and
-            # believed if it comes again.
-            # untested: hp3456a-open-ohms
-            if value is not None or again or not early:
-                break
+        self._hold(ctx, settings)
+        began = ctx.clock()
+        ctx.send_codes([*settings, "code.t3"])
+        # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
+        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
+        value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
+        # Had the meter refused a code and with it the trigger, it might send its last
+        # reading once more, 96 ms after the message. No number of 10 power line cycles or
+        # more, begun after ``began``, can be done so soon. A faster one can, and so can an
+        # overload (9 ms, bench 2026-12-28). There only NOT_CONFIRMED says it: another order
+        # would get the same answer.
+        # untested: hp3456a-refused-code
+        early = args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60
         if early and value is not None:
             raise NothingHeard(
                 f"{self.unit.name} sent a reading sooner than it can measure one, so it"
@@ -585,22 +573,17 @@ class HP3456A(MeterDriver):
     ) -> Terminals | None:
         """Which terminals the readings just taken are from. Whatever goes wrong here, they
         stand."""
-        side: Terminals | None = None
-        self._owes_side = True
+        self._owes_side, reply = True, b""
         try:
             ctx.send_codes(["code.sw1"])
-            # untested: hp3456a-terminals
-            for _ in range(OLD_MAX):  # its last reading may come once more first
-                reply = ctx.listen(replace(_READING, deadline_s=SILENT_S))
-                if _SWITCH.fullmatch(reply):
-                    side = "front" if reply[:1] == b"1" else "rear"
-                    self._owes_side = False
-                    break
+            reply = ctx.listen(replace(_READING, deadline_s=SILENT_S))
         except TransportError:  # silence too. The worker reports a fault
             pass
-        if side is None:
+        if not _SWITCH.fullmatch(reply):
             ctx.note(WHICH_TERMINALS)
             return None
+        self._owes_side = False
+        side: Terminals = "front" if reply[:1] == b"1" else "rear"
         if self._terminals not in (None, side):
             ctx.note(
                 f"The meter's FRONT/REAR switch has moved from {self._terminals} to {side}"
@@ -650,10 +633,11 @@ class HP3456A(MeterDriver):
             self._run_again(ctx, args)
         taken.notes.append(NOT_CONFIRMED)
         unit = _FUNCTIONS[args.function][1]
-        if unit == "ohm":
-            taken.notes.append(OHMS_NOT_CHECKED)
-            if any((reading.value or 0) < 0 for reading in taken.readings):
-                taken.notes.append(NEGATIVE_OHMS)
+        values = [0, *(reading.value or 0 for reading in taken.readings)]
+        if args.function in _AC or max(map(abs, values)) > COMPARED_TO[unit]:
+            taken.notes.append(NOT_COMPARED)
+        if unit == "ohm" and min(values) < 0:
+            taken.notes.append(NEGATIVE_OHMS)
         if args.function in _AC and not args.filtered:
             taken.notes.append(FILTER_OFF)
         elif args.function not in _AC and not args.autozero:  # AC keeps its accuracy
@@ -764,5 +748,5 @@ class HP3456A(MeterDriver):
         if any(reading.value is not None for reading in result.readings):
             result.notes.append(NO_UNIT)
             if args.mode != "latest":
-                result.notes.append(SHOULD_BE_NEW)
+                result.notes.append(FINISHED_AFTER)
         return result

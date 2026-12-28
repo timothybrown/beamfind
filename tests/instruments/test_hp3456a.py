@@ -12,7 +12,7 @@ import pytest
 from beamfind import daemon
 from beamfind.config import ConfigError
 from beamfind.instruments.base import IdentitySequence, check_driver
-from beamfind.instruments.hp3456a import HP3456A, NO_UNIT, SHOULD_BE_NEW
+from beamfind.instruments.hp3456a import FINISHED_AFTER, HP3456A, NO_UNIT
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports.base import ReplyContract, ReplyKind
@@ -32,7 +32,6 @@ driver = "hp3456a"
 address = "192.0.2.10"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
-unconfirmed = true
 wiring_date = 2026-12-24
 wiring = {{ input = "supply CH1" }}
 """
@@ -89,7 +88,7 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
     """Its own ``*IDN?``, opening the meter's link and reading there, whatever is called
     and whatever goes wrong. The pretend server refuses any other program or version."""
     async with bench(tmp_path) as b:
-        # Start-up asks only the adapter: nobody has confirmed this meter.
+        # Start-up asks only the adapter.
         assert {c.link for c in b.server.calls} == {"inst0"}
         b.app.scan_root = tmp_path / "sys"
         faults = (
@@ -236,9 +235,8 @@ async def test_fresh_was_finished_after_the_call_began_and_hold_is_no_fault(tmp_
             result = await b.read(mode)
             assert value(result) == expected
             [reading] = result.structured_content["readings"]
-            # Nobody has seen on a real one that it sends each reading only once.
-            assert reading["may_be_arbitrarily_old"]
-            assert (SHOULD_BE_NEW in text(result)) is (mode == "fresh")
+            assert reading["may_be_arbitrarily_old"] is (mode == "latest")
+            assert (FINISHED_AFTER in text(result)) is (mode == "fresh")
         # Hold, pressed in the middle of a burst: what came before it stands.
         say, left = b.meter.say, iter([True] * 3)
 
@@ -348,6 +346,8 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         assert ("Auto zero is off, and stays off" in text(result)) is not zero
         off_in_ac = asked["function"] == "VAC" and asked.get("filter") is False
         assert ("Below 400 Hz" in text(result)) is off_in_ac
+        in_ac = asked["function"] in ("VAC", "VACDC")
+        assert ("has compared AC volts" in text(result)) is in_ac
         said = result.structured_content
         assert said["readings"][0]["unit"] == said["unit"] == unit
         assert {k: said[k] for k in asked} == asked
@@ -377,7 +377,7 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
     ],
 )
 async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, before):
-    """The pretend meter keeps a finished reading until somebody fetches it."""
+    """The pretend meter keeps its last reading until somebody fetches it."""
     async with bench(tmp_path) as b:
         b.meter.gives = {4: b"+0.004000E+3", 5: b"+0.005000E+3"}
         await b.read()
@@ -516,23 +516,19 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
 
 @pytest.mark.parametrize(
     ("comes", "expected"),
-    [  # after each trigger: seconds, and what
-        ([(0.009, b"+1999999.E+9")] * 2, None),
-        ([(0.009, b"+1999999.E+9"), (0.4, b"+0.998000E+3")], 998.0),
-        ([(0.4, b"-0.980000E+8")], -9.8e7),
-        ([(0.009, b"+0.998000E+3")], "sooner than it can measure"),
-        (
-            [(0.009, b"+1999999.E+9"), (0.009, b"+0.998000E+3")],
-            "sooner than it can measure",
-        ),
+    [  # after the trigger: seconds, and what
+        ((0.009, b"+1999999.E+9"), None),
+        ((0.4, b"+09.96885E+3"), 9968.85),
+        ((0.4, b"-0.980000E+8"), -9.8e7),
+        ((0.009, b"+0.998000E+3"), "sooner than it can measure"),
     ],
 )
 async def test_an_overload_may_come_at_once_and_a_number_may_not(
     tmp_path, comes, expected
 ):
-    """With open leads in ohms a real one sends an overload after 9 ms."""
+    """With open leads in ohms a real one sends an overload after 9 ms. It isn't ordered again."""
     async with bench(tmp_path) as b:
-        say, orders = b.meter.say, list(comes)
+        say, orders = b.meter.say, [comes]
 
         def speak(size, wait_s):
             if b.meter.written[-1:] != [message("F4R3W10STIW6STG", "T3")]:
@@ -547,7 +543,8 @@ async def test_an_overload_may_come_at_once_and_a_number_may_not(
             assert result.is_error and expected in text(result)
             return
         assert value(result) == expected
-        assert ("negative" in text(result)) is (expected == -9.8e7)
+        for said in ("A negative value", "more than 12 kilohms"):
+            assert (said in text(result)) is (expected == -9.8e7)
 
 
 async def test_each_measurement_says_which_terminals_it_is_from(tmp_path):
@@ -566,40 +563,28 @@ async def test_each_measurement_says_which_terminals_it_is_from(tmp_path):
             assert status["terminals"] == side and status["terminals_read_at"]
 
 
-@pytest.mark.parametrize(
-    ("comes", "side"),
-    [  # after SW1
-        ([b"+1.234567E+0", b"0"], "rear"),  # its last reading once more, first
-        ([b"+1.0\x00121E+0", b"0"], "rear"),
-        ([b"+0.000001E+0"], None),
-        ([], None),
-        ([None], None),  # a lost reply
-    ],
-)
-async def test_the_answer_and_a_reading_are_never_taken_for_each_other(
-    tmp_path, comes, side
-):
-    """And without an answer the reading stands."""
+@pytest.mark.parametrize("comes", [b"+0.000001E+0", b"", None])  # after SW1
+async def test_the_answer_and_a_reading_are_never_taken_for_each_other(tmp_path, comes):
+    """And without an answer, or with a lost one, the reading stands."""
     async with bench(tmp_path) as b:
-        say, left = b.meter.say, list(comes)
+        say = b.meter.say
 
         def speak(size, wait_s):
             if b.meter.written[-1:] != [b"SW1\n"]:
                 return say(size, wait_s)
-            if left == [None]:
-                b.server.spoil, left[0] = (lambda answer: None), b"0"
-            return (0.0, left.pop(0) + b"\r\n", True) if left else None
+            if comes is None:
+                b.server.spoil = lambda answer: None
+            return (0.0, (comes or b"0") + b"\r\n", True) if comes != b"" else None
 
         b.meter.say = speak
         result = await b.call("dvm_measure", function="VDC")
         assert value(result) == 1.234567
-        assert result.structured_content["terminals"] == side
-        assert ("didn't say whether" in text(result)) is (side is None)
+        assert result.structured_content["terminals"] is None
+        assert "didn't say whether" in text(result)
         b.meter.say = say
         again = await b.call("dvm_measure", function="VDC")
         assert value(again) == 1.234567
         assert again.structured_content["terminals"] == "front"
-        assert ("from rear to front" in text(again)) is (side == "rear")
 
 
 # What is wrong with the entry -> what the check says.
@@ -642,11 +627,7 @@ def test_the_bench_file_names_one_meter_behind_one_adapter(tmp_path, right):
 def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
     [row] = HP3456A.models
     for base, attributes, says in (
-        (
-            Framed,
-            {"models": (row,), "vid": None, "checked_text": None},
-            "can't say who it is",
-        ),
+        (Framed, {"models": (row,), "vid": None}, "can't say who it is"),
         (HP3456A, {"models": (row, replace(row, idn_model="B"))}, "one model"),
         (HP3456A, {"identity_sequence": IdentitySequence()}, "not both"),
         (HP3456A, {}, "must declare first_listen"),
@@ -657,6 +638,7 @@ def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
         ),
     ):
         links = (Vxi11(behind_adapter=True),)
-        attributes = {"model": "bad", "reached_by": links, **attributes}
+        said = {"checked_text": "a 3456A or B, not reported"}
+        attributes = {"model": "bad", "reached_by": links, **said, **attributes}
         with pytest.raises(TypeError, match=says):
             check_driver(type("Bad", (base,), attributes))
