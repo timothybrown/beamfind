@@ -60,7 +60,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 
 **Not tested yet?** Where the last column says so, we wrote the driver from the maker's manual and haven't tried it on a real one. We still have some questions about how some of these work, and most of their pages name the biggest. **If something's off, please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its [bench test](bench-sheets/README.md) with your Claude,** so that we can improve the driver. Beamfind asks you before it uses such a driver.
 
-**Also not tried:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.5.0 is a preview.
+**Also not tried:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.6.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
