@@ -7,12 +7,15 @@ from two_channel_log import TwoChannelLog
 _NAMED = re.compile(r"Rigol Technologies,DG10\d2Z,([^,]+),([^,]+)")
 _LEVEL = "VOLTage(?::OFFSet|:HIGH|:LOW|:UNIT)?"
 _PULSE = "PULSe:(?:WIDTh|DCYCle|TRANsition(?::TRAiling)?)"
-_SET = rf"{_LEVEL}|{_PULSE}|FUNCtion(?::RAMP:SYMMetry)?|FREQuency|PHASe"
+_HERTZ = "FREQuency(?::STARt|:STOP)?"
+_SET = rf"{_LEVEL}|{_PULSE}|FUNCtion(?::RAMP:SYMMetry)?|{_HERTZ}|PHASe"
+_SWEPT = r"STATe (?:ON|OFF)|TIME \d+(?:\.\d+)?|SPACing (?:LINEAR|LOGARITHMIC)"
+_SWEPT += r"|(?:HTIMe(?::STARt)?|RTIMe) 0|TRIGger(?::SOURce (?:INTERNAL|MANUAL))?"
 
 
 class DG1000ZLog(TwoChannelLog):
     off_only = frozenset(
-        ("shape", "inverted", "load", "unit", "amplitude", "offset", "dc")
+        ("shape", "inverted", "load", "unit", "amplitude", "offset", "dc", "mode")
     )
     question = re.compile(r"[*:][A-Za-z\d:]+\?")
     forms = (  # by Rigol's programming guide pp. 2-56 to 2-187
@@ -20,6 +23,7 @@ class DG1000ZLog(TwoChannelLog):
         (r":OUTPut([12]):LOAD (INF|\d+)", "OUTPut{0}:IMPedance {1}"),
         (r":OUTPut([12]):POLarity (NORMAL|INVERTED)", "OUTPut{0}:POLarity {1}"),
         (rf":SOURce([12]):({_SET}) ([A-Z]+|-?\d+(?:\.\d+)?)", "SOURce{0}:OWN {1},{2}"),
+        (rf":SOURce([12]):SWEep:({_SWEPT})", "SOURce{0}:SWEep {1}"),
         (r":OUTPut([12])\?", "OUTPut{0}?"),
         (r":SOURce([12]):APPLy\?", "SOURce{0}:VOLTage?"),
     )
@@ -36,7 +40,9 @@ class DG1000ZLog(TwoChannelLog):
     @staticmethod
     def hides_more(state: dict, told: bool) -> bool:
         held = state["holds"]
-        on = [held[n] for n in ("mode", "harmonics", "summed", "held", "gated")]
+        swept = held["mode"] == "SWE" and held["sweep_source"] != "EXT"
+        on = [held[n] for n in ("harmonics", "summed", "held", "gated")]
+        on.append(held["mode"] and not swept)
         on.append(held["inverted"] and float(state["offset"]))
         return any(on) or held["shape"] in ("NOISE", "ARB")
 
