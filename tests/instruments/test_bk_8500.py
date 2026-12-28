@@ -170,7 +170,7 @@ DOUBT = (
     ],
     ids=["bk", "bk in cv", "itech"],
 )
-async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
+async def test_a_turn_on_says_what_each_limit_does(
     tmp_path, monkeypatch, confirmed, make, mode, value, shuts_off, takes, doubt
 ):
     use_bk(monkeypatch, confirmed=confirmed, family=make.family)
@@ -195,9 +195,18 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         assert not (await r.tool("load_input_on", **call)).is_error
         status = (await r.tool("load_status")).structured_content
         assert "at its own 0.11 A setting. It holds" in str(status["notes"])
-        await r.tool("load_input_off")
 
-        # Those limits stay in the load, and cap a setting. Nothing but a turn-on moves them.
+
+@MAKES
+async def test_only_a_turn_on_moves_its_limits_and_more_than_one_is_told(
+    tmp_path, monkeypatch, make
+):
+    use_bk(monkeypatch, family=make.family)
+    async with load_rig(make, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        await r.input_on(max_amps=0.11)
+        await r.tool("load_input_off")
+        # Those limits stay in the load, and cap a setting.
         r.mark()
         refused = text(await r.tool("load_configure", mode="cc", setpoint=0.5))
         for part in (
@@ -234,11 +243,10 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
             await r.tool("load_input_off")
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
-async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_back(
-    tmp_path, monkeypatch, confirmed
+async def test_an_itech_shows_its_panels_limits_and_goes_by_the_right_one(
+    tmp_path, monkeypatch
 ):
-    use_bk(monkeypatch, confirmed=confirmed, family=ITECHIT8500)
+    use_bk(monkeypatch, family=ITECHIT8500)
     async with load_rig(ITECH, tmp_path) as r:
         r.sim.set_source(5, 2)
         for on, more in ((True, ""), (False, " A turn-on sets it and switches it on.")):
@@ -265,6 +273,15 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
         held = r.log.state()["settings"]
         assert (held["CURR:PROT"], held["POW:PROT"]) == (0, 150)
         assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
+    tmp_path, monkeypatch, confirmed
+):
+    use_bk(monkeypatch, confirmed=confirmed, family=ITECHIT8500)
+    async with load_rig(ITECH, tmp_path) as r:
+        r.sim.set_source(5, 2)
         call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
         for question, answer, says in (
             ("X25?", b"<one>", "limit for amps reads 1 A, not the approved 0.11 A"),
@@ -346,9 +363,24 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
             assert (BK8500.panel_way in text(found)) is (live != "off")
         r.tap.answers = {}
         assert not (await r.tool(stop)).is_error and r.live == "off"
-        # From the moment that it goes on, nobody is told that it's off. And its readings
-        # say more about the input than the answer before them.
-        await r.tool("bench_reclaim", instruments=["load"])
+        # The load check sees such an answer too, and any frame that has no words there.
+        (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
+        assert (says, in_its_words("X55 0")) == ("OFF at 0.2 A", "X55 0")
+        _, (_, says) = answers_in_its_words(r.tap.changed("amps", MEASURE, 0x5F))
+        assert says.endswith(",OFF,ON,OFF")  # shut off for its amps
+        monkeypatch.setattr(r.driver, "row", replace(r.driver.row, amps=240))
+        assert (
+            r.driver._still_a() == 0.48
+        )  # what its reading may be off by, and some more
+
+
+async def test_the_newest_answer_behind_an_on_counts_and_a_warning_in_any(
+    tmp_path, monkeypatch
+):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 1.2)
+        # From the moment that it goes on, nobody is told that it's off.
         call = await r.arguments()
         off, clear = [b"<off>"], [None]
         for its, live, says in (
@@ -372,16 +404,7 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
             assert r.live == live and says in " ".join(found["notes"]), found["notes"]
             r.tap.answers = {}
             assert (await r.tool("load_status")).structured_content["cover"] is None
-            await r.tool(stop)
-        # The load check sees such an answer too, and any frame that has no words there.
-        (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
-        assert (says, in_its_words("X55 0")) == ("OFF at 0.2 A", "X55 0")
-        _, (_, says) = answers_in_its_words(r.tap.changed("amps", MEASURE, 0x5F))
-        assert says.endswith(",OFF,ON,OFF")  # shut off for its amps
-        monkeypatch.setattr(r.driver, "row", replace(r.driver.row, amps=240))
-        assert (
-            r.driver._still_a() == 0.48
-        )  # what its reading may be off by, and some more
+            await r.tool("load_input_off")
 
 
 @pytest.mark.parametrize("what", ["X5F?", "X6A?"])
