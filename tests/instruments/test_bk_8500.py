@@ -167,6 +167,20 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         ):
             with pytest.raises(ToolError, match=why):
                 await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
+        # If it draws more than that, it's told, whatever its flags say.
+        r.sim.amps_limit_holds = False
+        at_its_limit = (
+            "The load says that it's at its limit for amps, but it draws 33 A"
+        )
+        for volts, asked, draws in (
+            (2.5, {"mode": "cv", "setpoint": 0.1, "max_volts": 30}, at_its_limit),
+            (5, {"mode": "cr", "setpoint": 0.1}, "The load draws 2.2614 A"),
+        ):
+            r.sim.set_source(volts, 40)
+            notes = (await r.input_on(max_amps=2, **asked))["notes"]
+            more = ", more than its own 2 A setting. Turn it off with load_input_off."
+            assert draws + more in notes, notes
+            await r.tool("load_input_off")
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -229,17 +243,6 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
         r.mark()
         refused = text(await r.tool("load_input_on", **call))
         assert "shut itself off for high current" in refused and ITECH.on not in r.sent
-        # At the hardware's limit it says the same as at its own.
-        r.sim.switch_off()
-        ITECH.switch_on(r.sim)
-        r.sim.set_source(2.5, 40)
-        await r.tool("load_status")
-        await r.tool("bench_reclaim", instruments=["load"])
-        found = await r.input_on(mode="cv", setpoint=0.1, max_volts=30, max_amps=2)
-        assert (
-            "The load says that it's at its limit for amps, but it draws 33 A, more than"
-            " its own 2 A setting. Turn it off with load_input_off." in found["notes"]
-        )
 
 
 @pytest.mark.parametrize("stop", STOPS)
@@ -286,9 +289,12 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
         assert r.live == "off"
         r.tap.answers = {}
         assert (await r.tool("load_status")).structured_content["cover"] is None
+        await r.tool(stop)
         # The load check sees such an answer too, and any frame that has no words there.
         (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
         assert (says, in_its_words("X55 0")) == ("OFF at 0.2 A", "X55 0")
+        _, (_, says) = answers_in_its_words(r.tap.changed("amps", MEASURE, 0x5F))
+        assert says.endswith(",OFF,ON,OFF")  # shut off for its amps
         monkeypatch.setattr(r.driver, "row", replace(r.driver.row, amps=240))
         assert (
             r.driver._still_a() == 0.48
@@ -389,6 +395,8 @@ async def test_an_approval_ends_with_what_it_rests_on(
             "shut itself off for high voltage",
             "again by itself after a shutoff",
         ),
+        ("amps", "shut itself off for high current", "again by itself after a shutoff"),
+        ("watts", "shut itself off for high power", "again by itself after a shutoff"),
         (
             "reversed",
             "source's voltage couldn't be read",
@@ -420,7 +428,9 @@ async def test_no_turn_on_while_it_warns(
         r.mark()
         found = text(await r.tool("load_configure", mode="cc", setpoint=0.05))
         assert (
-            (why in found) is ("X2A 500" not in r.sent) is (answer in ("hot", "trips"))
+            (why in found)
+            is ("X2A 500" not in r.sent)
+            is (answer in ("hot", "trips", "amps", "watts"))
         )
         status = (await r.tool("load_status")).structured_content
         assert note in " ".join(status["notes"] + status["notices"]), status

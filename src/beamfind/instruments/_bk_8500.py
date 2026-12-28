@@ -6,7 +6,7 @@ which M cites here, and so is all that's said of what the load does.
 One answer (0x5F, M pp. 68 and 69) has the input, the panel's lock, the readings and the
 load's warnings. The input counts as off only if that answer says so and no current flows.
 Above its volts the load turns its input off. At its amps or watts it only holds (M pp. 43
-and 44), so those two bits aren't trips.
+and 44), so those two bits aren't trips while the input is on.
 
 ``FramedLoad`` is for all loads that speak this protocol. A family on it adds its models and
 the facts that differ (``BK8500``)."""
@@ -263,11 +263,12 @@ class FramedLoad(LoadDriver):
         return STILL_A if self.row is None else max(STILL_A, self.row.amps / 500)
 
     def off_by(self, quantity: str, reads: float) -> float:
-        """M pp. 16 and 17: up to 0.2 % of the amps, and 1 % of the watts with 0.1 % of the
-        rating."""
+        """M pp. 16 and 17: up to 0.2 % of the amps and of the rating, and 1 % of the watts
+        with 0.1 % of the rating."""
+        rated = getattr(self.row, quantity)
         if quantity == "amps":
-            return self._still_a() + reads / 500
-        return reads / 100 + getattr(self.row, quantity) / 1000
+            return (reads + rated) / 500
+        return reads / 100 + rated / 1000
 
     def input_state(self, reply: str) -> OutputState:
         """Unknown in local, where a key can change it at any time, and with a current that
@@ -294,8 +295,9 @@ class FramedLoad(LoadDriver):
         return not state_in(reply).remote
 
     def holds_now(self, said: State) -> frozenset[str]:
-        """The quantities whose warning means that it holds, and hasn't tripped."""
-        return self.holds
+        """The quantities whose warning means that it holds, and hasn't tripped. Beside an
+        input that's off it's a shutoff: a BK's manual says both (M pp. 13, 43 and 44)."""
+        return self.holds if said.on else frozenset()
 
     def beside(self, ctx: SequenceContext, reply: str) -> Measurements | None:
         return self._sample(ctx, reply)

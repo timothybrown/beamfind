@@ -107,7 +107,7 @@ class ITECHIT8500(FramedLoad):
         )
 
     def holds_now(self, said: State) -> frozenset[str]:
-        return self.holds | {"amps"} if said.on else self.holds
+        return super().holds_now(said) | ({"amps"} if said.on else set())
 
     def _byte(self, ctx: SequenceContext, entry: str) -> int | None:
         reply = self._ask_for(ctx, entry)

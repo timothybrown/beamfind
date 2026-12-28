@@ -10,8 +10,8 @@ the check calls a finding.
 - **Off** is only an input that says off while less than 0.05 A flows, or 0.2 % of the rating
   if that's more. With more it isn't one of the check's two words, which makes it unknown.
 - **An answer from local** is the OWON's empty line, about the input. The flags still count.
-- **Flags:** the load holds at its amps and watts, so those are no trips. The check has no
-  word for too hot, so that goes in as the volts' trip.
+- **Flags:** the load holds at its amps and watts, so those are trips only beside an input
+  that's off. The check has no word for too hot, so that goes in as the volts' trip.
 - **An old answer** to another command has no words, since the link sets it aside. If the
   driver took one for a new one, the check would know of no such answer.
 - **A set's answer** has no words if it was done, and is ``ERR`` if it was refused. In local
@@ -72,9 +72,7 @@ def in_its_words(sent: str) -> str:
     return sent
 
 
-def answers_in_its_words(
-    answer: bytes, *, itech: bool = False
-) -> list[tuple[str | None, str]]:
+def answers_in_its_words(answer: bytes) -> list[tuple[str | None, str]]:
     """A whole answer as the check knows it: each question it answers, with None for the one
     that was asked, and what it says."""
     code, data = answer[2], answer[3:-1]
@@ -91,8 +89,9 @@ def answers_in_its_words(
         if says == "OFF" and abs(amps) >= STILL_A:
             says = f"OFF at {amps} A"
         trip = "ON" if data[13] & 0x12 else "OFF"
-        shut = "ON" if itech and data[13] & 4 and not data[12] & 8 else "OFF"
-        record = f"{number / 1000},{amps},{watts},{trip},{shut},OFF"
+        shut = 0 if data[12] & 8 else data[13]
+        shut = ",".join("ON" if shut & bit else "OFF" for bit in (4, 8))
+        record = f"{number / 1000},{amps},{watts},{trip},{shut}"
         return [
             (None, says if data[12] & 4 else ""),
             ("MEAS:ALL:INFO?", record),
@@ -104,8 +103,6 @@ def answers_in_its_words(
 
 class BKLog(LoadLog):
     """The log of one simulated BK 8500."""
-
-    itech = False
 
     def words(self, sent: str) -> str:
         return in_its_words(sent)
@@ -145,7 +142,7 @@ class BKLog(LoadLog):
                 )
                 if not its or sum(whole[:-1]) % 256 != whole[-1]:
                     continue
-                for question, says in answers_in_its_words(whole, itech=self.itech):
+                for question, says in answers_in_its_words(whole):
                     if question is not None:
                         text = f"{question}\n"
                         self.note("write", text=text, state=self.state())
@@ -160,9 +157,7 @@ class ITECHLog(BKLog):
     level, its delay of 1 or its "on" counts as setting that. What the load holds there is
     the higher of both levels, or 0 unless the shutoff is on with that delay. The level is
     the one that was sent, whatever the load takes its unit for. Any other delay, or an
-    "off", has no words. The flag for amps is a trip once the input is off."""
-
-    itech = True
+    "off", has no words."""
 
     def words(self, sent: str) -> str:
         if sent in ("X81?", "X83?", "X85?"):

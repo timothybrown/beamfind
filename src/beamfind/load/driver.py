@@ -442,15 +442,21 @@ class LoadDriver(LoadHooks, Driver):
         """Say where the load holds instead of giving what was set. Only for an input
         that reads on, with no trip. ``levels`` are the settings as last read. One that
         draws more than it's set to isn't held there, whatever it says."""
-        for quantity in sample.holding if sample else ():
+        for quantity in ("amps", "watts") if sample else ():
             level, reads = self.own_limit(quantity, levels), getattr(sample, quantity)
-            if level and reads and reads > level + self.off_by(quantity, reads):
+            says = quantity in sample.holding
+            off_by = self.off_by(quantity, reads) if reads else None
+            if level and off_by is not None and reads > level + off_by:
+                draws = "The load draws"
+                if says:
+                    draws = f"The load says that it's at its limit for {quantity}, but it draws"
                 ctx.note(
-                    f"The load says that it's at its limit for {quantity}, but it draws"
-                    f" {with_symbol(quantity, reads)}, more than its own"
+                    f"{draws} {with_symbol(quantity, reads)}, more than its own"
                     f" {with_symbol(quantity, level)} setting. Turn it off with"
                     f" {self.unit.name}_input_off."
                 )
+                continue
+            if not says:
                 continue
             shown = with_symbol(quantity, level) if level else _KINDS[quantity]
             ctx.note(
