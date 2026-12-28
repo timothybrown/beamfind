@@ -45,6 +45,7 @@ MOVES = {
     "pulse_width": {"pulse_duty"},
     "pulse_duty": {"pulse_width"},
 }
+_POLARITY_UNREAD = "The peaks aren't known, since the polarity couldn't be read."
 _INSTEAD = {
     "pulse_period": "Give the frequency.",
     "pulse_hold": "A pulse keeps its width when the frequency changes.",
@@ -117,6 +118,8 @@ class TwoChannelGenerator(GeneratorDriver):
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
                 " Choose another waveform at the generator."
             )
+        if self.inverted_offset and settings["offset"] and settings["polarity"] is None:
+            return _POLARITY_UNREAD
         turned = settings["polarity"] == "inverted" and settings["offset"]
         if turned and self.inverted_offset:
             return (
@@ -347,12 +350,15 @@ class TwoChannelGenerator(GeneratorDriver):
         """Only the user's own load counts."""
         row, load = self._row, settings["load"]
         swing, center = self.swing(changes, settings, shape)
-        turned = changes.get("polarity", settings["polarity"]) == "inverted"
+        # One that couldn't be read may be inverted.
+        turned = changes.get("polarity", settings["polarity"]) != "normal"
         own_dc = "shape" in changes and "dc" in (shape, settings["shape"])
         if self.inverted_offset and (
             (turned and (center or changes.keys() & ENDS))
-            or (own_dc and settings["polarity"] == "inverted")
+            or (own_dc and settings["polarity"] != "normal")
         ):
+            if settings["polarity"] is None and changes.get("polarity") != "inverted":
+                return _POLARITY_UNREAD
             return (
                 "An inverted output can't have an offset here, since"
                 f" {self.inverted_offset[1]}. Set the polarity to normal first, or"
@@ -391,16 +397,24 @@ class TwoChannelGenerator(GeneratorDriver):
             )
         edges = [after.get(name) for name in ("pulse_leading", "pulse_trailing")]
         hz, width = after.get("frequency"), after.get("pulse_width")
-        if not asked - SWING - {"shape", "polarity"} or None in (*edges, hz, width):
+        kept = after.get("pulse_hold") == "duty" and "pulse_width" not in asked
+        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
+        needs = ["pulse_duty" if by_duty else "pulse_width"]
+        needs += ["pulse_leading", "pulse_trailing"]
+        unread = [name for name in needs if after.get(name) is None]
+        moves = asked & {"frequency", "pulse_duty", *needs}
+        if unread and moves and settings["shape"] == "pulse":
+            return (
+                f"Beamfind couldn't read {listed(unread)}, so it can't tell whether the pulse"
+                " would still fit. Make this change at the generator."
+            )
+        if not asked - SWING - {"shape", "polarity"} or unread or hz is None:
             return None
         if min(edges) < row.min_edge_s * (1 - 1e-6):
             return f"An edge takes at least {row.min_edge_s:g} s, not {min(edges):g} s."
         period = 1 / hz
-        duty, kept = after.get("pulse_duty"), after.get("pulse_hold") == "duty"
-        kept = kept and duty is not None and "pulse_width" not in asked
-        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
         if by_duty:
-            width = period * duty / 100
+            width = period * after["pulse_duty"] / 100
         least = row.shortest_pulse(edges) * (1 - 1e-6)
         gap = row.shortest_gap(edges, period) * (1 - 1e-6)
         if not least <= width <= period - gap:

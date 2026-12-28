@@ -180,13 +180,27 @@ WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
         ("C1:OUTP OFF,LOAD,HZ,NEW,1,PLRT,NOR", {"output": "unknown"}),
         ("C1:OUTP LOAD,HZ,POWERON_STATE,OFF,PLRT,NOR", {"output": "unknown"}),
         ("C1:OUTP OFF,STATE,ON,LOAD,HZ,PLRT,NOR", {"output": "unknown"}),
+        ("C1:OUTP OF", {"output": "unknown"}),
+        ("C1:OUTP OFFLINE,LOAD,HZ,PLRT,NOR", {"output": "unknown"}),
+        ("C1:OUTP ", {"output": "unknown"}),
         (f"{WAVE},LLEV,-2V,PHSE,90", {"shape": "sine", "phase": 1.570796}),
+        (f"{WAVE},LLEV,-2V,PHSE,0".replace("1000", "1E+03"), {"frequency": 1000}),
         (f"{WAVE},LLEV,-2V,PHSE,90".replace("C1", "C2"), {"shape": None}),
-        (f"{WAVE},LLEV,-2V", {"shape": None, "amplitude": None}),
+        (f"{WAVE},PHSE,0", {"shape": None, "amplitude": None}),
         (f"{WAVE},LLEV,-2,PHSE,0", {"shape": None, "amplitude": None}),
-        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,1V", {"shape": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0,AMP,8V", {"shape": None, "amplitude": None}),
+        # What the levels don't hang on is unknown by itself.
+        (f"{WAVE},LLEV,-2V", {"amplitude": 4, "phase": None, "note": "no phase that"}),
+        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,1V", {"phase": 0, "note": "DITHER,1V in"}),
+        (f"{WAVE},LLEV,-2V,NEW,PHSE,0", {"phase": 0, "low": -2, "note": "NEW in"}),
+        # A new one that's on may do something that the levels don't show.
+        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,ON", {"shape": None, "amplitude": None}),
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
+        ("C1:MDWV STATE,OFF,NEW,1", {"modulation": False}),
+        ("C1:MDWV STATE,OFFSET,1", {"modulation": None}),
+        ("C1:MDWV STATE,OFF,NEW,ON", {"modulation": None}),
+        ("C1:CMBN OFF,NEW,1", {"combined": False}),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
         ("C1:CMBN", {"combined": None}),
@@ -197,7 +211,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
 ):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         r.sim.panel_output("CH2")
-        question = f"C1:{answer[3:7]}?"
+        question, known = f"C1:{answer[3:7]}?", dict(known)
+        note = known.pop("note", "")
         r.tap.rewrite = lambda asked: (
             (lambda data: answer.encode() + b"\n") if asked == question else None
         )
@@ -207,9 +222,10 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
             key: channel[key] if key == "output" else channel["settings"][key]
             for key in known
         } == known, found.text
-        odd = None in known.values() or "unknown" in known.values()
-        assert (f"answered {question} with" in found.text) is odd
-        if odd or "modulation" in known:
+        odd = not note and (None in known.values() or "unknown" in known.values())
+        assert (f"answered {question} with" in found.text) is odd, found.text
+        assert not note or f"answer to {question} has {note}" in found.text, found.text
+        if odd or known.get("modulation"):
             assert channel["output"] != "off" or channel["peaks"] is None
         # The other channel's own answer still counts, and a direct one for either too,
         # which says nothing of the other.
@@ -247,6 +263,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ("phase", (-2, 2), None, "phase coupling"),
         ("amplitude", (-2, 2), None, "amplitude coupling"),
         ("COUP TRACE,OFF,FCOUP,OFF", (-2, 2), None, "couldn't read whether"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP,ACOUP,OFF,TRDUCH,ON", (-2, 2), None, None),
+        ("COUP TRACE,OFF,FCOUP,OFF,ACOUP,OFF,NEW,ON", (-2, 2), None, "couldn't read"),
     ],
 )
 async def test_peaks_and_what_couples_the_channels(

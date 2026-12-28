@@ -422,3 +422,35 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
         found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
         assert "since modulation couldn't be read" in found.text, found.text
         assert "C1:HARM?" not in r.tap.received
+
+
+# Newer firmware has added words before. What goes out all the same, or why it doesn't.
+WORDS = [
+    ({}, "PHSE,0", "PHASE,0", of(amplitude=3.0), "AMP,3"),
+    ({}, "STATE,OFF", "STATE,OFF,NEW,1", of(offset=0.5), "OFST,0.5"),
+    ({}, "PCOUP,OFF", "PCOUP,NEW", of(frequency=2000.0), "FRQ,2000"),
+    ({}, "PHSE", "NEW", of(phase=1.0), "phase could not be read back"),
+    (SLOW, "WIDTH", "WID", of(amplitude=3.0, pulse_delay=1e-4), "AMP,3 DLY,0.0001"),
+    (SLOW, "WIDTH", "WID", of(frequency=2e3, pulse_duty=20.0), "FRQ,2000 DUTY,20"),
+    (SLOW, "WIDTH", "WID", of(frequency=2e3), "couldn't read pulse_width, so it can't"),
+    (SLOW, "RISE", "RIS", of(pulse_width=1e-4), "couldn't read pulse_leading, so it"),
+]
+
+
+@pytest.mark.parametrize("panel,old,new,change,said", WORDS)
+async def test_words_that_the_guide_hasnt_got_stop_only_what_needs_them(
+    tmp_path, monkeypatch, panel, old, new, change, said
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.sim.panel_set("CH1", **panel)
+        words = old.encode(), new.encode()
+        r.tap.rewrite = lambda asked: lambda data: data.replace(*words)
+        found = await r.call("gen_configure", channel="CH1", **change)
+        if found.error:
+            assert said in found.text, found.text
+            assert len(sent(r)) == ("phase" in change)
+            return
+        assert [m.split()[1] for m in sent(r)] == said.split(), found.text
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert "The rest counts" not in str(given)  # nothing new in the approval
+        await turned_on(r, "CH1")

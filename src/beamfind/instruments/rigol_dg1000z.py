@@ -39,8 +39,9 @@ from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
-# Seven digits and an exponent, on every page with a number.
-_NUMBER = r"[+-]?\d\.\d{6}E[+-]\d{2}"
+# Seven digits and an exponent, on every page with a number. Any other count of digits
+# passes too, but not without the whole exponent: a cut one would read as a smaller number.
+_NUMBER = r"[+-]?\d+(?:\.\d+)?[eE][+-]\d{2}"
 _HIGH_Z = 9.9e37  # PG p. 2-56
 _SWITCH: Final = {"ON": True, "OFF": False}
 # PG p. 2-72: the waveform, then its frequency, amplitude, offset and phase. An owner's
@@ -313,6 +314,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         load = "high_z" if ohms == _HIGH_Z else ohms and int(ohms)
         units = {"VPP": "Vpp", "VRMS": "Vrms", "DBM": "dBm"}
         polarities = {"NORMAL": "normal", "INVERTED": "inverted"}
+        polarities |= {"NORM": "normal", "INV": "inverted"}
         settings: Settings = {
             "load": load,
             "unit": self._word(ctx, "source.unit", units, channel),
@@ -385,7 +387,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         errors = []
         for _ in range(_MOST_ERRORS):
             reply = ctx.query("system.error")
-            found = re.fullmatch(r'([+-]?\d+),"(.*)"', reply)
+            found = re.fullmatch(r'\s*([+-]?\d+)\s*,\s*"(.*)"\s*', reply)
             if found is None:
                 said = f"{self.unit.name} answered with {reply!r} in place of an error"
                 return [*errors, InstrumentError("fault", said)]
