@@ -140,7 +140,14 @@ class AskedNetwork(ToolResult):
         None,
         description="What the instrument says it is or, if it can't, what the driver is for",
     )
+    serial: str | None = Field(
+        None, description="By its own network port alone. Compare it with its label"
+    )
     firmware: str | None = None
+    channels: list[str] = Field(
+        default_factory=list,
+        description="The model's channels. Ask the user what each is wired to.",
+    )
     suggested_name: str | None = None
     add: NewNetworkEntry | NewPortEntry | None = Field(
         None, description=COPY_INTO_AFTER
@@ -163,9 +170,10 @@ class AskedNetwork(ToolResult):
                 [f"{where}: {self.outcome.replace('_', ' ')}.", *parts, *self.notes]
             )
         if self.heard is None:
+            serial = f", serial {self.serial}" if self.serial else ""
             firmware = f", firmware {self.firmware}" if self.firmware else ""
             parts.append(
-                f"At {self.link or 'this address'} is a {self.model}{firmware}."
+                f"At {self.link or 'this address'} is a {self.model}{serial}{firmware}."
             )
         else:
             parts.append(
@@ -319,12 +327,18 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         return answer(outcome, reason)
     identity = found.identity or Identity(cls.models[0], found.serial, NOT_REPORTED)
     model = f"{identity.row.idn_maker} {identity.row.idn_model}"
-    firmware = None if found.identity is None else identity.firmware
+    known = {
+        "heard": found.heard,
+        "model": model,
+        "serial": identity.serial if args.link is None else None,
+        "firmware": None if found.identity is None else identity.firmware,
+        "channels": list(identity.row.channel_names()),
+    }
     moved = _same_instrument(app, args.link, found.serial, cls, identity)
     if moved is not None and moved == _given_up(app, args):
         app.workers[moved].ask_again()
         notes.append(f"It's `{moved}`, and it can be used again.")
-        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+        return answer("identified", **known)
     if args.link is not None:
         notes.append(TAKES_YOUR_WORD)
     if moved:
@@ -336,18 +350,16 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             "" if filed.link is None else ", whose adapter had another address before"
         )
         notes.append(f"It's `{moved}`{whose}, so don't add it again. {change}")
-        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+        return answer("identified", **known)
     if not identity.row.supported:
         notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
-        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+        return answer("identified", **known)
     notes += _may_be_filed(app, asked) if args.link is None else []
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
     return answer(
         "identified",
-        heard=found.heard,
-        model=model,
-        firmware=firmware,
+        **known,
         suggested_name=_suggested_name(
             cls, {*app.config.units, *app.file_config.units}
         ),

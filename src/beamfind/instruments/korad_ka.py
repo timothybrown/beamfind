@@ -185,6 +185,7 @@ class KoradKA(SeparateSwitchSupply):
     unsure = "whether its output is really off each time it says so"
     bench_sheet = "korad-ka3005p"
     known_by_its_cable = True
+    fixed_line = True
     # untested: korad-off-caveat
     off_caveat = OFF_CAVEAT
     allow_usb_port = True  # the number that its USB port gives looks the same on all
