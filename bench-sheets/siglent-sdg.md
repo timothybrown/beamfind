@@ -22,7 +22,7 @@ The short version is worth sending by itself. Going back from USB to the network
 
 - The generator, already in Beamfind's bench file, by its network port. If it isn't there, type `/mcp__beamfind__setup` first.
 - **Bench limits of −1 V to +1 V or wider for both channels, with the load `high_z`.** Step 1 checks.
-- **A scope** with two inputs at 1 MΩ, and two BNC cables. Set its probe factor to 1X. No 50 Ω terminator anywhere.
+- **A scope** with two inputs at 1 MΩ that take ±15 V, since this generator gives up to ±10 V. Two BNC cables. Set its probe factor to 1X. No 50 Ω terminator anywhere.
 
 ## Wiring
 
@@ -55,7 +55,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 **1. Read everything.** `bench_status()`, then `bench_reserve(instruments=["gen"], minutes=120, purpose="Bench sheet", label="Siglent SDG sheet")`, then `gen_status()`.
 - **Expect:** the model and firmware, and CH1 and CH2 both `off`. `limits` covers −1 V to +1 V at High Z for both. No note quotes an answer that Beamfind couldn't make sense of, and no notice says that the channels depend on each other.
 - **Ask:** "Are both Output keys dark? What waveform, frequency, amplitude, offset and load does the screen show for each channel?" **Write down** both channels' `settings`.
-- **Then, with both off,** the person saves the generator's state at the panel, to a file with a new name: **Store/Recall**, **File Type**, **State**, **Save** (user manual pp. 84 to 86). It brings everything back at the end.
+- **Then, with both off,** the person saves the generator's state at the panel, to a file with a new name: **Store/Recall**, **File Type**, **State**, **Save** (user manual pp. 84 to 86). It brings everything back at the end. If that doesn't work, go on without it.
 - **After that,** they set both channels to a sine, a square, a ramp, a pulse or DC, with harmonics off, and **Polarity** to **Normal** under **Utility**, **Output Setup**. Then `gen_status()` again.
 - **If not:**
   - A channel is on: **Stop**.
@@ -64,18 +64,21 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
   - An answer that Beamfind couldn't make sense of: write it down, and end the sheet here. That's worth sending.
 
 **2. The Output keys.** Nothing is connected.
+- **First,** a low level on both: `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`, then the same for CH2.
 - **Ask:** "Press CH1's Output key once, briefly. Is it lit now?" Then `gen_status()`. **Expect:** CH1 `on`, CH2 `off`.
 - **Ask:** "Press it once more. Is it dark?" Then `gen_status()`. **Expect:** both `off`. Then the same with CH2.
-- **If not:** if a key does nothing, **Note it**, and use the power switch as your stop for the rest of the sheet.
+- **If not:**
+  - The first call fails, and says that `gen` may not know a question: go on as step 1 says for that: `gen_output_off()`, and then the same call again. It can come up here if CH1 had no sine in step 1. <!-- untested: sdg-harmonics-unread -->
+  - A key does nothing: **Note it**, and use the power switch as your stop for the rest of the sheet.
 
 ## Part 2: set it, with both outputs off
 
 **3. Two signals.** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`, then `gen_configure(channel="CH2", shape="square", frequency=2000, high=0.5, low=0)`.
 - **Expect:** each `after` has the values of the call, `output` is `off`, and `unexpected` is empty.
 - **Ask, after each:** "What does the screen show for that channel?" The load should say High Z.
-- **If not:** if the first call fails, and says that `gen` may not know a question, go on as step 1 says for that: `gen_output_off()`, and then the same call again. It can come up here if CH1 had no sine in step 1. <!-- untested: sdg-harmonics-unread -->
+- **If not:** if you left out step 2 and the first call fails, do as it says there.
 
-**4. A pulse, then DC.** `gen_configure(channel="CH2", shape="pulse", frequency=10000, pulse_width=0.00002, high=0.5, low=0)`, then `gen_configure(channel="CH2", shape="dc", offset=0.5)`.
+**4. A pulse, then DC.** `gen_configure(channel="CH2", shape="pulse", frequency=10000, pulse_width=0.00002, pulse_leading=0.00000002, pulse_trailing=0.00000002, high=0.5, low=0)`, then `gen_configure(channel="CH2", shape="dc", offset=0.5)`.
 - **Expect and ask:** as in step 3.
 
 **5. More than it can do.** `gen_configure(channel="CH1", amplitude=16, offset=3)`
@@ -101,7 +104,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 4: one by one, the timer and `bench_safe`
 
-**8. Both on again, and a live change. Prompt.** `gen_output_off()`, in case anything is still on, then as step 6. Then `gen_configure(channel="CH1", amplitude=0.8)` and `gen_configure(channel="CH1", shape="square")`.
+**8. Both on again, and a live change. Prompt.** `gen_output_off()`, in case anything is still on, and `gen_configure(channel="CH1", shape="sine", amplitude=1)`, then as step 6. Then `gen_configure(channel="CH1", amplitude=0.8)` and `gen_configure(channel="CH1", shape="square")`.
 - **Expect:** the first one goes without an approval prompt, and CH1 stays on. The second one is **Refused**: the shape changes only while the channel is off. <!-- untested: sdg-shape-off-only -->
 - **Ask:** "What does the scope show on input 1? Did it jump or drop out in between?" It should be a sine of 0.8 V peak to peak.
 
@@ -135,7 +138,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 **14. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: sdg-rear-sockets -->
 - **At the panel,** the person presses **Utility**, goes to page 2, then **Sync**. **Write down** how it's set. Then **State** to **On**, **Channel** to **CH1**, and **Accept**. If **Clock** on the same page has a **10MOut**, write that down too, and set it to **Enable**.
-- **At the scope,** they move the cable from CH2 to Aux In/Out. That input has to take 5 V. They set it to 1 V and 100 ns a division, with 0 V near the bottom of the screen, and the trigger to that input. They look with the trigger on auto first, for a steady voltage, and then on normal at 0.5 V, for pulses. Those of Sync are only about 50 ns wide (user manual p. 121).
+- **At the scope,** they move the cable from CH2 to Aux In/Out. They set that input to 1 V and 100 ns a division, with 0 V near the bottom of the screen, and the trigger to it. They look with the trigger on auto first, for a steady voltage, and then on normal at 0.5 V, for pulses. Those of Sync are only about 50 ns wide (user manual p. 121).
 - **Ask:** "What does the scope show: nothing, a steady voltage, or pulses? From how many volts to how many?" Then the same at 10 MHz In/Out.
 - **Then:** `gen_status()`. **Expect:** both `off`, whatever the scope showed.
 - Ask the person to put Sync and 10MOut back as they were, to take the cable off the back, and to set the trigger to input 1 again.
@@ -190,7 +193,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 Owners have had trouble with this port on Linux, so a sheet that stops here tells us a lot. <!-- untested: sdg-network-first --> **If a call gets no answer, use the Output keys, not Claude.**
 
-**20. Move it.** Both off, both keys dark. Send the report on the network port first, as at the end of this sheet, since the next one is about USB. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each.
+**20. Move it.** Both off, both keys dark. Send the report on the network port first, as at the end of this sheet, since the next one is about USB. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each. **After the last restart** the person types `/mcp__beamfind__bench_test gen` again, and you go on with step 21. The second report takes the new start from there, since a restart in its time would spoil it.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. <!-- untested: sdg-usb-ids -->
 
 **21. On and off. Prompt.** `gen_status()` ten times. **The cable goes back on CH2,** which comes on here, and the scope is set as before step 6. Then steps 3, 4, 6 and 7.
@@ -200,7 +203,7 @@ Owners have had trouble with this port on Linux, so a sheet that stops here tell
 ## Put it back
 
 1. `gen_output_off()`, and both keys are dark. Take the scope off.
-2. The person recalls the file from step 1: **Store/Recall**, **File Type**, **State**, **Recall**. **Then they look at both keys,** since the manual doesn't say whether the file switches an output. If one is lit, `gen_output_off()`. Without a file, use `gen_configure` with each channel's settings from step 1, and the person sets the load, the polarity and all else at the panel.
+2. The person recalls the file from step 1: **Store/Recall**, **File Type**, **State**, **Recall**. **Then they look at both keys,** since the manual doesn't say whether the file switches an output. If one is lit, `gen_output_off()`. Without a file, the person first switches off what a step left on, such as **Track** or AM. Then use `gen_configure` with each channel's waveform, frequency, amplitude and offset from step 1. For DC it's only the offset, and for a pulse also `pulse_width`. It doesn't take `high` and `low` along with those. The person sets the rest at the panel. If a channel's load wasn't High Z, they set all of that channel there, the load first.
 3. `gen_status()`: both `off`, and the settings match step 1. Then `bench_release(instruments=["gen"])`.
 4. Fill in the form in [result.md](result.md) and call `bench_report`. Say in it which part you got to, and whether it was the network port or USB.
 5. If you did part 7 and want the network port back, Claude changes the entry again, once the report is sent.
