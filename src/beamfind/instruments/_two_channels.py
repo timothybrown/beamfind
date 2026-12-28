@@ -45,6 +45,7 @@ MOVES = {
     "pulse_width": {"pulse_duty"},
     "pulse_duty": {"pulse_width"},
 }
+_POLARITY_UNREAD = "The peaks aren't known, since the polarity couldn't be read."
 _INSTEAD = {
     "pulse_period": "Give the frequency.",
     "pulse_hold": "A pulse keeps its width when the frequency changes.",
@@ -117,6 +118,8 @@ class TwoChannelGenerator(GeneratorDriver):
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
                 " Choose another waveform at the generator."
             )
+        if self.inverted_offset and settings["offset"] and settings["polarity"] is None:
+            return _POLARITY_UNREAD
         turned = settings["polarity"] == "inverted" and settings["offset"]
         if turned and self.inverted_offset:
             return (
@@ -347,12 +350,15 @@ class TwoChannelGenerator(GeneratorDriver):
         """Only the user's own load counts."""
         row, load = self._row, settings["load"]
         swing, center = self.swing(changes, settings, shape)
-        turned = changes.get("polarity", settings["polarity"]) == "inverted"
+        # One that couldn't be read may be inverted.
+        turned = changes.get("polarity", settings["polarity"]) != "normal"
         own_dc = "shape" in changes and "dc" in (shape, settings["shape"])
         if self.inverted_offset and (
             (turned and (center or changes.keys() & ENDS))
-            or (own_dc and settings["polarity"] == "inverted")
+            or (own_dc and settings["polarity"] != "normal")
         ):
+            if settings["polarity"] is None and changes.get("polarity") != "inverted":
+                return _POLARITY_UNREAD
             return (
                 "An inverted output can't have an offset here, since"
                 f" {self.inverted_offset[1]}. Set the polarity to normal first, or"

@@ -313,6 +313,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         load = "high_z" if ohms == _HIGH_Z else ohms and int(ohms)
         units = {"VPP": "Vpp", "VRMS": "Vrms", "DBM": "dBm"}
         polarities = {"NORMAL": "normal", "INVERTED": "inverted"}
+        polarities |= {"NORM": "normal", "INV": "inverted"}
         settings: Settings = {
             "load": load,
             "unit": self._word(ctx, "source.unit", units, channel),

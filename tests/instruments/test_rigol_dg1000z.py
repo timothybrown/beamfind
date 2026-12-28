@@ -33,6 +33,8 @@ ANSWERS = [
     (":OUTPut1:MODE?", "GATED", {"output": "unknown", "gated": True}),
     (":OUTPut1:MODE?", "NORM", {"output": "unknown", "gated": None}),
     (":OUTPut1:LOAD?", "5.0", {"output": "off", "load": None, "peaks": None}),
+    (":OUTPut1:POLarity?", "INV", {"polarity": "inverted"}),
+    (":OUTPut1:POLarity?", "NORM", {"polarity": "normal"}),
     (":SOURce1:VOLTage:UNIT?", "VRMS", {"unit": "Vrms", "peaks": None}),
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00"', DC),  # an owner's
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF"', DC),
@@ -136,6 +138,15 @@ ALIGN = (
     "Between CH1 and CH2 this phase is only certain once somebody presses Align Phase at"
     " the generator."
 )
+
+
+def says(r, part, answer):
+    """The generator, to each question with that in it."""
+    r.tap.rewrite = lambda asked: (
+        (lambda data: answer.encode() + b"\n") if part in asked else None
+    )
+
+
 FAST, PULSE = of(frequency=25e6, amplitude=10.0), of(shape="pulse", frequency=1e6)
 WIDE, KEPT = of(shape="PULSE", hold="WIDT"), "PULSe:WIDTh 0.0000001"
 SETTINGS = [
@@ -170,13 +181,17 @@ SETTINGS = [
     (of(amplitude=0.2, offset=4.16334e-17), of(polarity="inverted", phase=1.0),
      "PHASe 57.2958; POLarity INVERTED"),
     (of(inverted=True), of(offset=1.0), "since nobody has checked where it goes"),
+    (of(says=("POL", "INVERT")), of(offset=1.0), "since the polarity couldn't be read"),
+    (of(says=("POL", "INVERT")), of(shape="dc"), "since the polarity couldn't be read"),
+    (of(says=("POL", "INVERT")), of(amplitude=3.0), "VOLTage 3"),
 ]  # fmt: skip
 
 
 @pytest.mark.parametrize("panel,change,said", SETTINGS)
 async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change, said):
     async with rig() as r:
-        r.sim.panel_set("CH1", **panel)
+        says(r, *panel.get("says", ("nothing", "")))
+        r.sim.panel_set("CH1", **{n: v for n, v in panel.items() if n != "says"})
         before = vars(r.sim.channels["CH1"]).copy()
         found = await r.call("gen_configure", channel="CH1", **change)
         if found.error:
@@ -281,6 +296,7 @@ CAVEAT = "A PA1011 amplifier on this output could give ten times these levels"
 FOUND = [of(gated=True), of(held=True), of(summed=True), of(harmonics=True)]
 FOUND += [of(mode="MOD"), of(unit="VRMS"), of(load=75), of(tracking="INVERTED")]
 FOUND += [of(inverted=True, offset=0.1), of(coupled={"phase"}), of(frequency=5e3)]
+FOUND += [of(says=("1:POL", "INVERT"))]
 FOUND += [of(amplitude=4.0), None]
 
 
@@ -288,8 +304,9 @@ FOUND += [of(amplitude=4.0), None]
 @pytest.mark.parametrize("found", FOUND, ids=str)
 async def test_a_turn_on_goes_by_what_holds_after_its_pause(rig, found, pause):
     async with rig() as r:
-        for name, volts in (("CH1", 10.0), ("CH2", 5.0)):  # both 10 Vpp when open
-            await r.call("gen_configure", channel=name, amplitude=volts, shape="square")
+        for name, volts in (("CH1", 9.0), ("CH2", 4.5)):  # both 9 Vpp when open
+            signal = of(amplitude=volts, offset=0.2, shape="square")
+            await r.call("gen_configure", channel=name, **signal)
         given = await approved(r, "output_on", timer_s=60)
         assert CAVEAT in given["notes"][-1] and "levels, freq" not in str(given)
         await r.call("gen_configure", channel="CH2", phase=0.0)  # right before it
@@ -298,6 +315,8 @@ async def test_a_turn_on_goes_by_what_holds_after_its_pause(rig, found, pause):
             r.clock.sleep(seconds)
             if found and found.keys() & {"tracking", "coupled"}:
                 vars(r.sim).update(found)
+            elif found and "says" in found:
+                says(r, *found["says"])
             elif found:
                 r.sim.panel_set("CH1", **found)
 
