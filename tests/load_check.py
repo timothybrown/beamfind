@@ -136,6 +136,8 @@ OEL85 = re.compile(r"OEL851[1-4][BC]?")
 OTHERS: dict[str, tuple[int, int, int, tuple[Decimal, Decimal]]] = {
     "BK8500": (120, 30, 300, (Decimal("0.1"), Decimal(4000))),
     "BK8502": (500, 15, 300, (Decimal("0.1"), Decimal(4000))),
+    "BK8511+": (120, 30, 150, OHMS),
+    "BK8512+": (120, 30, 300, OHMS),
 }
 FAULT = "CH1 Output_Fault_Code"
 STARTUP = re.compile(r"[A-Za-z_][\w.]*\(\d+\): |^enter rtos *$")

@@ -2,12 +2,14 @@
 it without asking. ``conformance`` runs them with its own.
 
 A source of 5 V is wired to the load, and the usual call is 0.1 A in constant current
-with the preview's envelope: 5.5 V and 0.11 A, so 0.605 W.
+with the preview's envelope: 5.5 V and 0.11 A, so 0.605 W, or 0.6 W on a load with steps of
+0.01 W.
 """
 
 import asyncio
 import time
 from collections.abc import Callable
+from decimal import Decimal
 from functools import partial
 from typing import Any, NamedTuple
 from unittest.mock import patch
@@ -58,6 +60,7 @@ def said(r, says):
         few=f"{few:g}",
         more=f"{more:g}",
         does="only holds" if holds(r, "amps") else "may shut off",
+        watts=f"{WATTS.of(its):g}",
     )
 
 
@@ -77,8 +80,18 @@ async def restarted(r):
 
 
 STEP = Its(lambda its: round(5 + its.volts_step, 3))
-# A step over 5 V times 0.11 A, rounded down to 0.001 W.
-STEP_WATTS = Its(lambda its: int((5 + its.volts_step) * 110 + 1e-6) / 1000)
+
+
+def _with_0_11_a(volts, step):
+    """The watts at these volts and 0.11 A, rounded down to the load's step."""
+    return float(
+        Decimal(str(volts)) * Decimal("0.11") // Decimal(str(step)) * Decimal(str(step))
+    )
+
+
+WATTS = Its(lambda its: _with_0_11_a(5.5, its.watts_step))
+STEP_WATTS = Its(lambda its: _with_0_11_a(STEP.of(its), its.watts_step))
+LEAST_WATTS = Its(lambda its: its.watts_step)
 MOST_OHMS = Its(lambda its: its.ohms[1])
 
 
@@ -256,7 +269,7 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     left_out={"asked": {"mode": "cc", "setpoint": 0.105}},
     left_out_at_the_least_cc={"asked": {"mode": "cc", "setpoint": 0.001}},
     left_out_at_the_least_cr={"asked": {"mode": "cr", "setpoint": MOST_OHMS}},
-    left_out_at_the_least_cp={"asked": {"mode": "cp", "setpoint": 0.001}},
+    left_out_at_the_least_cp={"asked": {"mode": "cp", "setpoint": LEAST_WATTS}},
     held_by_a_grant={
         "asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT},
         "says": "max_amps is 0.2 A, less than 10% above the 0.19 A",
@@ -411,8 +424,11 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
         "says": "5.5 V or less. For more, give a higher max_volts",
     },
     cp={
-        "wrong": {"mode": "cp", "setpoint": 0.606},
-        "says": "These shutoff settings allow up to 0.605 W",
+        "wrong": {
+            "mode": "cp",
+            "setpoint": Its(lambda its: round(WATTS.of(its) + its.watts_step, 3)),
+        },
+        "says": "These shutoff settings allow up to {watts} W",
     },
     cr={
         "wrong": {"mode": "cr", "setpoint": Its(lambda its: its.past_ohms[0])},
@@ -437,21 +453,21 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
     # Drawing this near its level the load would shut itself off, so with no source.
     cc_under_its_level={
         "asked": {"setpoint": None, "max_volts": 5.5},
-        "held": (5.5, 0.11, 0.605),
+        "held": (5.5, 0.11, WATTS),
         "source": 0,
     },
     cv_at_max_volts={
         "asked": {"mode": "cv", "setpoint": 5.5, "max_amps": 0.11},
-        "held": (5.5, 0.11, 0.605),
+        "held": (5.5, 0.11, WATTS),
     },
     cp_at_volts_times_amps={
         "asked": {
             "mode": "cp",
-            "setpoint": 0.605,
+            "setpoint": WATTS,
             "max_volts": 5.5,
             "max_amps": 0.11,
         },
-        "held": (5.5, 0.11, 0.605),
+        "held": (5.5, 0.11, WATTS),
         "source": 0,
     },
     # On the bench the load held 0.5 W at a 0.5 W cap for 5 s.
@@ -462,14 +478,14 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
     },
     cr_at_the_end_of_its_range={
         "asked": {"mode": "cr", "setpoint": MOST_OHMS, "max_amps": 0.11},
-        "held": (5.5, 0.11, 0.605),
+        "held": (5.5, 0.11, WATTS),
     },
     between_two_steps={
         "asked": {},
         "sent": {"max_volts": 5.5009, "max_amps": 0.1109},
-        "held": (5.5, 0.11, 0.605),
+        "held": (5.5, 0.11, WATTS),
     },
-    the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, 0.605)},
+    the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, WATTS)},
 )
 async def input_on_accepts_values_exactly_at_the_bounds(
     r, asked, held, sent=None, source=5, watts=None
@@ -552,7 +568,8 @@ async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_on
     levels = [
         a.set_number["volts"].format("5.5"),
         a.set_number["amps"].format("0.11"),
-        a.set_number["watts"].format("0.605"),
+        a.set_number["watts"].format(f"{WATTS.of(a.numbers):g}"),
+        *a.more_sets,
     ]
     order = [*setting, *levels]
     if r.driver.limits_first:  # it takes no setting above those it has
@@ -561,7 +578,7 @@ async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_on
         a.select["cc"],
         a.mode,
         *order,
-        *a.levels.values(),
+        *a.asks_levels,
         *([a.input] if r.driver.looks_last else []),
         a.on,
         a.input,
@@ -572,8 +589,9 @@ async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_on
 
 MODE = "mode cc"
 SETPOINT = f"{MODE}, setting 0.1 A"
-LEVELS = f"{SETPOINT}, shutoff 5.5 V, shutoff 0.11 A, shutoff 0.605 W"
-LEVELS_FIRST = f"{MODE}, shutoff 5.5 V, shutoff 0.11 A, shutoff 0.605 W, setting 0.1 A"
+LIMITS = "shutoff 5.5 V, shutoff 0.11 A, shutoff {watts} W"
+LEVELS = f"{SETPOINT}, {LIMITS}"
+LEVELS_FIRST = f"{MODE}, {LIMITS}, setting 0.1 A"
 
 
 def _use_the_panel(r):
@@ -614,13 +632,14 @@ async def a_readback_that_differs_stops_before_inp_1(
     call = await r.arguments()
     if r.driver.limits_first and sent != MODE:
         sent = LEVELS_FIRST
+    sent = said(r, sent)
     for command, reply in answers(r.adapter).items():
         r.tap.answers[command] = [reply]
     if then is not None:
         r.tap.after[r.adapter.setpoints["cc"]] = lambda sim: then(r)
     refused = await r.tool("load_input_on", **call)
-    said = f"Earlier settings sent were {sent}.{now}\n"
-    assert refused.is_error and said in text(refused), text(refused)
+    told = f"Earlier settings sent were {sent}.{now}\n"
+    assert refused.is_error and told in text(refused), text(refused)
     assert r.adapter.on not in r.sent and r.live == live
     # Journaled as failed too: as unknown, a restart would bring its timer back.
     op = r.app.journal.operations()[-1]
@@ -684,7 +703,7 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
     assert r.adapter.on not in r.sent and r.live == live
     if unread:  # it doesn't hold the stop up with replies it no longer needs
         after = r.sent[r.sent.index(r.adapter.set_number["volts"].format("5.5")) :]
-        assert not set(r.adapter.levels.values()) & set(after), r.sent
+        assert not set(r.adapter.asks_levels) & set(after), r.sent
     assert r.app.journal.operations()[-1]["status"] == "failed"
 
 
@@ -979,6 +998,10 @@ async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
         assert (await between(r)).is_error == refused
     r.mark()
     result = await r.tool("load_configure", setpoint=0.05)
+    if live == "off" and r.adapter.warns_beside:
+        assert result.is_error and SWITCH in text(result), text(result)
+        assert changes(r) == []
+        return
     assert not result.is_error, text(result)
     data = result.structured_content
     assert (data["mode"], data["setpoint"], data["input"]) == ("cc", 0.05, live)
@@ -1288,7 +1311,7 @@ async def status_shows_the_timer_and_only_the_callers_cover(r):
     assert mine["timer"]["operation"] == result["op_id"]
     assert mine["timer"]["deadline"] == result["deadline"]
     assert 30 < mine["timer"]["seconds_left"] < 40 and not mine["timer"]["overdue"]
-    levels = {"volts": 5.5, "amps": 0.11, "watts": 0.605}
+    levels = {"volts": 5.5, "amps": 0.11, "watts": WATTS.of(r.adapter.numbers)}
     assert mine["cover"] == {"mode": "cc", "levels": levels}
     theirs = (await r.tool("load_status", r.other)).structured_content
     assert theirs["cover"] is None and theirs["timer"] is not None
