@@ -14,6 +14,9 @@ _SWEPT += r"|(?:HTIMe(?::STARt)?|RTIMe) 0|TRIGger(?::SOURce (?:INTERNAL|MANUAL))
 _GIVEN = r" (?:ON|OFF)|:NCYCles \d+|:INTernal:PERiod \d+(?:\.\d+)?|:MODE TRIGGERED"
 _GIVEN += r"|:IDLE (?:BOTTOM|CENTER|TOP)|:TDELay 0|:PHASe 0"
 _GIVEN += r"|:TRIGger(?::SOURce (?:INTERNAL|MANUAL))?"
+_VARIED = "MOD OFF|FM:STATe ON|FM:SOURce INTERNAL"
+_VARIED += r"|FM(?::INTernal:FREQuency)? \d+(?:\.\d+)?"
+_VARIED += "|FM:INTernal:FUNCtion (?:SINUSOID|SQUARE|TRIANGLE|N?RAMP)"
 
 
 class DG1000ZLog(TwoChannelLog):
@@ -28,6 +31,7 @@ class DG1000ZLog(TwoChannelLog):
         (rf":SOURce([12]):({_SET}) ([A-Z]+|-?\d+(?:\.\d+)?)", "SOURce{0}:OWN {1},{2}"),
         (rf":SOURce([12]):SWEep:({_SWEPT})", "SOURce{0}:SWEep {1}"),
         (rf":SOURce([12]):BURSt({_GIVEN})", "SOURce{0}:BURSt {1}"),
+        (rf":SOURce([12]):({_VARIED})", "SOURce{0}:MODulation {1}"),
         (r":OUTPut([12])\?", "OUTPut{0}?"),
         (r":SOURce([12]):APPLy\?", "SOURce{0}:VOLTage?"),
     )
@@ -48,7 +52,9 @@ class DG1000ZLog(TwoChannelLog):
         on = [held[n] for n in ("harmonics", "summed", "held", "gated")]
         given = held["mode"] == "BURS" and held["burst_source"] != "EXT"
         given = given and held["burst_mode"] == "TRIG"
-        on.append(held["mode"] and not swept and not given)
+        varied = (held["mode"], held["mod_type"]) == ("MOD", "FM")
+        varied = varied and held["fm_source"] != "EXT"
+        on.append(held["mode"] and not (swept or given or varied))
         on.append(held["inverted"] and float(state["offset"]))
         return any(on) or held["shape"] in ("NOISE", "ARB")
 
