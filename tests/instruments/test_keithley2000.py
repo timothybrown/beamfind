@@ -203,8 +203,10 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         sim.signal["VOLT:DC"] = 5.0
         rig.clock.sleep(5)
         sim.panel(**values)
+        assert LOCAL in rig.worker.state.connection_notes
         with pytest.raises(ToolError, match=says) as refused:
             await rig.read()
+        assert notes(refused.value).count("LOCAL key") == 1
         assert step in refused.value.next_step and "DATA:FRESh?" not in rig.lines
         assert setters(rig.lines) == []
         if step == "immediate":
@@ -215,7 +217,7 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         sim.panel(function="VOLT:DC", **{k: v for k, v in GOOD.items() if k in values})
         for header in ("DATA:FRES", "FUNC"):
             sim.late[header] = 40.0
-            with pytest.raises(AmbiguousIO):
+            with pytest.raises(AmbiguousIO, match="LOCAL key"):
                 await rig.read()
             sim.signal["VOLT:DC"] += 1
             read = (await rig.read()).readings[0]
@@ -226,6 +228,7 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         assert "-113" in notes(await rig.status())
 
 
+LOCAL = FAMILY.not_given_back
 GOOD = {"VOLT_DC_AVER_COUN": 10, "VOLT_DC_AVER_STAT": True}
 DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
 

@@ -166,7 +166,8 @@ class Keithley2000(NoCurrentMeter):
     unsure = "whether it takes the command that asks for a new reading: its manual only names it"
     absent_next_step = (
         "check that the meter and the adapter are on, that the GPIB cable is in, and that"
-        f" the meter has the address in the bench file's link: SHIFT, GPIB shows it. {_NOT_KNOWN}"
+        f" the meter has the address in the bench file's link: SHIFT, GPIB shows it. The"
+        f" LOCAL key gives its panel back. {_NOT_KNOWN}"
     )
     local_key = "LOCAL"
     identity_sequence = IdentitySequence(again_if_silent=True)
@@ -267,6 +268,9 @@ class Keithley2000(NoCurrentMeter):
     def _give_back(self, ctx: SequenceContext) -> None:
         if self._by_line:  # it never left the user
             ctx.record_remote("local")
+        elif self.not_given_back in ctx.unit.connection_notes:  # this result has it
+            self._kept_remote = True
+            ctx.record_remote("unknown")
         else:
             super()._give_back(ctx)
 
@@ -294,6 +298,10 @@ class Keithley2000(NoCurrentMeter):
     def on_connect(self, ctx: SequenceContext) -> None:
         super().on_connect(ctx)
         self._card = None
+
+    def connection_notes(self, identity: Identity) -> list[str]:
+        """``*IDN?`` alone has put it in remote, and no call may follow."""
+        return [] if self._by_line else [self.not_given_back]
 
     # What its base asks for
 
