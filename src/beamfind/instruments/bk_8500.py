@@ -6,7 +6,7 @@ which M cites here, and so is all that's said of what the load does.
 One answer (0x5F, M pp. 68 and 69) has the input, the panel's lock, the readings and the
 load's warnings. The input counts as off only if that answer says so and no current flows.
 Above its volts the load turns its input off. At its amps or watts it only holds (M pp. 43
-and 44), so those two bits aren't trips.
+and 44), so those two bits aren't trips while the input is on.
 
 ``FramedLoad`` is for all loads that speak this protocol. A family on it adds its models and
 the facts that differ (``BK8500``)."""
@@ -77,7 +77,9 @@ WHO: Final = IdentitySequence(
     in_words="a message of 26 bytes that asks for model, firmware and serial number",
 )
 # untested: bk-off-needs-no-current
-# Less than this isn't taken for current, or less than 1 % of the rating if that's more.
+# Less than this isn't taken for current, or less than 0.2 % of the rating if that's more.
+# With none, the reading may be off by 0.15 % of it, or by 45 mA on an 8502 (M pp. 16 and
+# 17). An ITECH's may be off by 0.05 % (its manual, version 2.2, pp. 50 to 63).
 STILL_A: Final = 0.05
 # The readings are renewed at a rate that the manual doesn't give (M p. 13). So a stop that
 # still reads a current looks once more after this long.
@@ -196,10 +198,13 @@ class FramedLoad(LoadDriver):
     @classmethod
     def identity_fields(cls, reply: str) -> list[str]:
         """M p. 69: 5 characters for the model, the firmware with its low byte first, and
-        10 characters for the serial number. It names no maker, so that's the family's."""
+        10 characters for the serial number. It names no maker, so that's the family's.
+        Nobody says what fills the rest, so what's behind a NUL, a blank or an 0xFF at the
+        end is left out."""
         data = bytes.fromhex(reply)
         name, serial = (
-            part.rstrip(b"\0 ").decode("ascii") for part in (data[:5], data[7:17])
+            part.split(b"\0")[0].rstrip(b" \xff").decode("ascii")
+            for part in (data[:5], data[7:17])
         )
         if not (name + serial).isprintable():
             return []
@@ -274,9 +279,19 @@ class FramedLoad(LoadDriver):
 
     # untested: bk-off-needs-no-current
     def _draws_while_off(self, said: State) -> bool:
-        rated = 0 if self.row is None else self.row.amps
-        flows = abs(said.amps) >= max(STILL_A, rated / 100)
+        flows = abs(said.amps) >= self._still_a()
         return said.remote and not said.on and flows
+
+    def _still_a(self) -> float:
+        return STILL_A if self.row is None else max(STILL_A, self.row.amps / 500)
+
+    def off_by(self, quantity: str, reads: float) -> float:
+        """M pp. 16 and 17: up to 0.2 % of the amps and of the rating, and 1 % of the watts
+        with 0.1 % of the rating."""
+        rated = getattr(self.row, quantity)
+        if quantity == "amps":
+            return (reads + rated) / 500
+        return reads / 100 + rated / 1000
 
     def input_state(self, reply: str) -> OutputState:
         """Unknown in local, where a key can change it at any time, and with a current that
@@ -303,8 +318,9 @@ class FramedLoad(LoadDriver):
         return not state_in(reply).remote
 
     def holds_now(self, said: State) -> frozenset[str]:
-        """The quantities whose warning means that it holds, and hasn't tripped."""
-        return self.holds
+        """The quantities whose warning means that it holds, and hasn't tripped. Beside an
+        input that's off it's a shutoff: a BK's manual says both (M pp. 13, 43 and 44)."""
+        return self.holds if said.on else frozenset()
 
     def beside(self, ctx: SequenceContext, reply: str) -> Measurements | None:
         return self._sample(ctx, reply)
@@ -513,6 +529,7 @@ def load_row(
         watts_step=watts_step,
         ohms_step=0.01,
         ohms_range=ohms,
+        volts_low=0.1,
     )
 
 
@@ -544,11 +561,6 @@ class BK8500(FramedLoad):
     trip_time = (
         "a time that its manual doesn't give, and the volts can go about 5% above their"
         " setting first"
-    )
-    instructions_paragraph = (
-        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
-        " with input_off, bench_safe or the panel. It shuts itself off only above its volts"
-        " setting. At its amps or watts setting it holds, and goes on drawing."
     )
     # M pp. 9, 11 and 12.
     panel_way = (

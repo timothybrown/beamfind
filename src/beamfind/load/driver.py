@@ -210,6 +210,12 @@ class LoadDriver(LoadHooks, Driver):
     turn_off_suffix = "input_off"
     quarantine_exit = "safe"
     limits_model = LOAD_LIMITS
+    # One for every load, since all the drivers' paragraphs together have little room.
+    instructions_paragraph = (
+        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
+        " with input_off, bench_safe or the panel. If it shut itself off, the user"
+        " switches it off and on at its power switch before input_on."
+    )
 
     # The model identified last. It outlives the connection: the limits and the
     # panel's own stop depend on it while the load can't be reached.
@@ -440,9 +446,24 @@ class LoadDriver(LoadHooks, Driver):
         levels: Mapping[str, float | None],
     ) -> None:
         """Say where the load holds instead of giving what was set. Only for an input
-        that reads on, with no trip. ``levels`` are the settings as last read."""
-        for quantity in sample.holding if sample else ():
-            level = levels.get(quantity)
+        that reads on, with no trip. ``levels`` are the settings as last read. One that
+        draws more than it's set to isn't held there, whatever it says."""
+        for quantity in ("amps", "watts") if sample else ():
+            level, reads = self.own_limit(quantity, levels), getattr(sample, quantity)
+            says = quantity in sample.holding
+            off_by = self.off_by(quantity, reads) if reads else None
+            if level and off_by is not None and reads > level + off_by:
+                draws = "The load draws"
+                if says:
+                    draws = f"The load says that it's at its limit for {quantity}, but it draws"
+                ctx.note(
+                    f"{draws} {with_symbol(quantity, reads)}, more than its own"
+                    f" {with_symbol(quantity, level)} setting. Turn it off with"
+                    f" {self.unit.name}_input_off."
+                )
+                continue
+            if not says:
+                continue
             shown = with_symbol(quantity, level) if level else _KINDS[quantity]
             ctx.note(
                 f"The load is at its own {shown} setting. It holds there, and goes on"
@@ -1382,7 +1403,7 @@ class LoadDriver(LoadHooks, Driver):
         quantity = {"cc": "amps", "cv": "volts", "cp": "watts"}.get(mode)
         if not self.limits_first or quantity is None:
             return
-        level = self.read_levels(ctx)[quantity]
+        level = self.own_limit(quantity, self.read_levels(ctx))
         if level is None or value <= level:
             return
         raise ToolError(
@@ -1694,6 +1715,9 @@ class LoadDriver(LoadHooks, Driver):
             if self._checked == "on":
                 return self._change_live(ctx, args, arming)
             self._require_off(self._checked)
+            # One that shut itself off may come on again by itself, with this setting.
+            if self._beside and (why := shutoff_problem(self._beside.trip_flags)):
+                raise ToolError(f"{why} No setting was sent.", unit=self.unit.name)
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(

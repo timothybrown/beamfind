@@ -12,11 +12,17 @@ means that it holds while the input is on, and that it has shut off once it's of
 At its watts it only holds (U p. 42). It has a shutoff for watts too, but F has no command
 that switches it on."""
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Final
 
 from beamfind.instruments.bk_8500 import WHO, FramedLoad, State, load_row, simulated
-from beamfind.load.limits import LoadModelRow, held_to, with_symbol
+from beamfind.load.limits import (
+    LoadModelRow,
+    held_to,
+    shutoff_last_read,
+    with_symbol,
+)
 from beamfind.workers import SequenceContext
 
 # untested: itech-amps-delay
@@ -74,11 +80,6 @@ class ITECHIT8500(FramedLoad):
         "whether it shuts off at the amps that Beamfind sets, what its input reads after"
         " that, or whether it then comes on again by itself"
     )
-    instructions_paragraph = (
-        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
-        " with input_off, bench_safe or the panel. It should shut itself off above its volts"
-        " or amps setting. At its watts setting it holds, and goes on drawing."
-    )
     # U pp. 14 and 19.
     panel_way = (
         "Press Local to unlock the panel. Then press On/Off once if the display doesn't"
@@ -109,7 +110,7 @@ class ITECHIT8500(FramedLoad):
 
     # untested: itech-shutoff-flag
     def holds_now(self, said: State) -> frozenset[str]:
-        return self.holds | {"amps"} if said.on else self.holds
+        return super().holds_now(said) | ({"amps"} if said.on else set())
 
     def _byte(self, ctx: SequenceContext, entry: str) -> int | None:
         reply = self._ask_for(ctx, entry)
@@ -122,6 +123,9 @@ class ITECHIT8500(FramedLoad):
         delay = self._byte(ctx, "current.shutoff.delay.read")
         on = self._byte(ctx, "current.shutoff.state.read")
         self._shutoff = limit, delay, on
+        if on == 0:  # what it had while it was on says nothing any more
+            self._last_levels = {**self._last_levels, "amps": None}
+            self._notice(ctx, shutoff_last_read(self.unit.name, "amps"), None)
         if self._purpose == "read" and on in (0, 1):
             amps, wait = (
                 "unknown" if each is None else f"{each:g}"
@@ -133,6 +137,12 @@ class ITECHIT8500(FramedLoad):
                 + ("" if on else " A turn-on sets it and switches it on.")
             )
         return levels if on == 1 else levels | {"amps": None}
+
+    def own_limit(
+        self, quantity: str, levels: Mapping[str, float | None]
+    ) -> float | None:
+        """For the amps it's 0x24, and not the shutoff's level."""
+        return self._shutoff[0] if quantity == "amps" else levels.get(quantity)
 
     # untested: itech-shutoff-order
     def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:

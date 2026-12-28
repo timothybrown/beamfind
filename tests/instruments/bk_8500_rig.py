@@ -122,14 +122,13 @@ class BKTap(Tap):
             if name in ("on", "off", "local", "still"):
                 data[12] = data[12] & ~8 | 8 * (name == "on") | 4
                 if name != "on":
-                    data[4:8] = (12000 * (name == "still")).to_bytes(4, "little")
+                    data[4:8] = (2000 * (name == "still")).to_bytes(4, "little")
                 if name == "local":
                     data[12] &= ~4
             else:  # 5 V, and what the name says of trips
                 amps = 0.1 if name == "trip" else 0
-                flags = {"reversed": 1, "trip": 2, "hot": 0x10, "trips": 0x12}.get(
-                    name, 0
-                )
+                bits = {"reversed": 1, "trip": 2, "hot": 0x10, "trips": 0x12}
+                flags = (bits | {"amps": 4, "watts": 8}).get(name, 0)
                 volts = 5700 if name == "high" else 5000
                 fields = volts, round(amps * 10000), round(amps * 5000)
                 data[:12] = b"".join(field.to_bytes(4, "little") for field in fields)
@@ -210,6 +209,7 @@ ITS_WAYS = {
     "framed": True,
     "starts_unseen": True,
     "reads_in_local": True,
+    "warns_beside": True,
     "short_keeps_mode": False,
     "at_once_s": 0.3,
     "reads_s": (3, 0.2),

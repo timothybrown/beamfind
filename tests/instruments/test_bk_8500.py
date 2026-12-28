@@ -2,6 +2,7 @@
 test that uses the rig, from a log in its own words (``bk_log``)."""
 
 import random
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -61,6 +62,8 @@ NAMES = [
     "family,name,serial,why",
     [
         *((family, name, "1234567", row) for family, name, row in NAMES),
+        (BK8500, "8500\xff", "1234567\xff\xff\xff", BK8500.models[0]),
+        (BK8500, "8500 ", "1234567\0\x01", BK8500.models[0]),
         *(
             (BK8500, name, "1234567", "isn't one this")
             for name in ("8500B", "8512+", "850", "")
@@ -80,7 +83,7 @@ def test_who_it_is_and_who_is_refused_by_name(family, name, serial, why):
     reply = (said + serial.encode("latin-1").ljust(10, b"\0")).ljust(22, b"\0").hex(" ")
     if not isinstance(why, str):
         found = family.found_identity(reply)
-        assert (found.row, found.serial) == (why, serial)
+        assert (found.row, found.serial) == (why, "1234567")
         assert found.firmware == "2.03" and found.unconfirmed
     else:
         with pytest.raises(ToolError, match=why):
@@ -173,7 +176,11 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
     use_bk(monkeypatch, confirmed=confirmed, family=make.family)
     async with load_rig(make, tmp_path) as r:
         r.sim.set_source(5, 2)
+        found = await r.tool("load_configure", mode="cv", setpoint=0.09)
+        assert "a plain decimal from 0.1 to 30 V" in text(found), text(found)
         call = await r.arguments(mode=mode, setpoint=value, max_amps=0.11)
+        may = "With the input on, this session may set 0.1 to 5.5 V without asking."
+        assert (may in call["notes"]) is (mode == "cv"), call["notes"]
         limit = "Current can go higher before then, so limit it at the source."
         assert {
             f"The load itself should shut off above {shuts_off}",
@@ -210,6 +217,20 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         ):
             with pytest.raises(ToolError, match=why):
                 await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
+        # If it draws more than that, it's told, whatever its flags say.
+        r.sim.amps_limit_holds = False
+        at_its_limit = (
+            "The load says that it's at its limit for amps, but it draws 33 A"
+        )
+        for volts, asked, draws in (
+            (2.5, {"mode": "cv", "setpoint": 0.1, "max_volts": 30}, at_its_limit),
+            (5, {"mode": "cr", "setpoint": 0.1}, "The load draws 2.2614 A"),
+        ):
+            r.sim.set_source(volts, 40)
+            notes = (await r.input_on(max_amps=2, **asked))["notes"]
+            more = ", more than its own 2 A setting. Turn it off with load_input_off."
+            assert draws + more in notes, notes
+            await r.tool("load_input_off")
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -225,6 +246,16 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
             says = f"shutoff for amps (A-LIMIT) is {'on' if on else 'off'}: 3 A, 3 s.{more}"
             assert says in " ".join(status["notes"]), status["notes"]
             assert status["levels"]["amps"] == (3 if on else None)
+            assert ("current shutoff last read" in str(status["notices"])) is on
+        # A limit of its own caps a setting, and not its shutoff.
+        for limit, on, level in ((0.1, False, 3), (0.1, True, 1), (1, True, 0.1)):
+            r.sim.panel_set_level("CURR", limit)
+            r.sim.panel_shutoff(on, level, 3)
+            found = await r.tool("load_configure", mode="cc", setpoint=0.5)
+            assert found.is_error is (limit == 0.1), text(found)
+            assert not found.is_error or "is 0.1 A now" in text(found), text(found)
+            await r.tool("bench_release", instruments=["load"])
+        r.sim.panel_shutoff(False, 3, 3)
         assert r.log.state()["settings"]["CURR:PROT"] == 0  # which the load check sees
         assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
         call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
@@ -271,14 +302,13 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
         r.sim.set_source(5, 1.2)
         await r.input_on()
         r.sim.shorted = True
-        r.clock.sleep(1)
-        found = await r.tool(stop)
-        for part in (
-            "It says that its input is off, but it still draws 1.2 A. Disconnect the",
-            BK8500.panel_way,
-        ):
-            assert part in text(found), text(found)
-        assert r.live == "unknown" and not r.state.off_verified
+        for amps in (0.2, 1.2):
+            r.sim.set_source(5, amps)
+            r.clock.sleep(1)
+            found = text(await r.tool(stop))
+            says = f"its input is off, but it still draws {amps} A. Disconnect the"
+            assert says in found and BK8500.panel_way in found, found
+            assert r.live == "unknown" and not r.state.off_verified
         status = (await r.tool("load_status")).structured_content
         assert status["input"] == "unknown" and "1.2 A" in status["input_reason"]
         r.sim.shorted = False
@@ -309,21 +339,33 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
         assert r.live == "off"
         r.tap.answers = {}
         assert (await r.tool("load_status")).structured_content["cover"] is None
+        await r.tool(stop)
         # The load check sees such an answer too, and any frame that has no words there.
         (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
-        assert (says, in_its_words("X55 0")) == ("OFF at 1.2 A", "X55 0")
+        assert (says, in_its_words("X55 0")) == ("OFF at 0.2 A", "X55 0")
+        _, (_, says) = answers_in_its_words(r.tap.changed("amps", MEASURE, 0x5F))
+        assert says.endswith(",OFF,ON,OFF")  # shut off for its amps
+        monkeypatch.setattr(r.driver, "row", replace(r.driver.row, amps=240))
+        assert (
+            r.driver._still_a() == 0.48
+        )  # what its reading may be off by, and some more
 
 
+@pytest.mark.parametrize("what", ["X5F?", "X6A?"])
 @pytest.mark.parametrize("stop", STOPS)
-async def test_an_old_or_slow_answer_holds_up_no_call(tmp_path, monkeypatch, stop):
+async def test_an_old_or_slow_answer_holds_up_no_call(
+    tmp_path, monkeypatch, stop, what
+):
     use_bk(monkeypatch)
     async with load_rig(ADAPTER, tmp_path) as r:
         r.sim.set_source(5, 2)
-        for late in range(95, 215, 4):  # the answer comes at any point of the next call
+        for late in range(95, 295, 6):  # the answer comes at any point of the next call
             await r.input_on()
             monkeypatch.setattr(bk_8500, "LATE_S", late / 100)
-            r.sim.spoil_next_reply("late")
+            r.sim.spoil_next_reply("late" if what == "X5F?" else "lost")
             assert (await r.tool("load_status")).is_error
+            if what == "X6A?":  # which a stop asks first, behind a lost answer
+                r.sim.spoil_next_reply("late")
             r.mark()
             found = await r.tool(stop)
             assert ADAPTER.off in r.sent, (late, text(found))
@@ -398,7 +440,13 @@ async def test_an_approval_ends_with_what_it_rests_on(
             "shut itself off for high temperature",
             "again by itself after a shutoff",
         ),
-        ("trip", "shut itself off for high voltage", "again by itself after a shutoff"),
+        (
+            "trips",
+            "shut itself off for high voltage",
+            "again by itself after a shutoff",
+        ),
+        ("amps", "shut itself off for high current", "again by itself after a shutoff"),
+        ("watts", "shut itself off for high power", "again by itself after a shutoff"),
         (
             "reversed",
             "source's voltage couldn't be read",
@@ -425,6 +473,15 @@ async def test_no_turn_on_while_it_warns(
         assert refused.is_error and why in text(refused), text(refused)
         done = [op["status"] for op in r.app.journal.operations()]
         assert ADAPTER.on not in r.sent and done == ["failed"] * last
+        # Nor does it get a setting, since it may come on again with that.
+        r.tap.answers = {INPUT: says, MEASURE: says}
+        r.mark()
+        found = text(await r.tool("load_configure", mode="cc", setpoint=0.05))
+        assert (
+            (why in found)
+            is ("X2A 500" not in r.sent)
+            is (answer in ("hot", "trips", "amps", "watts"))
+        )
         status = (await r.tool("load_status")).structured_content
         assert note in " ".join(status["notes"] + status["notices"]), status
         r.tap.answers.clear()
@@ -539,7 +596,7 @@ class Player:
         report = data.get("units", {}) if isinstance(data.get("units"), dict) else {}
         said = report.get("load", data)
         states = {(said.get("outputs") or {}).get("INPUT"), said.get("input")}
-        assert "off" not in states or self.steady < 0.3, (self.steady, text(result))
+        assert "off" not in states or self.steady < 0.06, (self.steady, text(result))
         return states
 
     async def stop(self, name, who=None):
@@ -590,7 +647,7 @@ class Player:
         await self.mend(self.r.session)
         for _ in range(2):  # the first can still meet what the line did before
             off = await self.stop("load_input_off")
-        assert off and not self.sim.input_on and self.sim.amps < 0.3
+        assert off and not self.sim.input_on and self.sim.amps < 0.06
 
 
 @MAKES

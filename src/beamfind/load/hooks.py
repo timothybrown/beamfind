@@ -116,6 +116,18 @@ class LoadHooks(ABC):
         (``read_levels``), or None. No I/O."""
         return None
 
+    def own_limit(
+        self, quantity: str, levels: Mapping[str, float | None]
+    ) -> float | None:
+        """The load's own setting that holds this quantity and caps its setpoint, of those
+        read last with ``levels``. No I/O."""
+        return levels.get(quantity)
+
+    def off_by(self, quantity: str, reads: float) -> float | None:
+        """How far a reading of this quantity can be off, in its own unit. None if nobody
+        compares it with the load's own setting."""
+        return None
+
     def amps_doubt(self, amps: float) -> str:
         """What nobody knows of the shutoff at these amps, as a sentence for the prompt.
         Empty if there's nothing."""
