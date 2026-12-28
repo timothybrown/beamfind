@@ -55,7 +55,7 @@
 
 - **What we do:** After a sweep, a burst or FM is switched on or off, Beamfind waits half a second before it asks anything.
 - **What isn't known:** Whether the generator stays silent then, as one owner's DG1022Z did for 0.35 s after a new waveform. A question in that time costs the connection.
-- **What settles it:** Steps 20 to 22 of the sheet only show whether half a second is enough: a call that gets no answer right after a switch says that it isn't. How long it really takes needs the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, `:SOUR1:BURS ON` and `OFF`, and `:SOUR1:FM:STAT ON` and `:SOUR1:MOD OFF`, in place of the waveforms.
+- **What settles it:** Steps 20 to 22 of the sheet only show whether half a second is enough: a call that gets no answer right after a switch may mean that it isn't. How long it really takes needs the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, `:SOUR1:BURS ON` and `OFF`, and `:SOUR1:FM:STAT ON` and `:SOUR1:MOD OFF`, in place of the waveforms.
 - **If it turns out fine:** Shorten the wait for a mode in `write_setting`, or take it out.
 
 ## dg1000z-sweep-peaks
