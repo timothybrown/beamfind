@@ -82,6 +82,12 @@ _TAKES["pulse"].add("pulse_duty")
 # UM pp. 70 and 75 and DS p. 10 have these and stored waveforms. The others only take it off.
 _SWEPT: Final = ("sine", "square", "ramp")
 _MODES: Final = {"sweep": _SWEPT, "burst": (*_SWEPT, "pulse"), "fm": _SWEPT}
+# What an approval lets change while one is on. The rest is refused then.
+_MAY_CHANGE: Final = {
+    "sweep": "levels, phase, symmetry and sweep settings",
+    "burst": "levels, frequency, symmetry, burst and pulse settings",
+    "fm": "levels, frequency, phase, symmetry and FM settings",
+}
 _CALLED: Final = {"sweep": "the sweep", "burst": "the burst", "fm": "FM"}
 _PARTS: Final = {
     "sweep": {f"sweep_{x}" for x in ("start", "stop", "time", "spacing", "mode")},
@@ -195,15 +201,17 @@ class SDGRow(TwoChannelRow):
     profile: str
     fm_max_hz: float
     names_modes: ClassVar[bool] = True
-    may_change: ClassVar[str] = (
-        "levels, frequency, phase, symmetry, sweep, burst, FM and pulse settings"
-    )
+    may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
     # untested: sdg-load-rounding
     # An owner's SDG2042X showed six digits.
     odd_load_v: ClassVar[str] = "0.0003"
     # untested: sdg-5v-above-step
     # And it kept every level inside 5 V where the amplitude halves (DS p. 9).
     steps_halve_peak: ClassVar[bool] = True
+
+    def may_change_now(self, settings: Settings) -> str:
+        on = [text for mode, text in _MAY_CHANGE.items() if settings.get(mode)]
+        return on[0] if on else self.may_change
 
     def minimum_amplitude(self, load: Load) -> float:
         """DS p. 9 halves the 2 mVpp at 50 ohms. An owner's SDG2042X showed no less than 2

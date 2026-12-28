@@ -548,17 +548,18 @@ SWEEPS = "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, 
 SWEEPS += " 0 V: peaks −2 V to +2 V at High Z"
 CLOCKS = "pulse 10 kHz, 5 cycles on request, 3.3 Vpp, offset 1.65 V: peaks +0 V to"
 CLOCKS += " +3.3 V at High Z"
+PULSES = "frequency, symmetry, burst and pulse"
 
 
 @pytest.mark.parametrize(
-    "mode,asked,words,itself",
+    "mode,asked,words,itself,mine",
     [
-        (SWEEP, ONCE, SWEEPS, "in 0.5 s, "),
-        (BURST, CLOCK, CLOCKS, ", 5 cycles every 0.01 s, "),
+        (SWEEP, ONCE, SWEEPS, "in 0.5 s, ", "phase, symmetry and sweep"),
+        (BURST, CLOCK, CLOCKS, ", 5 cycles every 0.01 s, ", PULSES),
     ],
 )
 async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
-    tmp_path, monkeypatch, mode, asked, words, itself
+    tmp_path, monkeypatch, mode, asked, words, itself, mine
 ):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         one, name = r.sim.channels["CH1"], "sweep" if mode == SWEEP else "burst"
@@ -568,7 +569,7 @@ async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
         sent(r)
         given = await approved(r, "output_on", channels=["CH1"])
         assert given["expect"]["CH1"] == words
-        assert "symmetry, sweep, burst, FM and pulse settings may" in given["notes"][1]
+        assert f"High Z, levels, {mine} settings may change" in given["notes"][1]
         rests = "Between bursts CH1 stands still at one level of its signal,"
         rests += " which can be its highest."
         assert (rests in given["notes"]) is (mode == BURST)
@@ -608,9 +609,12 @@ async def test_fm_is_approved_in_words_and_stays_inside_its_approval(
     async with sdg_rig(tmp_path, monkeypatch) as r:
         change = of(frequency=10.7e6, fm=True, fm_deviation=75e3, fm_frequency=1e3)
         await r.call("gen_configure", channel="CH1", **change)
-        given = await approved(r, "output_on", channels=["CH1"])
+        await r.call("gen_configure", channel="CH2")
+        given = await approved(r, "output_on")  # each channel has a list of its own
         assert given["expect"]["CH1"].startswith("sine 10.7 MHz, FM 75 kHz at 1 kHz, 4")
-        assert "sweep, burst, FM and pulse settings may" in given["notes"][1]
+        lists = "phase, symmetry and FM", "phase, symmetry and pulse"
+        for note, mine in zip(given["notes"][1::2], lists, strict=False):
+            assert f"levels, frequency, {mine} settings may change" in note
         r.sim.panel_set("CH1", fm_deviation=5e3)
         assert (await r.call("gen_output_on", **given)).error
         r.sim.panel_set("CH1", fm_deviation=75e3)

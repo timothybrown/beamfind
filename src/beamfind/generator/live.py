@@ -322,11 +322,15 @@ def timer_note(
 
 
 def envelope_note(
-    row: GeneratorModelRow, channel: str, envelope: Levels, load: Load
+    row: GeneratorModelRow,
+    channel: str,
+    envelope: Levels,
+    load: Load,
+    settings: Settings,
 ) -> str:
     return (
-        f"Within {format_range(row, channel, envelope, load)}, {row.may_change} may"
-        " change without asking."
+        f"Within {format_range(row, channel, envelope, load)},"
+        f" {row.may_change_now(settings)} may change without asking."
     )
 
 
@@ -339,14 +343,16 @@ def approval_notes(
     *,
     change: bool = False,
     link: str = "USB",
+    settings: Mapping[str, Settings] | None = None,
 ) -> list[str]:
     """The consequence lines a turn-on or a live change is approved with: each
     channel's timer and envelope, then each output that is always live. ``link`` is what
-    lies between them and the computer."""
+    lies between them and the computer, and ``settings`` what each channel shows."""
     lines = []
     for channel, envelope in envelopes.items():
         lines.append(timer_note(channel, timer_s, change=change, link=link))
-        lines.append(envelope_note(row, channel, envelope, loads[channel]))
+        shows = (settings or {}).get(channel, {})
+        lines.append(envelope_note(row, channel, envelope, loads[channel], shows))
     lines.extend(f"{line}." for line in always_live)
     return lines
 

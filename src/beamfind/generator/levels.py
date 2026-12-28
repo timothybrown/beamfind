@@ -35,6 +35,10 @@ class GeneratorModelRow(ModelRow):
     # What an approved range lets change without asking.
     may_change: ClassVar[str] = "levels, frequency, shape and modulation"
 
+    def may_change_now(self, settings: Settings) -> str:
+        """The same with a channel at ``settings``, for a family where that differs."""
+        return self.may_change
+
     def __post_init__(self) -> None:
         if (
             not isinstance(self.channels, tuple)

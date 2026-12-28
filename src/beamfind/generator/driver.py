@@ -331,7 +331,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """``approval_notes`` of this generator, by the link that it has, and what
         ``currents`` can't say."""
         link = listed(self.can_fail)
-        lines = approval_notes(*terms, self.always_live(), change=change, link=link)
+        shows = {ch: current.settings for ch, current in currents.items()}
+        how = {"change": change, "link": link, "settings": shows}
+        lines = approval_notes(*terms, self.always_live(), **how)
         lines += self._unseen(currents) + self._rests(currents)
         return [*lines, *([self.approval_caveat] if self.approval_caveat else [])]
 
