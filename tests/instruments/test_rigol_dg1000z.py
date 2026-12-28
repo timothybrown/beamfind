@@ -259,6 +259,8 @@ SETTINGS = [
     ({}, of(burst_idle="low"), "Give burst=True with burst_idle, since the burst is off"),
     ({}, VARY, VARIES),
     (NOISY, of(fm=True), NOISYS),
+    # An OFF for a mode that's off could end the one that just came on.
+    ({}, of(sweep=False, burst=False, fm=True), "FM:STATe ON"),
     # The deviation is no more than the frequency at every step.
     (RADIO, of(frequency=2e3, fm_deviation=1e3), "FM 1000; FREQuency 2000"),
     (RADIO, of(fm_deviation=15e3, frequency=2e4), "FREQuency 20000; FM 15000"),

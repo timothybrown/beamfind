@@ -630,11 +630,8 @@ class SiglentSDG(TwoChannelGenerator):
     ) -> set[str]:
         """An owner's SDG2042X threw away what's sent of a mode while it's off. Each comes on
         as it was last used, so here also with another source, downwards, with a gate or as
-        AM. And an OFF for one ended the others."""
+        AM."""
         n = int(channel[2:])
-        others = [m for m in MODES if m != name] if name in MODES else []
-        if not value and any(current[mode] for mode in others):
-            return set()
         moved = super().write_setting(ctx, channel, name, value, current)
         if name == "sweep" and value:
             again = self._sweep(ctx, channel).get("sweep_mode")
