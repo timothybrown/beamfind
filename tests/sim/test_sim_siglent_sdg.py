@@ -7,7 +7,7 @@ from conftest import FakeClock
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
 
-ON = "SWWV STATE,ON"
+ON, GIVES = "SWWV STATE,ON", "BTWV STATE,ON"
 
 
 class Bench:
@@ -92,13 +92,22 @@ def test_a_setting_in_a_hurry_is_lost_a_turn_off_too(first, runs, between):
         ("SDG2042X", "BSWV FRQ,2000/SWWV STOP,9000", "FRQ,2000HZ"),
         ("SDG2042X", "SWWV STOP,9000/SWWV STATE,ON", "FRQ,1000HZ"),
         ("SDG2042X", f"{ON}/SWWV STOP,9000/BSWV WVTP,RAMP/{ON}", "FRQ,4750HZ"),
+        # A burst's timer always fits its cycles, and some parts do nothing beside others.
+        ("SDG2042X", f"BTWV TIME,5/{GIVES}", "PRD,0.01S STPS,0 TRSR,INT TIME,1"),
+        ("SDG2042X", f"{GIVES}/BTWV TIME,20", "PRD,0.02000099S TIME,20"),
+        ("SDG2042X", f"{GIVES}/BSWV FRQ,50/BSWV FRQ,99", "PRD,0.02000099S"),
+        ("SDG2042X", f"{GIVES}/BTWV TIME,INF/BTWV TRSR,INT", "TRSR,EXT TIME,INF"),
+        ("SDG2042X", f"{GIVES}/BTWV TRSR,MAN/BTWV PRD,1/BTWV TRSR,INT", "PRD,0.01S"),
+        ("SDG2042X", f"{GIVES}/BTWV TRSR,MAN/BTWV GATE_NCYC,GATE", "TRSR,INT PLRT,NEG"),
+        ("SDG2042X", f"{GIVES}/BTWV STPS,90/BTWV STATE,OFF/{GIVES}", "STPS,90 PHSE,90"),
+        ("SDG2042X", f"{GIVES}/{ON}/BTWV TIME,2/{GIVES}/SWWV STATE,OFF", "STATE,OFF"),
     ],
 )
 def test_it_clips_without_a_word_and_what_was_clipped_stays(model, settings, shown):
     b = Bench(model)
     b.sim.loses = False
     b.tell(*(f"C1:{setting}" for setting in settings.split("/")))
-    answer = b.ask("C1:BSWV?")
+    answer = b.ask("C1:BTWV?" if "BTWV" in settings else "C1:BSWV?")
     for part in shown.split():
         assert f",{part}," in f",{answer.partition(' ')[2]},", answer
     assert not {e.kind for e in b.sim.log} - {"set", "change", "ask", "ignored"}

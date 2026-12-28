@@ -242,7 +242,7 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ({"mode": AM}, None, "modulation is on", None),
         ({"mode": SWEEP}, (-2, 2), None, None),
         ({"mode": SWEEP, "sweep_source": "EXT"}, None, "a sweep is on that a", None),
-        ({"mode": BURST}, None, "a burst is on", None),
+        ({"mode": BURST, "burst_source": "EXT"}, None, "a burst is on", None),
         ({"shape": "NOISE"}, None, "how high noise goes", None),
         ({"shape": "ARB"}, None, "how high arb goes", None),
         ({"combined": True}, None, "other channel's signal", "CH1's Wave Combine"),
@@ -283,9 +283,7 @@ async def test_peaks_and_what_couples_the_channels(
         assert len(about) == (coupled is not None) and (
             not about or coupled in about[0]
         )
-        external = (
-            "mode" in panel and isinstance(panel, dict) and panel["mode"] == BURST
-        )
+        external = isinstance(panel, dict) and panel.get("burst_source") == "EXT"
         assert channel["external_inputs"]["burst"] is external
 
 

@@ -78,9 +78,11 @@ DC has an offset of its own (A). A pulse's delay changes the phase on a real one
 isn't modelled. Not yet settled on the bench.
 untested: sdg-shape-off-only
 
-Modes: a modulation or a burst is set at the panel only. While a mode is on, its answer has
-STATE,ON, its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind
-behind STATE, as A read. Else it's only STATE,OFF. Not yet settled on the bench.
+Modes: a modulation is set at the panel only. While a mode is on, its answer has STATE,ON,
+its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind behind STATE, as
+A read. Else it's only STATE,OFF. Only one of the three is on at a time: one that comes on
+ends the others without a word, and STATE,OFF for any of them ends whichever is on (A). Not
+yet settled on the bench.
 
 Sweep: what's sent of it while it's off is thrown away without a word, as B found. A's took
 it, so this is the harder side. It comes on with the settings that it had last (A), and
@@ -91,6 +93,17 @@ frequency reads as the middle of the two, and a new one moves both (A, and C for
 Guess: the stop decides whether the levels halve. With an outside source the answer has EDGE
 in place of TRMD (A), and with newer = True a centre, a span and more, as C's. MTRIG starts
 one if its source is MAN (PG p. 26). Not yet settled on the bench.
+
+Burst: what's sent of it while it's off is thrown away (A and B), and it comes on with the
+settings that it had last (A). It takes every waveform but DC and noise (UM p. 75 has noise
+with a gate, and A's refused it). The number of cycles goes up to 1,000,000 (DS p. 11, and A,
+where UM p. 79 has 50,000). INF turns the source to EXT, and INT does nothing until there's a
+number again (A). A gate turns MAN to INT, and TIME does nothing then (A). PRD is there with
+INT only, and does nothing otherwise (A). With INT it's at least as long as the cycles and
+0.99 us, or gets that long without a word and stays so (UM p. 79). A read two periods and
+0.99 us with a gate. Guess: more cycles and a lower frequency lengthen it too. STPS is the
+waveform's phase (A). A pulse has none. MTRIG starts one if its source is MAN (PG p. 47). With
+newer = True a COUNTER is there with MAN, as B read. Not yet settled on the bench.
 
 One trigger for both: with TRDUCH on, a manual trigger for one channel starts the other one's
 too, if that waits for one (PG p. 60, for the SDG2000X only). The notes in
