@@ -156,7 +156,7 @@ Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-1
 |---|---|---|
 | `dvm_measure` | CONFIGURE | Sets the function, range and speed that Claude asks for, and takes readings with their unit. **It overwrites what you set at the panel.** |
 | `dvm_read` | PASSIVE | Takes a reading in whatever the meter is set to. It sends the meter nothing, and the reading has no unit. |
-| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading and whether other programs were locked out during the last call. It asks the meter nothing. |
+| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading, which terminals the last `dvm_measure` was from, and whether other programs were locked out during the last call. It asks the meter nothing. |
 
 ### Measure with a unit
 
@@ -170,6 +170,7 @@ For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"VDC","range":"10V"}
 - **How long it takes:** about 1.2 s for each reading at 10 power line cycles and 5 s at 100, and with the filter 0.8 s more in AC and 0.65 s in DC (p. 3-11). Of that, 0.75 s is Beamfind making sure that no older reading waits in the meter. Each call takes about 1 s more at its start, so that no measurement from before is still under way. <!-- untested: hp3456a-quick-first --> The first call on a connection first waits for one reading, up to 5 s. No new reading begins after 60 s.
 - **What you chose at the panel is gone.** Beamfind can't ask the meter what it was, so it can't warn you or put it back. That includes math, ratio, the filter, auto zero, the settling delay, the readings per trigger and reading storage, which are off or at their usual values now.
 - **Afterwards the meter measures by itself,** in the function, range, speed, filter and auto zero of the call. Its panel is locked but for **LOCAL**, which gives it back to you (p. 3-19).
+- **Front or rear terminals:** each result says which ones the meter measured, by its FRONT/REAR switch (p. 3-27), and tells you if the switch has moved since the last `dvm_measure`. On the wrong side a reading looks like any other, but comes from the terminals that your leads aren't on. If the meter doesn't answer, the reading still counts, and `terminals` is null. `dvm_read` can't tell, since it sends the meter nothing. We haven't tried this on a real 3456A yet. <!-- untested: hp3456a-terminals -->
 - **Leave the panel alone during the call.** A key pressed then could change a reading, and Beamfind can't notice.
 - **The meter confirms no setting.** An E and a number on its display (p. 3-4) means that it refused something. The manual doesn't say whether it can still measure then, in other settings than asked. So look at the display: does it show the function, and no error? <!-- untested: hp3456a-refused-code -->
 - **If the connection breaks,** the meter may be left waiting for a trigger. Press **LOCAL**, then **INT**, or call `dvm_measure` again.

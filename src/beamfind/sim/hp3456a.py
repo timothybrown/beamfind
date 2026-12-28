@@ -28,7 +28,7 @@ class Sim3456A:
     out but for its end, and ``gives`` has others by function code. One takes ``takes_s``
     at 10 power line cycles. Without ``restarts`` it ignores a single trigger while it
     measures. ``refuses`` are codes that this meter doesn't take, and
-    ``error`` is whether its display shows one."""
+    ``error`` is whether its display shows one. ``front`` is its FRONT/REAR switch."""
 
     def __init__(self, *, clock: Callable[[], float], takes_s: float = 0.4) -> None:
         self._clock = clock
@@ -38,6 +38,7 @@ class Sim3456A:
         self.restarts = True
         self.refuses: set[bytes] = set()
         self.error = False
+        self.front = True
         self.spoils = b"7"  # what a digit becomes in a reading that a message meets
         self.settings: dict[str, float] = {
             **dict.fromkeys(("S", "M", "FL", "RS", "SO", "P"), 0),
@@ -136,7 +137,7 @@ class Sim3456A:
 
     def _code(self, code: str, digit: int) -> None:
         if code == "SW":
-            self._switch = b"1"
+            self._switch = b"1" if self.front else b"0"
             return
         self.settings[code] = digit
         if code == "T" and digit == 3 and self._ends is not None and not self.restarts:
