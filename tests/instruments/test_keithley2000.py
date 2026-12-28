@@ -284,7 +284,11 @@ async def test_what_a_number_means(
         assert wrong.readings == [] and "in AAC" in wrong.reason
 
 
-@pytest.mark.parametrize("state", ["INT", "EXT", "?", "closed", "pair", "unknown"])
+# What a noisy cable, or a card that answers in another way, may give for channel 2.
+DAMAGED = ("#", "", "(@,11)", "@11)", "(@11", "(@2:11)")
+
+
+@pytest.mark.parametrize("state", ["INT", "EXT", "?", "closed", "pair", *DAMAGED])
 async def test_no_relay_moves(tmp_path, state):
     """In a scan there's only the status, and with a channel closed the function stays."""
     scans = state in ("INT", "EXT", "?")
@@ -293,9 +297,9 @@ async def test_no_relay_moves(tmp_path, state):
         sim.card = state != "EXT"  # another box can scan without one
         sim.scan = state if scans else "NONE"
         sim.values["TRIG:SOUR"] = "TIM" if scans else "IMM"
-        sim.closed = {"closed": {2, 11}, "pair": {2, 7}}.get(state, {11})
-        if state == "unknown":
-            sim.garbled = {"ROUT:MULT:CLOS:STAT": "?"}
+        sim.closed = {11} if scans else {2, 7} if state == "pair" else {2, 11}
+        if state in DAMAGED:
+            sim.garbled = {"ROUT:MULT:CLOS:STAT": state}
         start = len(rig.lines)
         calls = (
             lambda: configure(rig, function="ohms_4w"),

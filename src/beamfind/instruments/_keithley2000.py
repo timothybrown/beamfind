@@ -453,11 +453,11 @@ class Keithley2000(NoCurrentMeter):
 
     # untested: k2000-card-partner
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        if form.wire == "FUNCtion" and (closed := self._closed(ctx)):
+        if form.wire == "FUNCtion" and (closed := self._closed(ctx)) is not None:
             raise ToolError(
-                f"Beamfind doesn't change the function while the scanner card has a channel"
-                f" closed ({closed}): that could switch the channel's partner too, whatever"
-                " is wired there.",
+                "Beamfind doesn't change the function while the scanner card has a channel"
+                f" closed, or may have one (the meter gave {closed!r}): that could switch the"
+                " channel's partner too, whatever is wired there.",
                 unit=self.unit.name,
                 next_step=(
                     "leave function out if it's the right one already. Otherwise have the"
@@ -466,16 +466,16 @@ class Keithley2000(NoCurrentMeter):
             )
         super().before_write(ctx, form)
 
-    def _closed(self, ctx: SequenceContext) -> str:
-        """The card's closed channels as the meter gives them, or "" for none. 11 is the
-        relay that chooses between two and four wires (p. 5-34)."""
+    def _closed(self, ctx: SequenceContext) -> str | None:
+        """What the meter says of the card's closed channels, or None if that's exactly how
+        it says that there are none. 11 is the relay that chooses between two and four
+        wires (p. 5-34)."""
         if self._card is None:
             self._card = ctx.query("card").strip() != "0"
         if not self._card:
-            return ""
+            return None
         said = ctx.query("channels").strip()
-        known = re.fullmatch(r"\(@[\d,: ]*\)", said)
-        return said if not known or {*re.findall(r"\d+", said)} - {"11"} else ""
+        return None if said in ("(@)", "(@11)") else said
 
     # What a result says about its number
 
@@ -518,8 +518,8 @@ class Keithley2000(NoCurrentMeter):
             f"The bench file says of the amps jack: {self.unit.wiring['current']}. That"
             f" jack {self.jack_conducts}. Check the wiring."
         )
-        if closed := self._closed(ctx):
-            ctx.note(f"The scanner card has channels closed: {closed}.")
+        if (closed := self._closed(ctx)) is not None:
+            ctx.note(f"The scanner card has channels closed, or may have: {closed!r}.")
         return result
 
     # The tools

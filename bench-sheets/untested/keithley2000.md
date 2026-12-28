@@ -19,8 +19,8 @@
 ## k2000-card-partner
 
 - **What we do:** While a scanner card has a channel closed, Beamfind doesn't change the function.
-- **What isn't known:** Whether a change of function to 4-wire ohms closes the channel's partner at once, or only the next closing does (UM pp. 3-24 and 5-32).
-- **What settles it:** With nothing on the card's terminals, close channel 2 with the CLOSE key, send `FUNC "FRES"` and listen for a relay. `ROUT:MULT:CLOS:STAT?` shows what's closed. Then `FUNC "VOLT:DC"`, and press OPEN.
+- **What isn't known:** Whether a change of function to 4-wire ohms closes the channel's partner at once, or only the next closing does (UM pp. 3-24 and 5-32). Nor how the meter says that no channel is closed: only `(@)` and `(@11)` count, and after any other answer the function stays too.
+- **What settles it:** With nothing on the card's terminals, close channel 2 with the CLOSE key, send `FUNC "FRES"` and listen for a relay. `ROUT:MULT:CLOS:STAT?` shows what's closed. Then `FUNC "VOLT:DC"`, press OPEN, and ask it once more.
 - **If it turns out fine:** Take `before_write` and its sentence in the description of `configure` out.
 
 ## k2000-cable
