@@ -1,0 +1,157 @@
+[
+  {
+    "header": "CLOSE",
+    "group": "Standard",
+    "page": "69"
+  },
+  {
+    "header": "OPEN",
+    "group": "Standard",
+    "page": "69"
+  },
+  {
+    "header": "VIEW",
+    "group": "Standard",
+    "page": "70"
+  },
+  {
+    "header": "CTYPE",
+    "group": "Standard",
+    "page": "70"
+  },
+  {
+    "header": "CRESET",
+    "group": "Standard",
+    "page": "71"
+  },
+  {
+    "header": "CPAIR",
+    "group": "Standard",
+    "page": "64"
+  },
+  {
+    "header": "CMON",
+    "group": "Standard",
+    "page": "72"
+  },
+  {
+    "header": "SLIST",
+    "group": "Standard",
+    "page": "73"
+  },
+  {
+    "header": "STEP",
+    "group": "Standard",
+    "page": "74"
+  },
+  {
+    "header": "CHAN",
+    "group": "Standard",
+    "page": "74"
+  },
+  {
+    "header": "DMODE",
+    "group": "Digital",
+    "page": "75"
+  },
+  {
+    "header": "DWRITE",
+    "group": "Digital",
+    "page": "76"
+  },
+  {
+    "header": "DREAD",
+    "group": "Digital",
+    "page": "76"
+  },
+  {
+    "header": "DELAY",
+    "group": "Digital",
+    "page": "77"
+  },
+  {
+    "header": "DBW",
+    "group": "Digital",
+    "page": "77"
+  },
+  {
+    "header": "DBR",
+    "group": "Digital",
+    "page": "77"
+  },
+  {
+    "header": "RESET",
+    "group": "System",
+    "page": "78"
+  },
+  {
+    "header": "TEST",
+    "group": "System",
+    "page": "78"
+  },
+  {
+    "header": "ID?",
+    "group": "System",
+    "page": "79"
+  },
+  {
+    "header": "STATUS",
+    "group": "System",
+    "page": "79"
+  },
+  {
+    "header": "STORE",
+    "group": "System",
+    "page": "80"
+  },
+  {
+    "header": "RECALL",
+    "group": "System",
+    "page": "80"
+  },
+  {
+    "header": "ERROR",
+    "group": "System",
+    "page": "81"
+  },
+  {
+    "header": "MASK",
+    "group": "System",
+    "page": "81"
+  },
+  {
+    "header": "OLAP",
+    "group": "System",
+    "page": "82"
+  },
+  {
+    "header": "EHALT",
+    "group": "System",
+    "page": "82"
+  },
+  {
+    "header": "DISP",
+    "group": "System",
+    "page": "83"
+  },
+  {
+    "header": "DON",
+    "group": "System",
+    "page": "83"
+  },
+  {
+    "header": "DOFF",
+    "group": "System",
+    "page": "83"
+  },
+  {
+    "header": "LOCK",
+    "group": "System",
+    "page": "83"
+  },
+  {
+    "header": "REV",
+    "group": "System",
+    "page": "SM 3-13"
+  }
+]

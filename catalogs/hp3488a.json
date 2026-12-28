@@ -1,0 +1,207 @@
+{
+  "model": "hp3488a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "03488-90003",
+  "notes": "None goes out as a direct command, since a relay may move only as part of what the bench file names. Use <unit>_select and <unit>_open_all, and <unit>_status to ask.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "ID?",
+      "page": "79",
+      "group": "System",
+      "description": "Asks for the model, HP3488A. It has no serial number and tells no firmware here.",
+      "pattern": "ID",
+      "query": {
+        "wire": "ID?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["ID?"]}
+      }
+    },
+    {
+      "id": "card.type",
+      "header": "CTYPE",
+      "page": "70",
+      "group": "Standard",
+      "description": "Asks which card a slot has. The answer isn't exact: a 44477A says 44471, and a 44478A says 44472.",
+      "pattern": "CTYPE",
+      "set": {
+        "wire": "CTYPE",
+        "effect": "PASSIVE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 5}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["CTYPE"]}
+      }
+    },
+    {
+      "id": "card.pair",
+      "header": "CPAIR",
+      "page": "64",
+      "group": "Standard",
+      "description": "Asks which cards are paired, so that one command moves a relay on both. Beamfind never pairs any.",
+      "pattern": "CPAIR",
+      "set": {
+        "wire": "CPAIR",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["CPAIR"]}
+      }
+    },
+    {
+      "id": "system.revision",
+      "header": "REV",
+      "page": "SM 3-13",
+      "group": "System",
+      "description": "Asks for the date of the firmware: the year less 1960, then the week. It's in the service manual, 03488-90012, alone.",
+      "pattern": "REV",
+      "set": {
+        "wire": "REV",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {
+          "hp3488a": {
+            "REV": "03488-90012 p. 3-13"
+          }
+        }
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "ERROR",
+      "page": "81",
+      "group": "System",
+      "description": "Asks for the error register and clears it. It's a sum: 1 an unknown command, 2 one that can't be done, 4 a trigger too fast, 8 a relay that didn't move, 16 the mains voltage.",
+      "pattern": "ERROR",
+      "set": {
+        "wire": "ERROR",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it, before and after it moves a relay: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["ERROR"]}
+      }
+    },
+    {
+      "id": "channel.view",
+      "header": "VIEW",
+      "page": "70",
+      "group": "Standard",
+      "description": "Asks whether a relay is open or closed, which is what it was told to be. On a digital card it can turn an output into an input, so it goes to relay cards only.",
+      "pattern": "VIEW",
+      "set": {
+        "wire": "VIEW",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["VIEW"]}
+      }
+    },
+    {
+      "id": "channel.close",
+      "header": "CLOSE",
+      "page": "69",
+      "group": "Standard",
+      "description": "Closes a relay. It opens no other, except on a 44472A, where a group has one closed at most.",
+      "pattern": "CLOSE",
+      "set": {
+        "wire": "CLOSE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["CLOSE"]}
+      }
+    },
+    {
+      "id": "channel.open",
+      "header": "OPEN",
+      "page": "69",
+      "group": "Standard",
+      "description": "Opens a relay. The unit doesn't check that it did.",
+      "pattern": "OPEN",
+      "set": {
+        "wire": "OPEN",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["OPEN"]}
+      }
+    },
+    {
+      "id": "card.reset",
+      "header": "CRESET",
+      "page": "71",
+      "group": "Standard",
+      "description": "Opens every relay of a card, and on a 44470A and a 44471A checks that each did.",
+      "pattern": "CRESET",
+      "set": {
+        "wire": "CRESET",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 5}],
+        "internal": "only the driver sends it, and to relay cards only: use <unit>_open_all",
+        "manual_by_profile": {"hp3488a": ["CRESET"]}
+      }
+    },
+    {
+      "id": "display.text",
+      "header": "DISP",
+      "page": "83",
+      "group": "System",
+      "description": "Shows a text on the display. The text ends at a colon, a semicolon or a number sign, and what follows would be a command.",
+      "pattern": "DISP",
+      "set": {
+        "wire": "DISP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 125}],
+        "internal": "only the driver sends it, after it has checked each character: use <unit>_message",
+        "manual_by_profile": {"hp3488a": ["DISP"]}
+      }
+    },
+    {
+      "id": "display.on",
+      "header": "DON",
+      "page": "83",
+      "group": "System",
+      "description": "Gives the display back after a text.",
+      "pattern": "DON",
+      "set": {
+        "wire": "DON",
+        "effect": "CONFIGURE",
+        "internal": "only the driver sends it: use <unit>_message with an empty text",
+        "manual_by_profile": {"hp3488a": ["DON"]}
+      }
+    },
+    {
+      "refused": "never sent because it moves relays that nobody names in the call. Use <unit>_select, or <unit>_open_all to open everything",
+      "commands": ["SLIST", "STEP", "CHAN", "RESET", "RECALL"]
+    },
+    {
+      "refused": "never sent because it overwrites one of the setups that the user has stored",
+      "commands": ["STORE"]
+    },
+    {
+      "refused": "never sent because it's for a digital card, whose lines can drive anything that's wired to them. Beamfind doesn't use those cards",
+      "commands": ["DMODE", "DWRITE", "DREAD", "DBW", "DBR"]
+    },
+    {
+      "refused": "never sent because it can lock the panel, blank its display or hold up every instrument on the bus",
+      "commands": ["OLAP", "EHALT", "LOCK", "DELAY", "DOFF"]
+    }
+  ]
+}
