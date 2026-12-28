@@ -470,6 +470,54 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 - **If the load doesn't answer,** check at the panel that its protocol is SCPI and its baud rate is 115200 (the first manual above, p. 19).
 - **Not supported yet:** turning SHORT or remote sense on, dynamic mode, the battery and protection test programs, triggers, parallel loads, slew rates, ranges, a start voltage, saved setups and reset. No direct command can change a setting. `command_query` sends the verified queries. Apart from `*IDN?`, they get data only while the load is in remote.
 
+### BK Precision 8500 (`bk_8500` driver)
+
+| Model | Volts | Amps | Watts | Bench-checked firmware |
+|---|---:|---:|---:|---|
+| `8500` | 120 | 30 | 300 | — |
+| `8502` | 500 | 15 | 300 | — |
+| `8510` | 120 | 120 | 600 | — |
+| `8512` | 500 | 30 | 600 | — |
+| `8514` | 120 | 240 | 1,200 | — |
+| `8518` | 60 | 240 | 1,200 | — |
+| `8520` | 120 | 240 | 2,400 | — |
+| `8522` | 500 | 120 | 2,400 | — |
+| `8524` | 60 | 240 | 5,000 | — |
+| `8526` | 500 | 120 | 5,000 | — |
+
+**We haven't tested this driver on a real load yet.** Its commands and ratings come from BK's *8500 Series DC Electronic Loads* user manual (version 032218, pp. 16 and 17 for the ratings). **Never plug an ordinary RS-232 cable into it:** that can damage it (p. 46). [Its page](guide/bk-8500.md) says what it takes, and how to use and stop it.
+
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **It shuts itself off only above its volts.** At its amps and watts it holds and goes on drawing (pp. 43 and 44).
+- **To help confirm yours,** run its [bench sheet](bench-sheets/bk-8500.md) with Claude.
+- **Not supported:** the newer 8500B, SHORT, lists, transients, the battery test and its own timer.
+
+### ITECH IT8500+ (`itech_it8500` driver)
+
+| Model | Volts | Amps | Watts | Lowest resistance | Bench-checked firmware |
+|---|---:|---:|---:|---:|---|
+| `IT8511+` | 120 | 30 | 150 | 0.05 Ω | — |
+| `IT8511A+` | 150 | 30 | 150 | 0.1 Ω | — |
+| `IT8511B+` | 500 | 10 | 150 | 0.5 Ω | — |
+| `IT8512+` | 120 | 30 | 300 | 0.05 Ω | — |
+| `IT8512A+` | 150 | 30 | 300 | 0.05 Ω | — |
+| `IT8512B+` | 500 | 15 | 300 | 0.3 Ω | — |
+| `IT8512C+` | 120 | 60 | 300 | 0.05 Ω | — |
+| `IT8512H+` | 800 | 5 | 300 | 2 Ω | — |
+| `IT8513A+` | 150 | 60 | 400 | 0.1 Ω | — |
+| `IT8513B+` | 500 | 30 | 600 | 0.05 Ω | — |
+| `IT8513C+` | 120 | 120 | 600 | 0.05 Ω | — |
+| `IT8514B+` | 500 | 60 | 1,500 | 0.05 Ω | — |
+| `IT8514C+` | 120 | 240 | 1,500 | 0.05 Ω | — |
+| `IT8516C+` | 120 | 240 | 3,000 | 0.05 Ω | — |
+
+**We haven't tested this driver on a real load yet.** Its commands come from ITECH's *IT8500+ Series Frame Format* guide (8500-401, version 1.1), and the one that asks for its name from BK's manual (p. 69). The ratings are from ITECH's *IT8500plus Series User Manual* (version 2.2, pp. 50 to 63), but for the IT8511A+'s lowest resistance, where its data sheet has the stricter number. **Never plug an ordinary RS-232 cable into one,** except an IT8513B+, IT8514B+, IT8514C+ or IT8516C+: that can damage it (p. 65). [Its page](guide/bk-8500.md) is the BK's.
+
+- **It needs your word first,** as the BK does.
+- **It shuts itself off at volts and amps,** and holds at its watts (pp. 41 and 42). **Before its first turn-on, [check the amps shutoff at its panel](guide/bk-8500.md#read-this-first).** Nobody has checked the unit of that command yet.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/bk-8500.md) with Claude.
+- **Not supported:** its other protocol (SCPI), and what's missing for the BK.
+
 ## Roadmap
 
 There are no dates.

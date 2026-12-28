@@ -66,7 +66,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Put it back, and the report
 
-16. **Every lead is off.** `meter_configure(function="dc_volts", range="auto")`, then `bench_release(instruments=["meter"])`. Over RS-232 the person waits with their own settings until step 25, if they do part 6. Otherwise they press **LOCAL** and put back the settings they wrote down, at the panel. The trigger is left at one immediate reading.
+16. **Every lead is off.** `meter_configure(function="dc_volts", range="auto")`, then `bench_release(instruments=["meter"])`. The person waits with their own settings until step 25, which everybody does. The trigger is left at one immediate reading.
 17. Fill in the form in [result.md](result.md) and call `bench_report`. If it names queries that are missing, do what its `next` says: they change no setting. **Don't give the link yet.**
 
 ## Part 5: an old answer, after the report
@@ -91,4 +91,4 @@ Every lead is still off. These steps show what the manual leaves open, and what 
 
 ## At the very end
 
-25. `meter_configure(function="dc_volts", range="auto", nplc=10)`, then `bench_release(instruments=["meter"])`, and the person presses **LOCAL** once more if `Rmt` is lit. **They put back the settings they wrote down, at the panel,** if they haven't yet. Only then does any lead go back where the bench file says it belongs. The link comes last, as [result.md](result.md) says.
+25. `meter_configure(function="dc_volts", range="auto", nplc=10)`, then `bench_release(instruments=["meter"])`, and the person presses **LOCAL** once more if `Rmt` is lit. **They put back the settings they wrote down, at the panel.** Only then does any lead go back where the bench file says it belongs. The link comes last, as [result.md](result.md) says.

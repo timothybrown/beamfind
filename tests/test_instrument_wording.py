@@ -66,6 +66,8 @@ async def test_instrument_wording(tmp_path):
         "keithley197",
         "keithley195",
         "keithley2000",
+        "bk_8500",
+        "itech_it8500",
     }
     assert {*families.values(), *off_bench} == {
         driver.model for driver in load_drivers(None).values()

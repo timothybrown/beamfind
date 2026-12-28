@@ -21,7 +21,7 @@ The short version is worth sending by itself.
 ## What you need
 
 - The generator, already in Beamfind's bench file, by its network port. If it isn't there, type `/mcp__beamfind__setup` first.
-- **Bench limits of −1 V to +1 V or wider for CH2, and for CH1 −1 V to +5 V or wider, with the load `high_z`.** The short version needs only −1 V to +1 V for both. Step 1 checks.
+- **Bench limits of −1 V to +1 V or wider for CH2, and for CH1 −4 V to +5 V or wider, with the load `high_z`.** The short version needs only −1 V to +1 V for both. Step 1 checks.
 - **A scope** with two inputs at 1 MΩ that can wait for a single event, and two BNC cables. Set its probe factor to 1X. No 50 Ω terminator anywhere.
 - **If you have one, for step 18:** a signal of 3.3 to 5 V that you can switch on and off, such as a small supply, and a BNC cable for it.
 
@@ -106,11 +106,11 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Expect:** CH1 `off`, CH2 `on`.
 - **Ask:** "Is CH1's key dark and CH2's lit? Is input 2 still at 0.5 V?"
 
-**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a no, use `gen_output_off()`. Then `bench_safe()`.
+**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a yes, `bench_safe()`. On a no, `gen_output_off()` instead.
 - **Expect:** both channels `off`.
 - **Ask:** "Are both keys dark?"
 
-**11. The timer. Prompt.** As step 6, with `timer_s=60`. Then don't touch anything.
+**11. The timer. Prompt.** `gen_configure(channel="CH1", frequency=1000)`, then as step 6, with `timer_s=60`. Then don't touch anything.
 - **Expect:** both go off by themselves after about a minute. `gen_status()` then says `off` for both.
 - **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
 - **If not:** `gen_output_off()`, and **Stop** if a key is still lit.
@@ -159,7 +159,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - Ask the person to put Sync back as it was, and the cable back on CH1.
 
 **16. A level or a frequency that changes while it's on.** Beamfind refuses each of these, so the person does it at the panel. <!-- untested: dg1000z-levels-off-only --> <!-- untested: dg1000z-step-off-only --> Both off.
-- **First,** `gen_configure(channel="CH1", shape="dc", offset=0.5)`. Then the person presses CH1's Output key. The scope shows 0.5 V.
+- **First,** `gen_configure(channel="CH1", shape="dc", offset=0.5)`. Wait a second, since a key pressed too soon may still bring the old signal. Then the person presses CH1's Output key. The scope shows 0.5 V.
 - **At the scope,** 2 V and 10 ms a division, and the trigger to a single event.
 - **Four levels.** For each one the person sets the trigger first. Then they press **Offset/LoLevel** at the generator until **Offset** is highlighted, type the new value on its number keys, and choose **VDC**. The voltage then changes in one go:
 
@@ -171,7 +171,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
   | d | 0 V | −4 V | less than −5 V, falling |
 
 - **Ask, after each one:** "Did the scope trigger? If it did, how far did the voltage go, and for how long?" An owner's generator dropped to 0 V for about 40 ms near 2 V, and once went to −10 V on the way to −5 V.
-- **Then a frequency.** `gen_output_off()`, then `gen_configure(channel="CH1", shape="sine", frequency=9000000, amplitude=0.5, offset=0)`. The person presses CH1's Output key again, and sets the scope to 0.2 V a division, waiting for more than 0.5 V, rising.
+- **Then a frequency.** `gen_output_off()`, then `gen_configure(channel="CH1", shape="sine", frequency=9000000, amplitude=0.5, offset=0)`. After a second the person presses CH1's Output key again, and sets the scope to 0.2 V a division, waiting for more than 0.5 V, rising.
 - **Ask:** "Set the frequency at the generator to 11 MHz. Did the scope trigger?" Then: "Set the scope's trigger to auto, at 100 ms a division, and the frequency back to 9 MHz. Did the band on the screen break off for a moment?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
@@ -199,7 +199,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 7: over USB, if you like
 
-**20. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
+**20. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. Rigol's guide has `1ab1` and `0642`.
 
 **21. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.

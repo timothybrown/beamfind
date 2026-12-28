@@ -48,7 +48,7 @@
 
 - **What we do:** Only a meter that calls itself `SDM3055-SC` or `SDM3065X-SC` is asked whether its scanner card is on. While it is, or if the answer makes no sense, Beamfind gives only the meter's status.
 - **What isn't known:** Whether a meter without a card answers `ROUT:STAT?`, what an SDM3055 with a card added later calls itself, and what `READ?` gives while the card is on.
-- **What settles it:** The sheet, step 15 on a meter with a card, with the name that it gives in step 1, and "After the report" on one without.
+- **What settles it:** The sheet, step 15 on a meter with a card, with the name that it gives in step 1, and "After the report" on one without. No step yet for `READ?`, since Beamfind doesn't send it while the card is on.
 - **If it turns out fine:** If every meter answers, ask each of them, and take `card` out of the rows and the page's last paragraph with it.
 
 ## sdm-usb-ids
