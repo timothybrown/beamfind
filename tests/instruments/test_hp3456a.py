@@ -514,6 +514,42 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
         assert b.state.generation == connection + lost
 
 
+@pytest.mark.parametrize(
+    ("comes", "expected"),
+    [  # after each trigger: seconds, and what
+        ([(0.009, b"+1999999.E+9")] * 2, None),
+        ([(0.009, b"+1999999.E+9"), (0.4, b"+0.998000E+3")], 998.0),
+        ([(0.4, b"-0.980000E+8")], -9.8e7),
+        ([(0.009, b"+0.998000E+3")], "sooner than it can measure"),
+        (
+            [(0.009, b"+1999999.E+9"), (0.009, b"+0.998000E+3")],
+            "sooner than it can measure",
+        ),
+    ],
+)
+async def test_an_overload_may_come_at_once_and_a_number_may_not(
+    tmp_path, comes, expected
+):
+    """With open leads in ohms a real one sends an overload after 9 ms."""
+    async with bench(tmp_path) as b:
+        say, orders = b.meter.say, list(comes)
+
+        def speak(size, wait_s):
+            if b.meter.written[-1:] != [message("F4R3W10STIW6STG", "T3")]:
+                return say(size, wait_s)
+            b.meter.panel(running=False)  # that was the measurement
+            return (orders[0][0], orders.pop(0)[1] + b"\r\n", True) if orders else None
+
+        b.meter.say = speak
+        result = await b.call("dvm_measure", function="OHMS_2WIRE", range="1kohm")
+        assert orders == []
+        if isinstance(expected, str):
+            assert result.is_error and expected in text(result)
+            return
+        assert value(result) == expected
+        assert ("negative" in text(result)) is (expected == -9.8e7)
+
+
 # What is wrong with the entry -> what the check says.
 ANOTHER = ENTRY.replace("units.dvm", "units.dvm2")
 METER = (Path(__file__).parents[1] / "fixtures" / "meter.toml").read_text()

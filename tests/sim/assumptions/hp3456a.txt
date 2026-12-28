@@ -8,7 +8,14 @@ A reading: a sign, seven digits with a point, E, a sign and one digit, then CR a
 the end of the message (p. 3-25). On the 10 V range the point comes one digit later.
 Settled on the bench (2026-12-25) for one meter, in DC volts.
 
-An overload: 1999999.E9 with either sign (p. 3-25). Not yet settled on the bench.
+An overload: 1999999.E9 with either sign (p. 3-25). One came as +1999999.E+9, in ohms. Settled on
+the bench (2026-12-28) for one meter.
+
+On a fixed range of ohms with open leads the overload came 9 ms after the trigger, at 10 power
+line cycles. Settled on the bench (2026-12-28) for one meter. The pretend one takes its usual time.
+
+In autorange with open leads in ohms it gave about -92 to -100 megohms, and no overload. Settled on
+the bench (2026-12-28) for one meter.
 
 Several readings for one trigger come as one message, with commas between them (p. 3-25).
 Not yet settled on the bench.

@@ -173,6 +173,11 @@ OHMS_NOT_CHECKED = (
     "By its manual the meter sends ohms, not kilohms, but no one has checked that on a"
     " real 3456A yet. Compare the value with the display."
 )
+NEGATIVE_OHMS = (
+    "A negative value in ohms is no resistance. A large one, such as -100 megohms, means that"
+    " nothing is connected or that it's beyond the range. One close to 0 is the meter's own"
+    " error."
+)
 # untested: hp3456a-refused-code
 NOT_CONFIRMED = (
     "The meter confirms no setting. Ask the user whether its display shows this function,"
@@ -498,18 +503,24 @@ class HP3456A(MeterDriver):
                 raise NothingHeard(
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
                 ) from silent
-        self._hold(ctx, settings)
-        began = ctx.clock()
-        ctx.send_codes([*settings, "code.t3"])
-        # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
-        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
-        value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
-        # Had the meter refused a code and with it the trigger, it might send its last
-        # reading once more, 96 ms after the message. No measurement of 10 power line
-        # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
-        # there only NOT_CONFIRMED says it.
-        # untested: hp3456a-refused-code
-        if args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60:
+        for again in (False, True):
+            self._hold(ctx, settings)
+            began = ctx.clock()
+            ctx.send_codes([*settings, "code.t3"])
+            # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
+            # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
+            value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
+            # Had the meter refused a code and with it the trigger, it might send its last
+            # reading once more, 96 ms after the message. No measurement of 10 power line
+            # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
+            # there only NOT_CONFIRMED says it.
+            # untested: hp3456a-refused-code
+            early = args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60
+            # But an overload can: with open leads in ohms one came after 9 ms (bench
+            # 2026-12-28). So that's ordered once more, and believed if it comes again.
+            if value is not None or again or not early:
+                break
+        if early and value is not None:
             raise NothingHeard(
                 f"{self.unit.name} sent a reading sooner than it can measure one, so it"
                 f" isn't the one that was ordered. {LOOK_AT_IT}"
@@ -569,6 +580,8 @@ class HP3456A(MeterDriver):
         unit = _FUNCTIONS[args.function][1]
         if unit == "ohm":
             taken.notes.append(OHMS_NOT_CHECKED)
+            if any((reading.value or 0) < 0 for reading in taken.readings):
+                taken.notes.append(NEGATIVE_OHMS)
         if args.function in _AC and not args.filtered:
             taken.notes.append(FILTER_OFF)
         elif args.function not in _AC and not args.autozero:  # AC keeps its accuracy
