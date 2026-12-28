@@ -658,13 +658,13 @@
       "header": "<channel>:BursTWaVe TIME",
       "page": "47",
       "group": "Burst Wave Command",
-      "description": "How many cycles a burst has. INF, a burst without an end, is never sent. The highest is 50,000 by the user manuals (SDG2000X p. 79, SDG1000X p. 75) and 1,000,000 by the data sheets (p. 11).",
+      "description": "How many cycles a burst has, up to 1,000,000 (data sheets p. 11, and two owners' generators took it). The user manuals have 50,000 (SDG2000X p. 79, SDG1000X p. 75). INF, a burst without an end, is never sent.",
       "pattern": "C<n>:BTWV TIME",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": "C{n}:BTWV TIME,",
         "effect": "CONFIGURE",
-        "args": [{"name": "cycles", "type": "int", "min": 1, "max": 50000}],
+        "args": [{"name": "cycles", "type": "int", "min": 1, "max": 1000000}],
         "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
         "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV TIME,", "C2:BTWV TIME,"]}
       }

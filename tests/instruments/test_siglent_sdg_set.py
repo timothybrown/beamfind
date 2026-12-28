@@ -60,7 +60,7 @@ UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
 EACH, FIVE = of(mode=BURST), of(burst=True, burst_cycles=5)
 TEN, MANUAL = EACH | of(burst_cycles=10, burst_period=0.02), of(burst_source="MAN")
 AGAIN = of(burst_gated=True, burst_source="EXT", burst_cycles=None, phase=90.0)
-LATE = of(burst_count=50, burst_delay=100.0)
+LATE, MANY = of(burst_count=50, burst_delay=100.0), of(burst=True, burst_cycles=10**6)
 AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,MAN COUNT,1 DLAY,0 STPS,0"
 AGAINS += " TRSR,INT"
 WAITS, TIMED = of(sweep_source="MAN"), of(trigger_source="timer")
@@ -113,6 +113,7 @@ SETTINGS = [
     ("CH1", {}, FIVE, "STATE,ON TRSR,MAN STPS,0 TIME,5", MANUAL),
     ("CH1", TEN, FIVE, "STATE,ON TIME,5", of(burst_source="INT")),
     ("CH2", AGAIN | LATE, TIMED | of(burst=True), AGAINS, of(phase=0.0, burst_count=1)),
+    ("CH1", {}, MANY, "STATE,ON TRSR,MAN STPS,0 TIME,1000000", {}),
     ("CH1", TEN | MANUAL | LATE, of(burst_cycles=2), "TIME,2", LATE),
     ("CH1", SLOW | MANUAL, of(burst=True) | PLAIN, "STATE,ON GATE_NCYC,NCYC", EACH),
     # The timer fits the cycles at every step, or the generator would lengthen it for good.
