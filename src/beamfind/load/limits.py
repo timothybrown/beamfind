@@ -5,7 +5,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from math import isfinite
-from typing import Final
+from typing import Annotated, Final
+
+from pydantic import Field
 
 from beamfind.instruments.base import ModelRow, ToolError
 from beamfind.limit_changes import LimitsWords
@@ -37,6 +39,8 @@ class LoadModelRow(ModelRow):
     watts_step: float | None = None
     ohms_step: float | None = None
     ohms_range: tuple[float, float] | None = None
+    # The lowest setting in constant voltage. Shown only where it isn't 0.
+    volts_low: Annotated[float, Field(exclude_if=lambda volts: not volts)] = 0
 
 
 def format_value(value: float | Decimal, step: float) -> str:
@@ -53,6 +57,13 @@ def matches(value: float, actual: float | None, step: float) -> bool:
         actual is not None
         and abs(Decimal(str(value)) - Decimal(str(actual))) <= Decimal(str(step)) / 2
     )
+
+
+def held_to(value: float, actual: float, step: float) -> bool:
+    """Whether a shutoff setting reads as approved. A load may round it down, by less than a
+    step, and never up."""
+    under = Decimal(str(value)) - Decimal(str(actual))
+    return 0 <= under < Decimal(str(step))
 
 
 _SETTINGS = {
@@ -76,7 +87,8 @@ def setpoint_range(
     if mode == "cr":
         return row.ohms_range
     high = min(bound(policy, field, row), getattr(row, field))
-    return 0, high if highest is None else min(high, highest)
+    low = row.volts_low if mode == "cv" else 0
+    return low, high if highest is None else min(high, highest)
 
 
 def with_symbol(quantity: str, value: float) -> str:

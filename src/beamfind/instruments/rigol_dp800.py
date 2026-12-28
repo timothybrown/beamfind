@@ -29,14 +29,24 @@ from beamfind.workers import SequenceContext
 FINE: Final = "DP8-ACCURACY"  # finer steps, DP800 PG p. 2-8
 TRIGGER: Final = "DP8-TRIGGER"  # the trigger inputs and outputs, DP800 PG p. 2-142
 
-# The forms of the replies. *OPT? names what's fitted, with a 0 for each place that has
-# nothing, or gives a single 0 (DP800 PG p. 2-25). No other name is taken: a damaged one
-# may be the trigger option's.
+# The forms of the replies.
 _NUMBER = r"(-?\d+(?:\.\d+)?)"
 _SWITCH = "ON|OFF"
-_OPTION = "(?:0|DP8-(?:ACCURACY|ANALYZER|MONITOR|LAN|RS232|TRIGGER))"
-_OPTIONS = f"0|{_OPTION}(?:,{_OPTION}){{5}}"
 _ERROR = r"([+-]?\d+)[\s,]+\D.*"
+
+
+OPTIONS = frozenset(
+    f"DP8-{name}"
+    for name in ("ACCURACY", "ANALYZER", "MONITOR", "LAN", "RS232", "TRIGGER")
+)
+
+
+def fitted_options(reply: str) -> frozenset[str] | None:
+    """What *OPT? names, with a 0 for each place that has nothing, or a single 0 (DP800 PG
+    p. 2-25). The guide has six places. None if any other name is among them: a damaged one
+    may be the trigger option's."""
+    found = frozenset(place.strip() for place in reply.split(",")) - {"0"}
+    return found if found <= OPTIONS else None
 
 
 @dataclass(frozen=True)
@@ -200,7 +210,7 @@ class RigolDP800(SeparateSwitchSupply):
             reply = ctx.query(entry, args)
         except ContractViolation as error:
             reply = str(error)
-        found = re.fullmatch(form, reply)
+        found = re.fullmatch(form, reply.strip())
         if found is None:
             self.misread(render(ctx._form(entry, "query"), args or {}), reply)
         return found
@@ -213,11 +223,10 @@ class RigolDP800(SeparateSwitchSupply):
 
     def connected(self, ctx: SequenceContext) -> Connected:
         reply = ctx.query("common.opt")
-        if re.fullmatch(_OPTIONS, reply):
-            self._options = frozenset(reply.split(",")) - {"0"}
+        self._options = fitted_options(reply)
+        if self._options is not None:
             fitted = listed(sorted(self._options)) or "none"
         else:
-            self._options = None
             self.misread("*OPT?", reply)
             fitted = f"unknown, since the supply answered {reply!r}"
         found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")

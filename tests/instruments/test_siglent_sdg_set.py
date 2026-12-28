@@ -498,7 +498,15 @@ async def test_what_the_levels_dont_hang_on_can_be_unknown(
         given = await approved(r, "output_on", channels=["CH1"])
         assert words in given["expect"]["CH1"]
         await turned_on(r, "CH1")
-        assert not (await r.call("gen_configure", channel="CH1", amplitude=3.0)).error
+        found = await r.call("gen_configure", channel="CH1", amplitude=3.0)
+        assert not found.error, found.text
+        gen, settings = r.app.drivers["gen"], found.data["after"]["settings"]
+        settings |= of(polarity=None, offset=1.0)
+        for why in (
+            gen.peaks_unknown(settings),
+            gen.level_problem(of(amplitude=1.0), settings, "sine"),
+        ):
+            assert "the polarity couldn't be read" in why
         if change:
             found = await r.call("gen_configure", channel="CH1", **change)
             assert found.error and "did not read back" in found.text, found.text
@@ -536,8 +544,8 @@ async def test_levels_that_change_as_a_sweep_or_burst_comes_on_are_told(
 
 CLOCK = of(shape="pulse", frequency=1e4, high=3.3, low=0.0) | FIVE | ASKED
 CLOCK |= of(pulse_duty=50.0)
-WORDS = "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"
-WORDS += " 0 V: peaks −2 V to +2 V at High Z"
+SWEEPS = "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"
+SWEEPS += " 0 V: peaks −2 V to +2 V at High Z"
 CLOCKS = "pulse 10 kHz, 5 cycles on request, 3.3 Vpp, offset 1.65 V: peaks +0 V to"
 CLOCKS += " +3.3 V at High Z"
 
@@ -545,7 +553,7 @@ CLOCKS += " +3.3 V at High Z"
 @pytest.mark.parametrize(
     "mode,asked,words,itself",
     [
-        (SWEEP, ONCE, WORDS, "in 0.5 s, "),
+        (SWEEP, ONCE, SWEEPS, "in 0.5 s, "),
         (BURST, CLOCK, CLOCKS, ", 5 cycles every 0.01 s, "),
     ],
 )
@@ -582,9 +590,13 @@ async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
         r.sim.panel_set("CH2", mode=mode, on=True, **{f"{name}_source": "MAN"})
         sent(r)
         r.sim.triggers_both = True
-        found = await r.call("gen_trigger", channel="CH1")
-        assert "may start both of gen's channels" in found.text and sent(r) == []
-        r.sim.triggers_both = False
+        for cut in (b",ON\n", b"\n", b",O\n"):  # TRDUCH, which can't be read then
+            r.tap.rewrite = lambda asked, cut=cut: (
+                lambda data: data.replace(b",ON\n", cut)
+            )
+            found = await r.call("gen_trigger", channel="CH1")
+            assert "may start both of gen's channels" in found.text and sent(r) == []
+        r.sim.triggers_both, r.tap.rewrite = False, None
         assert not (await r.call("gen_trigger", channel="CH1")).error
         assert sent(r) == [f"C1:{mode[0]} MTRIG"] and one.on
         assert (one.sweeps, one.bursts) == ((1, 0) if mode == SWEEP else (0, 1))
@@ -726,3 +738,35 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
         found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
         assert "since modulation couldn't be read" in found.text, found.text
         assert "C1:HARM?" not in r.tap.received
+
+
+# Newer firmware has added words before. What goes out all the same, or why it doesn't.
+WORDS = [
+    ({}, "PHSE,0", "PHASE,0", of(amplitude=3.0), "AMP,3"),
+    ({}, "STATE,OFF", "STATE,OFF,NEW,1", of(offset=0.5), "OFST,0.5"),
+    ({}, "PCOUP,OFF", "PCOUP,NEW", of(frequency=2000.0), "FRQ,2000"),
+    ({}, "PHSE", "NEW", of(phase=1.0), "phase could not be read back"),
+    (SLOW, "WIDTH", "WID", of(amplitude=3.0, pulse_delay=1e-4), "AMP,3 DLY,0.0001"),
+    (SLOW, "WIDTH", "WID", of(frequency=2e3, pulse_duty=20.0), "FRQ,2000 DUTY,20"),
+    (SLOW, "WIDTH", "WID", of(frequency=2e3), "couldn't read pulse_width, so it can't"),
+    (SLOW, "RISE", "RIS", of(pulse_width=1e-4), "couldn't read pulse_leading, so it"),
+]
+
+
+@pytest.mark.parametrize("panel,old,new,change,said", WORDS)
+async def test_words_that_the_guide_hasnt_got_stop_only_what_needs_them(
+    tmp_path, monkeypatch, panel, old, new, change, said
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.sim.panel_set("CH1", **panel)
+        words = old.encode(), new.encode()
+        r.tap.rewrite = lambda asked: lambda data: data.replace(*words)
+        found = await r.call("gen_configure", channel="CH1", **change)
+        if found.error:
+            assert said in found.text, found.text
+            assert len(sent(r)) == ("phase" in change)
+            return
+        assert [m.split()[1] for m in sent(r)] == said.split(), found.text
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert "The rest counts" not in str(given)  # nothing new in the approval
+        await turned_on(r, "CH1")

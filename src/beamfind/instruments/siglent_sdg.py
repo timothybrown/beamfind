@@ -13,13 +13,16 @@ It sweeps and gives bursts, by itself or on request, and has FM by its inner sou
 modes are only read.
 
 Each answer starts with its question's header, and with that its channel. One that names
-another channel, or hasn't the guide's form, counts for nothing."""
+another channel, anywhere in it, counts for nothing, and so does one without the output's
+state or a level in the guide's form. Whatever else is missing is unknown by itself, and a
+note says so."""
 
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context
+from itertools import pairwise
 from math import radians
 from typing import Any, ClassVar, Final
 
@@ -39,10 +42,12 @@ from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
-_NUMBER = r"([+-]?\d+(?:\.\d+)?(?:e[+-]\d+)?)"
+_NUMBER = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]\d+)?)"
 # PG pp. 15 and 16. Newer firmware adds what the output does at power-on, which has nothing
 # to do with what it does now.
 _OUTPUT = r"(ON|OFF),LOAD,(HZ|\d+)(?:,POWERON_STATE,\w+)?,PLRT,(NOR|INVT)"
+# Nor does it matter what stands behind an OFF, but for an ON or a second state.
+_MORE = r"(?!.*,\s*(?:ON|STATE)\b)(?:,.*)?"
 # What the answer to BSWV? has for each waveform (PG pp. 17 to 19).
 _LEVELS = "FRQ AMP OFST HLEV LLEV"
 _WAVES: Final = {
@@ -150,6 +155,14 @@ _NOT_AGAIN: Final = (
     ("burst_delay", bool, "burst.delay", {"delay": 0}),
 )
 _FITS: Final = {"burst", "burst_cycles", "trigger_timer", "frequency"}  # one another
+# What else the answers of a mode that's on have (PG pp. 21 to 26 and 47). A trigger output or
+# a marker that's ON moves no level. A new word that's ON may.
+_CARRIER: Final = _VALUES.keys() | _BESIDE | {"CARR"}
+_ALSO: Final = {"TRMD", "EDGE"}
+_SWEEPS: Final = _SWEEP.keys() | _ALSO | {"CENTER", "SPAN", "SYM", "IDLE_FREQ"}
+_SWEEPS |= {"MARK_STATE", "MARK_FREQ", "STARTTIME", "ENDTIME", "BACKTIME"}
+_BURSTS: Final = _ALSO | {"GATE_NCYC", "PRD", "STPS", "TRSR", "DLAY", "PLRT", "TIME"}
+_BURSTS |= {"COUNT", "COUNTER"}
 # Each setting's catalog entry, and its argument's name there.
 _SETTINGS: Final = {
     "shape": ("wave.shape", "shape"),
@@ -343,8 +356,9 @@ class SiglentSDG(TwoChannelGenerator):
         reply = ctx.query(entry, args)
         asked = render(ctx._form(entry, "query"), args)
         found = re.fullmatch(f"{re.escape(asked.removesuffix('?'))} {form}", reply)
-        if found is None:
+        if found is None or re.search("C[12]:", reply[1:]):
             self._odd(ctx, asked, reply)
+            return None
         return found
 
     def _odd(self, ctx: SequenceContext, asked: str, reply: str) -> None:
@@ -353,12 +367,27 @@ class SiglentSDG(TwoChannelGenerator):
             " answer, so nothing in it counts."
         )
 
+    def _partly(
+        self, ctx: SequenceContext, asked: str, unread: list[str], left: list[str]
+    ) -> None:
+        """Once in a call, which may read a channel several times."""
+        has = [f"no {listed(unread)} that Beamfind can read"] if unread else []
+        has += [f"{','.join(left)} in it, which Beamfind doesn't know"] if left else []
+        note = f"{self.unit.name}'s answer to {asked} has {', and '.join(has)}. The rest counts."
+        if has and note not in ctx._notes:
+            ctx.note(note)
+
     @staticmethod
-    def _pairs(found: re.Match[str] | None) -> dict[str, str]:
-        """The names and values in an answer, or nothing if they aren't in pairs."""
-        parts = found[1].split(",") if found else []
-        pairs = dict(zip(parts[::2], parts[1::2], strict=False))
-        return pairs if 2 * len(pairs) == len(parts) else {}
+    def _pairs(
+        said: str | None, names: Collection[str]
+    ) -> tuple[dict[str, str], list[str]]:
+        """The value right behind each of ``names``, and the words that are left over. For
+        a name that's there twice the value is empty."""
+        words = [word.strip() for word in said.split(",")] if said else []
+        behind = pairwise(["", *words])
+        left = [word for last, word in behind if not {last, word} & {*names}]
+        pairs = {name: value for name, value in pairwise(words) if name in names}
+        return {n: v if words.count(n) == 1 else "" for n, v in pairs.items()}, left
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
         reply = ctx.query("output.state", {"n": int(channel[2:])})
@@ -379,14 +408,19 @@ class SiglentSDG(TwoChannelGenerator):
             polarity = {"NOR": "normal", "INVT": "inverted"}[output[3]]
         settings = {"load": load, "unit": "Vpp", "polarity": polarity}
         found = self._ask(ctx, "wave", "(.+)", channel)
-        settings |= self._wave(self._pairs(found))
-        if found and settings["shape"] is None:
+        pairs, left = self._pairs(found and found[1], _VALUES.keys() | _BESIDE)
+        wave = self._wave(pairs, left)
+        settings |= wave
+        if found and wave["shape"] is None:
             self._odd(ctx, f"C{channel[2:]}:BSWV?", found.string)
+        elif found and wave["shape"] not in _NO_PEAKS:
+            unread = [name for name, value in wave.items() if value is None]
+            self._partly(ctx, f"C{channel[2:]}:BSWV?", unread, left)
         if settings["shape"] == "sine":  # with another one no answer may come
             settings["harmonics"] = self._harmonics(ctx, channel)
         settings |= self._modulation(ctx, channel)
         settings |= self._sweep(ctx, channel) | self._burst(ctx, channel)
-        found = self._ask(ctx, "combine", "(ON|OFF)", channel)
+        found = self._ask(ctx, "combine", f"(ON|OFF){_MORE}", channel)
         settings["combined"] = found and found[1] == "ON"
         found = self._ask(ctx, "phase.mode", "(PHASE-?LOCKED|INDEPENDENT)")
         settings["phase_mode"] = found and found[1].replace("-", "_").lower()
@@ -425,26 +459,27 @@ class SiglentSDG(TwoChannelGenerator):
         )
 
     @staticmethod
-    def _wave(pairs: Mapping[str, str]) -> Settings:
-        """All of a waveform's values, or none if one is missing or hasn't its unit."""
+    def _wave(pairs: Mapping[str, str], left: list[str]) -> Settings:
+        """A waveform's values, or none if one that the levels hang on is missing or hasn't
+        its unit, or if something new is on. Any other one is None by itself then."""
         nothing = dict.fromkeys(("shape", "frequency", "amplitude", "offset"))
         shape = pairs.get("WVTP", "")
         if shape.lower() in _NO_PEAKS:
             return nothing | {"shape": shape.lower()}
-        if shape not in _WAVES or pairs.keys() - _VALUES.keys() - _BESIDE:
+        if shape not in _WAVES or "ON" in left:
             return nothing
         settings: Settings = {"shape": shape.lower()}
         for key in _WAVES[shape].split():
             name, unit = _VALUES[key]
             found = re.fullmatch(_NUMBER + unit, pairs.get(key, ""))
-            if found is None:
+            if found is None and key in _LEVELS.split():
                 return nothing
-            settings[name] = float(found[1])
+            settings[name] = found and float(found[1])
             if unit == "V":  # an owner's had leftovers such as 2.22045e-16
                 settings[name] = round(settings[name], 9) + 0.0
         if shape == "DC":  # it has no swing
             return settings | {"amplitude": 0.0}
-        if "phase" in settings:
+        if settings.get("phase"):
             settings["phase"] = round(radians(settings["phase"]), 6)
         if "duty" in settings:
             settings[f"{settings['shape']}_duty"] = settings.pop("duty")
@@ -453,7 +488,7 @@ class SiglentSDG(TwoChannelGenerator):
     def _modulation(self, ctx: SequenceContext, channel: str) -> Settings:
         """Its source and its kind, which stands before STATE in the guide (PG p. 24) and
         after it by what owners read."""
-        form = r"(?:STATE,OFF|(?:(\w+),)?STATE,ON,((\w+),.+))"
+        form = rf"(?:STATE,OFF{_MORE}|(?:(\w+),)?STATE,ON,((\w+),.+))"
         found = self._ask(ctx, "modulation", form, channel)
         if found is None or found[2] is None:
             return dict.fromkeys(("modulation", "fm"), found and False)
@@ -462,12 +497,13 @@ class SiglentSDG(TwoChannelGenerator):
         kind = (found[1] or found[3]).lower()
         settings = {"modulation": kind, "modulation_source": said}
         settings["fm"] = None if kind == "fm" else False  # one from outside runs too
-        own, whole, _ = found[2].partition(",CARR,")
-        if (kind, said, bool(whole)) != ("fm", "internal", True):
+        own, whole, carrier = found[2].partition(",CARR,")
+        parts, left = self._pairs(own, ("FM", "MDSP", "SRC", "FRQ", "DEVI"))
+        left += self._pairs(carrier, _CARRIER)[1]
+        inner = whole and parts.get("SRC") == "INT" and not self._new(left)
+        if kind != "fm" or not inner:
             return settings
         # As with a sweep, only what the levels hang on has to be read: its deviation.
-        own = own.split(",")[0 if found[1] else 1 :]
-        parts = dict(zip(own[::2], own[1::2], strict=False))
         shapes = {word: name for name, word in _WORDS["fm_shape"].items()}
         settings["fm_shape"] = shapes.get(parts.get("MDSP"))
         for name, word in (("fm_frequency", "FRQ"), ("fm_deviation", "DEVI")):
@@ -475,16 +511,33 @@ class SiglentSDG(TwoChannelGenerator):
             settings[name] = number and float(number[1])
         if settings["fm_deviation"] is not None:
             settings["fm"] = True
+            self._told(ctx, found, settings, left)
         return settings | {"fm_source": said}
+
+    @staticmethod
+    def _new(left: list[str]) -> bool:
+        """Whether something new is on, or the state is there a second time."""
+        return not {"ON", "STATE"}.isdisjoint(left)
+
+    def _told(
+        self,
+        ctx: SequenceContext,
+        found: re.Match[str],
+        settings: Settings,
+        left: list[str],
+    ) -> None:
+        unread = [name for name, value in settings.items() if value is None]
+        self._partly(ctx, f"{found.string.partition(' ')[0]}?", unread, left)
 
     def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
         """Whether it's on, and then its parts. Without its source or its ends, which the
         levels hang on, it counts as unread. The rest is None if it isn't as in the guide."""
-        form = "STATE,(?:OFF|ON,(.+),CARR,.+)"
+        form = f"STATE,(?:OFF{_MORE}|ON,(.+,CARR,.+))"
         found = self._ask(ctx, "sweep", form, channel)
         if found is None or found[1] is None:
             return {"sweep": found and False}
-        said, settings = self._pairs(found), {"sweep": True}
+        said, left = self._pairs(found[1], _SWEEPS | _CARRIER)
+        settings = {"sweep": True}
         for word, (name, means) in _SWEEP.items():
             value = said.get(word, "")
             if isinstance(means, str):
@@ -492,41 +545,48 @@ class SiglentSDG(TwoChannelGenerator):
                 settings[name] = number and float(number[1])
             else:
                 settings[name] = means.get(value)
-        if None in map(settings.get, ("sweep_source", "sweep_start", "sweep_stop")):
+        needs = ("sweep_source", "sweep_start", "sweep_stop")
+        if None in map(settings.get, needs) or self._new(left):
             self._odd(ctx, f"C{channel[2:]}:SWWV?", found.string)
             return {"sweep": None}
+        self._told(ctx, found, settings, left)
         modes = {"internal": "auto", "manual": "manual"}
         return settings | {"sweep_mode": modes.get(settings["sweep_source"])}
 
     def _burst(self, ctx: SequenceContext, channel: str) -> Settings:
         """As ``_sweep`` (PG pp. 47 and 49), but it's the timer that can be None. A gated one
         says less, and noise's next to nothing."""
-        form = "STATE,(?:OFF|ON,(.+),CARR,.+)"
+        form = f"STATE,(?:OFF{_MORE}|ON,(.+,CARR,.+))"
         found = self._ask(ctx, "burst", form, channel)
         if found is None or found[1] is None:
             return {"burst": found and False}
-        said = self._pairs(found)
+        said, left = self._pairs(found[1], _BURSTS | _CARRIER)
         source = _STARTS.get(said.get("TRSR", ""))
         settings = {"burst": True, "burst_mode": "gated", "trigger_source": source}
-        if "PLRT" in said or said.get("GATE_NCYC") == "GATE":
-            return settings
-        settings["burst_mode"] = {"NCYC": "triggered"}.get(said.get("GATE_NCYC", ""))
-        cycles = said.get("TIME", "")
-        endless = "infinite" if cycles == "INF" else None
-        settings["burst_cycles"] = int(cycles) if cycles.isdecimal() else endless
-        if None in settings.values():
+        gated = "PLRT" in said or said.get("GATE_NCYC") == "GATE"
+        if not gated:
+            plain = said.get("GATE_NCYC") == "NCYC"
+            settings["burst_mode"] = "triggered" if plain else None
+            cycles = said.get("TIME", "")
+            endless = "infinite" if cycles == "INF" else None
+            settings["burst_cycles"] = int(cycles) if cycles.isdecimal() else endless
+        if self._new(left) or (not gated and None in settings.values()):
             self._odd(ctx, f"C{channel[2:]}:BTWV?", found.string)
             return {"burst": None}
+        if gated:
+            return settings
         if source == "timer":
             number = re.fullmatch(f"{_NUMBER}S", said.get("PRD", ""))
             settings["trigger_timer"] = number and float(number[1])
-        if count := said.get("COUNTER"):  # newer firmware's
+        if (count := said.get("COUNTER")) is not None:  # newer firmware's
             settings["burst_count"] = int(count) if count.isdecimal() else None
         number = re.fullmatch(f"{_NUMBER}S", said.get("DLAY", "0S"))
         delay = number and float(number[1])
         # The shortest differed from 0.54 to 0.68 us on an owner's, and counts as none.
         none = delay is not None and delay <= 2e-6
-        return settings | {"burst_delay": 0.0 if none else delay}
+        settings["burst_delay"] = 0.0 if none else delay
+        self._told(ctx, found, settings, left)
+        return settings
 
     def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
         """Another channel's signal counts as external."""
@@ -558,12 +618,19 @@ class SiglentSDG(TwoChannelGenerator):
         return f"{said} which can be its highest." if settings.get("burst") else None
 
     def coupling(self, ctx: SequenceContext) -> str | None:
-        """PG pp. 60, 84, 85 and 131. With tracking on, some firmware says no more."""
-        pairs = self._pairs(self._ask(ctx, "coupling", "(.+)"))
+        """PG pp. 60, 84, 85 and 131. With tracking on, some firmware says no more. A phase
+        moves no level, so that one counts only if it's coupled for certain. TRDUCH is for
+        the trigger key (PG p. 60), and any other name that's on may be a coupling."""
+        found = self._ask(ctx, "coupling", "(.+)")
+        pairs, left = self._pairs(found and found[1], _COUPLED.keys() | {"TRDUCH"})
         asked = ["TRACE"] if pairs.get("TRACE") == "ON" else list(_COUPLED)
+        if "PCOUP" in asked and pairs.get("PCOUP", "OFF") not in ("ON", ""):
+            asked.remove("PCOUP")
         states = {_COUPLED[key]: pairs.get(key) for key in asked}
+        if "ON" in left:
+            states["something new"] = None
         for channel in self.unit.limits:
-            found = self._ask(ctx, "combine", "(ON|OFF)", channel)
+            found = self._ask(ctx, "combine", f"(ON|OFF){_MORE}", channel)
             states[f"{channel}'s Wave Combine"] = found and found[1]
         return self.depend(states)
 
@@ -793,8 +860,9 @@ class SiglentSDG(TwoChannelGenerator):
                 ' burst=True and trigger_source="manual", while its output is off.'
             )
         # PG p. 60. Firmware without this setting doesn't name it.
-        pairs = self._pairs(self._ask(ctx, "coupling", "(.+)"))
-        if not pairs or pairs.get("TRDUCH", "OFF") != "OFF":
+        found = self._ask(ctx, "coupling", "(.+)")
+        both = self._pairs(found and found[1], ("TRDUCH",))[0].get("TRDUCH")
+        if found is None or ("TRDUCH" in found[1] and both != "OFF"):
             raise ToolError(
                 f"One trigger may start both of {self.unit.name}'s channels now, also one that"
                 " nobody approved here. Turn that off at the generator: it should be under"

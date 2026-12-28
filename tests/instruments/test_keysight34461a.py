@@ -77,10 +77,11 @@ async def test_conformance(check, tmp_path):
     [
         ("CURR", {}, "in DC current, 3 A terminals, front"),
         ("CURR:AC", {"CURR:AC:TERM": 10}, "in AC current, 10 A terminals, front"),
+        ("CURR", {"garbled": {"ROUT:TERM": "1"}}, "in DC current, 3 A terminals."),
         ("VOLT", {"garbled": {"FUNC": '"CAP"'}}, "couldn't read which function"),
         ("VOLT", {"garbled": {"FUNC": "VOLT"}}, "couldn't read which function"),
     ],
-    ids=["dc", "ac on 10 A", "another name", "no quotes"],
+    ids=["dc", "ac on 10 A", "no word for a side", "another name", "no quotes"],
 )
 async def test_in_current_nothing_is_set_and_nothing_measured(
     tmp_path, function, setup, said
@@ -358,6 +359,13 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
             await configure(rig, trigger="immediate")
         else:
             await rig.set("VOLT:DC:NULL OFF" if "null" in said else "CALC:SCAL OFF")
+        # A switch may answer in words, too.
+        rig.sim.garbled = {
+            "VOLT:NULL": "OFF",
+            "CALC:SCAL": "OFF",
+            "VOLT:RANG:AUTO": "ON",
+        }
+        assert (await configure(rig, range="auto")).stopped is None
         assert (await rig.read()).readings[0].value == 0
         assert rig.lines.count("READ?") == 1
 

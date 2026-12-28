@@ -415,20 +415,6 @@
       }
     },
     {
-      "id": "code.t1",
-      "header": "T1",
-      "page": "4-19",
-      "group": "Trigger",
-      "description": "One-shot on talk: one measurement each time that the meter is asked to talk.",
-      "pattern": "T1",
-      "set": {
-        "wire": "T1",
-        "effect": "CONFIGURE",
-        "internal": "only <unit>_measure sends it, as part of one message",
-        "manual_by_profile": {"keithley195a": ["T1"], "keithley195": {"T1": "195-901-01 p. 4-18"}}
-      }
-    },
-    {
       "id": "code.x",
       "header": "X",
       "page": "4-16",

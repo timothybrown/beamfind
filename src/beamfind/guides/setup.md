@@ -10,6 +10,10 @@ Lead the user through this in order, in plain words. Ask only what Beamfind can'
 
 ## Add the instruments
 
+**First ask whether one of them is a BK Precision 8500 or an ITECH IT8500+ load.** If so,
+nobody plugs a cable into it before you've gone through the cable with them: see "BK
+Precision 8500 and ITECH IT8500+". An ordinary RS-232 cable can damage it.
+
 **1. Look.** Call `bench_status` and `bench_file_read`, and compare the two. Tell the
 user about waiting edits and file errors. If the file changed on disk, leave it for the
 user to resolve.
@@ -250,7 +254,8 @@ Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
 - Give `volts` and `amps` for `CH1` and `CH2`, up to 32 V and 3.2 A. `supply_volts_cap` and
   `supply_amps_cap` aren't possible.
 - **Ask what's on CH3 too, and put it in `wiring`.** Beamfind can't read CH3 and never turns it
-  on, but a stop of the whole supply turns it off.
+  on. A stop of the whole supply sends it an OFF, but can't tell whether that worked, also when
+  `bench_safe` says `all_off`. So the user looks at its key.
 - **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
   more, keeps that from reading off. Once the output's timer has run out, Beamfind sends all three
   outputs an OFF every 10 seconds, until the battery is off.
@@ -332,9 +337,10 @@ A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-11
   the levels, up to about 12 V, and with an offset of its own it can give 12 V while both outputs
   are off (UG pp. 2-109 and 2-111). So have it in `wiring`, choose limits that fit it, and tell the
   user to switch it off by itself.
-- **Have the user check these,** or Beamfind sets nothing: tracking and coupling off under Utility >
-  Coupling Set, and under Utility > Channel Set > Output Set the mode on Normal and the range on
-  Auto, for each channel (UG pp. 2-88 and 2-90 to 2-93).
+- **Have the user check these.** Tracking and coupling are off under Utility > Coupling Set, or
+  Beamfind sets nothing. For each channel, under Utility > Channel Set > Output Set, the mode is on
+  Normal and the range on Auto, or Beamfind sets nothing on that channel (UG pp. 2-88 and 2-90 to
+  2-93).
 - **Stopping it at the panel:** if unsure, use the power switch. Otherwise, if the keys do nothing,
   press Help once, briefly, which gives the panel back (UG p. 1-9). Then press a channel's Output key
   only if it's lit. It toggles (UG p. 1-6).
@@ -377,6 +383,16 @@ Guide*, 34401-90004). Before the call:
 - It gives 0 for its serial number, so step 4 goes by its firmware: compare `firmware` with
   8: REVISION in its D: SYS MENU (p. 89). With two of them, only the cables tell them apart.
 
+**A Keithley 2000 can be on one as well** (`keithley2000`; pages of its *User's Manual*,
+2000-900-01 Rev. F). Before the call:
+
+- The cable to it is a straight one, not a null modem (p. 4-8). If a reply comes garbled, have
+  the user try one that connects only pins 2, 3 and 5.
+- The user presses SHIFT, then RS232, which has to say ON. That switches GPIB off (p. 4-3). With
+  ▼ they see BAUD, FLOW and TX TERM. TX TERM has to be LF (p. 4-7).
+- Give `baud` as in BAUD: 4800 from the factory (p. 4-6). `data_bits` is always 8, `parity`
+  `none` and `stop_bits` 1. Beamfind doesn't take 300 or 600 baud: have the user set 9600.
+
 ## On a network port of its own
 
 For now that's a Keysight 34461A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
@@ -396,8 +412,8 @@ network. If nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 197, 175,
-195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 2000, 197,
+175, 195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
@@ -417,6 +433,9 @@ the network or the bus, so ask the user for:
     ADDRESSABLE. It reads them only as it's switched on, and it has to run on line power. A
     195 or 195A shows it as it's switched on, or after PRGM and 3, and ENT leaves it as it
     is: 16 from the factory. With 40 or 41 it only talks.
+  - A Keithley 2000 shows it as it's switched on, or after SHIFT, GPIB and ENTER: 16 from the
+    factory. ENTER once more shows LANG, which has to say SCPI (*User's Manual*, 2000-900-01
+    Rev. F, pp. 2-16 and 4-4). For its RS-232 port see "On a serial port".
   - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
@@ -441,8 +460,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
-- For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
-  For an HP 3456A or a Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+- For an HP 34401A or a Keithley 2000, `wiring` needs `volts`, `current` and `vm_comp`: see the
+  end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -452,8 +471,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 ## Meter
 
 A Keysight 34461A and a Siglent SDM connect by USB or their own network port, an HP 34401A
-through a network adapter or on a serial cable, and the old Keithleys through a network
-adapter. Their points are at the end of this section. The others are for any other meter on
+and a Keithley 2000 through a network adapter or on a serial cable, and the older Keithleys
+through a network adapter. Their points are at the end of this section. The others are for any other meter on
 a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
@@ -522,23 +541,46 @@ it:
   comes back after each call, but not in current or while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
 
+For a Keithley 2000 (`keithley2000`), once "On a serial port" or "Behind a network adapter" has
+found it:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that. If the first reading ends with an error after about 20 seconds, and
+  the next result names error -113, the meter doesn't know the command for a new reading. Then
+  Beamfind can't read it: ask the user to report that.
+- `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
+  **Have the user take every lead out of the AMPS jack,** which probably conducts to the front LO
+  in every function. Put what stays there in `current`.
+- **The rear TRIGGER LINK connector gives a pulse after each measurement,** and that's the
+  `vm_comp`: ask what's connected to it.
+- Beamfind never selects current on it, as with the 34461A.
+- **If it has a scanner card,** its relays are the user's. During a scan Beamfind gives only the
+  status, and while a channel is closed it doesn't change the function.
+- Over GPIB the question put the meter in remote, and only its LOCAL key gives the panel back.
+  Over RS-232 the panel stays in use.
+- `guide/keithley-2000.md` has the rest. A 2010 or 2015 isn't supported yet: see the last section.
+
 For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
 "Behind a network adapter" has found it:
 
-- **Say first that we haven't tested these drivers on a real meter yet.** Step 5's
-  `unconfirmed` question is about that.
-- The meter gives its model number and no serial number or firmware. A 197A should say 197,
-  and a 175A 175.
+- A 197 and a 197A are confirmed. **Of a 175, 195 or 195A say first that nobody has tried
+  one yet.** Step 5's `unconfirmed` question is about that.
+- The meter gives its model number and no serial number or firmware. A 197A says 197, and a
+  175A should say 175.
 - `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.
 - **On a 197A or 175A, have the user check that the CALIBRATION switch at the back is on
   DISABLED.**
 - Beamfind never puts one into current. There it only listens.
-- **The question put the meter in remote,** and nobody has checked yet whether its keys work
-  then. If they don't, switching it off and on gives them back. That puts a 195A in DC volts,
-  so ask first what's on its amps jack.
+- **The question put the meter in remote.** On a 197 the buttons for the function, AC/DC
+  and the ranges work then, but its REL and dB keys do nothing: use `rel` and `db` in their
+  place. On a 195A nobody has tried its keys. If they don't work, switching it off and on
+  gives them back. That puts it in DC volts, so ask first what's on its amps jack.
 - `guide/keithley-197-195.md` has the rest.
 
 ## Load
+
+The first points are an OWON's. A BK Precision 8500 or ITECH IT8500+ has its own part below,
+with what's said here about the source, the limits, their preview and the timer.
 
 - First ask for the model on its front panel. An OEL85, such as the OEL8511, isn't
   supported yet: stop, and see the last section.
@@ -571,6 +613,56 @@ For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithl
   and draws again when the source returns. Otherwise press SHIFT, then On/Off, only if
   the lock icon shows. Then press On/Off once, only if the screen shows ON. It toggles
   (same manual, pp. 5 and 17).
+
+### BK Precision 8500 and ITECH IT8500+ (`bk_8500`, `itech_it8500`)
+
+A BK 8500, 8502, 8510, 8512, 8514, 8518, 8520, 8522, 8524 or 8526, which isn't the newer 8500B,
+or an ITECH from IT8511+ to IT8516C+. M is BK's *8500 Series DC Electronic Loads* user manual,
+version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
+
+- **Ask about the cable before anything is plugged in.** The socket on its back looks like RS-232
+  but has TTL levels, and an ordinary RS-232 cable can damage the load (M p. 46, U p. 65). It has
+  to be the maker's own adapter: IT-E132B for a BK, IT-E122 for an ITECH over USB. Only an
+  IT8513B+, IT8514B+, IT8514C+ or IT8516C+ has real RS-232, and USB too. **If the user isn't sure
+  what the cable is, stop there.**
+- **Say that nobody has tried this driver on a real load,** its turn-off included. Step 5's
+  `unconfirmed` question is about that.
+- **Nothing is connected to its input** until it has been added and checked.
+- **Have the user set these at the load.** You can't read any of them:
+  - **So that it doesn't come up with its input on after a power cut:** on a BK, INPUT RECALL off,
+    under Shift and 0, CONFIG (M p. 12). On an ITECH, POWER-ON at RST, under Shift and 8 (U p. 23).
+  - On a BK, parity NONE and address 0 (M pp. 13 and 49). On an ITECH, PROTOCOL at FRAME, address 0
+    and RUNMODE at NORMAL (U p. 24).
+  - The load's own timer off: LOAD ON TIMER (M p. 14), or TIMER under Shift and 9 (U p. 25).
+- Give `baud` as in its menu: 4800, 9600, 19200 or 38400. An ITECH has 9600 from the factory (U
+  p. 67). `data_bits` is 8, `parity` `none`, `stop_bits` 1 and `flow_control` `none`, always. It has
+  no `other_speeds`: each call asks once, at one speed.
+- **For step 4,** a BK shows its serial number if Shift is held during SYSTEM SELFTEST, and then the
+  arrow keys (M p. 70). An ITECH shows it with Shift and 7 (U p. 14).
+- **At its limits it doesn't always shut off.** A BK shuts off only above its volts. At its amps and
+  watts it holds and goes on drawing (M pp. 43 and 44). An ITECH shuts off at volts and amps, and
+  holds at its watts (U pp. 41 and 42). So the source needs a current limit of its own. Its settings
+  round down to 0.01 V, to 0.001 A or 0.01 A by the model, and to 0.001 W on a BK or 0.01 W on an
+  ITECH.
+- **Each turn-on leaves the load's own limits low.** Its panel then takes no higher setting until
+  the user sets them again (M pp. 13, 43 and 72).
+- **An ITECH, before its first turn-on, with nothing connected:** under Shift and 9, PROTECT, have
+  the user **first write down what A-LIMIT, A-LIM POIN, A-LIM DELAY and MAX POWER say now,** and
+  tell you (U p. 25). Then they switch A-LIMIT on, and set A-LIM POIN to 3.000 A and A-LIM DELAY to
+  3 s. Then call `load_status`. With 150.00 W it has to say "The load's shutoff for amps (A-LIMIT)
+  is on: 3 A, 3 s. The load holds the power at 150 W (Max-P)." **If a number differs from the panel,
+  turn nothing on,** and help the user send that as a report. Nobody has checked the units of those
+  two yet. Afterwards they set A-LIMIT back. Each turn-on leaves both at the approved amps and
+  watts, so they keep what they wrote down, to set them back at the panel.
+- **One adapter, one load.** Beamfind asks a load who it is when it opens the port, and not again
+  while the adapter stays plugged into the computer. Before the user moves it to another load, turn
+  the input off. Then they pull the adapter out of the computer, move its other end, and plug it in
+  again. Another load needs its own entry, and two entries can't share an adapter: with `usb_port`,
+  have them take another USB port for it, and with `usb_serial`, remove the first entry before.
+- **Stopping it at the panel:** if unsure, disconnect the source. Otherwise, if it shows Rmt, press
+  Shift and Local on a BK (M p. 50), or Local on an ITECH (U p. 19). Then press On/Off once, only if
+  the display doesn't show OFF. It toggles.
+- `guide/bk-8500.md` has the rest.
 
 ## Later changes
 

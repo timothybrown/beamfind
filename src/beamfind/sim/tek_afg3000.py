@@ -31,7 +31,8 @@ SWEEP_TIMES = {"SWEep:TIME": 10e-3, "SWEep:HTIMe": 0.0, "SWEep:RTIMe": 1e-3}
 
 class SimAFG3021B(SimTekAFG):
     """``recovers_by`` is what puts the link in step again after a query that got no
-    reply: a USBTMC clear or nothing."""
+    reply: a USBTMC clear or nothing. ``lock_reads`` is how the panel's lock answers,
+    unlocked and locked."""
 
     name = "TEKTRONIX,AFG3021B"
     phase_max = math.pi
@@ -51,6 +52,7 @@ class SimAFG3021B(SimTekAFG):
     ) -> None:
         super().__init__(clock=clock, serial=serial, firmware=firmware)
         self.recovers_by: Literal["clear", "nothing"] = "clear"
+        self.lock_reads = "0", "1"
 
     def clear(self) -> None:
         with self._lock:
@@ -59,6 +61,9 @@ class SimAFG3021B(SimTekAFG):
                 self._requests.clear()
                 self._endpoint.clear()
                 self._reply = None
+
+    def _q_klock(self, unit: _Unit) -> str:
+        return self.lock_reads[int(super()._q_klock(unit))]
 
     def _max_frequency(self, shape: str) -> float:
         top = MAX_FREQ.get(shape, 250e3)

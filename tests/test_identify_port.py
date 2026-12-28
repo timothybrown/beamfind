@@ -23,6 +23,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import IdentifyPortArgs
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.hp34401a import SimLine34401A
+from beamfind.sim.keithley2000 import SimLine2000
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import serial
@@ -196,6 +197,9 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "dmm4020": "TEKTRONIX DMM4020",
         "owon_oel": "OWON OEL1520",
         "hp34401a": "HEWLETT-PACKARD 34401A",
+        "keithley2000": "KEITHLEY INSTRUMENTS INC. 2000",
+        "bk_8500": "BK Precision 8500",
+        "itech_it8500": "ITECH IT8512+",
     }.get(driver)
     rows = [
         row
@@ -272,6 +276,7 @@ REFUSED = {
     # Its real reason, though the words are wrong too.
     "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
     "stop bits": ("1-4", "hp34401a", {}, "always 2 stop bits"),
+    "a Keithley's": ("1-4", "keithley2000", {"baud": 300}, "300 baud is too slow"),
     "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
     "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
     "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),
@@ -349,11 +354,17 @@ FAMILIES = {
     "dmm4020": (SimDMM4020, CTRL_C, RAISES, "current_jack", METER_WIRES),
     "owon_oel": (SimOwonOEL, ONCE_MORE, LOWERS, "limits", ()),
     "hp34401a": (SimLine34401A, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
+    "keithley2000": (SimLine2000, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
 }
 
 
 def no_number(sim):
     sim.serial = "0"
+
+
+def first_lost(sim):
+    """The first line after each opening of the port."""
+    sim.serial, sim.port_opened = "1234567", lambda now: setattr(sim, "deaf", 1)
 
 
 def old_reading(sim):
@@ -413,6 +424,7 @@ FILED = [
         # its serial number.
         ("hp34401a", no_number, "identified", [b"*IDN?\n"]),
         ("hp34401a", old_reading, "not_usable", [b"*IDN?\n"]),
+        ("keithley2000", first_lost, "identified", [b"*IDN?\r"] * 2),
         ("owon_oel", no_number, "identified", [b"*IDN?\n"]),
     ],
 )

@@ -29,7 +29,8 @@ These small Tektronix scopes are reached over the USB port on their back. Claude
 - **At 100 ns a division and faster the scope works out points between its samples** (user manual 071-1817-02, p. 76). On a model with 500 MS/s that starts at 250 ns. The result says so. A detail between two samples isn't real.
 - **In auto mode at 100 ms a division or slower the scope draws the signal as it comes** ("scan mode"). About a division of what it holds then isn't valid (PM p. 2-68). The scope counts no acquisitions in that mode, so Beamfind reads a slow screen only if there's a count. After a slow capture in auto mode there's none, since the mode is put back: use the capture that you have, by its `id`. A new recording is taken in normal mode, where there's no scan mode. It can last up to about two minutes.
 - **Set the display to YT, and the horizontal view to Main,** or a recording is refused. The refusal gives the command.
-- **An inverted channel is recorded inverted,** and the result says so. For a recording read from the screen, the scope doesn't say whether it was inverted then. A channel set to amps is refused.
+- **An inverted channel is recorded inverted,** and the result says so. For a recording read from the screen, the scope doesn't say whether it was inverted then.
+- **A channel set to amps isn't recorded.** `scope_status` and `scope_configure` then leave out its scale, its probe ratio and its trigger level, and say that it's set for a current probe.
 - **Reading the screen gives that record's own volts and times,** whatever has been set since. If any setting was changed, the scope no longer says how many acquisitions an average has, and the result says so.
 
 ## Screenshots and setups

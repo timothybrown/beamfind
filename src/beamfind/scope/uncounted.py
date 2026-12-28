@@ -131,6 +131,9 @@ LEFT_STOPPED = (
     "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
     " run true."
 )
+FORCED_TO_SEE = (
+    "Beamfind had to force a recording to see that, so what was on the screen is gone."
+)
 # untested: dho800-screen-only
 # untested: ds1000z-screen-only
 MEMORY = (
@@ -170,10 +173,8 @@ class ScopeDetails:
     trigger_coupling: str | None = None
     noise_reject: bool | None = None
     trigger_position: int | None = None
-    # Of each channel: in what the scope holds, and in the next recording. A family with
-    # ``most_points`` gives them.
+    # Of each channel, in what the scope holds. A family with ``most_points`` gives it.
     points: int | None = None
-    next_points: int | None = None
     # What else is on that keeps the points from being one plain recording.
     other_mode: str | None = None
 
@@ -289,7 +290,6 @@ class AcquisitionOut(BaseModel):
 class ScreenStatus(ToolResult):
     _generation: int = PrivateAttr()
     _held: int | None = PrivateAttr(None)
-    _next: int | None = PrivateAttr(None)
     _other_mode: str | None = PrivateAttr(None)
     model: str
     firmware: str
@@ -612,8 +612,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             outputs=self.outputs_inventory(),
         )
         result._generation = ctx.unit.generation
-        result._held, result._next = details.points, details.next_points
-        result._other_mode = details.other_mode
+        result._held, result._other_mode = details.points, details.other_mode
         return result
 
     def _channel_out(
@@ -1007,7 +1006,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         screen without that may lack a channel, or there may be nothing at all, and asking
         for it would cost the connection."""
         now = self._status(ctx)
-        wanted = self._wanted(now, asked, now._next, "can have up to")
+        wanted = self._wanted(now, asked)
         time = now.timebase
         half = (
             (time.seconds_per_div or math.inf) * self.capabilities.record_divisions / 2
@@ -1042,6 +1041,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         self.force(ctx)
         self.sleep(after_s + 0.5)
         self._halt(ctx)
+        if self.most_points is not None:
+            # Only now does the scope say it: the depth is a limit, and its rate hangs on
+            # the channels that are on. With none, or none read, the read itself says so.
+            held = self.timebase_get(ctx).record_length_actual or 0
+            self._check_size(held, wanted, f". {FORCED_TO_SEE} {LEFT_STOPPED}")
         points = self._points(ctx, wanted)
         # untested: dho800-read-twice
         # untested: ds1000z-read-twice
@@ -1151,16 +1155,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             return "its points are the same as before."
         return None
 
-    def _wanted(
-        self,
-        now: ScreenStatus,
-        asked: list[Channel] | None,
-        points: int | None,
-        has: str,
-    ) -> list[str]:
+    def _wanted(self, now: ScreenStatus, asked: list[Channel] | None) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
-        or a unit, or could get no answer. ``points`` is what each channel ``has``, or for
-        the next recording the most that it can have."""
+        or a unit, or could get no answer."""
         time = now.timebase
         if time.mode not in ("yt", "roll") or time.zoom is not False:
             what = (
@@ -1196,19 +1193,25 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 )
         if not wanted:
             raise ToolError("no channel is on", unit=self.unit.name)
-        if self.most_points is not None:
-            if points is None:
-                raise ToolError(
-                    "couldn't read how many points there are", unit=self.unit.name
-                )
-            if points * len(wanted) > self.most_points:
-                raise ToolError(
-                    f"each channel {has} {points:,} points, and Beamfind reads"
-                    f" {self.most_points:,} at most, of all channels together",
-                    unit=self.unit.name,
-                    next_step="set a shorter record_length, or name fewer channels",
-                )
         return wanted
+
+    def _check_size(
+        self, points: int | None, wanted: list[str], more: str = ""
+    ) -> None:
+        """Refuse to read more than ``most_points``, where each channel has ``points``."""
+        if self.most_points is None:
+            return
+        if points is None:
+            raise ToolError(
+                "couldn't read how many points there are", unit=self.unit.name
+            )
+        if points * len(wanted) > self.most_points:
+            raise ToolError(
+                f"each channel has {points:,} points, and Beamfind reads"
+                f" {self.most_points:,} at most, of all channels together{more}",
+                unit=self.unit.name,
+                next_step="set a shorter record_length, or name fewer channels",
+            )
 
     def _screen(
         self,
@@ -1221,7 +1224,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """``single`` is what a new recording is compared with, and whether it was
         forced."""
         before = self._status(ctx)
-        wanted = self._wanted(before, asked, before._held, "has")
+        wanted = self._wanted(before, asked)
+        self._check_size(before._held, wanted)
         most = self.bytes_a_point * (before._held or 0)
         store.check_space((64 * 1024 + most) * len(wanted))
         taken = self.services.wall()

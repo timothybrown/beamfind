@@ -1,0 +1,1663 @@
+{
+  "model": "keithley2000",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "2000-900-01F",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. In a current function no setting goes out. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings. The commands are from Keithley's manual, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "4-39", "group": "IEEE 488.2 common",
+      "description": "Reads the maker, the model, the serial number and the firmware (p. 4-43).",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "card",
+      "header": "*OPT?",
+      "page": "4-39", "group": "IEEE 488.2 common",
+      "description": "Reads whether a scanner card is in the meter: 0 or 200X-SCAN (p. 4-47).",
+      "pattern": "*OPT",
+      "query": {
+        "wire": "*OPT?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["*OPT?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "5-63", "group": "SYSTem",
+      "description": "Takes the oldest error out of the list, which holds 10.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "internal": "the driver reads the error list before and after each call and reports what it finds",
+        "manual_by_profile": {"keithley2000": ["SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "5-63", "group": "SYSTem",
+      "description": "Reads the SCPI version.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["SYSTem:VERSion?"]}
+      }
+    },
+    {
+      "id": "terminals",
+      "header": "SYSTem:FRSWitch?",
+      "page": "5-62", "group": "SYSTem",
+      "description": "Reads the INPUTS button: 1 for the front terminals, 0 for the rear ones.",
+      "pattern": "SYSTem:FRSWitch",
+      "query": {
+        "wire": "SYSTem:FRSWitch?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["SYSTem:FRSWitch?"]}
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SENSe:]FUNCtion",
+      "page": "5-37", "group": "SENSe",
+      "description": "Reads the measuring function. Each keeps its own range, speed, filter and rel.",
+      "pattern": "[SENSe:]FUNCtion",
+      "set": {
+        "wire": "FUNCtion", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "string", "max_len": 8}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["FUNCtion"]}
+      },
+      "query": {
+        "wire": "FUNCtion?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FUNCtion?"]}
+      }
+    },
+    {
+      "id": "fresh",
+      "header": "[SENSe:]DATA:FRESh?",
+      "page": "5-4", "group": "SENSe",
+      "description": "Waits for a reading that nobody has asked for yet, and gives it with rel, dB and dBm in it. This manual only names the command. The 2010's says what it does (p. 5-38 there).",
+      "pattern": "[SENSe:]DATA:FRESh",
+      "query": {
+        "wire": "DATA:FRESh?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 20.0,
+        "internal": "only the driver sends it, after it has checked that the meter isn't in current and measures by itself, and it throws the first ones away: use <unit>_read",
+        "manual_by_profile": {"keithley2000": ["DATA:FRESh?"]}
+      }
+    },
+    {
+      "id": "continuous",
+      "header": "INITiate:CONTinuous",
+      "page": "5-70", "group": "Trigger",
+      "description": "Reads whether the meter measures by itself, as it does from the factory.",
+      "pattern": "INITiate:CONTinuous",
+      "set": {
+        "wire": "INITiate:CONTinuous", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["INITiate:CONTinuous"]}
+      },
+      "query": {
+        "wire": "INITiate:CONTinuous?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["INITiate:CONTinuous?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range",
+      "header": "[SENSe:]VOLTage[:DC]:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the range of DC volts. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]VOLTage[:DC]:RANGe[:UPPer]",
+      "set": {
+        "wire": "VOLTage:DC:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 1000, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range.auto",
+      "header": "[SENSe:]VOLTage[:DC]:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the range of DC volts is automatic.",
+      "pattern": "[SENSe:]VOLTage[:DC]:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:DC:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.nplc",
+      "header": "[SENSe:]VOLTage[:DC]:NPLCycles",
+      "page": "5-40", "group": "SENSe",
+      "description": "Reads the integration time of DC volts in power line cycles, 0.01 to 10.",
+      "pattern": "[SENSe:]VOLTage[:DC]:NPLCycles",
+      "set": {
+        "wire": "VOLTage:DC:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:NPLCycles"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.null",
+      "header": "[SENSe:]VOLTage[:DC]:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for DC volts: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]VOLTage[:DC]:REFerence:STATe",
+      "set": {
+        "wire": "VOLTage:DC:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.null.value",
+      "header": "[SENSe:]VOLTage[:DC]:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of DC volts.",
+      "pattern": "[SENSe:]VOLTage[:DC]:REFerence",
+      "query": {
+        "wire": "VOLTage:DC:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:REFerence?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.filter",
+      "header": "[SENSe:]VOLTage[:DC]:AVERage:STATe",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls the filter for DC volts, which averages several readings. It's on from the factory (p. 2-13).",
+      "pattern": "[SENSe:]VOLTage[:DC]:AVERage:STATe",
+      "set": {
+        "wire": "VOLTage:DC:AVERage:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:AVERage:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.filter.type",
+      "header": "[SENSe:]VOLTage[:DC]:AVERage:TCONtrol",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls how the filter for DC volts averages: MOV over the last readings, REP over new ones each time.",
+      "pattern": "[SENSe:]VOLTage[:DC]:AVERage:TCONtrol",
+      "set": {
+        "wire": "VOLTage:DC:AVERage:TCONtrol", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["MOVing", "REPeat"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:TCONtrol"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:AVERage:TCONtrol?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:TCONtrol?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.filter.count",
+      "header": "[SENSe:]VOLTage[:DC]:AVERage:COUNt",
+      "page": "5-47", "group": "SENSe",
+      "description": "Controls how many readings the filter for DC volts averages, 10 from the factory.",
+      "pattern": "[SENSe:]VOLTage[:DC]:AVERage:COUNt",
+      "set": {
+        "wire": "VOLTage:DC:AVERage:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 100}],
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:COUNt"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:DC:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range",
+      "header": "[SENSe:]VOLTage:AC:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the range of AC volts. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe[:UPPer]",
+      "set": {
+        "wire": "VOLTage:AC:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range.auto",
+      "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the range of AC volts is automatic.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:AC:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.null",
+      "header": "[SENSe:]VOLTage:AC:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for AC volts: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]VOLTage:AC:REFerence:STATe",
+      "set": {
+        "wire": "VOLTage:AC:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.null.value",
+      "header": "[SENSe:]VOLTage:AC:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of AC volts.",
+      "pattern": "[SENSe:]VOLTage:AC:REFerence",
+      "query": {
+        "wire": "VOLTage:AC:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:REFerence?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.filter",
+      "header": "[SENSe:]VOLTage:AC:AVERage:STATe",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls the filter for AC volts, which averages several readings. It's on from the factory (p. 2-13).",
+      "pattern": "[SENSe:]VOLTage:AC:AVERage:STATe",
+      "set": {
+        "wire": "VOLTage:AC:AVERage:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:STATe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:AVERage:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.filter.type",
+      "header": "[SENSe:]VOLTage:AC:AVERage:TCONtrol",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls how the filter for AC volts averages: MOV over the last readings, REP over new ones each time.",
+      "pattern": "[SENSe:]VOLTage:AC:AVERage:TCONtrol",
+      "set": {
+        "wire": "VOLTage:AC:AVERage:TCONtrol", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["MOVing", "REPeat"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:TCONtrol"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:AVERage:TCONtrol?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:TCONtrol?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.filter.count",
+      "header": "[SENSe:]VOLTage:AC:AVERage:COUNt",
+      "page": "5-47", "group": "SENSe",
+      "description": "Controls how many readings the filter for AC volts averages, 10 from the factory.",
+      "pattern": "[SENSe:]VOLTage:AC:AVERage:COUNt",
+      "set": {
+        "wire": "VOLTage:AC:AVERage:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 100}],
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:COUNt"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.bandwidth",
+      "header": "[SENSe:]VOLTage:AC:DETector:BANDwidth",
+      "page": "5-48", "group": "SENSe",
+      "description": "Controls the lowest frequency in Hz that AC volts are right for: 3, 30 or 300. A lower one makes readings slower.",
+      "pattern": "[SENSe:]VOLTage:AC:DETector:BANDwidth",
+      "set": {
+        "wire": "VOLTage:AC:DETector:BANDwidth", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["3", "30", "300"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:DETector:BANDwidth"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:DETector:BANDwidth?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["VOLTage:AC:DETector:BANDwidth?"]}
+      }
+    },
+    {
+      "id": "resistance.range",
+      "header": "[SENSe:]RESistance:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the range of 2-wire ohms. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]RESistance:RANGe[:UPPer]",
+      "set": {
+        "wire": "RESistance:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["RESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "resistance.range.auto",
+      "header": "[SENSe:]RESistance:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the range of 2-wire ohms is automatic.",
+      "pattern": "[SENSe:]RESistance:RANGe:AUTO",
+      "set": {
+        "wire": "RESistance:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["RESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "resistance.nplc",
+      "header": "[SENSe:]RESistance:NPLCycles",
+      "page": "5-40", "group": "SENSe",
+      "description": "Reads the integration time of 2-wire ohms in power line cycles, 0.01 to 10.",
+      "pattern": "[SENSe:]RESistance:NPLCycles",
+      "set": {
+        "wire": "RESistance:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["RESistance:NPLCycles"]}
+      },
+      "query": {
+        "wire": "RESistance:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "resistance.null",
+      "header": "[SENSe:]RESistance:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for 2-wire ohms: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]RESistance:REFerence:STATe",
+      "set": {
+        "wire": "RESistance:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["RESistance:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "RESistance:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "resistance.null.value",
+      "header": "[SENSe:]RESistance:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of 2-wire ohms.",
+      "pattern": "[SENSe:]RESistance:REFerence",
+      "query": {
+        "wire": "RESistance:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:REFerence?"]}
+      }
+    },
+    {
+      "id": "resistance.filter",
+      "header": "[SENSe:]RESistance:AVERage:STATe",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls the filter for 2-wire ohms, which averages several readings. It's on from the factory (p. 2-13).",
+      "pattern": "[SENSe:]RESistance:AVERage:STATe",
+      "set": {
+        "wire": "RESistance:AVERage:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:STATe"]}
+      },
+      "query": {
+        "wire": "RESistance:AVERage:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "resistance.filter.type",
+      "header": "[SENSe:]RESistance:AVERage:TCONtrol",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls how the filter for 2-wire ohms averages: MOV over the last readings, REP over new ones each time.",
+      "pattern": "[SENSe:]RESistance:AVERage:TCONtrol",
+      "set": {
+        "wire": "RESistance:AVERage:TCONtrol", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["MOVing", "REPeat"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:TCONtrol"]}
+      },
+      "query": {
+        "wire": "RESistance:AVERage:TCONtrol?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:TCONtrol?"]}
+      }
+    },
+    {
+      "id": "resistance.filter.count",
+      "header": "[SENSe:]RESistance:AVERage:COUNt",
+      "page": "5-47", "group": "SENSe",
+      "description": "Controls how many readings the filter for 2-wire ohms averages, 10 from the factory.",
+      "pattern": "[SENSe:]RESistance:AVERage:COUNt",
+      "set": {
+        "wire": "RESistance:AVERage:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 100}],
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:COUNt"]}
+      },
+      "query": {
+        "wire": "RESistance:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["RESistance:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "fresistance.range",
+      "header": "[SENSe:]FRESistance:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the range of 4-wire ohms. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]FRESistance:RANGe[:UPPer]",
+      "set": {
+        "wire": "FRESistance:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["FRESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "fresistance.range.auto",
+      "header": "[SENSe:]FRESistance:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the range of 4-wire ohms is automatic.",
+      "pattern": "[SENSe:]FRESistance:RANGe:AUTO",
+      "set": {
+        "wire": "FRESistance:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["FRESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "fresistance.nplc",
+      "header": "[SENSe:]FRESistance:NPLCycles",
+      "page": "5-40", "group": "SENSe",
+      "description": "Reads the integration time of 4-wire ohms in power line cycles, 0.01 to 10.",
+      "pattern": "[SENSe:]FRESistance:NPLCycles",
+      "set": {
+        "wire": "FRESistance:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["FRESistance:NPLCycles"]}
+      },
+      "query": {
+        "wire": "FRESistance:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "fresistance.null",
+      "header": "[SENSe:]FRESistance:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for 4-wire ohms: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]FRESistance:REFerence:STATe",
+      "set": {
+        "wire": "FRESistance:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["FRESistance:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "FRESistance:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "fresistance.null.value",
+      "header": "[SENSe:]FRESistance:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of 4-wire ohms.",
+      "pattern": "[SENSe:]FRESistance:REFerence",
+      "query": {
+        "wire": "FRESistance:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:REFerence?"]}
+      }
+    },
+    {
+      "id": "fresistance.filter",
+      "header": "[SENSe:]FRESistance:AVERage:STATe",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls the filter for 4-wire ohms, which averages several readings. It's on from the factory (p. 2-13).",
+      "pattern": "[SENSe:]FRESistance:AVERage:STATe",
+      "set": {
+        "wire": "FRESistance:AVERage:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:STATe"]}
+      },
+      "query": {
+        "wire": "FRESistance:AVERage:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "fresistance.filter.type",
+      "header": "[SENSe:]FRESistance:AVERage:TCONtrol",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls how the filter for 4-wire ohms averages: MOV over the last readings, REP over new ones each time.",
+      "pattern": "[SENSe:]FRESistance:AVERage:TCONtrol",
+      "set": {
+        "wire": "FRESistance:AVERage:TCONtrol", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["MOVing", "REPeat"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:TCONtrol"]}
+      },
+      "query": {
+        "wire": "FRESistance:AVERage:TCONtrol?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:TCONtrol?"]}
+      }
+    },
+    {
+      "id": "fresistance.filter.count",
+      "header": "[SENSe:]FRESistance:AVERage:COUNt",
+      "page": "5-47", "group": "SENSe",
+      "description": "Controls how many readings the filter for 4-wire ohms averages, 10 from the factory.",
+      "pattern": "[SENSe:]FRESistance:AVERage:COUNt",
+      "set": {
+        "wire": "FRESistance:AVERage:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 100}],
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:COUNt"]}
+      },
+      "query": {
+        "wire": "FRESistance:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FRESistance:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "temperature.nplc",
+      "header": "[SENSe:]TEMPerature:NPLCycles",
+      "page": "5-40", "group": "SENSe",
+      "description": "Controls the integration time of temperature in power line cycles, 0.01 to 10.",
+      "pattern": "[SENSe:]TEMPerature:NPLCycles",
+      "set": {
+        "wire": "TEMPerature:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:NPLCycles"]}
+      },
+      "query": {
+        "wire": "TEMPerature:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "temperature.null",
+      "header": "[SENSe:]TEMPerature:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for temperature: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]TEMPerature:REFerence:STATe",
+      "set": {
+        "wire": "TEMPerature:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "TEMPerature:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "temperature.null.value",
+      "header": "[SENSe:]TEMPerature:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of temperature.",
+      "pattern": "[SENSe:]TEMPerature:REFerence",
+      "query": {
+        "wire": "TEMPerature:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:REFerence?"]}
+      }
+    },
+    {
+      "id": "temperature.filter",
+      "header": "[SENSe:]TEMPerature:AVERage:STATe",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls the filter for temperature, which averages several readings. It's on from the factory (p. 2-13).",
+      "pattern": "[SENSe:]TEMPerature:AVERage:STATe",
+      "set": {
+        "wire": "TEMPerature:AVERage:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:STATe"]}
+      },
+      "query": {
+        "wire": "TEMPerature:AVERage:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:STATe?"]}
+      }
+    },
+    {
+      "id": "temperature.filter.type",
+      "header": "[SENSe:]TEMPerature:AVERage:TCONtrol",
+      "page": "5-46", "group": "SENSe",
+      "description": "Controls how the filter for temperature averages: MOV over the last readings, REP over new ones each time.",
+      "pattern": "[SENSe:]TEMPerature:AVERage:TCONtrol",
+      "set": {
+        "wire": "TEMPerature:AVERage:TCONtrol", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["MOVing", "REPeat"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:TCONtrol"]}
+      },
+      "query": {
+        "wire": "TEMPerature:AVERage:TCONtrol?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:TCONtrol?"]}
+      }
+    },
+    {
+      "id": "temperature.filter.count",
+      "header": "[SENSe:]TEMPerature:AVERage:COUNt",
+      "page": "5-47", "group": "SENSe",
+      "description": "Controls how many readings the filter for temperature averages, 10 from the factory.",
+      "pattern": "[SENSe:]TEMPerature:AVERage:COUNt",
+      "set": {
+        "wire": "TEMPerature:AVERage:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 100}],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:COUNt"]}
+      },
+      "query": {
+        "wire": "TEMPerature:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "temperature.unit",
+      "header": "UNIT:TEMPerature",
+      "page": "5-74", "group": "UNIT",
+      "description": "Controls the unit of temperature readings: C, F or K.",
+      "pattern": "UNIT:TEMPerature",
+      "set": {
+        "wire": "UNIT:TEMPerature", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["C", "F", "K"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["UNIT:TEMPerature"]}
+      },
+      "query": {
+        "wire": "UNIT:TEMPerature?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:TEMPerature?"]}
+      }
+    },
+    {
+      "id": "temperature.sensor",
+      "header": "[SENSe:]TEMPerature:TCouple:TYPE",
+      "page": "5-49", "group": "SENSe",
+      "description": "Controls which thermocouple the meter reckons with: J, K or T. It can't tell which one is connected.",
+      "pattern": "[SENSe:]TEMPerature:TCouple:TYPE",
+      "set": {
+        "wire": "TEMPerature:TCouple:TYPE", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["J", "K", "T"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["TEMPerature:TCouple:TYPE"]}
+      },
+      "query": {
+        "wire": "TEMPerature:TCouple:TYPE?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TEMPerature:TCouple:TYPE?"]}
+      }
+    },
+    {
+      "id": "frequency.range",
+      "header": "[SENSe:]FREQuency:THReshold:VOLTage:RANGe",
+      "page": "5-48", "group": "SENSe",
+      "description": "Controls the voltage range for frequency, 10 V from the factory. It's never automatic. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]FREQuency:THReshold:VOLTage:RANGe",
+      "set": {
+        "wire": "FREQuency:THReshold:VOLTage:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "manual_by_profile": {"keithley2000": ["FREQuency:THReshold:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "FREQuency:THReshold:VOLTage:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FREQuency:THReshold:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "frequency.gate",
+      "header": "[SENSe:]FREQuency:APERture",
+      "page": "5-40", "group": "SENSe",
+      "description": "Controls the gate time for frequency in seconds, 0.01 to 1.",
+      "pattern": "[SENSe:]FREQuency:APERture",
+      "set": {
+        "wire": "FREQuency:APERture", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 1, "unit": "s"}],
+        "manual_by_profile": {"keithley2000": ["FREQuency:APERture"]}
+      },
+      "query": {
+        "wire": "FREQuency:APERture?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FREQuency:APERture?"]}
+      }
+    },
+    {
+      "id": "frequency.null",
+      "header": "[SENSe:]FREQuency:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for frequency: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]FREQuency:REFerence:STATe",
+      "set": {
+        "wire": "FREQuency:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["FREQuency:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "FREQuency:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FREQuency:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "frequency.null.value",
+      "header": "[SENSe:]FREQuency:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of frequency.",
+      "pattern": "[SENSe:]FREQuency:REFerence",
+      "query": {
+        "wire": "FREQuency:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FREQuency:REFerence?"]}
+      }
+    },
+    {
+      "id": "period.range",
+      "header": "[SENSe:]PERiod:THReshold:VOLTage:RANGe",
+      "page": "5-48", "group": "SENSe",
+      "description": "Controls the voltage range for period, 10 V from the factory. It's never automatic. A number sets the lowest range that takes it.",
+      "pattern": "[SENSe:]PERiod:THReshold:VOLTage:RANGe",
+      "set": {
+        "wire": "PERiod:THReshold:VOLTage:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "manual_by_profile": {"keithley2000": ["PERiod:THReshold:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "PERiod:THReshold:VOLTage:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["PERiod:THReshold:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "period.gate",
+      "header": "[SENSe:]PERiod:APERture",
+      "page": "5-40", "group": "SENSe",
+      "description": "Controls the gate time for period in seconds, 0.01 to 1.",
+      "pattern": "[SENSe:]PERiod:APERture",
+      "set": {
+        "wire": "PERiod:APERture", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 1, "unit": "s"}],
+        "manual_by_profile": {"keithley2000": ["PERiod:APERture"]}
+      },
+      "query": {
+        "wire": "PERiod:APERture?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["PERiod:APERture?"]}
+      }
+    },
+    {
+      "id": "period.null",
+      "header": "[SENSe:]PERiod:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for period: then each reading is less by its value. It can only be switched off here.",
+      "pattern": "[SENSe:]PERiod:REFerence:STATe",
+      "set": {
+        "wire": "PERiod:REFerence:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["PERiod:REFerence:STATe"]}
+      },
+      "query": {
+        "wire": "PERiod:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["PERiod:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "period.null.value",
+      "header": "[SENSe:]PERiod:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of period.",
+      "pattern": "[SENSe:]PERiod:REFerence",
+      "query": {
+        "wire": "PERiod:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["PERiod:REFerence?"]}
+      }
+    },
+    {
+      "id": "diode.current",
+      "header": "[SENSe:]DIODe:CURRent:RANGe[:UPPer]",
+      "page": "5-51", "group": "SENSe",
+      "description": "Controls the diode test's current: 0.001 A reads up to 3 V, 0.0001 A and 0.00001 A up to 10 V (p. A-2).",
+      "pattern": "[SENSe:]DIODe:CURRent:RANGe[:UPPer]",
+      "set": {
+        "wire": "DIODe:CURRent:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 1e-05, "max": 0.001, "unit": "A", "nr3": true}],
+        "manual_by_profile": {"keithley2000": ["DIODe:CURRent:RANGe"]}
+      },
+      "query": {
+        "wire": "DIODe:CURRent:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["DIODe:CURRent:RANGe?"]}
+      }
+    },
+    {
+      "id": "continuity.threshold",
+      "header": "[SENSe:]CONTinuity:THReshold",
+      "page": "5-51", "group": "SENSe",
+      "description": "Controls the resistance in ohms below which continuity beeps, 10 from the factory.",
+      "pattern": "[SENSe:]CONTinuity:THReshold",
+      "set": {
+        "wire": "CONTinuity:THReshold", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 1, "max": 1000, "unit": "ohm"}],
+        "manual_by_profile": {"keithley2000": ["CONTinuity:THReshold"]}
+      },
+      "query": {
+        "wire": "CONTinuity:THReshold?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CONTinuity:THReshold?"]}
+      }
+    },
+    {
+      "id": "current.dc.range",
+      "header": "[SENSe:]CURRent[:DC]:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the DC current range.",
+      "pattern": "[SENSe:]CURRent[:DC]:RANGe[:UPPer]",
+      "set": {
+        "wire": "CURRent:DC:RANGe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.dc.range.auto",
+      "header": "[SENSe:]CURRent[:DC]:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the DC current range is automatic.",
+      "pattern": "[SENSe:]CURRent[:DC]:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:DC:RANGe:AUTO", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.dc.null",
+      "header": "[SENSe:]CURRent[:DC]:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for DC current.",
+      "pattern": "[SENSe:]CURRent[:DC]:REFerence:STATe",
+      "set": {
+        "wire": "CURRent:DC:REFerence:STATe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:DC:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "current.dc.null.value",
+      "header": "[SENSe:]CURRent[:DC]:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of DC current.",
+      "pattern": "[SENSe:]CURRent[:DC]:REFerence",
+      "set": {
+        "wire": "CURRent:DC:REFerence", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:DC:REFerence?"]}
+      }
+    },
+    {
+      "id": "current.ac.range",
+      "header": "[SENSe:]CURRent:AC:RANGe[:UPPer]",
+      "page": "5-41", "group": "SENSe",
+      "description": "Reads the AC current range.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe[:UPPer]",
+      "set": {
+        "wire": "CURRent:AC:RANGe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.ac.range.auto",
+      "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "page": "5-42", "group": "SENSe",
+      "description": "Reads whether the AC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:AC:RANGe:AUTO", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.ac.null",
+      "header": "[SENSe:]CURRent:AC:REFerence:STATe",
+      "page": "5-44", "group": "SENSe",
+      "description": "Reads whether rel is on for AC current.",
+      "pattern": "[SENSe:]CURRent:AC:REFerence:STATe",
+      "set": {
+        "wire": "CURRent:AC:REFerence:STATe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:REFerence:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:AC:REFerence:STATe?"]}
+      }
+    },
+    {
+      "id": "current.ac.null.value",
+      "header": "[SENSe:]CURRent:AC:REFerence",
+      "page": "5-43", "group": "SENSe",
+      "description": "Reads the value that rel takes off each reading of AC current.",
+      "pattern": "[SENSe:]CURRent:AC:REFerence",
+      "set": {
+        "wire": "CURRent:AC:REFerence", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CURRent:AC:REFerence?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.unit",
+      "header": "UNIT:VOLTage[:DC]",
+      "page": "5-75", "group": "UNIT",
+      "description": "Reads the unit of DC volts: V, DB or DBM. It can only be set back to V here.",
+      "pattern": "UNIT:VOLTage[:DC]",
+      "set": {
+        "wire": "UNIT:VOLTage:DC", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["V"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:DC"]}
+      },
+      "query": {
+        "wire": "UNIT:VOLTage:DC?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:DC?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.db",
+      "header": "UNIT:VOLTage[:DC]:DB:REFerence",
+      "page": "5-19", "group": "UNIT",
+      "description": "Reads the voltage that stands for 0 dB in DC volts.",
+      "pattern": "UNIT:VOLTage[:DC]:DB:REFerence",
+      "query": {
+        "wire": "UNIT:VOLTage:DC:DB:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:DC:DB:REFerence?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.dbm",
+      "header": "UNIT:VOLTage[:DC]:DBM:IMPedance",
+      "page": "5-19", "group": "UNIT",
+      "description": "Reads the ohms that dBm is worked out for in DC volts.",
+      "pattern": "UNIT:VOLTage[:DC]:DBM:IMPedance",
+      "query": {
+        "wire": "UNIT:VOLTage:DC:DBM:IMPedance?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:DC:DBM:IMPedance?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.unit",
+      "header": "UNIT:VOLTage:AC",
+      "page": "5-74", "group": "UNIT",
+      "description": "Reads the unit of AC volts: V, DB or DBM. It can only be set back to V here.",
+      "pattern": "UNIT:VOLTage:AC",
+      "set": {
+        "wire": "UNIT:VOLTage:AC", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["V"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:AC"]}
+      },
+      "query": {
+        "wire": "UNIT:VOLTage:AC?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:AC?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.db",
+      "header": "UNIT:VOLTage:AC:DB:REFerence",
+      "page": "5-75", "group": "UNIT",
+      "description": "Reads the voltage that stands for 0 dB in AC volts.",
+      "pattern": "UNIT:VOLTage:AC:DB:REFerence",
+      "query": {
+        "wire": "UNIT:VOLTage:AC:DB:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:AC:DB:REFerence?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.dbm",
+      "header": "UNIT:VOLTage:AC:DBM:IMPedance",
+      "page": "5-75", "group": "UNIT",
+      "description": "Reads the ohms that dBm is worked out for in AC volts.",
+      "pattern": "UNIT:VOLTage:AC:DBM:IMPedance",
+      "query": {
+        "wire": "UNIT:VOLTage:AC:DBM:IMPedance?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["UNIT:VOLTage:AC:DBM:IMPedance?"]}
+      }
+    },
+    {
+      "id": "hold",
+      "header": "[SENSe:]HOLD:STATe",
+      "page": "5-39", "group": "SENSe",
+      "description": "Reads whether hold is on: then the meter gives a reading only once the input has settled. It can only be switched off here.",
+      "pattern": "[SENSe:]HOLD:STATe",
+      "set": {
+        "wire": "HOLD:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["HOLD:STATe"]}
+      },
+      "query": {
+        "wire": "HOLD:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["HOLD:STATe?"]}
+      }
+    },
+    {
+      "id": "math",
+      "header": "CALCulate:STATe",
+      "page": "5-21", "group": "CALCulate",
+      "description": "Reads whether mX+b or percent is on. It changes the display, and not what Beamfind reads (p. 5-38). It can only be switched off here.",
+      "pattern": "CALCulate:STATe",
+      "set": {
+        "wire": "CALCulate:STATe", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["OFF"]
+          }
+        ],
+        "manual_by_profile": {"keithley2000": ["CALCulate:STATe"]}
+      },
+      "query": {
+        "wire": "CALCulate:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CALCulate:STATe?"]}
+      }
+    },
+    {
+      "id": "math.function",
+      "header": "CALCulate:FORMat",
+      "page": "5-20", "group": "CALCulate",
+      "description": "Reads which math is chosen, on or off: MXB, PERC or NONE.",
+      "pattern": "CALCulate:FORMat",
+      "query": {
+        "wire": "CALCulate:FORMat?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["CALCulate:FORMat?"]}
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger[:SEQuence]:SOURce",
+      "page": "5-72", "group": "Trigger",
+      "description": "Reads what starts a measurement: IMM, EXT, TIM, MAN or BUS.",
+      "pattern": "TRIGger[:SEQuence]:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["IMMediate"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["TRIGger:SOURce"]}
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TRIGger:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.count",
+      "header": "TRIGger[:SEQuence]:COUNt",
+      "page": "5-71", "group": "Trigger",
+      "description": "Reads how many triggers there are before the meter begins again. 9.9E37 means without end.",
+      "pattern": "TRIGger[:SEQuence]:COUNt",
+      "query": {
+        "wire": "TRIGger:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TRIGger:COUNt?"]}
+      }
+    },
+    {
+      "id": "trigger.delay",
+      "header": "TRIGger[:SEQuence]:DELay",
+      "page": "5-72", "group": "Trigger",
+      "description": "Reads the delay in seconds between the trigger and the measurement.",
+      "pattern": "TRIGger[:SEQuence]:DELay",
+      "query": {
+        "wire": "TRIGger:DELay?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TRIGger:DELay?"]}
+      }
+    },
+    {
+      "id": "trigger.delay.auto",
+      "header": "TRIGger[:SEQuence]:DELay:AUTO",
+      "page": "5-72", "group": "Trigger",
+      "description": "Reads whether the meter chooses the delay (p. 3-9).",
+      "pattern": "TRIGger[:SEQuence]:DELay:AUTO",
+      "set": {
+        "wire": "TRIGger:DELay:AUTO", "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": ["ON"]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["TRIGger:DELay:AUTO"]}
+      },
+      "query": {
+        "wire": "TRIGger:DELay:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["TRIGger:DELay:AUTO?"]}
+      }
+    },
+    {
+      "id": "sample.count",
+      "header": "SAMPle:COUNt",
+      "page": "5-73", "group": "Trigger",
+      "description": "Reads how many readings each trigger gives.",
+      "pattern": "SAMPle:COUNt",
+      "set": {
+        "wire": "SAMPle:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"keithley2000": ["SAMPle:COUNt"]}
+      },
+      "query": {
+        "wire": "SAMPle:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["SAMPle:COUNt?"]}
+      }
+    },
+    {
+      "id": "scan",
+      "header": "ROUTe:SCAN:LSELect",
+      "page": "5-36", "group": "ROUTe",
+      "description": "Reads whether a scan is on: INT, EXT or NONE. While one is, Beamfind takes no reading and sends no setting.",
+      "pattern": "ROUTe:SCAN:LSELect",
+      "set": {
+        "wire": "ROUTe:SCAN:LSELect", "effect": "FORBIDDEN",
+        "refused": "never sent because it could close or open a relay of a scanner card, or run a scan. The user does that at the panel"
+      },
+      "query": {
+        "wire": "ROUTe:SCAN:LSELect?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["ROUTe:SCAN:LSELect?"]}
+      }
+    },
+    {
+      "id": "channels",
+      "header": "ROUTe:MULTiple:CLOSe:STATe?",
+      "page": "5-34", "group": "ROUTe",
+      "description": "Reads which channels of the scanner card are closed. 11 is the relay between its 2-pole and 4-pole modes.",
+      "pattern": "ROUTe:MULTiple:CLOSe:STATe",
+      "query": {
+        "wire": "ROUTe:MULTiple:CLOSe:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["ROUTe:MULTiple:CLOSe:STATe?"]}
+      }
+    },
+    {
+      "id": "channel",
+      "header": "ROUTe:CLOSe:STATe?",
+      "page": "5-33", "group": "ROUTe",
+      "description": "Reads which channel of the scanner card was closed by itself, without its partner for 4-wire ohms.",
+      "pattern": "ROUTe:CLOSe:STATe",
+      "query": {
+        "wire": "ROUTe:CLOSe:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["ROUTe:CLOSe:STATe?"]}
+      }
+    },
+    {
+      "id": "format.elements",
+      "header": "FORMat:ELEMents",
+      "page": "5-31", "group": "FORMat",
+      "description": "Reads what comes with each reading: READ, CHAN and UNIT.",
+      "pattern": "FORMat:ELEMents",
+      "query": {
+        "wire": "FORMat:ELEMents?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["FORMat:ELEMents?"]}
+      }
+    },
+    {
+      "id": "autozero",
+      "header": "SYSTem:AZERo:STATe",
+      "page": "5-64", "group": "SYSTem",
+      "description": "Reads whether the meter measures its own offset too and takes it off.",
+      "pattern": "SYSTem:AZERo:STATe",
+      "set": {
+        "wire": "SYSTem:AZERo:STATe", "effect": "FORBIDDEN",
+        "refused": "never sent because the meter takes it only while it doesn't measure (p. 5-64)"
+      },
+      "query": {
+        "wire": "SYSTem:AZERo:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["SYSTem:AZERo:STATe?"]}
+      }
+    },
+    {
+      "id": "beeper",
+      "header": "SYSTem:BEEPer[:STATe]",
+      "page": "5-61", "group": "SYSTem",
+      "description": "Controls the beep.",
+      "pattern": "SYSTem:BEEPer[:STATe]",
+      "set": {
+        "wire": "SYSTem:BEEPer:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "bool"}],
+        "manual_by_profile": {"keithley2000": ["SYSTem:BEEPer:STATe"]}
+      },
+      "query": {
+        "wire": "SYSTem:BEEPer:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 5.0,
+        "manual_by_profile": {"keithley2000": ["SYSTem:BEEPer:STATe?"]}
+      }
+    },
+    {
+      "id": "local",
+      "header": "SYSTem:LOCal",
+      "page": "5-67", "group": "SYSTem",
+      "description": "Gives the panel back, over RS-232 only.",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": "SYSTem:LOCal", "effect": "FORBIDDEN",
+        "refused": "never sent: over RS-232 Beamfind leaves the panel to the user, and over GPIB only the LOCAL key gives it back"
+      }
+    },
+    {
+      "id": "remote",
+      "header": "SYSTem:REMote",
+      "page": "5-67", "group": "SYSTem",
+      "description": "Takes the panel, over RS-232 only.",
+      "pattern": "SYSTem:REMote",
+      "set": {
+        "wire": "SYSTem:REMote", "effect": "FORBIDDEN",
+        "refused": "never sent: over RS-232 Beamfind leaves the panel to the user, and over GPIB only the LOCAL key gives it back"
+      }
+    },
+    {
+      "refused": "never sent because it could close or open a relay of a scanner card, or run a scan. The user does that at the panel",
+      "commands": [
+        "ROUTe:CLOSe",
+        "ROUTe:OPEN:ALL",
+        "ROUTe:MULTiple:CLOSe",
+        "ROUTe:MULTiple:OPEN",
+        "ROUTe:SCAN[:INTernal]",
+        "ROUTe:SCAN:EXTernal"
+      ]
+    },
+    {
+      "refused": "never sent because it starts, ends or repeats a measurement or a scan, or gives a reading whose age isn't known: use <unit>_read",
+      "commands": [
+        "INITiate[:IMMediate]",
+        "ABORt",
+        "TRIGger[:SEQuence]:SIGNal",
+        "*TRG",
+        "FETCh?",
+        "READ?",
+        "[SENSe:]DATA?",
+        "CALCulate:DATA?"
+      ]
+    },
+    {
+      "refused": "never sent because the meter would answer nothing more until a device clear while it measures by itself (p. 4-46)",
+      "commands": ["*OPC", "*WAI"]
+    },
+    {
+      "refused": "never sent because it chooses a function, resets its settings and stops the meter from measuring by itself: use <unit>_configure and <unit>_read",
+      "commands": [
+        "CONFigure:CURRent:AC",
+        "CONFigure:CURRent[:DC]",
+        "CONFigure:VOLTage:AC",
+        "CONFigure:VOLTage[:DC]",
+        "CONFigure:RESistance",
+        "CONFigure:FRESistance",
+        "CONFigure:PERiod",
+        "CONFigure:FREQuency",
+        "CONFigure:TEMPerature",
+        "CONFigure:DIODe",
+        "CONFigure:CONTinuity",
+        "CONFigure?",
+        "MEASure?",
+        "MEASure:CURRent:AC?",
+        "MEASure:CURRent[:DC]?",
+        "MEASure:VOLTage:AC?",
+        "MEASure:VOLTage[:DC]?",
+        "MEASure:RESistance?",
+        "MEASure:FRESistance?",
+        "MEASure:PERiod?",
+        "MEASure:FREQuency?",
+        "MEASure:TEMPerature?",
+        "MEASure:DIODe?",
+        "MEASure:CONTinuity?"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses other settings, saves them or runs a test, and may choose current or end a scan",
+      "commands": ["*RST", "*RCL", "*SAV", "*TST?", "SYSTem:PRESet", "SYSTem:POSetup"]
+    },
+    {
+      "refused": "never sent because a key can do anything, a scan too",
+      "commands": ["SYSTem:KEY"]
+    },
+    {
+      "refused": "never sent because the panel is the user's",
+      "commands": [
+        "SYSTem:RWLock",
+        "DISPlay:ENABle",
+        "DISPlay[:WINDow]:TEXT:DATA",
+        "DISPlay[:WINDow]:TEXT:STATe"
+      ]
+    },
+    {
+      "refused": "never sent because it would make the next reading a value that changes all later ones. The user sets that at the panel",
+      "commands": [
+        "CALCulate:KMATh:PERCent:ACQuire",
+        "[SENSe:]VOLTage:AC:REFerence:ACQuire",
+        "[SENSe:]VOLTage[:DC]:REFerence:ACQuire",
+        "[SENSe:]RESistance:REFerence:ACQuire",
+        "[SENSe:]FRESistance:REFerence:ACQuire",
+        "[SENSe:]FREQuency:REFerence:ACQuire",
+        "[SENSe:]PERiod:REFerence:ACQuire",
+        "[SENSe:]TEMPerature:REFerence:ACQuire"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack",
+      "commands": [
+        "[SENSe:]CURRent:AC:NPLCycles",
+        "[SENSe:]CURRent[:DC]:NPLCycles",
+        "[SENSe:]CURRent:AC:REFerence:ACQuire",
+        "[SENSe:]CURRent[:DC]:REFerence:ACQuire",
+        "[SENSe:]CURRent:AC:DIGits",
+        "[SENSe:]CURRent[:DC]:DIGits",
+        "[SENSe:]CURRent:AC:AVERage:STATe",
+        "[SENSe:]CURRent[:DC]:AVERage:STATe",
+        "[SENSe:]CURRent:AC:AVERage:TCONtrol",
+        "[SENSe:]CURRent[:DC]:AVERage:TCONtrol",
+        "[SENSe:]CURRent:AC:AVERage:COUNt",
+        "[SENSe:]CURRent[:DC]:AVERage:COUNt",
+        "[SENSe:]CURRent:AC:DETector:BANDwidth"
+      ]
+    },
+    {
+      "refused": "never sent because it reads, sizes or erases the meter's own store of readings",
+      "commands": ["TRACe:CLEar", "TRACe:FREE?", "TRACe:POINts", "TRACe:FEED", "TRACe:FEED:CONTrol", "TRACe:DATA?"]
+    },
+    {
+      "refused": "never sent because it could empty the error list, which Beamfind reads, or keep errors out of it",
+      "commands": [
+        "*CLS",
+        "SYSTem:CLEar",
+        "STATus:PRESet",
+        "STATus:QUEue[:NEXT]?",
+        "STATus:QUEue:CLEar",
+        "STATus:QUEue:ENABle",
+        "STATus:QUEue:DISable"
+      ]
+    }
+  ]
+}

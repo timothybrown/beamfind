@@ -160,7 +160,8 @@ untested: sds800-channel-off
 
 Key lock: while :SYSTem:REMote is on, the panel and the touch screen are dead (SDS PG p.
 681). An owner of another series found that a read of the points switches it on, so here
-it does (locks). Not yet settled on the bench.
+it does (locks). The answer is ON or OFF there. Guess: it could be 1 or 0 (lock_reads).
+Not yet settled on the bench.
 untested: sds800-panel-lock
 
 Picture: :PRINt? gives bare bytes (SDS PG p. 40). An owner found 1024 by 600 points. It's

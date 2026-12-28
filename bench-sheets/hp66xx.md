@@ -91,4 +91,4 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## Put it back
 
-`psu_output_off()` and `psu_configure` with the settings from step 1. The person presses **Local** and puts back the over-voltage level, if step 3's prompt said that it changes. Then fill in the form in [result.md](result.md) and call `bench_report`.
+`psu_output_off()` and `psu_configure` with the settings from step 1. The person presses **Local**, sets at the panel what was above your limits, and puts back the over-voltage level, if step 3's prompt said that it changes. Then fill in the form in [result.md](result.md) and call `bench_report`.

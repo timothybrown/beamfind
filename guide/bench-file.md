@@ -32,10 +32,10 @@ CH3 = "nothing"
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer. **A Keysight 34461A** connects by USB, so it takes none of the cable and line fields: `driver = "keysight34461a"`, `usb_serial`, `instrument_serial`, `current_jack` as `"3A"`, `"10A"` or `"none"`, `unconfirmed = true`, and a wiring table with `volts`, `current` and `vm_comp`, the rear connector that [pulses after each measurement](meter.md#the-keysight-34461a). **A Siglent SDM** has the same fields with `driver = "siglent_sdm"`, and `current_jack` as `"10A"` or `"none"`: it has one amps jack.
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. A Rigol DS1000Z has `driver = "rigol_ds1000z"`, a DHO800 or DHO900 `driver = "rigol_dho800"`, and a Siglent SDS800X HD `driver = "siglent_sds"`. All three need `unconfirmed = true`. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits). A Siglent SDG2000X or SDG1000X has [an entry of its own kind](#a-siglent-sdg), and so has a [Rigol DG1000Z](#a-rigol-dg1000z).
-- **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port).
+- **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port). A BK Precision 8500 or ITECH IT8500+ has [an entry of its own kind](#a-bk-8500-or-itech-it8500).
 - **Rigol supply.** A DP832, DP822 or DP821 has [an entry of its own kind](#limits-for-a-rigol-dp800).
 - **Korad supply.** A [Korad KA3005P or one of its kin](korad-ka3005p.md) has `driver = "korad_ka"` and needs `unconfirmed = true`. It has the cable and line fields of a meter, with `usb_port` in place of `usb_serial`, since two of these supplies can have the same number there: 9600 baud, 8 data bits, no parity, 1 stop bit, no flow control. An older one has its name in place of `instrument_serial`, such as `"KORAD/KA3005P/V2.0"`, and only one with that name can be in the file. Its limits are `volts` and `amps` for `CH1`.
-- **Siglent supply.** A [Siglent SPD3303X or SPD3303X-E](siglent-spd3303x.md) has `driver = "siglent_spd"`, `usb_serial` and `instrument_serial`, and needs `unconfirmed = true`. Its limits are `volts` and `amps` for `CH1` and `CH2`. Leave CH3 out of them, and say in `wiring` what's on it, since a stop turns it off too.
+- **Siglent supply.** A [Siglent SPD3303X or SPD3303X-E](siglent-spd3303x.md) has `driver = "siglent_spd"`, `usb_serial` and `instrument_serial`, and needs `unconfirmed = true`. Its limits are `volts` and `amps` for `CH1` and `CH2`. Leave CH3 out of them, and say in `wiring` what's on it, since a stop sends it an OFF too.
 - **HP or Agilent 66xx supply.** It's [behind a network adapter](#an-instrument-behind-a-network-adapter), with `limits` and `wiring` for its one output, `CH1`. **With a battery on it, leave `supply_volts_cap` out:** [its page](hp66xx.md#with-a-battery-on-it) says why.
 - **Supply channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
 - **Combined outputs.** Both Keithley layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
@@ -154,6 +154,37 @@ INPUT = "supply CH1"
 
 Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
 
+## A BK 8500 or ITECH IT8500+
+
+**Look at [its page](bk-8500.md#read-this-first) before you plug in a cable:** an ordinary RS-232 cable can damage it. The entry is like the OWON's above, with these differences:
+
+```toml
+[units.load]
+driver = "bk_8500"              # or "itech_it8500"
+usb_port = "1-2"                # the USB port that its adapter is plugged in to
+usb_vid = "067b"                # these two are the adapter's, from bench_scan
+usb_pid = "2303"
+instrument_serial = "1234567"   # the load's own serial number
+baud = 9600                     # as in the load's menu
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+unconfirmed = true              # nobody has confirmed it yet, and you accept that
+wiring_date = 2026-12-27        # the date you checked the wiring below
+
+[units.load.limits]
+INPUT = { volts = 6, amps = 0.5, watts = 3 }
+
+[units.load.wiring]
+INPUT = "supply CH1"
+```
+
+- **If the adapter has a USB serial number,** the entry has `usb_serial` in place of `usb_port`. Claude puts in whichever it has.
+- **`baud`** is 4800, 9600, 19200 or 38400. The other four line settings are always these.
+- **The limits** bound what you can approve, as for the OWON. **They don't all make the load shut off:** a BK holds at its amps and watts and goes on drawing, and an ITECH at its watts. So limit the source too. They're rounded down to 0.01 V, to 0.001 A or 0.01 A by the model, and to 0.001 W on a BK or 0.01 W on an ITECH.
+- **`unconfirmed = true`** has to be there until somebody has [confirmed your model and firmware](safety.md#an-instrument-that-nobody-has-confirmed).
+
 ## Limits for a Rigol DP800
 
 Start from the [small example](../deploy/examples/supply-rigol.toml). It's for a DP832. For a DP822 or DP821, take CH3 out of both tables. A DP822's CH2 is rated for 5 V, so give it at most that.
@@ -221,7 +252,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -236,7 +267,7 @@ wiring_date = 2026-12-24
 input = "supply CH1"
 ```
 
-An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A Keithley's looks like the one above, with `driver = "keithley197"` for a 197, 197A, 175 or 175A, or `"keithley195"` for a 195 or 195A, and `gpib0,20`, `gpib0,24` or `gpib0,16` if its address is still the factory's. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB. An AFG2021's takes no `unconfirmed`, but nobody has tried it by GPIB yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
+An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A Keithley 2000's is the same with `driver = "keithley2000"`, and `gpib0,16` from the factory. An older Keithley's looks like the one above, with `driver = "keithley197"` for a 197, 197A, 175 or 175A, or `"keithley195"` for a 195 or 195A, and `gpib0,20`, `gpib0,24` or `gpib0,16` if its address is still the factory's. A 197 or 197A takes no `unconfirmed`. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB. An AFG2021's takes no `unconfirmed`, but nobody has tried it by GPIB yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
 
 - **The adapter's serial number and the GPIB address say which instrument it is.** On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`. An instrument that can say who it is also gets asked once on each connection, and its make and model have to fit the driver. Its serial number isn't checked, so there's no `instrument_serial` here. If the answer doesn't fit or doesn't come, Beamfind doesn't ask that address again by itself, except to turn it off, which a due timer or a stop that goes on tries every 10 seconds. Check the address, then have Claude ask it with `bench_identify_network`.
 - **Restart Beamfind after you give a GPIB address to another instrument.** One without outputs it asks only when it connects to the adapter, so it wouldn't notice. One that turns power on is asked in each call.
@@ -279,6 +310,8 @@ vm_comp = "nothing"
 - **Which fields it gives says how Beamfind reaches it.** Never mix them with `address`, `link` or `gateway_serial`.
 - **The cable is all that tells two of these meters apart.** If it has a USB serial number of its own, give that as `usb_serial` and leave `usb_port` out. The cable can then move to another USB port. With `usb_port` it has to stay in that one.
 - **`stop_bits` is always 2.** The factory's setting is 9600 baud, even parity and 7 data bits (*34401A User's Guide*, 34401-90004, pp. 148, 163 and 164).
+
+**For a [Keithley 2000](keithley-2000.md#on-a-serial-cable) on its RS-232 port** the entry is the same but for these: `driver = "keithley2000"`, the meter's own serial number as `instrument_serial`, always `data_bits = 8`, `parity = "none"` and `stop_bits = 1`, and the `baud` that SHIFT, RS232 shows at the meter, 4800 from the factory. <!-- untested: k2000-cable -->
 
 ## Optional limits and voltage caps
 

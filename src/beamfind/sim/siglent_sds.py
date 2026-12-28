@@ -63,6 +63,7 @@ class Answers:
     - ``line_feeds``: how many follow a block.
     - ``deaf_s``: how long after a new time base every setting is lost.
     - ``locks``: a read of the points locks the panel.
+    - ``lock_reads``: whether it's locked comes as ``words``, ON or OFF, or ``numbers``.
     - ``switches_on``: a read of a channel that's off switches it on.
     - ``delay_reads``: what the preamble gives as the delay, the time of the screen's
       ``middle`` or the ``first`` point's time.
@@ -88,6 +89,7 @@ class Answers:
     line_feeds: int = 2
     deaf_s: float = 0.5
     locks: bool = True
+    lock_reads: Literal["words", "numbers"] = "words"
     switches_on: bool = True
     delay_reads: Literal["middle", "first"] = "middle"
     delay_shows: Literal["later", "earlier"] = "later"
@@ -421,7 +423,8 @@ class SimSiglentSDS(RecordingScope):
 
     def _q_remote(self, args: list[str]) -> str:
         self._none(args)
-        return "ON" if self.locked else "OFF"
+        words = self.answers.lock_reads == "words"
+        return ("OFF", "ON")[self.locked] if words else str(int(self.locked))
 
     def _s_setting(
         self, args: list[str], name: str, words: Mapping | None, channel=None

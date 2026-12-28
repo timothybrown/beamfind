@@ -21,7 +21,7 @@ On this page, UG is Rigol's *DG1000Z User's Guide* (UGB09109-1110), and PG the *
 
 **To stop it through Claude,** ask for `gen_output_off` or `bench_safe`, where `gen` is your generator's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 
-- **Without a channel, `gen_output_off` stops both.** `gen_output_off(channels=["CH1"])` leaves CH2 as it is.
+- **Without a channel, `gen_output_off` stops both.** `gen_output_off(channels=["CH1"])` leaves CH2 as it is, unless the connection had just failed: then both get an OFF, and the result says so.
 - **CH2's OFF goes out 0.4 seconds after CH1's,** and only then does Beamfind ask whether they're off. An owner's generator gave no answer for 0.35 seconds after a new waveform, and we don't know whether an OFF can get lost in that time. <!-- untested: dg1000z-off-gap -->
 - **It's called off only if the generator says so.** If a channel still reads on, it gets one more OFF. Otherwise it's `unknown`, and you look at its key.
 
@@ -77,7 +77,7 @@ A stop sends its OFF all the same, and says why it can't be sure. To end that, s
 
 ## Range hold
 
-**With the range on Hold, an owner's generator went to −13.3 V for a moment.** So Beamfind sets nothing and turns nothing on while it's on Hold. Set it to **Auto** under **Utility**, **Channel Set**, **Output Set** (UG p. 2-88).
+**With the range on Hold, an owner's generator went to −13.3 V for a moment.** So Beamfind sets nothing on a channel whose range is on Hold, and doesn't turn it on. Set it to **Auto** under **Utility**, **Channel Set**, **Output Set** (UG p. 2-88).
 
 ## The half second before a turn-on
 

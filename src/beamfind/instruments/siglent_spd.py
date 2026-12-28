@@ -282,7 +282,7 @@ class SiglentSPD(SeparateSwitchSupply):
             reply = ctx.query(entry, args)
         except ContractViolation as error:
             reply = str(error)
-        found = re.fullmatch(form, reply)
+        found = re.fullmatch(form, reply.strip())
         if found is None:
             self.misread(render(ctx._form(entry, "query"), args or {}), reply)
         return found

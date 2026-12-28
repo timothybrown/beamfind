@@ -6,7 +6,7 @@ from functools import partial
 import pytest
 
 from beamfind.instruments.base import ToolError, live_in
-from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.rigol_dp800 import RigolDP800, fitted_options
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
 from tests.supply.conformance import (
@@ -388,6 +388,22 @@ async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
         r.tap.after = press
         await reads("couldn't be read")
         assert r.sim.selected == "CH2"
+
+
+@pytest.mark.parametrize(
+    ("reply", "fitted"),
+    [
+        ("0", set()),
+        ("0,DP8-TRIGGER,0", {"DP8-TRIGGER"}),
+        ("DP8-ACCURACY, 0,0,0,0,0,DP8-LAN\r", {"DP8-ACCURACY", "DP8-LAN"}),
+        ("0,TRIGGER", None),
+        ("", None),
+    ],
+)
+def test_options_are_known_from_a_list_of_any_length_and_not_from_another_reply(
+    reply, fitted
+):
+    assert fitted_options(reply) == fitted
 
 
 async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):

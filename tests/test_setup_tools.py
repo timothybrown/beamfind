@@ -276,7 +276,8 @@ async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
         assert "shown" not in read.structured_content
         supply = {"driver": SUPPLY2["driver"], "limits": LIMITS_2220}
         two = {output: {"volts": 1, "amps": 1} for output in ("CH1", "CH2")}
-        for proposed in (supply, {"driver": "onport", "limits": two}):
+        korad = {"driver": "korad_ka", "limits": {"CH1": {"volts": 1, "amps": 1}}}
+        for proposed in (supply, {"driver": "onport", "limits": two}, korad):
             preview = await client.call_tool("bench_file_read", {"proposed": proposed})
             assert not preview.is_error, text(preview)
             assert preview.structured_content == read.structured_content
@@ -1064,7 +1065,9 @@ async def test_bench_scan_with_only_a_cable_with_no_serial(tmp_path, monkeypatch
     assert (port["usb_path"], port["usb_serial"]) == ("1-6.6", None)
     notes = " ".join(port["notes"])
     assert (
-        "`usb_port` with `hp34401a`, `korad_ka`, `owon_oel`" in notes
+        "`usb_port` with `bk_8500`, `hp34401a`, `itech_it8500`, `keithley2000`, `korad_ka`,"
+        " `owon_oel`"
+        in notes
         and "fluke" not in notes
     )
     assert "usually" not in notes  # an FTDI cable could go to anything

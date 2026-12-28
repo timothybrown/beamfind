@@ -197,7 +197,7 @@ def first_contact(
             catalog = load_catalog(cls.catalog_path())
         except ConfigError as error:
             raise ToolError(str(error)) from error
-        identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE)
+        identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE, sequence.question)
         errors = None
         if sequence.error_list is not None:  # reading it removes what it holds
             errors = _question(catalog, sequence.error_list, Effect.CONFIGURE)

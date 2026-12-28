@@ -1,0 +1,70 @@
+# What the simulator in src/beamfind/sim/keithley2000.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. It's a Keithley 2000 by its manual, the
+# User's Manual (2000-900-01 Rev. F), with the pages as printed. What the manual doesn't
+# say is marked as a guess. Where a harder guess was at hand, it's that one.
+
+Identity: *IDN? gives the maker, MODEL 2000, the serial number and two firmware revisions
+(p. 4-43). Guess: without a blank after each comma and padded at the end, as an owner saw on a
+2015. Not yet settled on the bench.
+
+A new reading: guess: it takes DATA:FRESh?, which its manual names on p. 5-4 and leaves out of
+its tables. As the 2010's manual says (p. 5-38 there), it gives no reading twice, and waits
+for the next one if the latest was given already. If the meter doesn't measure by itself, no
+answer comes. Not yet settled on the bench.
+untested: k2000-fresh
+
+READ? gives -213 while the meter measures by itself, and the latest reading, which may be old
+(p. 5-5). Not yet settled on the bench.
+
+Measuring by itself: from the factory one measurement follows another (p. 2-14), over GPIB
+too. Guess: a measurement has what was at the input as it began, and a new function, range,
+speed, filter or trigger starts it over. Not yet settled on the bench.
+
+Time: a measurement takes its integration time at 50 Hz, twice that with autozero (guess), and
+its delay (p. 3-9). In AC it's 2, 0.7 or 0.45 s by the bandwidth (p. A-4), and for frequency
+and period the gate time and 0.1 s (guess). Not yet settled on the bench.
+
+Filter: on from the factory, a moving average of 10 (pp. 2-13 to 2-15). Guess: a change of the
+input doesn't empty it, and it gives a reading before it's full. The repeating one
+takes new measurements for each reading (p. 3-4). Not yet settled on the bench.
+untested: k2000-filter-count
+
+Functions: FUNC? gives a name in double quotes (p. 5-37). Guess: the short form with DC in it,
+such as VOLT:DC, which is what an owner's script expects. Each function keeps its range, speed,
+filter and rel (p. 5-37). Not yet settled on the bench.
+
+Ranges: a number of one's own ends automatic ranging (p. 5-41), which goes up above 120% of the
+range (p. 3-3) and takes the lowest that fits (guess). Not yet settled on the bench.
+
+Overflow: +9.9E37 without a unit (p. 5-28), above 120% of a range, but above 1000 V DC and
+750 V AC there (p. 3-3), above 1.2 kohm in continuity (guess), and in the diode test above 3 V at
+1 mA and 10 V below that (p. A-2). Not yet settled on the bench.
+
+Rel, dB and dBm are in the reading. The manual says it of rel (p. 5-38), and dB and dBm are a
+guess, since they're units (p. 5-74). mX+b and percent aren't in it (p. 5-38). FORMat can add a
+unit and a channel (p. 5-31). Not yet settled on the bench.
+
+Unread reply: guess: a new question drops the old answer, and -410 goes into the error list
+(p. B-2). Not yet settled on the bench.
+
+Scanner card: *OPT? says whether there is one (p. 4-47). Guess: without one, a question for its
+channels gives -241 and no answer. With a channel closed, 4-wire ohms closes its partner too
+(p. 3-24). Guess: so does a change of function to it, at once, and one from it opens the partner.
+Not yet settled on the bench.
+untested: k2000-card-partner
+
+Amps jack: guess: anything that chooses or leaves a current function, or sets anything in one,
+disturbs the circuit in the jack. Not yet settled on the bench.
+
+Remote: every message over GPIB puts the meter in remote, and only the LOCAL key gives the panel
+back (p. 4-18), with every setting as it was (guess). Not yet settled on the bench.
+
+RS-232: 8 data bits, no parity and 1 stop bit (p. 4-6). The meter acts on a line at its CR, has
+an input queue and ends a reply with LF, CR or both, as its user chose (p. 4-7). The panel stays
+in use (p. 5-67). Guess: no line is lost after a setting, and *IDN? is answered at once. Not yet
+settled on the bench.
+untested: k2000-cable
+
+Errors: the list holds 10, first in first out, and then ends with -350 (p. 5-63). -104, -113,
+-222 and -224 are as on pp. B-2 and B-3. Not yet settled on the bench.

@@ -206,12 +206,6 @@ class OwonOELFamily(LoadDriver):
         "Know how to stop the load at its panel, and watch it the first time its input"
         " turns on."
     )
-    instructions_paragraph = (
-        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
-        " with input_off, bench_safe or the panel. If it shut itself off, the user"
-        " switches it off and on at its power switch before input_on. Taking control"
-        " returns the panel to its home screen and cancels an edit."
-    )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
     reached_by = (Serial(OwonOELTransport, called="USB serial port"),)

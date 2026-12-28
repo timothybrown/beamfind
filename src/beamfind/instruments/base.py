@@ -48,6 +48,7 @@ from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from dataclasses import field as field_of
 from functools import partial
 from pathlib import Path
 from types import FunctionType
@@ -67,6 +68,7 @@ from beamfind.config import (
     CAN_FAIL,
     ENTRY_KINDS,
     IDN_FIELD,
+    LINE_FIELDS,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
@@ -427,8 +429,10 @@ class IdentitySequence:
     1. what opening the link sends by itself: ``opening``, the text the transport
        reports it by (``opening_clear``), or None for nothing;
     2. ``question``, once, which is ``*IDN?`` but for an instrument behind a network
-       adapter whose manual has another one in its place, such as ``ID?``. The family's
+       adapter or on a serial line whose manual has another one in its place, such as
+       ``ID?``. The family's
        catalog has the same as ``common.idn``, and ``identity_fields`` reads the reply.
+       For one on a serial line, ``in_words`` is what people read of it in setup's prompt;
        It goes out once more only if the reply raised one of ``again_after``,
        which are replies read to their end, so nothing is left unread, or, with
        ``again_if_silent``, if no whole reply came. Between the two there's only silence,
@@ -447,6 +451,7 @@ class IdentitySequence:
 
     opening: str | None = None
     question: str = IDENTITY
+    in_words: str = field_of(default="", compare=False)  # it sends nothing
     again_after: tuple[type[ContractViolation], ...] = ()
     again_if_silent: bool = False
     twice: bool = False
@@ -903,7 +908,8 @@ class Driver:
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
     - ``serial_preview_settings``: a serial driver with limits supplies values
-      for ``config.SERIAL_FIELDS`` that it accepts when previewing limits. These
+      for ``config.SERIAL_FIELDS`` that it accepts when previewing limits, without the
+      USB IDs if its cables have no usual ones. These
       settings are never written to the bench file or used to open a port.
       ``bench_scan`` hints at the family for a cable with their USB IDs.
     - ``line_framing``: a serial family's part of the line settings, which
@@ -2243,10 +2249,13 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             "give again_if_silent only over a serial line with no clear_byte, where"
             " nothing but silence comes between the two questions"
         )
-    if sequence.question != IDENTITY and kinds_of(cls) != ("adapter",):
+    if sequence.question != IDENTITY and kinds_of(cls) not in (
+        ("adapter",),
+        ("serial",),
+    ):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
-            " network adapter may have another question"
+            " network adapter or on a serial line may have another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
@@ -2616,9 +2625,16 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
     "over_network": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (
-        "None or a mapping with the cable IDs and line settings in SERIAL_FIELDS",
+        (
+            "None or a mapping with the line settings in LINE_FIELDS, and with both of the"
+            " cable's IDs or neither"
+        ),
         lambda v: (
-            v is None or (isinstance(v, Mapping) and set(v) == set(SERIAL_FIELDS))
+            v is None
+            or (
+                isinstance(v, Mapping)
+                and set(v) in (set(SERIAL_FIELDS), set(LINE_FIELDS))
+            )
         ),
     ),
     "line_framing": (

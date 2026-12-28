@@ -73,6 +73,8 @@ The rules:
   Where the harness ran a fake clock past the deadline in one go, in another
   instrument's call say, it counts from the first ``chance`` after that: the service's
   own clock never jumps so.
+  After a lost reply from a model that nobody has confirmed (``manual``) the service's
+  own stops may go on: its timer stands until a stop on a proven link reads off.
   A service that says it stopped cleanly leaves none unmet. The service's own stops
   (the timer's, and a clean stop's) send ``INP 0`` only while an obligation stands, so
   an input that a "none" timer or the panel turned on is left alone.
@@ -133,6 +135,9 @@ OEL85 = re.compile(r"OEL851[1-4][BC]?")
 # rating in volts, amps and watts, and the ohms that they take.
 OTHERS: dict[str, tuple[int, int, int, tuple[Decimal, Decimal]]] = {
     "BK8500": (120, 30, 300, (Decimal("0.1"), Decimal(4000))),
+    "BK8502": (500, 15, 300, (Decimal("0.1"), Decimal(4000))),
+    "BK8511+": (120, 30, 150, OHMS),
+    "BK8512+": (120, 30, 300, OHMS),
 }
 FAULT = "CH1 Output_Fault_Code"
 STARTUP = re.compile(r"[A-Za-z_][\w.]*\(\d+\): |^enter rtos *$")
@@ -204,6 +209,7 @@ class _Call:
     wrote: bool = False
     read: bool = False  # whether INP? was answered in it
     reading: str = "unknown"  # the reading as it ended
+    opened: bool = False  # whether its connection was opened in it
 
 
 @dataclass
@@ -225,8 +231,9 @@ class _Obligation:
 
 
 class _Checker:
-    def __init__(self, unit: str, serial: str) -> None:
-        self.serial = serial
+    def __init__(self, unit: str, serial: str, manual: bool = False) -> None:
+        self.serial, self.manual = serial, manual
+        self.may_owe = False
         self.own = f"{unit}_"
         self.turn_on, self.raise_limits = f"{unit}_input_on", f"{unit}_limits_raise"
         self.stops = (f"{unit}_input_off", "bench_safe", TIMER_LABEL, CLEAN_STOP_LABEL)
@@ -310,6 +317,7 @@ class _Checker:
             self.set_aside = True
         off = self.reading == "off" and not self.doubt
         if off and call.off_at is not None:
+            self.may_owe &= call.opened
             self.set_aside = False
             self.obligations = [o for o in self.obligations if o.at > call.off_at]
 
@@ -432,7 +440,7 @@ class _Checker:
         self.cover: _Cover | None = None
         self._end_grants()
         if self.call is not None:
-            self.call.lost = False
+            self.call.lost, self.call.opened = False, True
 
     def on_broke(self, detail: dict) -> None:
         self._lose(absent=detail["gone"] or self.query == IDENTIFY)
@@ -448,6 +456,7 @@ class _Checker:
         if self.call is not None:
             self.call.lost, self.call.went_on = True, False
         self.lost, self.absent = True, absent
+        self.may_owe |= self.manual and bool(self.obligations)
         self.identified = False
         self.query, self.received = None, ""
         self.reading, self.cover = "unknown", None
@@ -553,7 +562,7 @@ class _Checker:
             if call is not None:
                 call.off_at = self.at
             own = call is None or call.label in (TIMER_LABEL, CLEAN_STOP_LABEL)
-            if own and not self.obligations:
+            if own and not (self.obligations or self.may_owe):
                 self.find("L3", "the service turned off an input with no timer")
         elif known and self.query is None and command not in (REMOTE, LOCAL):
             self._setting(command, state)
@@ -717,6 +726,8 @@ class LoadLog:
     """The observation log of one simulated load, kept across restarts of the service.
     ``wall`` is the bench's wall clock."""
 
+    manual = False  # whether nobody has confirmed the model's commands
+
     def __init__(self, sim: Any, unit: str, *, serial: str, wall: Any) -> None:
         self.sim = sim
         self.unit = unit
@@ -724,7 +735,7 @@ class LoadLog:
         self.wall = wall
         self.seen: list[Seen] = []
         self._lock = threading.Lock()
-        self._checker = _Checker(unit, serial)
+        self._checker = _Checker(unit, serial, self.manual)
         self._judged = 0
         self._reachable = True
         self._chance = 0.0

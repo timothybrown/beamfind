@@ -26,7 +26,7 @@ On this page, QS is Siglent's *SPD3303X/3303X-E Quick Start* (EN_02A).
 
 ## With a battery
 
-**A battery, or another supply, keeps an output from reading off only if its volts are about those the output is set to, or more.** <!-- untested: spd-volts-witness -->
+**A battery, or another supply, keeps an output from reading off if its volts are about those the output is set to, or more, or if 20 mA or more flows.** <!-- untested: spd-volts-witness -->
 
 - **Take such a battery off before the timer runs out.** Otherwise Beamfind goes on with the stop every 10 seconds until it's off, and each time CH1, CH2 and CH3 all get an OFF.
 - **Connect it only after the turn-on.** Beamfind doesn't turn on an output that reads `unknown`.

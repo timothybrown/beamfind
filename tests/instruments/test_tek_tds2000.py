@@ -12,7 +12,7 @@ from conftest import FakeClock
 from beamfind.app import App
 from beamfind.capture_tools import _load_waveform
 from beamfind.config import BenchConfig, UnitConfig
-from beamfind.instruments.tek_tds2000 import TekTDS2000
+from beamfind.instruments.tek_tds2000 import CURRENT_PROBE, TekTDS2000
 from beamfind.sim.tek_tds2000 import Signal, SimTDS2000
 
 pytestmark = pytest.mark.anyio
@@ -118,7 +118,7 @@ async def test_status_says_what_the_scope_has_and_what_it_couldnt_read(bench):
 
 
 async def test_configure_shows_what_the_scope_made_of_it(bench):
-    async with bench() as (call, _, _):
+    async with bench() as (call, sim, _):
         out = await call(
             "configure",
             channels={
@@ -154,6 +154,14 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         # What goes along with a probe's ratio is said.
         out = await call("configure", channels={"CH1": {"probe_ratio": 10}})
         assert "CH1's scale is 0.5 V a division" in srv.text(out)
+        # In amps nothing is given as volts, and the result says why, once.
+        panel(CH1_YUNit='"A"', TRIGger_MAIn_EDGE_SOUrce="CH1")(sim)
+        out = await call("configure", channels={"CH1": {"probe_ratio": 100}})
+        assert fields(out, "notes") == [CURRENT_PROBE.format(ch="CH1")]
+        out = await call("status")
+        ch1, trigger = fields(out, "channels", "CH1"), fields(out, "trigger")
+        volts = ch1["volts_per_div"], ch1["probe_ratio"], trigger["level_v"]
+        assert volts == (None, None, None) and ch1["unit"] == "A"
 
 
 @pytest.mark.parametrize(
@@ -367,6 +375,8 @@ async def test_a_setup_goes_back_with_the_probe_and_what_hangs_on_it(bench):
         )(sim)
         out = await call("setup_restore", setup_id=kept)
         assert "still differ" not in srv.text(out)
+        was = {c["setting"]: c["before"] for c in fields(out, "changed")}
+        assert was["CH1.volts_per_div"] == "doesn't apply"  # it was in amps
         changed = {k for k in before if before[k] != sim.settings[k]}
         assert changed <= {"HEADer", "ACQuire:STOPAfter"}
 

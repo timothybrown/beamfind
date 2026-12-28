@@ -184,11 +184,25 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         ("C1:OUTP OFF,LOAD,HZ,NEW,1,PLRT,NOR", {"output": "unknown"}),
         ("C1:OUTP LOAD,HZ,POWERON_STATE,OFF,PLRT,NOR", {"output": "unknown"}),
         ("C1:OUTP OFF,STATE,ON,LOAD,HZ,PLRT,NOR", {"output": "unknown"}),
+        ("C1:OUTP OF", {"output": "unknown"}),
+        ("C1:OUTP OFFLINE,LOAD,HZ,PLRT,NOR", {"output": "unknown"}),
+        ("C1:OUTP ", {"output": "unknown"}),
         (f"{WAVE},LLEV,-2V,PHSE,90", {"shape": "sine", "phase": 1.570796}),
+        (f"{WAVE},LLEV,-2V,PHSE,0".replace("1000", "1E+03"), {"frequency": 1000}),
         (f"{WAVE},LLEV,-2V,PHSE,90".replace("C1", "C2"), {"shape": None}),
-        (f"{WAVE},LLEV,-2V", {"shape": None, "amplitude": None}),
+        (f"{WAVE},PHSE,0", {"shape": None, "amplitude": None}),
         (f"{WAVE},LLEV,-2,PHSE,0", {"shape": None, "amplitude": None}),
-        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,1V", {"shape": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0,AMP,8V", {"shape": None, "amplitude": None}),
+        # What the levels don't hang on is unknown by itself.
+        (f"{WAVE},LLEV,-2V", {"amplitude": 4, "phase": None, "note": "no phase that"}),
+        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,1V", {"phase": 0, "note": "DITHER,1V in"}),
+        (f"{WAVE},LLEV,-2V,NEW,PHSE,0", {"phase": 0, "low": -2, "note": "NEW in"}),
+        # A new one that's on may do something that the levels don't show.
+        (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,ON", {"shape": None, "amplitude": None}),
+        # One that ran into the other channel's, a second one behind a blank, and none
+        (f"C1:BSWV WVTP,SINE,C2{WAVE[2:]},LLEV,-2V,PHSE,0", {"shape": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0, AMP,8V", {"shape": None, "amplitude": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0".replace(",", ", "), {"phase": 0, "low": -2}),
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
         (f"{VARIED},CARR,W", {"fm": True, "fm_deviation": 200.0}),
@@ -197,13 +211,32 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (f"{VARIED},CARR,W".replace("FM", "AM"), {"modulation": "am", "fm": False}),
         (f"{VARIED},CARR,W".replace("INT", "CH2"), OTHER),
         (f"{VARIED},CARR,W".replace("200HZ", "200"), OTHER),
+        (f"{VARIED},DEVI,9HZ,CARR,W", OTHER),
+        (f"{VARIED},NEW,ON,CARR,W", OTHER),
+        (f"{VARIED},CARR,NEW,ON", OTHER),
+        (f"{VARIED},NEW,1,CARR,W", {"fm": True, "note": "NEW,1"}),
         (VARIED, OTHER),
+        ("C1:MDWV STATE,OFF,NEW,1", {"modulation": False}),
+        ("C1:MDWV STATE,OFFSET,1", {"modulation": None}),
+        ("C1:MDWV STATE,OFF,NEW,ON", {"modulation": None}),
+        ("C1:SWWV STATE,OFF,NEW, ON", {"sweep": None}),
+        ("C1:BTWV STATE,OFF,STATE,O", {"burst": None}),
+        ("C1:SWWV STATE,OFF,NEW,1", {"sweep": False}),
+        ("C1:BTWV STATE,OFF,NEW,1", {"burst": False}),
+        ("C1:CMBN OFF, ON", {"combined": None}),
+        ("C1:CMBN OFF,C2:CMBN OFF", {"combined": None}),
+        ("C1:CMBN OFF,NEW,1", {"combined": False}),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
         (f"{SWEPT},SYM,1.2e-47,CARR,W", {"sweep_stop": 4e7, "sweep_mode": "manual"}),
         (f"{SWEPT},CARR,W".replace("DIR,UP", "DIR,"), {"sweep_mode": "manual"}),
         (f"{SWEPT},CARR,W".replace("MAN", "BUS"), {"sweep": None}),
         (f"{SWEPT},CARR,W".replace("4e+07HZ", "40MHZ"), {"sweep": None}),
         (SWEPT, {"sweep": None}),
+        (f"{SWEPT},TRMD,ON,CARR,W", {"sweep_stop": 4e7}),
+        (f"{SWEPT},NEW,CARR,W", {"sweep_stop": 4e7, "note": "NEW in"}),
+        (f"{SWEPT},CARR,W,NEW,ON", {"sweep": None}),
+        (f"{SWEPT},STOP,9HZ,CARR,W", {"sweep": None}),
+        (f"{SWEPT},STATE,O,CARR,W", {"sweep": None}),
         (f"{GIVEN},CARR,W", {"burst_cycles": 5, "trigger_timer": 0.02}),
         (f"{GIVEN},CARR,W".replace("02S,", "02,"), {"burst_cycles": 5}),
         (f"{GIVEN},COUNTER,50,DLAY,9S,CARR,W", {"burst_count": 50, "burst_delay": 9.0}),
@@ -212,6 +245,11 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (f"{GIVEN},CARR,W".replace("C,NCYC", "C,N"), {"burst": None}),
         (f"{GIVEN},CARR,W".replace("TIME,5", "TIME,5e3"), {"burst": None}),
         (GIVEN, {"burst": None}),
+        (f"{GIVEN},NEW,1,CARR,W", {"burst_cycles": 5, "note": "NEW,1 in"}),
+        (f"{GIVEN},NEW, ON,CARR,W", {"burst": None}),
+        (f"{GIVEN},TRSR,EXT,CARR,W", {"burst": None}),
+        (f"{GIVEN},COUNTER,5,COUNTER,1,CARR,W", {"burst_cycles": 5, "note": "no bur"}),
+        ("C1:BTWV STATE,ON,PLRT,POS,NEW,ON,CARR,W", {"burst": None}),
         ("C1:BTWV STATE,ON,PLRT,POS,CARR,W", {"burst_mode": "gated"}),  # noise
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
         ("C1:CMBN", {"combined": None}),
@@ -222,7 +260,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
 ):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         r.sim.panel_output("CH2")
-        question = f"C1:{answer[3:7]}?"
+        question, known = f"C1:{answer[3:7]}?", dict(known)
+        note = known.pop("note", "")
         r.tap.rewrite = lambda asked: (
             (lambda data: answer.encode() + b"\n") if asked == question else None
         )
@@ -232,9 +271,11 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
             key: channel[key] if key == "output" else channel["settings"][key]
             for key in known
         } == known, found.text
-        odd = known != OTHER and not {None, "unknown"}.isdisjoint(known.values())
-        assert (f"answered {question} with" in found.text) is odd
-        if odd or "modulation" in known:
+        odd = not note and known != OTHER
+        odd = odd and not {None, "unknown"}.isdisjoint(known.values())
+        assert (f"answered {question} with" in found.text) is odd, found.text
+        assert not note or f"answer to {question} has {note}" in found.text, found.text
+        if odd or known.get("modulation"):
             assert channel["output"] != "off" or channel["peaks"] is None
         # The other channel's own answer still counts, and a direct one for either too,
         # which says nothing of the other.
@@ -278,6 +319,10 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ("phase", (-2, 2), None, "phase coupling"),
         ("amplitude", (-2, 2), None, "amplitude coupling"),
         ("COUP TRACE,OFF,FCOUP,OFF", (-2, 2), None, "couldn't read whether"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP,ACOUP,OFF,TRDUCH,ON", (-2, 2), None, None),
+        ("COUP TRACE,OFF,FCOUP,OFF,ACOUP,OFF,NEW,ON", (-2, 2), None, "couldn't read"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP,O,PCOUP,ON,ACOUP,OFF", (-2, 2), None, "read"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP, ON,ACOUP,OFF", (-2, 2), None, "phase"),
     ],
 )
 async def test_peaks_and_what_couples_the_channels(

@@ -1,0 +1,15 @@
+{
+  "alphabetical": 95,
+  "group_tables": 95,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Made by hand from the command table of BK Precision's 8500 manual, version 032218 (pp. 50 to 53). The page is that of the command's own section, and p. 52 for the calibration commands, which have none. A header is the command byte as the table prints it. The byte 0x12 marks an answer and is left out.",
+    "itech": "ITECH's IT8500+ frame guide, 8500-401 version 1.1, has the same commands on pp. 9 to 31. The rows 0x02, 0x03 and 0x80 to 0x90 are from there, since BK's manual hasn't got them. The guide's 0x01, 0x0E to 0x11, and those above 0x90 aren't listed here.",
+    "discrepancies": "ITECH's guide leaves out 0x42 to 0x4B, 0x4E, 0x4F and all from 0x60 to 0x6B, the one for the model and serial number too. It allows addresses to 31, where BK allows 254 (p. 47). It never names the byte 0x12 of a status answer. Its trigger source has a fourth choice (p. 20). BK's manual says both that the load shuts off at its most amps and watts (p. 13) and that it only holds there (p. 44)."
+  }
+}

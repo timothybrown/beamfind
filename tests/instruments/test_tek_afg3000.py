@@ -224,6 +224,19 @@ async def test_a_live_change_past_a_printed_range_is_refused_with_nothing_sent(
         assert conformance._writes(r, mark) == [] and r.adapter.is_on(r.sim)
 
 
+@pytest.mark.parametrize("words", [("OFF", "ON"), ("+0", "+1"), ("NO", "ON")])
+async def test_it_connects_once_its_panel_reads_as_unlocked(tmp_path, words):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.sim.lock_reads = words
+        ADAPTER.lock(r.sim)
+        if words[0] == "NO":  # which says nothing
+            with pytest.raises(Refused, match="confirm that the generator's panel"):
+                await r.tool("configure", frequency=2000)
+            return
+        await r.tool("configure", frequency=2000)
+        assert (await r.tool("status")).panel_locked is False and not r.sim.klock
+
+
 async def test_a_stop_that_does_nothing_leads_to_the_panel(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
         r.adapter.turn_on(r.sim)
