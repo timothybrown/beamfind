@@ -96,7 +96,6 @@ One trigger for both: with TRDUCH on, a manual trigger for one channel starts th
 too, if that waits for one (PG p. 60, for the SDG2000X only). The notes in
 github.com/JaredCabot/sdg2000x-firmware have it for bursts only, so a sweep is the harder
 guess. Not yet settled on the bench.
-untested: sdg-trigger-both
 
 Harmonics: set at the panel only. HARM? has them, with a comma too many in front on D's, as in
 PG p. 131, and without on C's. Here the comma comes with newer = True. BSWV? doesn't show

@@ -587,7 +587,6 @@ class SiglentSDG(TwoChannelGenerator):
                 f' {self.unit.name}_configure with sweep=True and sweep_mode="manual"'
                 " while its output is off."
             )
-        # untested: sdg-trigger-both
         # PG p. 60. Firmware without this setting doesn't name it.
         pairs = self._pairs(self._ask(ctx, "coupling", "(.+)"))
         if not pairs or pairs.get("TRDUCH", "OFF") != "OFF":
