@@ -291,8 +291,8 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
 
 def _split_glued(catalog: Catalog, body: str) -> tuple[str, str, str] | None:
     """A command and the value glued to it, if the catalog has such a set: what stands
-    behind the last colon, or all that stands behind the first comma."""
-    for parts in (body.rpartition(":"), body.partition(",")):
+    behind the last colon or comma, or all that stands behind the first comma."""
+    for parts in (body.rpartition(":"), body.partition(","), body.rpartition(",")):
         for entry in catalog.entries if parts[1] else ():
             if (
                 entry.set is not None

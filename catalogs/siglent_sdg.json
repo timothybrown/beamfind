@@ -366,13 +366,15 @@
       "header": "<channel>:MoDulateWaVe",
       "page": "21",
       "group": "Modulate Wave Command",
-      "description": "Reads whether a channel is modulated, and how. AM can go above the amplitude that's set.",
+      "description": "Reads whether a channel is modulated, and how, or chooses FM. Every other kind is only read.",
       "pattern": "C<n>:MDWV",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": "C{n}:MDWV",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["FM"]}],
+        "internal": "use <unit>_configure to set FM, with its inner source. Beamfind sets no other modulation",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV", "C2:MDWV"]}
       },
       "query": {
         "wire": "C{n}:MDWV?",
@@ -383,6 +385,92 @@
         "manual_by_profile": {
           "sdg2000x, sdg1000x": {"C1:MDWV?": "SDG PG02_E05C p. 24", "C2:MDWV?": "SDG PG02_E05C p. 24"}
         }
+      }
+    },
+    {
+      "id": "modulation.state",
+      "header": "<channel>:MoDulateWaVe STATE",
+      "page": "21",
+      "group": "Modulate Wave Command",
+      "description": "Turns the modulation on or off. It has to be on before anything else of it is set, and it comes on as it was last used, which can be AM. It ends a sweep or a burst.",
+      "pattern": "C<n>:MDWV STATE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV STATE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV STATE,", "C2:MDWV STATE,"]}
+      }
+    },
+    {
+      "id": "fm.source",
+      "header": "<channel>:MoDulateWaVe FM,SRC",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "What moves the frequency. Beamfind only sends INT, the generator's own second signal.",
+      "pattern": "C<n>:MDWV FM,SRC",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,SRC,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INT"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,SRC,", "C2:MDWV FM,SRC,"]}
+      }
+    },
+    {
+      "id": "fm.shape",
+      "header": "<channel>:MoDulateWaVe FM,MDSP",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "The waveform of that second signal. NOISE and ARB are never sent.",
+      "pattern": "C<n>:MDWV FM,MDSP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,MDSP,",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "shape",
+            "type": "enum",
+            "values": ["SINE", "SQUARE", "TRIANGLE", "UPRAMP", "DNRAMP"]
+          }
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,MDSP,", "C2:MDWV FM,MDSP,"]}
+      }
+    },
+    {
+      "id": "fm.frequency",
+      "header": "<channel>:MoDulateWaVe FM,FRQ",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "Its frequency, from 1 mHz to 1 MHz, or to 20 kHz on an SDG1000X (data sheets, p. 10). An owner's generator took no more than the waveform's own frequency.",
+      "pattern": "C<n>:MDWV FM,FRQ",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,FRQ,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "min": 0.001, "max": 1000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,FRQ,", "C2:MDWV FM,FRQ,"]}
+      }
+    },
+    {
+      "id": "fm.deviation",
+      "header": "<channel>:MoDulateWaVe FM,DEVI",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "How far the frequency goes up and down. No more than the frequency itself, and with it no more than the waveform's highest (SDG2000X user manual p. 58).",
+      "pattern": "C<n>:MDWV FM,DEVI",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,DEVI,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "deviation", "type": "number", "min": 0, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,DEVI,", "C2:MDWV FM,DEVI,"]}
       }
     },
     {

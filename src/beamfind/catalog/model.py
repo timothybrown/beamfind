@@ -112,7 +112,7 @@ _RENDERED = re.compile(r"[!-~]+(?: [ -~]*)?")
 
 # A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
 _MNEMONIC = r"[A-Z]+[a-z]*"
-_SECOND_WORD = r"[A-Z]+(?:_[A-Z]+)*[a-z]*"  # which can have an underscore: GATE_NCYC
+_SECOND_WORD = r"[A-Z]+(?:[_,][A-Z]+)*[a-z]*"  # also GATE_NCYC and FM,DEVI
 _INFIX = r"<[a-z]+>"
 # Optional nodes before the first required node carry their colon after the name
 # ("[SOURce:]VOLTage"), the others before it ("VOLTage[:LEVel]"). Only required nodes
