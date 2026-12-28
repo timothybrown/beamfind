@@ -575,6 +575,9 @@ async def test_a_direct_query_that_doesnt_apply_isnt_sent(bench):
             said = await call("command_query", fails=True, **ask)
             assert "wasn't sent" in said and text not in tap.received[mark:], said
             sim.panel_set(**was)
+        sim.panel_set(**never[text])  # it keeps silent only while it runs
+        sim.panel_run_stop()
+        await call("command_query", **ask)
 
 
 # A new recording. The simulator numbers its own, so what a result calls new is checked

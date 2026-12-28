@@ -153,8 +153,9 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         if "n" in parsed.args:
             self._n(ctx, f"CH{parsed.args['n']}")
         if entry == "timebase.offset":
-            if self._time_mode(ctx) in (None, "roll"):
-                why = "the scope is in roll mode, or its time mode couldn't be read"
+            mode = self._time_mode(ctx)
+            if mode is None or self._rolls(ctx, mode):
+                why = "the scope runs in roll mode, or its time mode couldn't be read"
         elif entry in _SOME_TRIGGERS:
             now = self.trigger_get(ctx)
             channel = (now.source or "").startswith("CH")
@@ -263,6 +264,11 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         """ "yt", "xy" or "roll"."""
         return self._word(ctx, "timebase.mode", TIME_MODES)
 
+    def _rolls(self, ctx: SequenceContext, mode: str | None) -> bool:
+        """Whether it has no offset, which it lacks only while it runs in roll mode (DS PG
+        p. 2-161, DHO PG p. 289)."""
+        return mode == "roll" and self.running(ctx) is not False
+
     def _points_in(self, reply: str) -> int | None:
         """How many points an answer about the depth says. No I/O."""
         return int(reply) if _WHOLE.fullmatch(reply) and int(reply) > 0 else None
@@ -272,10 +278,9 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         return str(length).upper()
 
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
-        """Not the offset in roll mode, which has none while it runs (DS PG p. 2-161)."""
         depth = self._reply(ctx, "acquire.depth")
         points = self._points_in(depth)
-        rolls = self._time_mode(ctx) == "roll"
+        rolls = self._rolls(ctx, self._time_mode(ctx))
         return Timebase(
             seconds_per_div=self._above_0(ctx, "timebase.scale"),
             delay_s=None if rolls else self._real(ctx, "timebase.offset"),
