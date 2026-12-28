@@ -110,7 +110,7 @@ gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, sweep=True, sw
 - **In a wide sweep the amplitude may change,** says Rigol's guide, but not how much (PG p. 2-99). The approval has the levels that you set. <!-- untested: dg1000z-sweep-peaks -->
 - **While the channel is on,** the start, the stop, the time and the spacing can change, but not so that the sweep newly passes 10 or 30 MHz. The sweep itself goes on or off only while the channel is off, since it comes back with the settings that it had last. Look at them in the result. <!-- untested: dg1000z-sweep-off-only -->
 - **While it's on, the start and the stop set the frequency.** Beamfind refuses a plain `frequency` then.
-- **It goes straight from one sweep to the next.** At the panel somebody can set times to wait at each end and to go back in, up to 500 s each (PG pp. 2-163 to 2-165). The status can't show them, so Beamfind sets them to 0 with each `sweep=True`.
+- **It goes straight from one sweep to the next.** At the panel somebody can set times to wait at each end and to go back in, up to 500 s each (PG pp. 2-163 to 2-165). The status can't show them, so Beamfind sets them to 0 with each `sweep=True`. If somebody started the sweep at the panel, the approval doesn't name them either.
 - **A new waveform ends the sweep.** The result says so. Give `sweep=True` along with it to keep it.
 - **Give the levels along with the sweep, or look at them in the result.** It comes on with the ends that it had last. If one was above 10 MHz, the generator may cut levels that were set before. The result then says to what, and you set them again.
 

@@ -328,6 +328,11 @@ class TwoChannelGenerator(GeneratorDriver):
         value: Setting,
         current: Settings,
     ) -> set[str]:
+        """None for a mode that's off while another one is on: an OFF for one ended the others
+        on an owner's Siglent."""
+        others = self.modes.keys() - {name} if name in self.modes else ()
+        if not value and any(current[mode] for mode in others):
+            return set()
         entry, args = self._argument(name, value)
         ctx.send(entry, {"n": int(channel[2:]), **args})
         if name in self.modes and value:
