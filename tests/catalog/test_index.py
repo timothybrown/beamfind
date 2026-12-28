@@ -54,6 +54,7 @@ INDEXED = [
     "tek_tds",
     "tek_tds2000",
     "korad_ka",
+    "owon_spe",
     "tek_2400",
     "hp34401a",
     "hp66xx",

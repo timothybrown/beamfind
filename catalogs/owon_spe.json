@@ -1,0 +1,352 @@
+{
+  "model": "owon_spe",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "OWON PM",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. The commands are from OWON's Single Channel DC Power Supply Programming Manual, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "4",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads four fields: the maker, the model, the serial number and the firmware behind FV:.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 128,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "*IDN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "4",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts everything back to the factory's settings.",
+      "pattern": "*RST",
+      "refused": "never sent because nobody says what it does to an output that's on, or to the levels of its shutoffs. Use <unit>_configure"
+    },
+    {
+      "id": "measure.voltage",
+      "header": "MEASure:VOLTage?",
+      "page": "5",
+      "group": "Measurement Commands",
+      "description": "The volts at the terminals. An owner saw them renewed about every 0.3 s.",
+      "pattern": "MEASure:VOLTage",
+      "query": {
+        "wire": "MEASure:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "MEASure:VOLTage?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "MEASure:CURRent?",
+      "page": "5",
+      "group": "Measurement Commands",
+      "description": "The amps that it gives.",
+      "pattern": "MEASure:CURRent",
+      "query": {
+        "wire": "MEASure:CURRent?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "MEASure:CURRent?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.power",
+      "header": "MEASure:POWer?",
+      "page": "6",
+      "group": "Measurement Commands",
+      "description": "The watts that it gives.",
+      "pattern": "MEASure:POWer",
+      "query": {
+        "wire": "MEASure:POWer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "MEASure:POWer?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.all",
+      "header": "MEASure[:SCALar]:ALL[:DC]?",
+      "page": "6",
+      "group": "Measurement Commands",
+      "description": "Volts, amps and watts in one answer. Owners' supplies left the watts out.",
+      "pattern": "MEASure[:SCALar]:ALL[:DC]",
+      "query": {
+        "wire": "MEASure:ALL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "MEASure:ALL?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.info",
+      "header": "MEASure[:SCALar]:ALL[:DC]:INFO?",
+      "page": "6",
+      "group": "Measurement Commands",
+      "description": "Volts, amps and watts, then whether it has shut itself off by too many volts, too many amps or too much heat, then its state: 0 for standby, 1 for constant voltage, 2 for constant current and 3 for a failure (p. 7).",
+      "pattern": "MEASure[:SCALar]:ALL[:DC]:INFO",
+      "query": {
+        "wire": "MEASure:ALL:INFO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 128,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "MEASure:ALL:INFO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUTPut",
+      "page": "7",
+      "group": "Output Setup Commands",
+      "description": "Turns the output on or off, and tells which it is. By the manual the answer is 1 or 0. Owners' supplies said ON or OFF.",
+      "pattern": "OUTPut",
+      "set": {
+        "wire": "OUTPut",
+        "effect": "ENERGIZE",
+        "args": [
+          {
+            "name": "state",
+            "type": "bool"
+          }
+        ],
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
+        "manual_by_profile": {
+          "spe": [
+            "OUTPut"
+          ]
+        }
+      },
+      "query": {
+        "wire": "OUTPut?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "OUTPut?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "CURRent",
+      "page": "8",
+      "group": "Output Setup Commands",
+      "description": "The current limit in amps. No model here is rated above 10 A.",
+      "pattern": "CURRent",
+      "set": {
+        "wire": "CURRent",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "amps",
+            "type": "number",
+            "unit": "A",
+            "min": 0,
+            "max": 10,
+            "safety": true
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "spe": [
+            "CURRent"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "CURRent?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "limit.current",
+      "header": "CURRent:LIMit",
+      "page": "8",
+      "group": "Output Setup Commands",
+      "description": "The level of the over-current shutoff in amps. It's always on. Two owners report that writing it while current flows can trip it.",
+      "pattern": "CURRent:LIMit",
+      "set": {
+        "wire": "CURRent:LIMit",
+        "effect": "ENERGIZE",
+        "args": [
+          {
+            "name": "amps",
+            "type": "number",
+            "unit": "A",
+            "min": 0,
+            "max": 10,
+            "safety": true
+          }
+        ],
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
+        "manual_by_profile": {
+          "spe": [
+            "CURRent:LIMit"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:LIMit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "CURRent:LIMit?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "VOLTage",
+      "page": "9",
+      "group": "Output Setup Commands",
+      "description": "The voltage setpoint in volts. No model here is rated above 60 V.",
+      "pattern": "VOLTage",
+      "set": {
+        "wire": "VOLTage",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "min": 0,
+            "max": 60,
+            "safety": true
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "spe": [
+            "VOLTage"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "VOLTage?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "limit.voltage",
+      "header": "VOLTage:LIMit",
+      "page": "9",
+      "group": "Output Setup Commands",
+      "description": "The level of the over-voltage shutoff in volts. It's always on.",
+      "pattern": "VOLTage:LIMit",
+      "set": {
+        "wire": "VOLTage:LIMit",
+        "effect": "ENERGIZE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "min": 0,
+            "max": 60,
+            "safety": true
+          }
+        ],
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
+        "manual_by_profile": {
+          "spe": [
+            "VOLTage:LIMit"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:LIMit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 1.0,
+        "manual_by_profile": {
+          "spe": [
+            "VOLTage:LIMit?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.local",
+      "header": "SYSTem:LOCal",
+      "page": "10",
+      "group": "System control Commands",
+      "description": "Gives the panel back after SYSTem:REMote.",
+      "pattern": "SYSTem:LOCal",
+      "refused": "never sent because Beamfind doesn't take the panel, so its keys work all the time"
+    },
+    {
+      "id": "system.remote",
+      "header": "SYSTem:REMote",
+      "page": "10",
+      "group": "System control Commands",
+      "description": "Takes the panel.",
+      "pattern": "SYSTem:REMote",
+      "refused": "never sent because owners report that it locks the keys. Without it they work, and On/Off is how a person turns the supply off"
+    }
+  ]
+}

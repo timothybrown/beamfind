@@ -1,0 +1,16 @@
+[
+  {"header": "*IDN?", "group": "IEEE488.2 Common Commands", "page": "4"},
+  {"header": "*RST", "group": "IEEE488.2 Common Commands", "page": "4"},
+  {"header": "MEASure:VOLTage?", "group": "Measurement Commands", "page": "5"},
+  {"header": "MEASure:CURRent?", "group": "Measurement Commands", "page": "5"},
+  {"header": "MEASure:POWer?", "group": "Measurement Commands", "page": "6"},
+  {"header": "MEASure[:SCALar]:ALL[:DC]?", "group": "Measurement Commands", "page": "6"},
+  {"header": "MEASure[:SCALar]:ALL[:DC]:INFO?", "group": "Measurement Commands", "page": "6"},
+  {"header": "OUTPut", "group": "Output Setup Commands", "page": "7"},
+  {"header": "CURRent", "group": "Output Setup Commands", "page": "8"},
+  {"header": "CURRent:LIMit", "group": "Output Setup Commands", "page": "8"},
+  {"header": "VOLTage", "group": "Output Setup Commands", "page": "9"},
+  {"header": "VOLTage:LIMit", "group": "Output Setup Commands", "page": "9"},
+  {"header": "SYSTem:LOCal", "group": "System control Commands", "page": "10"},
+  {"header": "SYSTem:REMote", "group": "System control Commands", "page": "10"}
+]
