@@ -89,6 +89,7 @@ async def bench(tmp_path, model="197"):
         ("NACD+1.00000E+1", ("VAC_DB", 10, "dB")),
         ("ZDCV-0.00012E+0", ("VDC", -0.00012, "V")),
         ("ZOHM+0.01105E+2", ("OHMS", 1.105, "ohm")),
+        ("NDEGC+0023.45E+0", ("TEMPERATURE", 23.45, "°C")),  # on a 195A
         ("ODCV+2.20000E+0", ("VDC", None, "V")),
         ("OOHM", ("OHMS", None, "ohm")),
         ("NDCV+1.2345E+0", None),  # a digit was lost
@@ -225,8 +226,7 @@ WRONG = {
     "REL": {2: rel((DCV, 0.5))},
     "REL for a moment": {2: rel((DCV, 0.5)), "word": rel(None)},
     "a refused code": {},
-    # On a 195A, which is in T1 then, after T0 too.
-    "silence": {2: lambda b: b.meter.sends.extend([None] * (1 + b.meter.trigger))},
+    "silence": {2: lambda b: b.meter.sends.append(None)},
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
     "another function before Z1": {1: panel(function=ACV)},
@@ -260,12 +260,12 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
     if what == "a refused code" and model == "197":
         asked["range"] = "20V"
     async with bench(tmp_path, model) as b:
-        b.meter.refuses = {"T1", "R3"} if what == "a refused code" else set()
+        b.meter.refuses = {"T0", "R3"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
         say, talks = b.meter.say, []
 
         def goes_wrong(size, wait_s):
-            if b.meter.trigger == (model == "195A"):
+            if b.meter.trigger == 0:
                 word = b.meter._word_due
                 talks.extend([] if word else [1])
                 now = len(talks) if not word else "word" if len(talks) == 2 else None
@@ -280,22 +280,17 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
         lost = "a lost reply" in what
-        still = model == "195A" and (lost or what == "silence")
         key = "ZERO" if model == "195A" else "REL"
         assert (f"{key} is off again" in text(failed)) is (baseline and not lost)
         assert (f"{key} may still be on" in text(failed)) is (baseline and lost)
         assert lost or not baseline or b.meter.baseline is None
         assert (b"Z1X\n" in b.meter.written) is baseline
-        assert ("couldn't make the meter measure by itself" in text(failed)) is still
-        assert (b.meter.trigger == 0 and b.meter.running) is not still
-        if still:  # so nobody knows how long a reading waits
-            [reading] = (await b.call("read", count=1)).structured_content["readings"]
-            assert reading["may_be_arbitrarily_old"]
+        assert b.meter.running
         b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None
         b.meter.panel(function=DCV, range=0, DCV=1.5)
         status = await b.call("status")  # which shows no reading that wasn't given
         assert not status.is_error
-        assert still or status.structured_content["last_reading"] is None
+        assert status.structured_content["last_reading"] is None
         assert not (await b.call("measure", **asked)).is_error
         assert b.meter.trigger == 0 and b.meter.running
 
@@ -310,8 +305,13 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         ("197", "1960000000000000:", "model '196' isn't one this driver lists"),
         ("197", "195A 6000002000100403=:", "model '195A' isn't one this driver lists"),
         ("195A", "1970000000000:", "model '197' isn't one this driver lists"),
-        ("197", "1970600000000:", "isn't how a Keithley 197/175 answers it"),
-        ("195A", "195A 6800002000100403=:", "isn't how a Keithley 195 answers it"),
+        # Digits that the manuals don't have, as a real 197A's range had.
+        ("197", "1973929900000:", ["unknown (3)", "unknown (9)", "REL unknown"]),
+        ("197", "1970800000000:", ["VDC", "range unknown (8)", "REL off"]),
+        ("195A", "195A 608200:020020603=:", ["VDC", "unknown (8)", "ZERO unknown"]),
+        ("195A", "195A 870000200000040x=:", ["unknown (7)", "trigger unknown (8)"]),
+        ("197", "197060000000:", "isn't how a Keithley 197/175 answers it"),
+        ("195A", "195A 600000200010040=:", "isn't how a Keithley 195 answers it"),
         ("197", "0000000000:", "without its model number"),
         ("195A", "NDCV+1.23456E+0", "was a reading"),
         ("197", "ACME,197,0,1.0", "isn't how a Keithley 197/175 answers it"),
@@ -326,6 +326,22 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
         assert b.meter.written == [b"U0X\n"]
         b.meter.written.clear()
         b.server.hang_up()
+        if isinstance(says, list):  # each is said as it is, and it's still listened to
+            b.meter.sends = [first.encode("latin-1")] * 3
+            status = await b.call("status")
+            assert all(one in text(status) for one in says), text(status)
+            # A 195A is asked again right before its settings.
+            b.meter.sends = [first.encode("latin-1")] * (1 + (model == "195A"))
+            result = await b.call("measure", **asked)
+            settings = [m for m in b.meter.written if m != b"U0X\n"]
+            known = says[0] == "VDC"  # and an unknown function counts as current
+            assert bool(settings) is known and result.is_error is not known, text(
+                result
+            )
+            assert known or "function that Beamfind doesn't know" in text(result)
+            b.meter.sends = []
+            assert (await b.call("read")).is_error is False
+            return
         b.meter.sends = [first.encode("latin-1")]
         result = await b.call("measure", **asked)
         assert result.is_error is (says is not None), text(result)

@@ -364,7 +364,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
 - **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.
 - **These meters give no serial number and no firmware,** so one report confirms a model on all of them.
-- **Not supported:** the 197's data logger, the 195A's buffer and temperature, and the 192, 193, 196 and 199.
+- **Not supported:** the 197's data logger, the 195A's buffer, and the 192, 193, 196 and 199.
 
 ## Counters
 

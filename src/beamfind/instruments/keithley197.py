@@ -9,12 +9,7 @@ word lacks one for the data logger (1753 pp. 3-12 and 3-14).
 REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into current or takes it
 out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
 
-**It stays in ``T0``,** in which it measures by itself, as from power-on. ``T1``, one measurement
-for each time that it's asked to talk, isn't in the catalog: after an overload in ``T1``, the
-``T0`` that ended it froze a real 197A 3 times out of 7 (bench 2026-12-27). It answered nothing any
-more until it was switched off and on. In ``T0`` it sends each reading once, and the next one
-0.32 s later, so what comes after the one that's thrown away is as new as in ``T1``. ``T0`` goes
-out only if another program had chosen another trigger.
+**In ``T0`` it sends each reading once,** and the next one 0.32 s later (bench 2026-12-27).
 
 **In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
 (p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself. The one button
@@ -47,10 +42,12 @@ from beamfind.instruments._keithley_x import (
     KINDS,
     MAKER,
     TRIGGERS,
-    Heard,
+    UNKNOWN_FUNCTION,
     KeithleyRow,
     KeithleyX,
-    Trigger,
+    flag,
+    named,
+    on_off,
 )
 from beamfind.instruments.base import (
     NOT_REPORTED,
@@ -73,7 +70,7 @@ from beamfind.sim.vxi11 import SimGateway
 from beamfind.workers import SequenceContext
 
 # The letters of the status word's function digit, by Figure 4-1 (p. 4-7). 3 is none.
-_FUNCTIONS = dict(zip("0124567", KINDS, strict=True))
+_FUNCTIONS = ("DCV", "ACV", "OHM", "unknown (3)", "DCA", "ACA", "DCD", "ACD")
 # The ranges in the order of their codes, R0 to R5 (Table 4-4, p. 4-6). In current the
 # buttons alone choose them, and the word has 1 to 6.
 _VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
@@ -90,9 +87,6 @@ STILL_RANGING = (
     "With AUTO on, an overload can mean that the meter was still looking for its range. Measure"
     " once more."
 )
-OTHER_TRIGGER = (
-    "The meter's trigger was {} before. Now it's continuous on talk, as from power-on."
-)
 
 
 Range = Literal[
@@ -102,9 +96,8 @@ Range = Literal[
 
 
 def _ranges(function: str) -> tuple[str, ...]:
-    if function in ("DCA", "ACA"):
-        return _AMPS
-    return _OHMS if function == "OHM" else _VOLTS
+    others = {"OHM": _OHMS, "DCA": _AMPS, "ACA": _AMPS}
+    return others.get(function, _VOLTS if function in KINDS else ())
 
 
 class MeasureArgs(ToolInput):
@@ -131,12 +124,12 @@ class MeasureResult(ReadResult):
 
     function: str = Field(description="As it was chosen at the panel")
     range: str = Field(description=RANGE_IN_USE)
-    relative: bool = Field(
+    relative: bool | None = Field(
         description="Whether REL was on, so that no value is the input's"
     )
 
     def summary(self) -> str:
-        what = f"{self.function}, range {self.range}, REL {'on' if self.relative else 'off'}."
+        what = f"{self.function}, range {self.range}, REL {on_off(self.relative)}."
         return f"{what} {super().summary()}"[:SUMMARY_MAX]
 
 
@@ -144,15 +137,15 @@ class StatusResult(MeterResult):
     model: str | None
     function: str = Field(description="As it's chosen at the panel")
     range: str = Field(description=RANGE_IN_USE)
-    relative: bool = Field(description="Whether REL is on")
-    trigger: Trigger
+    relative: bool | None = Field(description="Whether REL is on")
+    trigger: str
     notice: str | None
     last_reading: Reading | None
 
     def summary(self) -> str:
         text = (
             f"Keithley {self.model}: {self.function}, range {self.range},"
-            f" REL {'on' if self.relative else 'off'}, trigger {self.trigger}."
+            f" REL {on_off(self.relative)}, trigger {self.trigger}."
         )
         if self.last_reading is not None:
             text += _last_reading(self.last_reading)
@@ -208,8 +201,8 @@ class Keithley197(KeithleyX):
     # masks for service requests and the last character of a reply (Figure 4-1, p. 4-7; 1753
     # p. 3-12).
     word_form = re.compile(
-        r"(?:(197)|175)(?P<function>[0-24-7])(?P<range>[0-5]|(?<=[245])6|(?<=2)7)"
-        r"(?P<relative>[01])[01](?P<trigger>[0-5])(?(1)[01])\d{4}[0-?]"
+        r"(?:(197)|175)(?P<function>\d)(?P<range>\d)(?P<relative>\d)\d(?P<trigger>\d)"
+        r"(?(1)\d)\d{4}[0-?]"
     )
 
     @staticmethod
@@ -230,7 +223,7 @@ class Keithley197(KeithleyX):
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> MeasureResult:
         before = self._word(ctx)
-        now = _FUNCTIONS[before["function"]]
+        now = named(_FUNCTIONS, before["function"])
         self._check(args, now)
         settings, wanted = [], now
         if args.db not in (None, now.endswith("D")):  # it can change the range as well
@@ -243,34 +236,25 @@ class Keithley197(KeithleyX):
             code = str(index) if index else None
         if args.rel is not None:
             settings.append("Z0")
-        settings += ["G0"] if before["trigger"] == "0" else ["G0", "T0"]
+        settings.append("G0")
         # Another function has a baseline of its own, or none.
         rel = args.rel
         if rel is None and wanted == now:
-            rel = before["relative"] == "1"
+            rel = flag(before["relative"])
 
         def chosen(word: re.Match[str]) -> bool:
-            return (
-                (code is None or args.range == _ranges(wanted)[int(word["range"])])
-                and word["trigger"] == "0"
-                and _FUNCTIONS[word["function"]] == wanted
-            )
-
-        def fits(after: re.Match[str], heard: list[Heard]) -> bool:
-            on = after["relative"] == "1"
-            return (
-                rel in (None, on)
-                and all(one.letters == wanted for one in heard)
-                and all(one.relative is on for one in heard if one.value is not None)
-            )
+            fixed = code is None or args.range == named(_ranges(wanted), word["range"])
+            return fixed and named(_FUNCTIONS, word["function"]) == wanted
 
         taken, after = self._order(
             ctx,
+            before,
             settings,
             args.count,
             wall,
             chosen,
-            fits,
+            wanted,
+            rel,
             baseline=bool(args.rel),
             range_code=int(code or 0) or None,
         )
@@ -279,14 +263,11 @@ class Keithley197(KeithleyX):
         # untested: keithley-auto-overload
         if code is None and any(one.value is None for one in taken.readings):
             taken.notes.append(STILL_RANGING)
-        if before["trigger"] != "0":
-            had = TRIGGERS[int(before["trigger"])]
-            taken.notes.append(OTHER_TRIGGER.format(had))
         return MeasureResult(
             **dict(self._explained(taken)),
             function=KINDS[wanted][0],
-            range=_ranges(wanted)[int(after["range"])],
-            relative=after["relative"] == "1",
+            range=named(_ranges(wanted), after["range"]),
+            relative=flag(after["relative"]),
         )
 
     def _check(self, args: MeasureArgs, now: str) -> None:
@@ -297,9 +278,10 @@ class Keithley197(KeithleyX):
                 f"{what} No setting was sent.", unit=self.unit.name, next_step=step
             )
 
-        if now in ("DCA", "ACA"):
+        if now in ("DCA", "ACA") or now not in KINDS:
+            what = "current" if now in KINDS else UNKNOWN_FUNCTION
             refuse(
-                "The meter is in current, where Beamfind only listens.",
+                f"The meter is in {what}, where Beamfind only listens.",
                 f"use {self.unit.name}_read, or have the user choose volts or ohms at its panel",
             )
         kind = "ohms" if now == "OHM" else "volts"
@@ -350,13 +332,13 @@ class Keithley197(KeithleyX):
 
         def ask(ctx: SequenceContext) -> StatusResult:
             word, identity = self._word(ctx), ctx.unit.identity
-            function = _FUNCTIONS[word["function"]]
+            function = named(_FUNCTIONS, word["function"])
             return StatusResult(
                 model=identity.row.idn_model if identity else None,
-                function=KINDS[function][0],
-                range=_ranges(function)[int(word["range"])],
-                relative=word["relative"] == "1",
-                trigger=TRIGGERS[int(word["trigger"])],
+                function=KINDS.get(function, (function,))[0],
+                range=named(_ranges(function), word["range"]),
+                relative=flag(word["relative"]),
+                trigger=named(TRIGGERS, word["trigger"]),
                 notice=self.untested(identity) if identity else None,
                 last_reading=self.last_sample[0] if self.last_sample else None,
             )

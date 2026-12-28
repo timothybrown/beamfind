@@ -7,20 +7,16 @@ here, and checked against the 195's, 195-901-01 Rev C.
 leaving it and changing its range move relays in the circuit (pp. 7-12 to 7-14). ``F3`` and
 ``F4`` select it, and so could ``H``, which presses a key (p. 4-27): none is in the catalog.
 Every other ``F`` would leave it. So ``look_first`` asks for the function right before each
-string of settings, the one that puts the trigger back too, and none goes out unless the
-answer is volts or ohms. Somebody can still press AMPS between the answer and the string.
+string of settings, and none goes out unless the answer is volts or ohms. Somebody can still
+press AMPS between the answer and the string.
 In current ``read`` and ``status`` work, and ``measure`` is refused.
 
 **A string sets everything that changes a number,** in this order, since at the panel each
 function brings a rate and a filter of its own (p. 2-5): function, range, rate, filter, zero,
 the readings from the converter and not from its buffer, and their form.
 
-**It measures in T1,** once for each time that it's asked to talk, so that each reading is
-ordered. **The trigger then goes back to T0,** not to T6, with which the meter wakes up. A
-continuous mode starts with its trigger (p. 4-18), and that of T6 is the TRIG key or a pulse,
-which Beamfind can't give. So one more reading is taken after ``T0``, and thrown away: it starts
-the measurements again, and with them the display. An overload froze a 197A there, and that's
-why the 197 stays in ``T0``. Nobody has tried a 195A.
+**It wakes up in T6,** continuous on its external trigger (p. 4-13), so the first ``measure`` sends
+``T0``, and the meter stays there.
 
 **Two bytes of the status word are no text:** those of the delay (p. 4-20, note 8).
 
@@ -32,7 +28,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, StrictBool
 
@@ -43,10 +39,12 @@ from beamfind.instruments._keithley_x import (
     MAKER,
     ONE_S,
     TRIGGERS,
-    Heard,
+    UNKNOWN_FUNCTION,
     KeithleyRow,
     KeithleyX,
-    Trigger,
+    flag,
+    named,
+    on_off,
 )
 from beamfind.instruments.base import (
     SUMMARY_MAX,
@@ -65,8 +63,7 @@ from beamfind.meter.types import (
 )
 from beamfind.sim.keithley_x import SimKeithley195, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.transports.base import ReplyContract, ReplyKind, TransportError
-from beamfind.workers import Refused, SequenceContext
+from beamfind.workers import SequenceContext
 
 # By the number after F (p. 4-15).
 _FUNCTIONS = ("VDC", "VAC", "OHMS", "ADC", "AAC", "TEMPERATURE", "TEMPERATURE")
@@ -99,11 +96,6 @@ _FILTERS = (
 )  # what each averages, by the number after P (Table 4-14, p. 4-18)
 LONGEST_S = (
     8.0  # one reading that still fits in a call twice, with all that's around it
-)
-STANDS_STILL = (
-    "Beamfind couldn't make the meter measure by itself again, so its display may stand still at"
-    " an old value. If its decimal point doesn't flash, the user presses PRGM and then 9, and you"
-    " take a reading."
 )
 # untested: keithley195-function-wait
 FUNCTION_S = 2.0  # until a new function has settled, as others who drive a 195 wait
@@ -162,13 +154,15 @@ class _Settings(MeterResult):
     range: str | None = Field(
         description="The one in use, or auto if the meter says so. None in temperature"
     )
-    digits: float = Field(description="How many digits of a value are worth reading")
-    average: int = Field(description="Samples in each reading")
-    filter: int = Field(
+    digits: float | str = Field(
+        description="How many digits of a value are worth reading"
+    )
+    average: int | str = Field(description="Samples in each reading")
+    filter: int | str = Field(
         description="How many of those the filter averages: 64 with FILTER on, 32 or 8 as"
         " the panel chooses without it, or 1"
     )
-    relative: bool = Field(description="Whether ZERO is on in this function")
+    relative: bool | None = Field(description="Whether ZERO is on in this function")
 
 
 class MeasureResult(_Settings, ReadResult):
@@ -177,22 +171,24 @@ class MeasureResult(_Settings, ReadResult):
     def summary(self) -> str:
         what = (
             f"{self.function}, range {self.range}, {self.digits} digits, ZERO"
-            f" {'on' if self.relative else 'off'}."
+            f" {on_off(self.relative)}."
         )
         return f"{what} {ReadResult.summary(self)}"[:SUMMARY_MAX]
 
 
 class StatusResult(_Settings):
     model: str | None
-    trigger: Trigger
-    multiplexed: bool = Field(description="Whether it corrects its own zero and gain")
+    trigger: str
+    multiplexed: bool | None = Field(
+        description="Whether it corrects its own zero and gain"
+    )
     notice: str | None
     last_reading: Reading | None
 
     def summary(self) -> str:
         text = (
             f"Keithley {self.model}: {self.function}, range {self.range},"
-            f" {self.digits} digits, ZERO {'on' if self.relative else 'off'}, trigger"
+            f" {self.digits} digits, ZERO {on_off(self.relative)}, trigger"
             f" {self.trigger}."
         )
         if self.last_reading is not None:
@@ -202,18 +198,19 @@ class StatusResult(_Settings):
         return self._summary(text)
 
 
-def _said(word: re.Match[str]) -> dict[str, str | float | bool | None]:
+def _said(word: re.Match[str]) -> dict[str, Any]:
     """The settings in a status word, by ``_Settings``' names."""
-    function = _FUNCTIONS[int(word["function"])]
+    function = named(_FUNCTIONS, word["function"])
     ranges = _RANGES.get(function)
-    digits, average = _RATES[int(word["rate"])]
+    unknown = f"unknown ({word['rate']})"
+    digits, average = named(_RATES, word["rate"], (unknown, unknown))
     return {
         "function": function,
-        "range": ranges and ranges[int(word["range"])],
+        "range": ranges and named(ranges, word["range"]),
         "digits": digits,
         "average": average,
-        "filter": _FILTERS[int(word["filter"])],
-        "relative": word["relative"] == "1",
+        "filter": named(_FILTERS, word["filter"]),
+        "relative": flag(word["relative"]),
     }
 
 
@@ -260,14 +257,13 @@ class Keithley195(KeithleyX):
         " one in the bench file's link. If the decimal point on its display stands still, it"
         " waits for a trigger: PRGM and then 9 at its panel ends that"
     )
-    # The model, a space, then trigger, function, range, end signal, two of the buffer, rate,
+    # The model, a space and 18 bytes: trigger, function, range, end signal, two of the buffer, rate,
     # service requests, zero, two of the delay, multiplexing, self-test, format, source, filter
     # and two for how a reply ends (Table 4-15, p. 4-20).
     # untested: keithley195-word
     word_form = re.compile(
-        r"195A? ?(?P<trigger>[0-7])(?P<function>[0-6])(?P<range>[0-7])[01]..(?P<rate>\d)."
-        r"(?P<relative>[01])..(?P<multiplex>[017]).[0-5](?P<source>[01])(?P<filter>[0-3])"
-        r"[0-?]{2}",
+        r"195A?+ ?+(?P<trigger>.)(?P<function>.)(?P<range>.)...(?P<rate>.)."
+        r"(?P<relative>.)..(?P<multiplex>.)..(?P<source>.)(?P<filter>.)..",
         re.DOTALL,
     )
 
@@ -294,9 +290,10 @@ class Keithley195(KeithleyX):
         self._refuse_current(self._word(ctx))
 
     def _refuse_current(self, word: re.Match[str]) -> None:
-        function = _FUNCTIONS[int(word["function"])]
+        function = named(_FUNCTIONS, word["function"])
         if function not in ("VDC", "VAC", "OHMS"):
-            kind = "temperature" if function == "TEMPERATURE" else "current"
+            current = "current" if function in ("ADC", "AAC") else UNKNOWN_FUNCTION
+            kind = "temperature" if function == "TEMPERATURE" else current
             raise ToolError(
                 f"The meter is in {kind}, where Beamfind only listens, so it sent no"
                 " setting.",
@@ -316,7 +313,8 @@ class Keithley195(KeithleyX):
         self._refuse_current(before)
         was = _said(before)
         # One from before the call may still be under way.
-        old_s = _takes_s(was["digits"], was["average"], was["filter"])
+        rate_was = named(_RATES, before["rate"], (5.5, 8))
+        old_s = _takes_s(*rate_was, named(_FILTERS, before["filter"], 64))
         if old_s > LONGEST_S:
             raise ToolError(
                 f"The meter's settings take about {old_s:.0f} s for each reading, so one"
@@ -348,73 +346,44 @@ class Keithley195(KeithleyX):
             *(["Z0"] if args.rel is not None else []),
             "B0",
             "G4",
-            "T1",
         ]
 
         def chosen(word: re.Match[str]) -> bool:
             now = _said(word)
-            return now | asked == now and word["trigger"] + word["source"] == "10"
+            fixed = args.range in ("auto", now["range"])
+            return fixed and now["function"] == args.function and word["source"] == "0"
 
-        def fits(after: re.Match[str], heard: list[Heard]) -> bool:
-            now, letters = _said(after), _LETTERS[args.function]
-            return (
-                rel in (None, now["relative"])
-                and all(one.letters == letters for one in heard)
-                and all(
-                    one.relative is now["relative"]
-                    for one in heard
-                    if one.value is not None
-                )
-            )
-
-        try:
-            taken, after = self._order(
-                ctx,
-                settings,
-                args.count,
-                wall,
-                chosen,
-                fits,
-                baseline=bool(args.rel),
-                range_code=ranges.index(args.range) or None,
-                settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
-                hint=NO_OPTION if args.function == "VAC" else "",
-            )
-        finally:
-            self._run_again(ctx)
+        # untested: keithley195-overload-freeze
+        taken, after = self._order(
+            ctx,
+            before,
+            settings,
+            args.count,
+            wall,
+            chosen,
+            _LETTERS[args.function],
+            rel,
+            baseline=bool(args.rel),
+            range_code=ranges.index(args.range) or None,
+            settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
+            hint=NO_OPTION if args.function == "VAC" else "",
+        )
+        said = _said(after)
         if was | asked != was:
             taken.notes.append(
                 f"The meter keeps these settings. Before the call it was in"
                 f" {was['function']}, range {was['range']}, with {was['digits']} digits."
             )
-        # untested: keithley195-trigger-back
-        if before["trigger"] != "0":
-            had = TRIGGERS[int(before["trigger"])]
+        if any(said[name] != asked[name] for name in ("digits", "average", "filter")):
             taken.notes.append(
-                f"The meter's trigger was {had} before. Now it's continuous on talk."
+                f"The meter measured with {said['digits']} digits, an average of"
+                f" {said['average']} and a filter of {said['filter']}, not all as asked."
             )
-        if args.filter:
+        if said["filter"] != 1:
             taken.notes.append(FILTERED)
-        if after["multiplex"] != "0":
+        if after["multiplex"] in ("1", "7"):
             taken.notes.append(NOT_ZEROED)
-        return MeasureResult(**dict(self._explained(taken)), **_said(after))
-
-    # untested: keithley-display-runs
-    # untested: keithley195-overload-freeze
-    def _run_again(self, ctx: SequenceContext) -> None:
-        """Let the meter measure by itself again, and its display with it."""
-        if not ctx.wrote:  # nothing reached it, so nothing changed
-            return
-        again = False
-        try:
-            with ctx.cleanup():
-                self._send(ctx, "T0")
-                ctx.listen(ReplyContract(ReplyKind.LINE, 256, self.wait_s))
-                again = True
-        except TransportError, Refused, ToolError:  # the worker reports a fault
-            pass
-        if not again:
-            ctx.note(STANDS_STILL)
+        return MeasureResult(**dict(self._explained(taken)), **said)
 
     # The tools
 
@@ -479,13 +448,13 @@ class Keithley195(KeithleyX):
 
         def ask(ctx: SequenceContext) -> StatusResult:
             word, identity = self._word(ctx), ctx.unit.identity
-            multiplexed = word["multiplex"] == "0"
-            if not multiplexed:
+            multiplexed = {"0": True, "1": False, "7": False}.get(word["multiplex"])
+            if multiplexed is False:
                 ctx.note(NOT_ZEROED)
             return StatusResult(
                 **_said(word),
                 model=identity.row.idn_model if identity else None,
-                trigger=TRIGGERS[int(word["trigger"])],
+                trigger=named(TRIGGERS, word["trigger"]),
                 multiplexed=multiplexed,
                 notice=self.untested(identity) if identity else None,
                 last_reading=self.last_sample[0] if self.last_sample else None,

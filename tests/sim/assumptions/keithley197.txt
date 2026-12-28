@@ -71,7 +71,6 @@ After T1, T0 and being asked to talk once the display goes on by itself. Settled
 (2026-12-27) for one 197A.
 
 Guess, the stricter one: T0 alone doesn't start it. Not yet settled on the bench.
-untested: keithley-display-runs
 
 REL stores the next reading as its baseline (UM p. 2-6), and that one comes with a Z and is 0
 already. It came 0.5 to 0.7 s after Z1. Settled on the bench (2026-12-27) for one 197A, in DC volts
