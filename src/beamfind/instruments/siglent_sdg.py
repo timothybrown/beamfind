@@ -606,6 +606,8 @@ class SiglentSDG(TwoChannelGenerator):
                 "The generator takes no phase in its independent mode. Choose Phase-locked"
                 " there under Utility > Mode."
             )
+        if "shape" in changes:  # which ends the sweep, and with it what its stop allows
+            settings = settings | {"sweep": False}
         return super().level_problem(changes, settings, shape)
 
     def panel_stop(self) -> str:

@@ -54,6 +54,8 @@ SWEPT, WIDE = of(mode=SWEEP), of(sweep=True, sweep_stop=9e3)
 RAMPS = "WVTP,RAMP STATE,ON STOP,9000"
 OTHER = of(sweep_source="EXT", sweep_direction="DOWN")
 OTHERS = "LOAD,50 STATE,ON TRSR,INT DIR,UP START,9 STOP,99"
+HIGH, SINE = SWEPT | of(sweep_stop=25e6), of(shape="sine")
+ENDS = "WVTP,SINE FRQ,1000 AMP,15"
 UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
@@ -84,6 +86,8 @@ SETTINGS = [
     ("CH1", SWEPT, of(sweep_stop=3e7, amplitude=10.0), "AMP,10 STOP,30000000", {}),
     ("CH1", SWEPT | FAST, of(sweep=False, frequency=9.0), "STATE,OFF FRQ,9", {}),
     ("CH1", SWEPT, of(shape="square"), "WVTP,SQUARE", of(mode=None)),
+    ("CH1", HIGH, of(frequency=1e3, amplitude=15.0) | SINE, ENDS, of(mode=None)),
+    ("CH1", HIGH, of(sweep=False, amplitude=15.0), "STATE,OFF AMP,15", {}),
     ("CH1", {}, of(shape="dc", sweep=False), "WVTP,DC STATE,OFF", {}),
 ]
 
@@ -100,7 +104,7 @@ async def test_settings_go_out_one_by_one_and_read_back(
         assert not found.error and found.data["unexpected"] == [], found.text
         assert [m.split()[1] for m in sent(r)] == messages.split()
         held, settings = vars(r.sim.channels[name]), found.data["after"]["settings"]
-        assert ("ended CH1's sweep" in found.text) is (messages == "WVTP,SQUARE")
+        assert ("ended CH1's sweep" in found.text) is ("mode" in holds)
         assert {key: held[key] for key in holds} == pytest.approx(holds)
         asked = change | ({"phase": 1.5 * math.pi} if "phase" in change else {})
         assert {key: settings[key] for key in asked} == pytest.approx(asked)
