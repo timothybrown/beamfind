@@ -23,7 +23,7 @@ BEAMFIND_PROPERTY=light uv run pytest -W error   # while working: a fifth of eac
 BEAMFIND_PROPERTY=full uv run pytest -W error    # before a merge or a release (also the default)
 ```
 
-- **While you work,** and at a task's own check, the light setting is enough. Every machine still runs, with the same 40 steps.
+- **While you work,** the light setting is enough. Every machine still runs, with the same 40 steps.
 - **Before a merge or a release,** run all four checks with `BEAMFIND_PROPERTY=full`, and check that pytest prints `property machines: full`. It prints the setting at the start of the run and again at the end, so `-q` still shows it. Any value other than `full` or `light` stops the run.
 - **Never change `SETTINGS`.** The mutation check builds its machine runs from it, so the setting never changes what the mutation check runs.
 
@@ -64,24 +64,24 @@ Every pull request, and every push to `main`, runs the four checks at the light 
 
 ### Checking a meter change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_example_bench.py`.
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_example_bench.py`, and the test files of any other meter driver that your change reaches.
 The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test uses the example bench. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
 
 Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench, meter included, and separates meter traffic from scope commands. One rule drives the meter there, in short random episodes of its calls and of changes at its panel, power switch, lead and link. `tests/meter_check.py` checks the meter's safety rules (K1 to K6) from the simulator's own log and a log of what crossed the link, without using the meter's code. It runs over the scope machine's meter at every step, and over each `meter_rig` and `meter_app` test in `tests/meter/` and `tests/instruments/test_fluke45.py` that finishes without an error. It knows only the Fluke 45 family's identities (DMM4020, 8808A, Fluke 45). `tests/test_meter_check.py` shows it failing each rule on hand-written logs.
 
 ### Checking a generator change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_example_bench.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg*.py tests/instruments/test_siglent_sdg*.py tests/instruments/test_rigol_dg1000z.py tests/sim/test_sim_tek_afg.py tests/e2e/test_example_bench.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
 
-With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
+With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection.
 
 Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read its `SIM_ASSUMPTIONS` (`tests/sim/assumptions/tek_afg.txt`) before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
 
 ### Checking a load change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover, the limits frame and `src/beamfind/output/` are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_output_readings.py`, `tests/test_approved.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/instruments/test_bk_8500.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover, the limits frame and `src/beamfind/output/` are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_output_readings.py`, `tests/test_approved.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
 
-With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts fresh with each daemon, even with `--sim-state`, in local with its input off and nothing connected.
+With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts in local with its input off and nothing connected.
 
 Connect a source with `set_source(volts, current_limit)`, and use 0 V to take it away. `input_on` and `trip` give the real state, whatever Beamfind believes. The panel has methods such as `panel_on_off()`, `panel_shift_on_off()` and `panel_short()`. `switch_off()` and `switch_on()` work its power switch, `gone` unplugs the cable and `lose_next_reply()` drops one reply. The log tells the service's commands from panel actions and the load's own shutoffs (`trip`). A shutoff stands until `power_cycle()`, and `INP?` reads on for 1.2 s after it.
 
@@ -188,10 +188,6 @@ through the tests, limits and pull request.
 
 ## Sources and acknowledgments
 
-**Instrument documentation.** The catalogs' facts (command headers, syntax, ranges, page numbers and error codes) come from Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B), Tektronix's *MSO2000B and DPO2000B Series Programmer Manual* (077-0738-00), the *AFG2021 Programmer Manual* (077-0587-01), the *DMM4020 Users Manual* (077-0364-02), the *Fluke 45 Users Manual* (PN 855981 Rev 4) and tests on a 2230, MSO2024B, AFG2021 and DMM4020. The repository doesn't copy the manual's prose: the catalog's descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page, and `tools/build_index.py` builds the supply, scope and generator indexes from your own manuals. The [meter index](DRIVERS.md#5-write-the-catalog-and-verify-the-queries) was checked by hand. Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
-
-The Rigol catalog's facts come from Rigol's *DP800 Programming Guide* (PGH03109-1110) and *DP800 User's Guide* (UGH04109-1110). No DP800 has been tested. Its index was built from the programming guide's contents and checked against its pages.
-
-The load catalog's facts come from OWON's *OEL15/30/60 Series Programming Manual* (V1.0.2), *OEL15/30/60 Series User Manual* (V1.0.5) and *OEL85 Series User Manual* (V1.1.0), and from tests on an OEL1520. Its index was checked by hand.
+**Instrument documentation.** The catalogs' facts (command headers, syntax, ranges, page numbers and error codes) come from the makers' manuals, which each driver's file and its page in `guide/` name, and from tests on real instruments. For the first ones those are Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B), Tektronix's *MSO2000B and DPO2000B Series Programmer Manual* (077-0738-00), the *AFG2021 Programmer Manual* (077-0587-01), the *DMM4020 Users Manual* (077-0364-02), the *Fluke 45 Users Manual* (PN 855981 Rev 4), and OWON's *OEL15/30/60 Series Programming Manual* (V1.0.2), *OEL15/30/60 Series User Manual* (V1.0.5) and *OEL85 Series User Manual* (V1.1.0). The repository doesn't copy the manuals' prose: the catalogs' descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page. `tools/build_index.py` builds the 2230's, MSO2000's and AFG2021's indexes from your own manuals. The others were [built or checked by hand](DRIVERS.md#5-write-the-catalog-and-verify-the-queries). Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
 
 **Acknowledgments.** Beamfind is built on the official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) and [Pydantic](https://docs.pydantic.dev/), managed with [uv](https://docs.astral.sh/uv/), and tested with [pytest](https://pytest.org/) and [Hypothesis](https://hypothesis.readthedocs.io/).
