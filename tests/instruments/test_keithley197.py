@@ -127,7 +127,7 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
         assert ("reference impedance" in text(result)) is (expected[2] == "dB")
 
 
-NEW, OVER = 1.5, 1000.0
+NEW, OVER, OHMS = 1.5, 1000.0, {"function": OHM}
 DB = 5.7404  # 1.5 V against 0.7746 V
 
 
@@ -141,6 +141,15 @@ DB = 5.7404  # 1.5 V against 0.7746 V
         ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0T1X", (9, "V", "20V")),
         ("197", {"DCV": 9.0}, {}, "G0T1X", (9, "V", "20V")),
         ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm", "Mohm")),
+        # The three ranges of that button are 5, 6 and 7 in the word.
+        (
+            "197",
+            {**OHMS, "OHM": 3e7},
+            {"range": "Mohm"},
+            "R5G0T1X",
+            (3e7, "ohm", "Mohm"),
+        ),
+        ("197", {**OHMS, "OHM": 1e9}, {}, "G0T1X", (None, "ohm", "Mohm")),  # open leads
         ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB", "200V")),
         (
             "197",

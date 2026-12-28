@@ -10,7 +10,9 @@ REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into c
 out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
 
 **In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
-(p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself.
+(p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself. The one button
+for megohms has three ranges, and with open leads the digit was 7. So 5, 6 and 7 are taken for
+2, 20 and 200 megohms.
 
 **A range that was set stays,** and the buttons still show the old one, by which the meter goes from
 power-on (p. 4-5). The manual doesn't say what a button does after that.
@@ -67,7 +69,8 @@ _FUNCTIONS = dict(zip("0124567", KINDS, strict=True))
 # The ranges in the order of their codes, R0 to R5 (Table 4-4, p. 4-6). In current the
 # buttons alone choose them, and the word has 1 to 6.
 _VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
-_OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm")
+# untested: keithley197-megohms
+_OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm", "Mohm", "Mohm")
 _AMPS = ("auto", "200uA", "2mA", "20mA", "200mA", "2A", "10A")
 
 RANGE_IN_USE = "The one in use. The meter doesn't tell whether AUTO is on"
@@ -198,8 +201,8 @@ class Keithley197(KeithleyX):
     # masks for service requests and the last character of a reply (Figure 4-1, p. 4-7; 1753
     # p. 3-12).
     word_form = re.compile(
-        r"(?:(197)|175)(?P<function>[0-24-7])(?P<range>[0-5]|(?<=[45])6)(?P<relative>[01])[01]"
-        r"(?P<trigger>[0-5])(?(1)[01])\d{4}[0-?]"
+        r"(?:(197)|175)(?P<function>[0-24-7])(?P<range>[0-5]|(?<=[245])6|(?<=2)7)"
+        r"(?P<relative>[01])[01](?P<trigger>[0-5])(?(1)[01])\d{4}[0-?]"
     )
 
     @staticmethod
@@ -241,7 +244,7 @@ class Keithley197(KeithleyX):
 
         def chosen(word: re.Match[str]) -> bool:
             return (
-                code in (None, word["range"])
+                (code is None or args.range == _ranges(wanted)[int(word["range"])])
                 and word["trigger"] == "1"
                 and _FUNCTIONS[word["function"]] == wanted
             )
@@ -296,8 +299,8 @@ class Keithley197(KeithleyX):
         if args.range not in (None, *_ranges(now)):
             refuse(
                 f"The meter is in {kind}, and {args.range} isn't a range of {kind}.",
-                f"use {', '.join(_ranges(now))}, or have the user choose the function at the"
-                " panel",
+                f"use {', '.join(dict.fromkeys(_ranges(now)))}, or have the user choose the"
+                " function at the panel",
             )
         if args.db and now == "OHM":
             refuse(

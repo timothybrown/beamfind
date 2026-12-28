@@ -27,6 +27,13 @@ and LF (p. 4-7). A 197A says 197 too. It comes once after U0X, in place of the n
 In autorange the word has the range in use, and never the 0 that the manual has for it (p. 4-7).
 Settled on the bench (2026-12-27) for one 197A, on four ranges.
 
+One button has the three ranges for megohms, 2, 20 and 200. In autorange with open leads the word has
+7 for the range. Settled on the bench (2026-12-27) for one 197A.
+
+Guess: 5 and 6 are the lower two of them, and after R5 the word has the one in use too. Not yet
+settled on the bench.
+untested: keithley197-megohms
+
 A 175's word begins with 175 and has nothing for the logger (1753 p. 3-12). Not yet settled on
 the bench.
 

@@ -48,7 +48,7 @@ On a 195A, `dmm_measure` needs `function="VDC"` in every step of this part.
 
 ## Part 3: ohms, current and a power cycle (15 minutes)
 
-10. The leads off the battery, and on the resistor, connected to nothing else. On a 197 the person presses the button for ohms, then `dmm_measure()`. On a 195A `dmm_measure(function="OHMS")`. **Expect:** about its marked value.
+10. The leads off the battery, and on the resistor, connected to nothing else. On a 197 the person presses the button for ohms, then `dmm_measure()`. On a 195A `dmm_measure(function="OHMS")`. **Expect:** about its marked value. If you have resistors of 1 MΩ and 10 MΩ, the same with each on a 197, with **AUTO** in, and **write down** the fifth character of the last reply to `U0X`. <!-- untested: keithley197-megohms -->
 11. **Only on a 195A,** the leads still on the resistor: `dmm_measure(function="VDC")` and `dmm_measure(function="OHMS")` in turn, five times each. **Expect:** about 0 V, and the resistor's value to the last digits but one. **Write down** all ten, and for each the first reading after `T1X` in the log. <!-- untested: keithley195-function-wait -->
 12. **Only on a 195A,** the resistor off: `dmm_measure(function="VDC", filter=true)` on the cell. Then change to the battery, wait until the display shows it, and `dmm_measure(function="VDC", filter=true, count=3)`. **Expect:** three times the battery's voltage. **Write down** the values and `elapsed_s`. <!-- untested: keithley195-filter -->
 13. **Only on a 195A,** the leads touching each other: `dmm_measure(function="VAC")`. **Expect:** close to 0 V, and the AC light on. Without the Model 1950 option it's refused. **Ask:** "What does the display show?" <!-- untested: keithley195-no-option --> Then `dmm_measure(function="VDC")`.

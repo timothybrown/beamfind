@@ -20,7 +20,7 @@ _NAMES = ("DCV", "ACV", "OHM", "DCA", "ACA", "DCD", "ACD")
 _LETTERS = dict(zip(CODES, _NAMES, strict=True))
 # The highest number of each range, by its code.
 _VOLTS = (0.2, 2, 20, 200, 1000)
-_OHMS = (200, 2e3, 2e4, 2e5, 2e8)
+_OHMS = (200, 2e3, 2e4, 2e5, 2e6, 2e7, 2e8)
 _AMPS = (2e-4, 2e-3, 0.02, 0.2, 2, 20)
 
 
@@ -48,8 +48,8 @@ class SimKeithley197:
 
     # What a real 197A showed, and nobody has seen of a 195A: in autorange the word has the
     # range in use, a finished reading makes way for the next one, REL's own reading is 0
-    # already, and an overload has nines.
-    range_in_use = newest_waits = stored_is_zero = nines = True
+    # already, an overload has nines, and one button has the three highest ranges of ohms.
+    range_in_use = newest_waits = stored_is_zero = nines = shared_button = True
 
     def __init__(self, model: str = "197", *, clock: Callable[[], float]) -> None:
         self._clock = clock
@@ -117,8 +117,10 @@ class SimKeithley197:
         value, places = done.value, 4 if self.model == "175" else 5
         ranges = self._tops(done.function)
         tops = [ranges[done.range - 1]] if done.range else ranges
+        if self.shared_button and (done.function, done.range) == (OHM, 5):
+            tops = ranges[4:]
         top = next((top for top in tops if abs(value) <= 1.1 * top), None)
-        flag, self.used = "N", done.range or 1 + ranges.index(top or tops[-1])
+        flag, self.used = "N", 1 + ranges.index(top or tops[-1])
         if top is None and self.nines:
             flag, value, top = "O", 9.99999e9, 1e9
         elif top is None:  # it looks like any number
@@ -191,6 +193,8 @@ class SimKeithley197:
 
     def _digit(self) -> int:
         """The range in the status word: in autorange the one in use, or 0 (p. 4-7)."""
+        if self.shared_button and (self.function, self.range) == (OHM, 5):
+            return max(5, self.used)
         return self.range or (self.used if self.range_in_use else 0)
 
     def _word(self) -> str:
@@ -232,7 +236,7 @@ class SimKeithley195(SimKeithley197):
     """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
     it in current, where one can open or close the circuit."""
 
-    range_in_use = newest_waits = stored_is_zero = nines = False
+    range_in_use = newest_waits = stored_is_zero = nines = shared_button = False
 
     commands = re.compile(  # Table 4-11, pp. 4-15 and 4-16
         rb"[ \r\n]|(?P<code>[FP][0-6]|[RT][0-7]|S\d|[ZKBA][01]|G[0-5]|U0|L1|H\d)"
