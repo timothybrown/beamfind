@@ -217,6 +217,29 @@ CH3 = "nothing"
 
 Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#changing-limits-through-beamfind). Neither changes anything on the supply. [The Rigol page](rigol-dp800.md#limits) has the rest.
 
+## The parts of a relay switch
+
+An [HP 3488A](hp3488a.md) has relays instead of channels. Its `parts` say what's wired, in your words, and `switch_select` moves them by those names. **A relay that no part names is never closed.**
+
+```toml
+[units.switch]
+driver = "hp3488a"
+address = "192.0.2.10"
+link = "gpib0,9"
+gateway_serial = "0123456789ABCDEF"
+wiring_date = 2026-12-28
+
+[units.switch.parts]
+meter = { common = "3456A volts input", positions = { "+6 V" = "306", "+18 V" = "307" } }
+reset = { relay = "205", joins = "the board's reset pin to ground" }
+```
+
+- **A selector** has `common`, what's on the shared terminal, and `positions`, each with its relay. `none` is there by itself.
+- **A single relay** has `relay` and `joins`, the two things that it connects.
+- **A relay's number** is the slot, 1 to 5, then two digits for the channel, always in quotes. On a 44471A a position can have a list of them.
+- **A relay is in one part only,** and one common makes one part, on one card. Two parts with the same words in `common` are refused. If a part doesn't fit the card that's in the slot, it isn't moved, and `switch_status` says why.
+- **It needs no `wiring`,** and it can start with no parts. Claude adds, changes and takes out each part with `bench_file_edit`. Check the old and the new line in the prompt, and change `wiring_date` too.
+
 ## An instrument on its own network port
 
 The [Keysight 34461A](meter.md#the-keysight-34461a) and the [Siglent SDM](siglent-sdm.md#connect-it) meters, the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network), the [Rigol DHO800 and DHO900 scopes](rigol-dho800.md#usb-or-network), the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib), the [Siglent SDG2000X and SDG1000X generators](siglent-sdg.md#connect-it), the [Rigol DG1000Z generators](rigol-dg1000z.md#connect-it) and the [Rigol DP800 supplies](rigol-dp800.md#over-your-network) can be reached by their own network port in place of USB. A Tektronix scope needs the DPO2CONN module for that, an AFG2021 option GL, and a DP800 without an A Rigol's LAN option. For a DP800, use USB if you can. The instrument has to speak VXI-11, as these do. The entry then looks like this:
@@ -252,7 +275,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter, Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes, and the [HP 3488A](hp3488a.md) relay switch. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -270,7 +293,7 @@ input = "supply CH1"
 An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A Keithley 2000's is the same with `driver = "keithley2000"`, and `gpib0,16` from the factory. An older Keithley's looks like the one above, with `driver = "keithley197"` for a 197, 197A, 175 or 175A, or `"keithley195"` for a 195 or 195A, and `gpib0,20`, `gpib0,24` or `gpib0,16` if its address is still the factory's. A 197 or 197A takes no `unconfirmed`. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB. An AFG2021's takes no `unconfirmed`, but nobody has tried it by GPIB yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
 
 - **The adapter's serial number and the GPIB address say which instrument it is.** On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`. An instrument that can say who it is also gets asked once on each connection, and its make and model have to fit the driver. Its serial number isn't checked, so there's no `instrument_serial` here. If the answer doesn't fit or doesn't come, Beamfind doesn't ask that address again by itself, except to turn it off, which a due timer or a stop that goes on tries every 10 seconds. Check the address, then have Claude ask it with `bench_identify_network`.
-- **Restart Beamfind after you give a GPIB address to another instrument.** One without outputs it asks only when it connects to the adapter, so it wouldn't notice. One that turns power on is asked in each call.
+- **Restart Beamfind after you give a GPIB address to another instrument.** One without outputs it asks only when it connects to the adapter, so it wouldn't notice. One that turns power on is asked in each call, and so is a relay switch.
 - **Swap instruments only with every output off.** One that's pulled off the bus while it's on can only be turned off at its panel, and its timer's OFF goes to the one that took its place. Beamfind says so if it notices, which it can't between two of the same model that give no serial number.
 - **A turn-off waits for its turn on the bus.** Usually that's no time at all. While a 2445B, 2455B, 2465B or 2467B makes one of its own measurements it's 3 to 11 seconds, and with `slow` up to a minute and a half. While a generator on that adapter loads a long waveform it's up to 30 seconds. **After 30 seconds the call ends and says that the output may still be on, and Beamfind goes on trying** until the output reads off. `bench_status` shows a notice as long as it does. Until then nothing on that supply or generator can be turned on or changed live, so the old stop never undoes something newer. A restart of Beamfind ends it. If all that's too long for your circuit, put the instrument on an adapter of its own, and keep its power switch in reach.
 - **A turn-on that has to wait more than 5 seconds for the bus is given up,** so that no power comes on late. Beamfind then says that the output may be on, and why. This relies on the adapter dropping what it couldn't send in time. We know that of one adapter only. If yours is another one, check the output after such a message.
@@ -328,7 +351,7 @@ Check `supply_status` for the actual cap value (`vlimit`) and whether it's activ
 Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the running bench. The second shows the file as Beamfind last loaded or wrote it, any edits waiting for a restart and whether the file changed on disk.
 
 - **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
-- **Wiring, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
+- **Wiring, a relay switch's parts, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
 - **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. Removal reads the outputs once more, so keep the instrument connected and switched on. If you took its panel back, approve `bench_reclaim` first. An instrument that can't be read has to be [removed by hand](#editing-the-file-by-hand), unless Beamfind never controlled it (below). A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change the USB serial, cable IDs or driver, or the serial of an instrument that Beamfind has identified, remove the instrument and add it again. Beamfind may have to restart in between, and says so.
 - **To add a USB instrument**, plug it in and switch it on first. Beamfind checks the new entry against the instrument's own `*IDN?` reply, with the check that every connection makes, and refuses it if they differ. If the instrument hasn't answered since it was plugged in, the approved add asks it once, as `bench_identify` does. For an AFG2021 that also reads and empties its error list, and the result gives the errors. An instrument that gave no full answer can't be added until its USB cable has been unplugged and plugged in again. If it hasn't answered and setup can't ask through its driver, the entry is written unchecked, and the result says so.
 - **To add a meter, a load or a Korad supply on a serial cable,** or move a load to another USB port, switch it on and approve `bench_identify_port` first. The edit never opens a serial port. It needs the answer that the instrument gave on that cable since it was plugged in, through the same driver and line settings, and refuses an entry that differs. A later try with no answer takes the earlier one away. If the edit is refused, it gives the call to make. A driver of your own that declares no identity sequence is written unchecked, and the result says so.

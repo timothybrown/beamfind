@@ -491,6 +491,9 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(
         assert not sent(r)
         found = await r.call("gen_configure", channel="CH1", **asked)
         assert panel or header != "BURSt" or line in found.data["notes"], found.text
+        if header == "BURSt":  # a level that wasn't read stops nothing here
+            cut = found.data["after"]["settings"] | of(amplitude=None)
+            assert r.app.drivers["gen"].rests("CH1", cut) == ANY
         put(r, panel)
         found = await r.call("gen_trigger", channel="CH1")
         assert IGNORED in found.text or not header, found.text

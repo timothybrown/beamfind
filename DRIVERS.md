@@ -228,6 +228,12 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `configure_in` and `current_path_in`, as the type declares them. `check_driver` refuses a
   family without one.
 
+- `src/beamfind/instruments/hp3488a.py` defines `HP3488A(SwitchDriver)`, model `hp3488a`, for relays
+  behind a network adapter. The class (`src/beamfind/switch/driver.py`) owns the tools and the order: read
+  what's on a common, open, read again, close. The family says which relays share a common, how one is
+  read and moved, and what the unit complains of. It has no outputs, but is asked who it is at each
+  call (`asked_each_call`), and its entry has `parts` (`takes_parts`).
+
 ### Files for a private driver
 
 A driver that isn't part of Beamfind goes in `~/.config/beamfind/instruments/`, beside the bench file. For

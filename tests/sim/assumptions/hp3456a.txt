@@ -8,7 +8,18 @@ A reading: a sign, seven digits with a point, E, a sign and one digit, then CR a
 the end of the message (p. 3-25). On the 10 V range the point comes one digit later.
 Settled on the bench (2026-12-25) for one meter, in DC volts.
 
-An overload: 1999999.E9 with either sign (p. 3-25). Not yet settled on the bench.
+An overload: 1999999.E9 with either sign (p. 3-25). One came as +1999999.E+9, in ohms. Settled on
+the bench (2026-12-28) for one meter.
+
+An overload takes as long as a reading here. On the 10 kilohm range with open leads one came 9 ms
+after the trigger, at 10 power line cycles, from a meter that needed a repair (2026-12-28). Not
+yet settled on the bench.
+untested: hp3456a-open-ohms
+
+Guess: with open leads in ohms and autorange it's an overload. The same meter gave about -92 to
+-100 megohms, which fits its fault: the two highest ranges calculate with a 10 megohm divider
+across the input (p. 8-18), and that one was too large. Not yet settled on the bench.
+untested: hp3456a-open-ohms
 
 Several readings for one trigger come as one message, with commas between them (p. 3-25).
 Not yet settled on the bench.

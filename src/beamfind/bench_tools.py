@@ -2081,6 +2081,7 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " This bypasses every lease."
             " Check each reading and cannot_switch. Treat Trigger Out as live."
             " This skips the meter and jumps the queues without asking."
+            " It doesn't move a relay switch's relays."
             " It tries to clear"
             " quarantined or wedged instruments first. If an instrument stops"
             " answering, Beamfind may retry once on the emergency route, only"

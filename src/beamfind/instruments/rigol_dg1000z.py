@@ -718,8 +718,9 @@ class RigolDG1000Z(TwoChannelGenerator):
         if settings["burst"]:
             parts = {"low": -0.5, "center": 0.0, "high": 0.5}
             up = parts.get(settings.get("burst_idle"))
+            unread = None in (up, settings["amplitude"], settings["offset"])
             # Nobody knows whether it turns over with the signal.
-            if up is None or settings["polarity"] != "normal":
+            if unread or settings["polarity"] != "normal":
                 return super().rests(channel, settings)
             # As the peaks, so that an approval can't contradict itself.
             volts = round(settings["offset"] + up * settings["amplitude"], 9) + 0.0

@@ -32,6 +32,7 @@ CLASSES = {
     "CurrentPathMeter": ("Measures current too", "can open the circuit"),
     "GeneratorDriver": ("Generator", "signal limits, live changes"),
     "LoadDriver": ("Electronic load", "limits, timer, input"),
+    "SwitchDriver": ("Relay switch", "opens before it closes"),
 }
 # Only what two kinds have in common, so its classes hang on the one above it.
 LEFT_OUT = ("ScopeDriver",)

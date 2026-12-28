@@ -419,7 +419,7 @@ network. If nothing comes, follow `reason`. Each call needs another approval.
 
 For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 2000, 197,
 175, 195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
-2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
+2455B, 2465B or 2467B scope, or an HP 3488A relay switch, on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
@@ -446,6 +446,9 @@ the network or the bus, so ask the user for:
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
     menu, as GP EXER 11, and GP EXER 12 has to say TALK LISTEN. The guide page
     `guide/tek-2465b.md` says how to get there.
+  - An HP 3488A shows it after LOCAL and then ADRS. It has it on switches at the back, up is
+    1, and the leftmost has to be down: 9 from the factory. It reads them only as it's
+    switched on or reset, which opens every relay, so ask first what's wired to it.
 - **whether another program is using that bus.** If so, wait until it's done.
 
 Then call `bench_identify_network`, with `sends` and `note` from the driver's row in
@@ -467,7 +470,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - For an HP 34401A or a Keithley 2000, `wiring` needs `volts`, `current` and `vm_comp`: see the
   end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
-  or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
+  or 2465B needs none. For an HP 3488A see "Relay switch". All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way. But an
@@ -669,6 +672,33 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
   the display doesn't show OFF. It toggles.
 - `guide/bk-8500.md` has the rest.
 
+## Relay switch
+
+For an HP 3488A (`hp3488a`), once "Behind a network adapter" has found it:
+
+- It's confirmed on one 3488A with a 44470A, a 44471A and a 44472A, so it takes no
+  `unconfirmed`.
+- **Say first that closing a relay never asks,** whatever is wired to it. A source that
+  feeds a board or a load through a relay is turned off first, and turning it on asks as
+  always. One that only goes to a meter's volts input or a scope can stay on.
+- It has `parts` in place of `wiring`, and no limits. **It can be added with none:** if
+  nothing is wired yet, or the user doesn't know which lead is which, leave `parts` out.
+  The bench test finds the leads with a meter in ohms.
+- Its status tool shows the card in each slot. Only a 44470A, a 44471A and a 44472A are used.
+  Have the user read the numbers off the cards, since a 44477A and a 44478A pass for others.
+- **Ask what's on the common, and what's on each channel.** A 44470A is one selector, and
+  a 44472A is two, `00` to `03` and `10` to `13`. Each relay of a 44471A is a part of its own.
+  Use the user's own words as names. They show on the unit's display, which has letters,
+  digits, spaces and + - . , / ( ) = only, and room for 13 characters at once.
+- Ask whether two outputs come together on one common. Beamfind opens the old one first, but
+  a relay can stick, so each source needs a current limit that its short can take. If two
+  cards share a common, such as the same meter, only one of them can be a part for now.
+- For each part `bench_file_edit` has a line like
+  `"meter": {"common": "3456A", "positions": {"+6 V": "306", "+18 V": "307"}}`. To add one
+  later, give `{"meter": null}` in `before.parts`. To move a label, copy the part from
+  `bench_file_read` into `before.parts` and give it whole in `after.parts`.
+- `guide/hp3488a.md` has the ratings and the rest.
+
 ## Later changes
 
 First call `bench_file_read` again. After an edit, restart as in step 8.
@@ -677,7 +707,7 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   `afg_limits_raise`, without a restart. Finish any pending one first. Before a raise,
   check the wiring again. A generator's new `load` is a raise, and CH1 must read off.
   Tighten and loosen in separate calls.
-- **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
+- **Wiring, a relay switch's `parts`, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
   what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter
   is silent, first check its power, cable and menu.
