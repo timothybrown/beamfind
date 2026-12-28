@@ -516,6 +516,7 @@ PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
         ("rigol_dp800", PAGES),
         ("tek_afg3000", {"1": 6, "2": 104, "3": 20, "4": 4}),
         ("rigol_ds1000z", {"1": 6, "2": 230, "3": 18}),
+        ("rigol_dg1000z", {"1": 6, "2": 208, "5": 14}),
         ("korad_ka", {}),  # its sheets have no chapters
         ("siglent_sds", {}),  # nor has its guide
         ("rigol_dho800", {}),  # nor this one

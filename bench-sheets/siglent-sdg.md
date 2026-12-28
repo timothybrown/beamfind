@@ -8,7 +8,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **You may be the first to try this.** Beamfind's commands for these generators come from Siglent's guide, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the two Output keys the whole time.** In doubt, use the power switch.
 
-**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, the sockets on the back and a new waveform while a channel is on, and USB if you like.
+**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries tracking, the sockets on the back, a new waveform while a channel is on and how high AM goes, and USB if you like.
 
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
@@ -124,7 +124,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Then:** `gen_output_off()`. **Expect:** both `off`, though tracking is on. **Ask:** "Are both keys dark?"
 - Ask the person to switch **Track** off again.
 
-## Part 6: two more looks with the scope
+## Part 6: three more looks with the scope
 
 **14. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: sdg-rear-sockets -->
 - **At the panel,** the person presses **Utility**, goes to page 2, then **Sync**. **Write down** how it's set. Then **State** to **On**, **Channel** to **CH1**, and **Accept**. If **Clock** on the same page has a **10MOut**, write that down too, and set it to **Enable**.
@@ -141,14 +141,21 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask:** "Set the scope's trigger to auto. What does input 1 show now?" It should be 0.2 V DC.
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
+**16. How high AM goes.** Both off, and only the scope's input 1 on CH1. The manual says that it stays inside what's set, and two owners measured different things. <!-- untested: sdg-am-refused -->
+- **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
+- **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, and sets **AM Depth** to 50 % and **AM Freq** to 100 Hz.
+- **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that modulation is on.
+- **Ask:** "Press CH1's Output key. With the scope at 0.5 V and 5 ms a division: from how many volts to how many does the signal go?" Then the same with a depth of 100 %, and of 120 %. What's set is −0.5 V to +0.5 V. More than that isn't a failure: it's what we want to know.
+- **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?" Ask the person to switch the modulation off again.
+
 ## Part 7: over USB, if you like
 
 Owners have had trouble with this port on Linux, so a sheet that stops here tells us a lot. <!-- untested: sdg-network-first --> **If a call gets no answer, use the Output keys, not Claude.**
 
-**16. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
+**17. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. <!-- untested: sdg-usb-ids -->
 
-**17. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 6 and 7.
+**18. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Unplug the cable and plug it in again, then `gen_output_off()`. If that fails too, switch the generator off and on.
 

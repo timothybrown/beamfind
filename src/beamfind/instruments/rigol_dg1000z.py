@@ -1,0 +1,560 @@
+"""Rigol's DG1022Z, DG1032Z and DG1062Z generators. Nobody on the project owns one.
+
+Every command is from Rigol's DG1000Z Programming Guide, PGB09106-1110 (PG). What holds at
+the panel, and the figures, are from the DG1000Z User's Guide (UG).
+
+Nothing in an answer names its channel, so each one counts only for the question that it
+follows, and only if it has the guide's whole form.
+
+An output's mode can be Gated. Then a signal at the back lets the output's signal out or
+stops it (PG p. 2-57), and with a negative gate that's so with nothing connected (PG p.
+2-55). The guide doesn't say whether the switch wins. So the mode is asked with the switch,
+and only an output that isn't gated reads off.
+
+It takes the nearest that it can do to what's asked, without an error, and then an offset
+can move with the amplitude (PG pp. 2-182 and 2-185). An owner's could jump while its output
+was on and its level changed. So no level goes out then."""
+
+import re
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from math import radians
+from typing import Any, ClassVar, Final
+
+from beamfind.catalog.scpi import render
+from beamfind.config import UnitConfig
+from beamfind.generator.levels import Load, Setting, Settings, at_load, load_text
+from beamfind.generator.types import InstrumentError
+from beamfind.instruments._two_channels import (
+    ENDS,
+    MOVES,
+    SWING,
+    TwoChannelGenerator,
+    TwoChannelRow,
+)
+from beamfind.instruments.base import IdentitySequence, OutputState
+from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
+from beamfind.transports.open import Usbtmc, Vxi11
+from beamfind.workers import SequenceContext
+
+# Seven digits and an exponent, on every page with a number.
+_NUMBER = r"[+-]?\d\.\d{6}E[+-]\d{2}"
+_HIGH_Z = 9.9e37  # PG p. 2-56
+_SWITCH: Final = {"ON": True, "OFF": False}
+# PG p. 2-72: the waveform, then its frequency, amplitude, offset and phase. An owner's
+# program takes DC with the phase left out, so that one may have four fields.
+_ALL = rf'"(\w+),({_NUMBER}|DEF),({_NUMBER}|DEF),({_NUMBER})(?:,({_NUMBER}|DEF))?"'
+_SHAPES: Final = {
+    "SIN": "sine",
+    "SQU": "square",
+    "RAMP": "ramp",
+    "PULSE": "pulse",
+    "DC": "dc",
+    "NOISE": "noise",
+    "USER": "arb",
+}
+_NO_PEAKS: Final = ("noise", "arb")
+# What else a waveform has, each with its catalog entry.
+_OWN: Final = {
+    "square": {"square_duty": "source.square.duty"},
+    "ramp": {"ramp_symmetry": "source.ramp.symmetry"},
+    "pulse": {
+        "pulse_width": "source.pulse.width",
+        "pulse_duty": "source.pulse.duty",
+        "pulse_leading": "source.pulse.rise",
+        "pulse_trailing": "source.pulse.fall",
+    },
+}
+_ALWAYS: Final = {"frequency", "amplitude", "offset", "high", "low", "phase"}
+_TAKES: Final = {
+    shape: _ALWAYS | ({*_OWN.get(shape, ())} - {"square_duty"})
+    for shape in ("sine", "square", "ramp", "pulse")
+} | {"dc": {"offset"}}
+# Each setting's catalog entry, and its argument's name there.
+_SETTINGS: Final = {
+    "shape": ("source.function", "shape"),
+    "polarity": ("output.polarity", "polarity"),
+    "ramp_symmetry": ("source.ramp.symmetry", "symmetry"),
+    "pulse_width": ("source.pulse.width", "width"),
+    "pulse_duty": ("source.pulse.duty", "duty"),
+    "pulse_leading": ("source.pulse.rise", "rise"),
+    "pulse_trailing": ("source.pulse.fall", "fall"),
+    **{name: (f"source.{name}", name) for name in _ALWAYS},
+}
+_WORDS: Final = {
+    "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
+    | {"pulse": "PULSE", "dc": "DC"},
+    "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
+}
+# A new amplitude can move the offset too (PG p. 2-185).
+_MOVES: Final = MOVES | {"amplitude": SWING}
+_INSTEAD: Final = {
+    "pulse_period": "Give the frequency.",
+    "pulse_hold": "Choose Width or Duty for a pulse at its panel: the one that's highlighted"
+    " there stays when the frequency changes.",
+    "pulse_delay": "Give a pulse a phase.",
+}
+# With what on the levels that it shows aren't the signal's peaks.
+_OUTPUT_SET = "Utility > Channel Set > Output Set"
+_NOT_PEAKS: Final = {
+    # untested: dg1000z-am-refused
+    "modulation": "modulation is on, and AM may go past the levels that are shown. Turn"
+    " it off with the generator's Mod key.",
+    "sweep": "a sweep is on, which Beamfind doesn't work out yet. Turn it off with the"
+    " generator's Sweep key.",
+    "burst": "a burst is on, which Beamfind doesn't work out yet. Turn it off with the"
+    " generator's Burst key.",
+    "harmonics": "harmonics are on, and they come on top of the levels that are shown."
+    " Turn them off under Sine > Harm at the generator.",
+    "sum": "another waveform is added on top of this one. Turn that off under Utility >"
+    " Channel Set > Sum Wforms at the generator.",
+    "range_hold": "the range is on hold, and an owner's generator then went to -13 V for a"
+    f" moment. Set it to Auto under {_OUTPUT_SET} at the generator.",
+}
+_COUPLED: Final = ("frequency coupling", "phase coupling", "amplitude coupling")
+_MOST_ERRORS = 64  # the guide doesn't say how long the list is
+_GATED = (
+    "Its output mode is Gated, so a signal at the rear panel, or none, may let its signal"
+    f" out while its switch is off. Set the mode to Normal under {_OUTPUT_SET}, then read"
+    " it again."
+)
+
+
+@dataclass(frozen=True)
+class DG1000ZRow(TwoChannelRow):
+    profile: str
+    may_change: ClassVar[str] = "frequency, phase, symmetry and pulse settings"
+    digits: ClassVar[int] = 7
+    hz_near: ClassVar[float] = 6e-7
+    # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
+    odd_load_v: ClassVar[str] = "0.0001"
+    steps_halve_peak: ClassVar[bool] = False  # UG p. 5-3
+
+    def minimum_amplitude(self, load: Load) -> float:
+        """PG p. 2-182, which names no load. UG p. 5-3 has half of it at 50 ohms."""
+        return 0.002
+
+    def shortest_pulse(self, edges: list[float]) -> float:
+        """PG p. 2-157 for the edges."""
+        return max(self.min_pulse_s, max(edges) / 0.625)
+
+    # untested: dg1000z-fast-pulse
+    def shortest_gap(self, edges: list[float], period: float) -> float:
+        """Twice the shortest pulse (PG p. 2-159). That leaves no room for any pulse at 25
+        MHz, the highest for one (UG p. 5-1), so there it's what the shortest one leaves."""
+        return min(2 * self.min_pulse_s, period - self.min_pulse_s)
+
+    def load_problem(self, load: float) -> str | None:
+        """PG p. 2-56, and p. 1-5 on a decimal for a whole number."""
+        return "load must be whole ohms" if load % 1 else None
+
+
+# UG pp. 5-1 to 5-3 for the ranges, UG p. 2-19 for the levels at High Z and PG p. 2-56 for
+# the load. Owners have seen the USB ID on a DG1022Z, and the guide has it for a DG1062Z (PG
+# p. 2-197).
+_ROWS = tuple(
+    DG1000ZRow(
+        idn_maker="Rigol Technologies",
+        idn_model=model,
+        pid="0642",
+        name_seen=model == "DG1022Z",
+        bench_checked=frozenset(),
+        channels=("CH1", "CH2"),
+        source_ohms=50,
+        open_peak_v=10,
+        load_range=(1, 10000),
+        resolution_v=0.0001,
+        profile="dg1000z",
+        from_manual=True,
+        shape_max_hz={"sine": sine, "square": 25e6, "ramp": ramp, "pulse": pulse},
+        steps=((10e6, 10.0), (30e6, 5.0)),
+        min_pulse_s=16e-9,
+        min_edge_s=10e-9,
+    )
+    for model, sine, ramp, pulse in (
+        ("DG1022Z", 25e6, 500e3, 15e6),
+        ("DG1032Z", 30e6, 500e3, 15e6),
+        ("DG1062Z", 60e6, 1e6, 25e6),
+    )
+)
+
+
+class RigolDG1000Z(TwoChannelGenerator):
+    model = "rigol_dg1000z"
+    reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
+    models = _ROWS
+    vid = "1ab1"
+    catalog_file = "rigol_dg1000z.json"
+    family_label = "Rigol DG1000Z"
+    checked_text = None
+    untested_sentence = "Stay within reach of its Output keys."
+    unsure = (
+        "whether it takes a turn-off right behind a new waveform, and whether one stops an"
+        " output that's gated"
+    )
+    bench_sheet = "rigol-dg1000z"
+    settings = _SETTINGS
+    words = _WORDS
+    high_z = "INF"
+    takes = _TAKES
+    instead = _INSTEAD
+    moves = _MOVES
+    off_only = ("shape", "polarity")
+    not_peaks = _NOT_PEAKS
+    turn_off = ""  # each of them says how
+    no_peaks = _NO_PEAKS
+    menus = ("Utility > Coupling Set, where Track is too",)
+    # untested: dg1000z-inverted-offset
+    inverted_offset = (  # PG p. 2-58, and an owner's Siglent SDG2042X
+        (
+            "By Rigol's guide the offset stays, but on another maker's generator an owner"
+            " measured that it turns over too."
+        ),
+        "nobody has checked where it goes",
+    )
+    waveform_first = True
+    approval_caveat = (
+        "Only Beamfind limits the levels. A PA1011 amplifier on this output could give ten"
+        " times these levels: Beamfind can't see one. If the generator's own protection"
+        " turns the output off, Beamfind sees that it's off, but not why."
+    )
+    locks_panel = False  # its lock is refused in the catalog
+    # An owner's gave no answer for 0.35 s after a new waveform. So a stop of both channels
+    # right behind one asks its first question once that's over.
+    # untested: dg1000z-off-gap
+    off_gap_s = 0.4
+    # untested: dg1000z-pause-before-on
+    settle_s = 0.5
+    identity_sequence = IdentitySequence()
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to a DG1000Z but a stop's last resort,"
+        " since the one that an owner has seen was for a generator that had got stuck"
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._gated: set[str] = set()  # the channels that last read so, switched off
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimRigolDG1000Z:
+        return SimRigolDG1000Z(serial=unit.instrument_serial, clock=clock)
+
+    # Answers
+
+    def _ask(
+        self, ctx: SequenceContext, entry: str, form: str, channel: str | None = None
+    ) -> re.Match[str] | None:
+        """The answer, or None if it hasn't this form."""
+        args = {} if channel is None else {"n": int(channel[2:])}
+        reply = ctx.query(entry, args)
+        if (found := re.fullmatch(form, reply)) is None:
+            asked = render(ctx._form(entry, "query"), args)
+            ctx.note(
+                f"{self.unit.name} answered {asked} with {reply!r}. Rigol's guide has no"
+                " such answer, so nothing in it counts."
+            )
+        return found
+
+    def _word[T](
+        self,
+        ctx: SequenceContext,
+        entry: str,
+        words: Mapping[str, T],
+        channel: str | None = None,
+    ) -> T | None:
+        found = self._ask(ctx, entry, "|".join(words), channel)
+        return None if found is None else words[found[0]]
+
+    def _number(self, ctx: SequenceContext, entry: str, channel: str) -> float | None:
+        found = self._ask(ctx, entry, _NUMBER, channel)
+        return None if found is None else float(found[0])
+
+    # untested: dg1000z-gated-unknown
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """On if the switch says so. Off only if the mode, asked after it, is Normal."""
+        self._gated.discard(channel)
+        if (on := self._word(ctx, "output.state", _SWITCH, channel)) is None:
+            return "unknown"
+        if on:
+            return "on"
+        gated = self._gate(ctx, channel)
+        if gated:
+            self._gated.add(channel)
+        if gated is not False:
+            return "unknown"
+        self._record(ctx, {channel: "off"})  # the class kept what the switch alone says
+        return "off"
+
+    def _gate(self, ctx: SequenceContext, channel: str) -> bool | None:
+        words = {"NORMAL": False, "GATED": True}
+        return self._word(ctx, "output.mode", words, channel)
+
+    def unknown_because(self, channel: str) -> str | None:
+        return _GATED if channel in self._gated else None
+
+    def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
+        return f"CH{args['n']}" if entry_id == "output.state" else None
+
+    def output_state(self, reply: str, channel: str) -> OutputState:
+        """By the switch alone, which isn't enough for off."""
+        return "on" if reply == "ON" else "unknown"
+
+    def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
+        ohms = self._number(ctx, "output.load", channel)
+        load = "high_z" if ohms == _HIGH_Z else ohms and int(ohms)
+        units = {"VPP": "Vpp", "VRMS": "Vrms", "DBM": "dBm"}
+        polarities = {"NORMAL": "normal", "INVERTED": "inverted"}
+        settings: Settings = {
+            "load": load,
+            "unit": self._word(ctx, "source.unit", units, channel),
+            "polarity": self._word(ctx, "output.polarity", polarities, channel),
+        }
+        settings |= self._wave(ctx, channel)
+        for name in SWING & settings.keys():  # without leftovers such as 4e-17
+            if settings[name] is not None:
+                settings[name] = round(settings[name], 9) + 0.0
+        for name in ("modulation", "sweep", "burst", "harmonics", "sum"):
+            settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
+        held = {"ON": False, "OFF": True}
+        settings["range_hold"] = self._word(ctx, "source.range", held, channel)
+        return settings | {"gated": self._gate(ctx, channel)}
+
+    def _wave(self, ctx: SequenceContext, channel: str) -> Settings:
+        """A waveform with all of its values, or nothing of it. The amplitude is in the
+        channel's unit, and high and low are always in volts (PG p. 2-183)."""
+        nothing = dict.fromkeys(("shape", "frequency", "amplitude", "offset"))
+        found = self._ask(ctx, "source.apply", _ALL, channel)
+        shape = None if found is None else _SHAPES.get(found[1])
+        if found is None or shape is None:
+            return nothing
+        if shape in _NO_PEAKS:
+            return nothing | {"shape": shape}
+        if shape == "dc":  # it has no swing
+            return {"shape": shape, "amplitude": 0.0, "offset": float(found[4])}
+        if None in found.groups() or "DEF" in found.groups():
+            ctx.note(f"{found[0]} isn't all of {channel}'s {shape}, so nothing counts.")
+            return nothing
+        frequency, amplitude, offset, phase = map(float, found.groups()[1:])
+        settings: Settings = {
+            "shape": shape,
+            "frequency": frequency,
+            "amplitude": amplitude,
+            "offset": offset,
+            "high": self._number(ctx, "source.high", channel),
+            "low": self._number(ctx, "source.low", channel),
+            "phase": round(radians(phase), 6),
+        }
+        for name, entry in _OWN.get(shape, {}).items():
+            settings[name] = self._number(ctx, entry, channel)
+        if shape == "pulse":
+            kept = {"WIDT": "width", "DUTY": "duty"}
+            settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
+        return settings
+
+    def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
+        """Where a mode's source is isn't asked, so with one on that's unknown."""
+        modes = ("modulation", "sweep", "burst")
+        return {mode: False if settings[mode] is False else None for mode in modes}
+
+    def coupling(self, ctx: SequenceContext) -> str | None:
+        """PG pp. 2-22 and 2-180."""
+        said = self._ask(ctx, "coupling", "FREQ:(ON|OFF),PHASE:(ON|OFF),AMPL:(ON|OFF)")
+        states = dict(zip(_COUPLED, said.groups() if said else (None,) * 3))
+        words = {"ON": "ON", "INVERTED": "ON", "OFF": "OFF"}
+        tracks = [self._word(ctx, "source.track", words, ch) for ch in self.unit.limits]
+        states["tracking"] = next((one for one in tracks if one != "OFF"), "OFF")
+        return self.depend(states)
+
+    def power_on(self, ctx: SequenceContext) -> str | None:
+        words = {"DEFAULT": "default", "LAST": "last"}
+        return self._word(ctx, "system.power_on", words)
+
+    def read_errors(
+        self, ctx: SequenceContext, connecting: bool
+    ) -> list[InstrumentError]:
+        """PG p. 2-199. SCPI's -500 only says that it was switched on."""
+        errors = []
+        for _ in range(_MOST_ERRORS):
+            reply = ctx.query("system.error")
+            found = re.fullmatch(r'([+-]?\d+),"(.*)"', reply)
+            if found is None:
+                said = f"{self.unit.name} answered with {reply!r} in place of an error"
+                return [*errors, InstrumentError("fault", said)]
+            if (code := int(found[1])) == 0:
+                return errors
+            if code != -500:
+                kind = "refusal" if -300 < code < -99 else "fault"
+                errors.append(InstrumentError(kind, reply))
+        said = f"{self.unit.name}'s list of errors didn't end"
+        return [*errors, InstrumentError("fault", said)]
+
+    # What it hasn't got
+
+    def panel_locked(self, ctx: SequenceContext) -> bool | None:
+        return None
+
+    def read_limits(
+        self, ctx: SequenceContext, channel: str
+    ) -> dict[str, float | None]:
+        return {}
+
+    # What goes out
+
+    def enter_write(self, ctx: SequenceContext, turning_off: bool) -> None:
+        """No command ends the remote mode, only the Help key (UG p. 1-9)."""
+        ctx.record_remote("unknown")
+
+    def leave_write(self, ctx: SequenceContext) -> None:
+        ctx.record_remote("unknown")
+
+    release_panel = TwoChannelGenerator._never  # it's never locked
+
+    def set_vpp(self, ctx: SequenceContext, channel: str) -> None:
+        ctx.send("source.unit", {"n": int(channel[2:]), "unit": "VPP"})
+
+    def write_setting(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
+    ) -> set[str]:
+        """An owner's gave no answer for 0.35 s after a new waveform."""
+        moved = super().write_setting(ctx, channel, name, value, current)
+        # untested: dg1000z-new-waveform
+        if name == "shape":
+            self.sleep(0.5)
+        # untested: dg1000z-align-phase
+        if name == "phase":  # UG p. 2-9
+            ctx.note(
+                "Between CH1 and CH2 this phase is only certain once somebody presses Align"
+                " Phase at the generator."
+            )
+        return moved
+
+    # untested: dg1000z-level-steps
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        """An amplitude has steps of 0.1 mVpp or four digits, whichever is more (UG p. 5-3).
+        The guides don't say whether a program's is rounded to them, or another level."""
+        if name not in SWING or None in (after[name], after["amplitude"]):
+            return super().setting_matches(name, value, after)
+        most = Decimal(str(max(abs(value), after["amplitude"])))
+        step = max(1e-4, 10.0 ** (most.adjusted() - 3))
+        return abs(after[name] - value) <= step * 1.001
+
+    def level_problem(
+        self, changes: dict[str, Setting], settings: Settings, shape: str
+    ) -> str | None:
+        """High and low go out one by one, and in between the amplitude has to fit too."""
+        found = super().level_problem(changes, settings, shape)
+        known = None not in (settings.get("high"), settings.get("low"))
+        if found or not known or "shape" in changes or not changes.keys() >= ENDS:
+            return found
+        ways, apart, most = self._ways(changes, settings)
+        if ways:
+            return None
+        return (
+            f"On the way there the high and the low level would be {apart:.6g} V apart, and"
+            f" the most here is {most:.6g} Vpp at {load_text(settings['load'])}. Give"
+            " amplitude and offset in place of high and low."
+        )
+
+    def _ways(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> tuple[list[str], float, float]:
+        """Which of high and low can go out first, how far apart they get at most in between,
+        and the most Vpp there."""
+        row, load = self._row, settings["load"]
+        both = {settings["frequency"], changes.get("frequency", settings["frequency"])}
+        most = at_load(row, max(row.step(hz)[1] for hz in both), "high_z", load)
+        between = {"high": changes["high"] - settings["low"]}
+        between["low"] = settings["high"] - changes["low"]
+        least = row.minimum_amplitude(load)
+        ways = [n for n, v in between.items() if least <= v <= most * (1 + 1e-6)]
+        return ways, max(between.values()), most
+
+    def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
+        ways = [] if settings["low"] is None else self._ways(changes, settings)[0]
+        return ways[0] if len(ways) == 1 else None
+
+    def live_problem(
+        self, channel: str, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """An owner's DG1022Z dropped to 0 V for up to 43 ms when its range changed by itself,
+        and went to -10 V for 20 ms on the way from 0 to -5 V."""
+        # untested: dg1000z-gated-unknown
+        if settings["gated"] is None:
+            return f"Beamfind couldn't read {channel}'s output mode."
+        if settings["gated"]:
+            return _GATED
+        # untested: dg1000z-levels-off-only
+        if "load" in changes:
+            return (
+                f"{channel} isn't off, and it shows its levels for another load or unit than"
+                f" the bench file has. Turn {channel} off, and Beamfind sets that right with"
+                " your next change."
+            )
+        if changes.keys() & SWING:
+            return (
+                "A level change can make this generator's output jump, once to -10 V on the"
+                f" way to -5 V. Turn {channel} off, set it, and turn it on again, or leave"
+                " that out to change the rest."
+            )
+        # untested: dg1000z-step-off-only
+        old, new = settings.get("frequency"), changes.get("frequency")
+        steps = [hz for hz, _ in self._row.steps] if None not in (old, new) else []
+        if past := [hz for hz in steps if (old > hz) != (new > hz)]:
+            return (
+                f"Going past {past[0] / 1e6:g} MHz can make this generator's output jump."
+                f" Turn {channel} off, set it, and turn it on again."
+            )
+        return super().live_problem(channel, changes, settings)
+
+    # The front and the rear panel
+
+    def panel_stop(self) -> str:
+        """UG pp. 1-6 and 1-9. Held down, Help locks the keys."""
+        return (
+            "If the keys do nothing, press Help briefly, which gives the panel back. Then"
+            " press a channel's Output key only if it's lit: it toggles, and dark means OFF."
+            " If unsure, switch off the generator."
+        )
+
+    # untested: dg1000z-rear-sockets
+    def _rear(self) -> dict[str, str]:
+        """UG pp. 1-11 and 1-12. By UG a Sync signal comes while its channel's output is on.
+        It doesn't say that it stops with it."""
+        found = {}
+        for key, name, what in (
+            ("SYNC1", "CH1's Sync/Ext Mod/Trig/FSK", "a Sync or trigger signal"),
+            ("SYNC2", "CH2's Sync/Ext Mod/Trig/FSK", "a Sync or trigger signal"),
+            ("CLOCK_OUT", "10MHz In/Out", "the 10 MHz clock"),
+        ):
+            wiring = self.unit.wiring.get(key)
+            to = f" (to {wiring})" if wiring else ""
+            found[key] = (
+                f"{name} on the rear panel{to} may give {what} with both outputs off"
+            )
+        return found
+
+    def fixed_outputs(self) -> dict[str, str]:
+        """UG p. 5-6, which calls the Sync signal TTL-compatible and gives no volts."""
+        pulses = "logic pulses, so expect up to 5 V"
+        volts = {"SYNC1": pulses, "SYNC2": pulses, "CLOCK_OUT": "up to 3.3 Vpp"}
+        return {
+            key: f"{text}: {volts[key]}. Beamfind can't switch it."
+            for key, text in self._rear().items()
+        }
+
+    def always_live(self) -> list[str]:
+        return list(self._rear().values())
