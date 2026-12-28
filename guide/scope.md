@@ -22,6 +22,8 @@ For a transient, call `scope_arm` first, then cause the event, then call `scope_
 
 Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divides both by `probe_ratio` (10 for a 10× probe) to check the scope input (Tektronix programmer manual, p. 2-105). Even after applying a new ratio or scale, `scope_configure` refuses a vertical offset if it can't read either setting or if the requested or rounded offset exceeds the input limit of ±1 V at 2–200 mV/div or ±25 V above 200 mV/div through 5 V/div (pp. 2-102, 2-109). `position_div` moves a trace up or down, from -4 to 4 divisions, so that several channels don't draw on top of each other. It doesn't change the volts of a new recording, but it takes room from the side it moves towards: a recording reaches about 5 divisions either way of the screen's center, and what goes past that is cut off, with a warning. The voltage at the center is `offset_v` minus `position_div` × `volts_per_div`. A move can also shift an analog trigger level that would leave the screen, and the result says so. Move the trace back, and the scope returns to the level you asked for (pp. 2-102 and 2-103, and the bench).
 
+**With a current probe, amps are called volts.** Beamfind doesn't ask the scope for a channel's unit. So a channel that's set to amps shows its scale, its trigger level and its recordings in volts. The numbers are right.
+
 The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a [lease](safety.md#sharing-the-bench-leases-and-the-front-panel) and restores it only on request.
 
 ## Over your network
