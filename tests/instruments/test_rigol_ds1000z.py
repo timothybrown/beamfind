@@ -282,6 +282,7 @@ async def test_one_channels_points_never_pass_for_anothers_or_come_twice(bench):
 
 
 COUNT = itertools.count(2)
+SPELLED = itertools.cycle((b"1.000000e-05", b"+1.0E-5"))
 
 
 # What CH1's reply to a query reads in place of the scope's own, and whether CH1 then has
@@ -292,6 +293,8 @@ COUNT = itertools.count(2)
         (":WAVeform:PREamble?", b",1.000000e-05,", lambda: b",1.000000e-04,", False),
         (":WAVeform:PREamble?", b"0,0,1200,", lambda: b"0,2,1200,", False),  # memory's
         (":WAVeform:PREamble?", b"0,0,1200,", lambda: b"0,0,+1200,", True),
+        (":WAVeform:PREamble?", b",", lambda: b", ", True),
+        (":WAVeform:PREamble?", b"1.000000e-05", lambda: next(SPELLED), True),
         (":WAVeform:STOP?", b"1200", lambda: b"+1200", True),
         # The count of an average goes on while it's read.
         (":WAVeform:PREamble?", b",1200,1,", lambda: b",1200,%d," % next(COUNT), True),

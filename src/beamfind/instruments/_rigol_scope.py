@@ -73,6 +73,12 @@ _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _MOST_ERRORS = 30  # neither guide says how many there can be
 
 
+def _fields(preamble: str) -> tuple[list[str], list[float]]:
+    """What it has between its commas, as text and as numbers. NaN isn't a number."""
+    fields = [field.strip() for field in preamble.split(",")]
+    return fields, [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+
+
 @dataclass(frozen=True, kw_only=True)
 class RigolScopeRow(ScopeModelRow):
     """``refused`` is why Beamfind only recognises the model."""
@@ -486,14 +492,13 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         same = details == self.channel_details(ctx, ch)
         scale = self._above_0(ctx, "channel.scale", n)
         time_scale = self._above_0(ctx, "timebase.scale")
-        fields = preamble.split(",")
-        numbers = [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+        fields, numbers = _fields(preamble)
         if len(fields) != 10 or numbers[:3] != [number, 0, count] or numbers[6] != 0:
             raise Turned(
                 f"its preamble isn't that of the screen's {count} points: {preamble!r}"
             )
         # The fourth field may count the averages that are done.
-        if not same or after.split(",")[4:] != fields[4:]:
+        if not same or _fields(after)[1][4:] != numbers[4:]:
             raise Turned("somebody was changing it while it was read")
         step, origin, reference = numbers[7:]
         # DS PG pp. 2-227 and 2-228, DHO PG pp. 408 and 410.
