@@ -1,9 +1,12 @@
 """HP's 3488A behind a network adapter, through the real service, the real VXI-11 transport
 and a pretend adapter in memory."""
 
+import time
 from contextlib import asynccontextmanager
+from functools import partial
 from types import SimpleNamespace
 
+import anyio
 import pytest
 
 from beamfind import daemon
@@ -50,6 +53,8 @@ gateway_serial = "{SERIAL}"
 wiring_date = 2026-12-28
 parts.x = {{ relay = "209", joins = "x" }}
 """
+GROUP = "OPEN 100,OPEN 101,OPEN 102,OPEN 103"
+LOAD = "OPEN 200,OPEN 201,OPEN 202,OPEN 204"
 ASKED = ("VIEW", "ERROR", "CTYPE", "CPAIR", "REV", "ID?", "DISP", "DON")
 
 
@@ -91,19 +96,19 @@ async def bench(tmp_path, parts=PARTS, off=False):
 @pytest.mark.parametrize(
     ("closed", "part", "position", "moves", "shown"),
     [
-        ([], "meter", "+18 V", "CLOSE 307", "+18 V"),
-        ([306], "meter", "+18 V", "OPEN 306,CLOSE 307", "+18 V"),
+        ([], "meter", "+18 V", "CRESET 3,CLOSE 307", "+18 V"),
+        ([306], "meter", "+18 V", "CRESET 3,CLOSE 307", "+18 V"),
         # A pair that the bench file doesn't name, and two at once.
-        ([300], "meter", "\N{MINUS SIGN}18 V", "OPEN 300,CLOSE 308", "-18 V"),
-        ([306, 307], "meter", "+18 V", "OPEN 306,OPEN 307,CLOSE 307", "+18 V"),
+        ([300], "meter", "\N{MINUS SIGN}18 V", "CRESET 3,CLOSE 308", "-18 V"),
+        ([306, 307], "meter", "+18 V", "CRESET 3,CLOSE 307", "+18 V"),
         ([307], "meter", "+18 V", "", "+18 V"),
-        ([307], "meter", "none", "OPEN 307", None),
-        ([], "meter", "ref_1", "CLOSE 309", "309"),
-        ([100, 112], "scope", "board B", "OPEN 100,CLOSE 101", "BOARD B"),
-        ([102], "scope", "board B", "OPEN 102,CLOSE 101", "BOARD B"),
-        ([200, 201], "load", "minus", "OPEN 200,OPEN 201,CLOSE 202,CLOSE 204", "MINUS"),
+        ([307], "meter", "none", "CRESET 3", None),
+        ([], "meter", "ref_1", "CRESET 3,CLOSE 309", "309"),
+        ([100, 112], "scope", "board B", f"{GROUP},CLOSE 101", "BOARD B"),
+        ([102], "scope", "board B", f"{GROUP},CLOSE 101", "BOARD B"),
+        ([200, 201], "load", "minus", f"{LOAD},CLOSE 202,CLOSE 204", "MINUS"),
         ([200, 205], "reset", "open", "OPEN 205", None),
-        ([200], "reset", "closed", "CLOSE 205", "RESET CLOSED"),
+        ([200], "reset", "closed", "OPEN 205,CLOSE 205", "RESET CLOSED"),
     ],
 )
 async def test_select_opens_what_shares_the_common_before_it_closes(
@@ -121,7 +126,7 @@ async def test_select_opens_what_shares_the_common_before_it_closes(
         said = [relay.split(" ")[0] for relay in result.structured_content["closed"]]
         assert said == want
         assert {*map(int, want)} <= b.unit.contacts
-        checked = moves.count("CLOSE") > 0 and part != "scope"
+        checked = "CRESET" in moves or (part != "scope" and "CLOSE" in moves)
         assert result.structured_content["checked"] is checked
         noted = "doesn't name" in str(result.structured_content["notes"])
         assert noted is (closed in ([300], [102]))
@@ -133,10 +138,10 @@ async def test_select_opens_what_shares_the_common_before_it_closes(
         ("CTYPE 3", "VIEW 306", b"OPEN 0\r\n"),  # the service manual's other form
         ("CTYPE 3", "VIEW 300", b"\xff\xff\xff\r\n"),
         ("CTYPE 3", "VIEW 309", None),
-        ("OPEN 306", "VIEW 306", b"CLOSED 0\r\n"),
-        ("OPEN 306", "VIEW 306", b"OPEN\r\n"),
-        ("OPEN 306", "ERROR", b"+00002\r\n"),
-        ("OPEN 306", "ERROR", b"?\r\n"),
+        ("CRESET 3", "VIEW 306", b"CLOSED 0\r\n"),
+        ("CRESET 3", "VIEW 306", b"OPEN\r\n"),
+        ("CRESET 3", "ERROR", b"+00002\r\n"),
+        ("CRESET 3", "ERROR", b"?\r\n"),
     ],
 )
 async def test_nothing_closes_if_the_old_position_may_still_be_closed(
@@ -156,6 +161,21 @@ async def test_nothing_closes_if_the_old_position_may_still_be_closed(
         assert b.unit.display is None
 
 
+@pytest.mark.parametrize("sticks", [False, True])
+async def test_a_closed_relay_that_reads_open_is_not_joined_to_another(
+    tmp_path, sticks
+):
+    """An answer that's wrong once, and a contact that sticks. On a 44470A both are found."""
+    async with bench(tmp_path) as b:
+        b.unit.panel(306)
+        b.unit.says["VIEW 306"] = b"OPEN 1\r\n"
+        b.unit.sticks = {306} if sticks else set()
+        result = await b.call("select", part="meter", position="+18 V")
+        assert b.unit.joined == set() and result.is_error is sticks
+        assert b.unit.contacts == ({306} if sticks else {307})
+        assert ("a relay didn't move" in text(result)) is sticks
+
+
 async def test_a_relay_that_does_not_close_is_not_reported_as_closed(
     tmp_path, monkeypatch
 ):
@@ -166,6 +186,11 @@ async def test_a_relay_that_does_not_close_is_not_reported_as_closed(
             assert result.is_error and f"{relay} may not be closed" in text(result)
             assert "a relay didn't move" in text(result) and b.unit.display is None
         assert "202 (minus): closed" in text(result)
+        assert not b.unit.ordered  # or the next call would believe that they're closed
+        b.unit.dead.clear()
+        b.unit.before = lambda sent: sent == "CLOSE 204" and b.unit.reset()
+        result = await b.call("select", part="load", position="minus")
+        assert result.is_error  # 202 opened again after it had been checked
 
 
 async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
@@ -184,9 +209,12 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         b.unit.sticks |= {300}
         b.unit.panel(103, 300)
         b.unit.says = {"CTYPE 2": b"garbled\r\n", "VIEW 103": b"?\r\n"}
+        b.unit.says["CTYPE 4"] = b"DIGITAL IO 44471\r\n"  # half of another answer
         second = await b.call("open_all")
         assert relays(second) == ["unknown", none, "not all open", none, none]
         assert "slot 2 (unclear: 'garbled')" in text(second)
+        assert b.unit.received.count("CRESET 2") == 1
+        assert "CRESET 4" not in b.unit.received
 
 
 async def test_status_reads_every_position_again(tmp_path):
@@ -232,6 +260,10 @@ async def test_status_reads_every_position_again(tmp_path):
         ('common = "x"\npositions = { none = "300" }', "by itself"),
         ('common = "x"\npositions = { a = [] }', "number of a relay"),
         ('common = "x"', "a part is a selector"),
+        (
+            'common = "The 3456A"\npositions = { a = "400" }',
+            "two parts have the common",
+        ),
         ('relay = "209"\njoins = "x"\ncommon = "y"', "a part is a selector"),
         ('relay = "209"\njoins = "x\\ny"', "printable"),
         ('common = "x"\npositions = { "a\\u202E" = "300" }', "printable"),
@@ -256,6 +288,7 @@ async def test_a_part_that_cannot_be_right_stops_the_start(tmp_path, part, probl
         ('relay = "209"\njoins = "x"', {2: "44474"}, [], "no relay card"),
         ('relay = "209"\njoins = "x"', {2: "00000"}, [], "no relay card"),
         ('relay = "209"\njoins = "x"', {}, [(2, 4)], "paired"),
+        ('relay = "209"\njoins = "x"', {}, [(1, 0)], "paired"),  # half an answer
     ],
 )
 async def test_a_part_that_does_not_fit_its_card_moves_nothing(
@@ -312,7 +345,7 @@ async def test_a_display_that_fails_changes_nothing_about_a_select(
         )
         result = await b.call("select", part="meter", position="+6 V")
         assert not result.is_error
-        assert "may show an old text" in str(result.structured_content["notes"])
+        assert "may not show the position" in str(result.structured_content["notes"])
         assert b.unit.contacts == {306}
 
 
@@ -323,6 +356,19 @@ async def test_settling_leaves_the_unit_and_its_bus_alone(tmp_path, monkeypatch)
         result = await b.call("select", part="meter", position="+6 V", settle_s=2)
         assert [each for each in waited if each[0] == 2] == [(2, None)]
         assert "Waited 2 s" in text(result)
+        waited.clear()
+
+        def slowly(seconds):
+            time.sleep(0.2)
+            waited.append({*b.unit.contacts})
+
+        monkeypatch.setattr(b.app, "sleep", slowly)
+        async with anyio.create_task_group() as both:
+            for position in ("+18 V", "ref_1"):
+                move = partial(b.call, "select", part="meter", position=position)
+                both.start_soon(move)
+        assert {307} in waited and {309} in waited
+        await b.call("select", part="meter", position="+6 V")
         too_long = await b.call("select", part="meter", position="none", settle_s=11)
         assert too_long.is_error and b.unit.contacts == {306}
 

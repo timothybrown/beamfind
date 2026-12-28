@@ -238,7 +238,7 @@ reset = { relay = "205", joins = "the board's reset pin to ground" }
 - **A selector** has `common`, what's on the shared terminal, and `positions`, each with its relay. `none` is there by itself.
 - **A single relay** has `relay` and `joins`, the two things that it connects.
 - **A relay's number** is the slot, 1 to 5, then two digits for the channel, always in quotes. On a 44471A a position can have a list of them.
-- **A relay is in one part only,** and one common makes one part. If a part doesn't fit the card that's in the slot, it isn't moved, and `switch_status` says why.
+- **A relay is in one part only,** and one common makes one part, on one card. Two parts with the same words in `common` are refused. If a part doesn't fit the card that's in the slot, it isn't moved, and `switch_status` says why.
 - **It needs no `wiring`,** and it can start with no parts. Claude adds, changes and takes out each part with `bench_file_edit`. Check the old and the new line in the prompt, and change `wiring_date` too.
 
 ## An instrument on its own network port

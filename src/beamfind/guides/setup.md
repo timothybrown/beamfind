@@ -690,7 +690,8 @@ For an HP 3488A (`hp3488a`), once "Behind a network adapter" has found it:
   Use the user's own words as names. They show on the unit's display, which has letters,
   digits, spaces and + - . , / ( ) = only.
 - Ask whether two outputs come together on one common. Beamfind opens the old one first, but
-  a relay can stick, so each source needs a current limit that its short can take.
+  a relay can stick, so each source needs a current limit that its short can take. If two
+  cards share a common, such as the same meter, only one of them can be a part for now.
 - For each part `bench_file_edit` has a line like
   `"meter": {"common": "3456A", "positions": {"+6 V": "306", "+18 V": "307"}}`. To add one
   later, give `{"meter": null}` in `before.parts`. To move a label, copy the part from

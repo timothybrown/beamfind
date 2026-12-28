@@ -10,8 +10,10 @@ carries, and one that asked each time would make a scan of ten points ten questi
 source is turned off before its relay moves, and turning it on asks as always.
 
 **A selector opens before it closes.** Two sources that meet on its common are a short. So
-``select`` reads every relay on that common, named or not, opens what's closed, reads that it's
-open, and closes the new one only then. If an answer is missing or unclear, it closes nothing.
+``select`` reads every relay on that common, named or not. It opens all of them, also those that
+read open, since an answer can be wrong, and with the whole card's reset where that has the
+switch look at each contact. It reads that they're open, and closes the new one only then. If an
+answer is missing or unclear, it closes nothing.
 
 **What a switch says of a relay is mostly what it was told.** A family says where a switch looks at
 the contact itself, and a result says which of the two it is.
@@ -71,11 +73,12 @@ class SwitchModelRow(ModelRow):
 
 
 class Fit(NamedTuple):
-    """A part on the card that's in its slot now: every relay on its common, and whether the
-    switch looks at a contact after it closes one."""
+    """A part on the card that's in its slot now: every relay on its common, whether the
+    switch looks at a contact after it closes one, and whether after it opens them."""
 
     relays: list[str]
     checks: bool
+    checks_open: bool = False
 
 
 @dataclass
@@ -172,16 +175,16 @@ class SelectResult(ToolResult):
     opened: list[str] = Field(description="The relays that this call opened first")
     closed: list[str] = Field(description="The relays that are closed now")
     checked: bool = Field(
-        description="Whether the switch looked at the contact of each relay that it closed."
-        " If not, this is what it was told to do. It never looks after opening one"
+        description="Whether the switch looked at the contacts: of each relay that it"
+        " closed, or at none, that all are open. If not, this is what it was told to do"
     )
     waited_s: float
 
     def summary(self) -> str:
-        parts = [f"{self.part} is at {self.position}."]
+        how = "checked by the contact" if self.checked else "as the switch says"
+        parts = [f"{self.part} is at {self.position}, {how}."]
         if self.closed:
-            how = "checked by the contact" if self.checked else "as the switch says"
-            parts.append(f"Closed: {', '.join(self.closed)}, {how}.")
+            parts.append(f"Closed: {', '.join(self.closed)}.")
         if self.opened:
             parts.append(f"Opened first: {', '.join(self.opened)}.")
         parts.append(f"Waited {self.waited_s:g} s.")
@@ -253,6 +256,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
+        self._selecting = anyio.Lock()
 
     @classmethod
     def check_class(cls) -> None:
@@ -282,7 +286,11 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         """What the switch says of a relay on a card that was looked at in this call."""
 
     @abstractmethod
-    def move(self, ctx: SequenceContext, relay: str, *, closed: bool) -> None: ...
+    def close(self, ctx: SequenceContext, relay: str) -> None: ...
+
+    @abstractmethod
+    def open(self, ctx: SequenceContext, fit: Fit) -> None:
+        """Open every relay on this common, also those that are open."""
 
     @abstractmethod
     def trouble(self, ctx: SequenceContext) -> str | None:
@@ -312,6 +320,12 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         if unit.limits:
             raise ConfigError(f"{where}: a relay switch has no outputs, so no limits")
         owner: dict[str, str] = {}
+        commons = [p.common.casefold() for p in unit.parts.values() if p.common]
+        if twice := {each for each in commons if commons.count(each) > 1}:
+            raise ConfigError(
+                f"{where}: two parts have the common {twice.pop()!r}, so one of each could"
+                " be closed at once. For now a common has one part, on one card"
+            )
         for name, part in unit.parts.items():
             if problem := self.part_problem(part):
                 raise ConfigError(f"{where}, part {name!r}: {problem}")
@@ -374,31 +388,29 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         both sides are, and the card's ratings. If a supply, a generator or a battery goes
         through the relay, turn the source off first, then select, then turn it on, which
         asks as always. Never bring two sources together.
-        A selector opens first: this reads every relay on its common, also those that the
-        bench file doesn't name, opens each closed one, reads that it's open, and only then
-        closes the new one. If that isn't clear, nothing is closed, and the error says what
-        is known. A relay that sticks closed isn't noticed by this: the open_all tool finds
-        one on most cards.
-        settle_s is waited at the end, before you measure. Then read the meter, then select
-        the next position. The switch's display shows the name of the position."""
+        A selector opens first: this opens every relay on its common, also those that the
+        bench file doesn't name, reads that they're open, and only then closes the new one.
+        If that isn't clear, nothing is closed, and the error says what is known. On a 44470A
+        the switch also looks at the contacts, so a relay that sticks closed is noticed. On
+        a 44471A only the open_all tool notices one, and on a 44472A nothing does.
+        settle_s is waited at the end, before you measure. Then read the meter, and only then
+        select the next position. The switch's display shows the name of the position."""
         part = self._part(args)
 
         def move(ctx: SequenceContext) -> SelectResult:
-            try:
-                done = self._select(ctx, args, part)
-            except BaseException:  # nobody may be shown a position that isn't sure
-                if args.show:
-                    self._display(ctx, "")
-                raise
-            if args.show:
-                self._display(ctx, self._label(args, part))
+            if args.show:  # first, so that no old name stays, however this ends
+                self.show(ctx, "")
+            done = self._select(ctx, args, part)
+            if args.show and (label := self._label(args, part)):
+                self._display(ctx, label)
             return done
 
-        done = await self._submit(call, "select", move, writes=True)
-        # Not on the worker: whoever has a link to it may hold the bus that others share.
-        await anyio.to_thread.run_sync(
-            call.app.sleep, args.settle_s, abandon_on_cancel=True
-        )
+        async with self._selecting:  # so the position stands until this returns
+            done = await self._submit(call, "select", move, writes=True)
+            # Not on the worker: a link to the switch may hold the bus that others share.
+            await anyio.to_thread.run_sync(
+                call.app.sleep, args.settle_s, abandon_on_cancel=True
+            )
         return done
 
     @tool(name="open_all", title="Open every relay", effect=Effect.CONFIGURE)
@@ -411,10 +423,9 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         So turn sources off first. The bench_safe tool moves no relay."""
 
         def everything(ctx: SequenceContext) -> OpenAllResult:
+            self.show(ctx, "")
             self._from_before(ctx)
-            cards = self.open_cards(ctx)
-            self._display(ctx, "")
-            return OpenAllResult(cards=cards)
+            return OpenAllResult(cards=self.open_cards(ctx))
 
         return await self._submit(call, "open_all", everything, writes=True)
 
@@ -466,7 +477,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         except TransportError, Refused, ToolError:
             pass
         if said:
-            ctx.note(f"The switch's display may show an old text: {said}.")
+            ctx.note(f"The switch's display may not show the position: {said}.")
 
     def _label(self, args: SelectArgs, part: Part) -> str:
         """What the display shows of a position: its name, or its relays' numbers if the
@@ -513,22 +524,24 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         now: dict[str, Contact] = {r: self.contact(ctx, r) for r in fit.relays}
         wanted = part.channels(args.position)
         found = [r for r, contact in now.items() if contact == "closed"]
-        opened = [] if {*found} == {*wanted} else found
         self._all_clear(args, part, now, {"open", "closed"})
-        for relay in opened:
-            self.move(ctx, relay, closed=False)
-        now |= {relay: self.contact(ctx, relay) for relay in opened}
-        if opened:
+        there = bool(wanted) and {*found} == {*wanted}
+        opened = [] if there else found
+        if not there:
+            self.open(ctx, fit)
+            now |= {relay: self.contact(ctx, relay) for relay in opened}
             self._all_clear(args, part, now, {"open"}, self.trouble(ctx))
-        closing = [relay for relay in wanted if now[relay] == "open"]
-        for relay in closing:
+        for relay in [] if there else wanted:
             ctx.check_cancelled()
-            self.move(ctx, relay, closed=True)
-            now[relay] = self.contact(ctx, relay)
+            self.close(ctx, relay)
             said = self.trouble(ctx)
-            if said or now[relay] != "closed":
+            now |= {each: self.contact(ctx, each) for each in wanted}
+            done = wanted[: wanted.index(relay) + 1]
+            if said or any(now[each] != "closed" for each in done):
                 now[relay] = "unknown"
-                raise self._stuck(args, part, now, f"{relay} may not be closed", said)
+                error = self._stuck(args, part, now, f"{relay} may not be closed", said)
+                self.open(ctx, fit)  # or the next call would find it closed, as told
+                raise error
         if strangers := [r for r in opened if "not in" in _named(part, [r])[0]]:
             ctx.note(
                 f"{', '.join(strangers)} was closed, which the bench file doesn't name."
@@ -539,7 +552,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
             position=args.position,
             opened=_named(part, opened),
             closed=_named(part, wanted),
-            checked=bool(closing) and fit.checks,
+            checked=not there and (fit.checks if wanted else fit.checks_open),
             waited_s=args.settle_s,
         )
 
@@ -575,8 +588,8 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
             if (rs := [r for r, contact in now.items() if contact == state])
         ]
         return ToolError(
-            f"{args.part} isn't at {args.position}: {what}. By what the switch says now,"
-            f" {'; '.join(known) or 'every relay on this common is open'}.",
+            f"{args.part} isn't at {args.position}: {what}. By what the switch said then,"
+            f" {'; '.join(known) or 'every relay on this common was open'}.",
             unit=self.unit.name,
             errors=[said] if said else [],
             next_step=f"turn off every source that's wired to {args.part}, then call"

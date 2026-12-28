@@ -12,6 +12,10 @@ happened, so each call reads the relays that it's about again.
 should be open. After an ``OPEN`` it doesn't look (SM p. 8-18). The 44472A has no contacts for
 that (p. 42). ``VIEW`` probably says what the relay was told to be.
 
+So on a 44470A, where one common is the whole card, a select resets the card (``CRESET``) before
+it closes anything, and a relay that sticks closed is noticed. On a 44471A that would open other
+parts too, and a 44472A has no contacts to look at: they get an ``OPEN`` for each relay.
+
 **One relay in each message.** If a list has a channel that the card lacks, nobody knows how much
 of it was done.
 
@@ -57,7 +61,16 @@ _NUMBERS = {  # of each card's relays (p. 30)
     VHF: ["00", "01", "02", "03", "10", "11", "12", "13"],
 }
 _CHECKED = {MUX, RELAYS}  # those with a contact for it (p. 42)
-_CARD = re.compile(r"([A-Z][A-Z /]*) (\d{5})")
+# What each card's number comes with (p. 70). Two that don't go together are no answer.
+_NAMES = {
+    "00000": "NO CARD",
+    MUX: "RELAY MUX",
+    RELAYS: "GP RELAY",
+    VHF: "VHF SW",
+    "44473": "MATRIX SW",
+    "44474": "DIGITAL IO",
+    "44475": "BREADBOARD",
+}
 _ERRORS = {  # the register is a sum of these (p. 81)
     1: "it didn't know a command",
     2: "it couldn't do a command, such as for a relay that the card lacks",
@@ -75,6 +88,14 @@ def _number(text: str) -> int | None:
     # untested: hp3488a-numbers
     found = re.fullmatch(r"\+?(\d{1,5})", text.strip())
     return int(found[1]) if found else None
+
+
+def _pairs_without(slot: int, numbers: list[int | None]) -> bool:
+    """Whether this can be two pairs of cards, none of them with this slot."""
+    pairs = [numbers[:2], numbers[2:]]
+    used = [n for pair in pairs if pair != [0, 0] for n in pair]
+    fine = len(numbers) == 4 and all(n in range(1, 6) for n in used)
+    return fine and len({*used}) == len(used) and slot not in used
 
 
 class HP3488A(SwitchDriver):
@@ -139,10 +160,10 @@ class HP3488A(SwitchDriver):
     def _card(self, ctx: SequenceContext, slot: str) -> tuple[str, str]:
         """The card's number, or none if the answer isn't clear, and its name."""
         said = self._ask(ctx, "card.type", {"slot": int(slot)})
-        found = _CARD.fullmatch(said)
-        if found is None:
+        name, _, number = said.rpartition(" ")
+        if _NAMES.get(number) != name:
             return "", f"unclear: {said[:40]!r}"
-        return found[2], "empty" if found[2] == "00000" else f"{found[2]} {found[1]}"
+        return number, "empty" if number == "00000" else f"{number} {name}"
 
     def contact(self, ctx: SequenceContext, relay: str) -> Contact:
         # untested: hp3488a-view
@@ -157,9 +178,17 @@ class HP3488A(SwitchDriver):
         words = [text for bit, text in _ERRORS.items() if errors & bit]
         return ", ".join(words) or (f"error {errors}" if errors else None)
 
-    def move(self, ctx: SequenceContext, relay: str, *, closed: bool) -> None:
+    def close(self, ctx: SequenceContext, relay: str) -> None:
         # untested: hp3488a-in-order
-        ctx.send("channel.close" if closed else "channel.open", {"channel": int(relay)})
+        ctx.send("channel.close", {"channel": int(relay)})
+
+    def open(self, ctx: SequenceContext, fit: Fit) -> None:
+        # untested: hp3488a-checked
+        if fit.checks_open:  # which looks at each contact, as OPEN doesn't (SM p. 8-18)
+            ctx.send("card.reset", {"slot": int(fit.relays[0][0])})
+            return
+        for relay in fit.relays:
+            ctx.send("channel.open", {"channel": int(relay)})
 
     @classmethod
     def message_problem(cls, text: str) -> str | None:
@@ -188,7 +217,9 @@ class HP3488A(SwitchDriver):
                 " digits, such as 306"
             )
         if len({r[0] for r in relays}) > 1:
-            return "its relays are in different slots, so make it several parts"
+            return (
+                "its relays are in different slots, and for now a part is on one card"
+            )
         return None
 
     def _fit(self, card: str, name: str, part: Part) -> Fit | str:
@@ -215,7 +246,7 @@ class HP3488A(SwitchDriver):
             theirs = {r for place in its.places for r in its.channels(place)}
             if other != name and theirs & {*common}:
                 return f"it shares its common with {other!r}, so make them one part"
-        return Fit(common, checks=card in _CHECKED)
+        return Fit(common, checks=card in _CHECKED, checks_open=card == MUX)
 
     def fit(self, ctx: SequenceContext, name: str, part: Part) -> Fit:
         slot = next(r for place in part.places for r in part.channels(place))[0]
@@ -230,8 +261,8 @@ class HP3488A(SwitchDriver):
             )
         # Another program can have tied two cards together (p. 64).
         said = self._ask(ctx, "card.pair")
-        pairs = re.fullmatch(r"\+?\d+(?: ?, ?\+?\d+){3}", said)
-        if pairs is None or int(slot) in map(int, re.findall(r"\d+", said)):
+        numbers = [_number(each) for each in said.split(",")]
+        if numbers != [0, 0, 0, 0] and not _pairs_without(int(slot), numbers):
             raise ToolError(
                 f"{name} can't move: the switch says that cards are paired: {said[:40]!r}. A"
                 " relay on one would move on the other too. No relay was moved.",
