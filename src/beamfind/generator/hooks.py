@@ -72,6 +72,7 @@ class GeneratorHooks(ABC):
         approval say it, and the peaks still count as known."""
         return None
 
+    # untested: sdg-burst-rests
     def rests(self, channel: str, settings: Settings) -> str | None:
         """What a channel that's on gives while its signal waits, in a sentence that names
         it, or None. Each approval and the result of a turn-on say it."""

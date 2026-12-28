@@ -43,6 +43,7 @@ from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
 _NUMBER = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]\d+)?)"
+# untested: sdg-output-word
 # PG pp. 15 and 16. Newer firmware adds what the output does at power-on, which has nothing
 # to do with what it does now.
 _OUTPUT = r"(ON|OFF),LOAD,(HZ|\d+)(?:,POWERON_STATE,\w+)?,PLRT,(NOR|INVT)"
@@ -153,6 +154,7 @@ _SWEEP: Final = {
 }
 # What a burst can have from its last use, and what goes out against it. In this order, since a
 # gate lets no number of cycles be set. It waits for a trigger, unless the call says more.
+# untested: sdg-burst-set-back
 _NOT_AGAIN: Final = (
     ("burst_mode", lambda now: now == "gated", "burst.mode", {"mode": "NCYC"}),
     ("burst_cycles", lambda now: now == "infinite", "burst.cycles", {"cycles": 1}),
@@ -299,6 +301,7 @@ class SiglentSDG(TwoChannelGenerator):
     takes = _TAKES
     # untested: sdg-shape-off-only
     # untested: sdg-polarity-off-only
+    # untested: sdg-sweep-off-only
     # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
     # where an offset goes when the output is inverted isn't known. A sweep or a burst comes
     # on as it was last used, which nobody has approved.
@@ -610,8 +613,10 @@ class SiglentSDG(TwoChannelGenerator):
         # untested: sdg-harmonics-unread
         unasked = self._silent and settings.get("harmonics", True) is None
         known = settings | ({"harmonics": False} if unasked else {})
+        # untested: sdg-sweep-peaks
         if settings.get("sweep_mode"):  # nothing from outside starts it
             known["sweep"] = False
+        # untested: sdg-fm-peaks
         if settings.get("fm"):
             known["modulation"] = False
         if settings.get("burst"):
@@ -620,6 +625,7 @@ class SiglentSDG(TwoChannelGenerator):
             known["burst"] = settings["trigger_source"] == "external"
         return super().peaks_unknown(known)
 
+    # untested: sdg-burst-rests
     def rests(self, channel: str, settings: Settings) -> str | None:
         """An owner's waited at a sine's offset. Nobody says which level it is otherwise."""
         said = f"Between bursts {channel} stands still at one level of its signal,"
@@ -732,6 +738,7 @@ class SiglentSDG(TwoChannelGenerator):
                 )
         return said
 
+    # untested: sdg-sweep-first
     def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
         """What a sweep or a burst had last can only be read once it's on. The other one goes
         off before that, since its OFF would end both."""
@@ -811,6 +818,7 @@ class SiglentSDG(TwoChannelGenerator):
             )
         return None
 
+    # untested: sdg-burst-timer
     def _burst_problem(
         self, changes: dict[str, Setting], after: Settings
     ) -> str | None:
@@ -867,6 +875,7 @@ class SiglentSDG(TwoChannelGenerator):
                 f' {self.unit.name}_configure with sweep=True and sweep_mode="manual", or'
                 ' burst=True and trigger_source="manual", while its output is off.'
             )
+        # untested: sdg-trigger-both
         # PG p. 60. Firmware without this setting doesn't name it.
         found = self._ask(ctx, "coupling", "(.+)")
         both = self._pairs(found and found[1], ("TRDUCH",))[0].get("TRDUCH")

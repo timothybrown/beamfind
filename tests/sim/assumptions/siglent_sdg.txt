@@ -93,6 +93,8 @@ frequency reads as the middle of the two, and a new one moves both (A, and C for
 Guess: the stop decides whether the levels halve. With an outside source the answer has EDGE
 in place of TRMD (A), and with newer = True a centre, a span and more, as C's. MTRIG starts
 one if its source is MAN (PG p. 26). Not yet settled on the bench.
+untested: sdg-sweep-peaks
+untested: sdg-sweep-first
 
 Burst: what's sent of it while it's off is thrown away (A and B), and it comes on with the
 settings that it had last (A). It takes every waveform but DC and noise (UM p. 75 has noise
@@ -107,6 +109,8 @@ newer = True a COUNTER is there with MAN, as B read. A's took COUNT and showed n
 trigger gives as many bursts, by the notes in github.com/JaredCabot/sdg2000x-firmware. DLAY,0
 gives the shortest delay, which A read as 0.54 to 0.68 us, and the longest is 100 s (A). Not
 yet settled on the bench.
+untested: sdg-burst-timer
+untested: sdg-burst-set-back
 
 FM: a modulation comes on as the kind that was on last, at first as AM, and naming FM or
 setting a part of it chooses it (A). What's sent while it's off is thrown away (A). The
@@ -116,11 +120,13 @@ both down with it, and they stay there (A). With noise as its shape it shows no 
 (D). With a new waveform it's off (A). Guess: the
 highest frequency that it reaches decides whether the levels halve. Not yet settled on the
 bench.
+untested: sdg-fm-peaks
 
 One trigger for both: with TRDUCH on, a manual trigger for one channel starts the other one's
 too, if that waits for one (PG p. 60, for the SDG2000X only). The notes in
 github.com/JaredCabot/sdg2000x-firmware have it for bursts only, so a sweep is the harder
 guess. Not yet settled on the bench.
+untested: sdg-trigger-both
 
 Harmonics: set at the panel only. HARM? has them, with a comma too many in front on D's, as in
 PG p. 131, and without on C's. Here the comma comes with newer = True. BSWV? doesn't show

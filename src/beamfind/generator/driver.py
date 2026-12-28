@@ -311,6 +311,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         said = (self.unseen(ch, c.settings) for ch, c in currents.items())
         return [line for line in said if line]
 
+    # untested: sdg-burst-rests
     def _rests(self, currents: Mapping[str, ChannelStatus]) -> list[str]:
         said = (self.rests(ch, c.settings) for ch, c in currents.items())
         return [line for line in said if line]
