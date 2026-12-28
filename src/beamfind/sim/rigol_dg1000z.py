@@ -59,7 +59,7 @@ _COUPLED = {"FREQ": "frequency", "PHASE": "phase", "AMPL": "amplitude"}
 _NUMBERS = ("frequency", "phase", "duty", "symmetry", "width", "rise", "fall")
 _NUMBERS += ("sweep_start", "sweep_stop", "sweep_time", "burst_cycles", "burst_period")
 _WAITS = ("sweep_hold", "sweep_start_hold", "sweep_return")
-_NUMBERS += (*_WAITS, "burst_delay", "burst_phase")
+_NUMBERS += (*_WAITS, "burst_delay", "burst_phase", "fm_deviation", "fm_frequency")
 # Its short word for each word that a mode's part takes, however it's spelled.
 _SOURCES = {w[:n]: w[:3] for w in ("INTERNAL", "EXTERNAL", "MANUAL") for n in (3, 99)}
 _WORDS = {
@@ -71,6 +71,11 @@ _WORDS = {
     "burst_mode": {"TRIG": "TRIG", "TRIGGERED": "TRIG"}
     | {w[:n]: w[:3] for w in ("INFINITY", "GATED") for n in (3, 99)},
     "burst_idle": {w: w for w in ("FPT", "TOP", "CENTER", "BOTTOM")},
+    "fm_source": _SOURCES,
+    "fm_shape": {"RAMP": "RAMP", "NRAM": "NRAMP", "NRAMP": "NRAMP", "NOIS": "NOIS"}
+    | {"NOISE": "NOIS", "USER": "USER"}
+    | {w[:n]: w[:3] for w in ("SINUSOID", "SQUARE", "TRIANGLE") for n in (3, 99)},
+    "mod_type": {w: w for w in ("AM", "FM", "PM", "ASK", "FSK", "PSK", "PWM")},
 }
 
 _OUT, _SOUR = ":OUTPut[<n>]", "[:SOURce[<n>]]"
@@ -124,6 +129,12 @@ _COMMANDS = {
     "burst_phase": f"{_SOUR}:BURSt:PHASe",
     "burst_idle": f"{_SOUR}:BURSt:IDLE",
     "bursts": f"{_SOUR}:BURSt:TRIGger[:IMMediate]",
+    "mod_type": f"{_SOUR}:MOD:TYPe",
+    "FM": f"{_SOUR}[:MOD]:FM:STATe",
+    "fm_source": f"{_SOUR}[:MOD]:FM:SOURce",
+    "fm_shape": f"{_SOUR}[:MOD]:FM:INTernal:FUNCtion",
+    "fm_frequency": f"{_SOUR}[:MOD]:FM:INTernal:FREQuency",
+    "fm_deviation": f"{_SOUR}[:MOD]:FM[:DEViation]",
     "BURS": f"{_SOUR}:BURSt[:STATe]",
     "harmonics": f"{_SOUR}:HARMonic[:STATe]",
 }
@@ -158,11 +169,16 @@ class RigolChannel(Channel):
     burst_delay: float = 0.0
     burst_phase: float = 0.0
     burst_idle: str = "FPT"
+    mod_type: str = "AM"  # the kind that comes on
+    fm_shape: str = "SIN"
+    fm_deviation: float = 1000.0
 
     @property
     def highest(self) -> float:
-        swept = max(self.sweep_start, self.sweep_stop)
-        return swept if self.mode == "SWE" else self.frequency
+        if self.mode == "SWE":
+            return max(self.sweep_start, self.sweep_stop)
+        varies = (self.mode, self.mod_type) == ("MOD", "FM")
+        return self.frequency + self.fm_deviation * varies
 
 
 def _shown(value: str | float | bool | None) -> str:
@@ -273,6 +289,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
             "pulse_duty": 100 * channel.width * channel.frequency,
         }
         said |= {word: channel.mode == word for word in ("MOD", "SWE", "BURS")}
+        said["FM"] = said["MOD"] and channel.mod_type == "FM"
         if key != "applied":
             return None if said[key] is None else _shown(said[key])
         word = shape if shape in ("PULSE", "NOISE") else said["shape"]
@@ -298,7 +315,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
         if not runs:
             self.errors.append(UNDEFINED)
             return 0.0
-        if key in ("shape", "SWE", "BURS"):
+        if key in ("shape", "SWE", "BURS", "MOD", "FM"):
             self._busy_until = self.clock() + runs
         self._change("remote", name, **vars(after))
         return runs
@@ -317,12 +334,15 @@ class SimRigolDG1000Z(SimSiglentSDG):
             channel.unit = value
         elif key == "shape" and value in _WAVES:
             channel.shape = _WAVES[value]
-        elif key in ("SWE", "BURS") and value in ("ON", "1", "OFF", "0"):
-            lacks = ("PULSE", "DC", "NOISE") if key == "SWE" else ("DC", "NOISE")
-            if value in ("ON", "1"):
-                gives = channel.shape not in lacks and not channel.harmonics
-                channel.mode = key if gives else channel.mode
-            elif channel.mode == key:
+        elif key in ("SWE", "BURS", "MOD", "FM") and value in ("ON", "1", "OFF", "0"):
+            lacks = ("DC", "NOISE") if key == "BURS" else ("PULSE", "DC", "NOISE")
+            gives = channel.shape not in lacks and not channel.harmonics
+            mode = "MOD" if key == "FM" else key
+            another = key == "FM" and channel.mod_type != "FM"
+            if value in ("ON", "1") and gives:
+                channel.mode = mode
+                channel.mod_type = "FM" if key == "FM" else channel.mod_type
+            elif value in ("OFF", "0") and channel.mode == mode and not another:
                 channel.mode = None
         elif value in _WORDS.get(key, ()):
             setattr(channel, key, _WORDS[key][value])
@@ -349,7 +369,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
         else:
             return None
         self._fit(channel)
-        return NEW_WAVE_S if key in ("shape", "SWE", "BURS") else SETTING_S
+        slow = key in ("shape", "SWE", "BURS", "MOD", "FM")
+        return NEW_WAVE_S if slow else SETTING_S
 
     def _fit(self, channel: Channel) -> None:
         amplitude, offset = channel.amplitude, channel.offset
@@ -369,6 +390,13 @@ class SimRigolDG1000Z(SimSiglentSDG):
         if channel.mode == "BURS" and timed:  # one that's too short gets longer
             least = max(least, channel.burst_cycles / channel.frequency + 2e-6)
         channel.burst_period = _clip(channel.burst_period, least, max(500, least))
+        # Up to 1 kHz past its highest a sine still has FM, but only 2 Vpp.
+        channel.fm_frequency = _clip(channel.fm_frequency, 0.002, 1e6)
+        if channel.highest > channel.frequency:
+            room = min(channel.frequency, most + 1e3 - channel.frequency)
+            channel.fm_deviation = _clip(channel.fm_deviation, 0, room)
+            if channel.highest > most and channel.shape == "SINE":
+                amplitude = min(amplitude, 2.0)
         # Here the amplitude goes first. An offset that no longer fits goes to the upper
         # limit, one below zero too.
         steps = 20.0, 10.0, 5.0

@@ -20,7 +20,10 @@ SENT = """22 :COUPling? | 30 *IDN? | 31 *OPC? | 57 :OUTPut{}:MODE? | 58 :OUTPut{
 89 BURSt:TRIGger:SOURce INTERNAL MANUAL | 91 BURSt:IDLE BOTTOM CENTER TOP
 97 FREQuency 0.000001 60000000 | 108 FUNCtion:RAMP:SYMMetry 0 100
 109 FUNCtion SINUSOID SQUARE RAMP PULSE DC | 110 FUNCtion:SQUare:DCYCle 0.01 99.99
-113 HARMonic? | 152 MOD? | 155 PHASe 0 360 | 156 PULSe:DCYCle 0.001 99.999
+113 HARMonic? | 152 MOD OFF | 153 MOD:TYPe?
+127 FM 0 60000000 | 128 FM:INTernal:FREQuency 0.002 1000000 | 130 FM:SOURce INTERNAL
+129 FM:INTernal:FUNCtion SINUSOID SQUARE TRIANGLE RAMP NRAMP | 131 FM:STATe! ON
+155 PHASe 0 360 | 156 PULSe:DCYCle 0.001 99.999
 157 PULSe:HOLD?
 157 PULSe:TRANsition 0.00000001 | 158 PULSe:TRANsition:TRAiling 0.00000001
 159 PULSe:WIDTh 0.000000016 | 162 SUM? | 167 SWEep:STATe ON OFF | 180 TRACK?
@@ -35,7 +38,7 @@ EFFECTS = dict.fromkeys((":OUTPut{} ON", ":OUTPut{} OFF"), "ENERGIZE")
 EFFECTS[":SYSTem:ERRor?"] = "CONFIGURE"
 # Without a channel's number the generator would take CH1.
 REFUSED = """:OUTP OFF|:OUTP3 OFF|:SOUR:VOLT 1|:FREQ?|:SOUR1:FUNC NOIS|:SOUR1:VOLT 20.1
-:SOUR1:VOLT:UNIT VRMS|:OUTP1:LOAD 0|:SOUR1:APPL SIN|:SOUR1:MOD ON|:PA?|:COUP ON|*RST
+:SOUR1:VOLT:UNIT VRMS|:OUTP1:LOAD 0|:SOUR1:APPL SIN|:SOUR1:MOD ON|:SOUR1:FM:STAT OFF|:SOUR1:FM:STAT?|:SOUR1:MOD:TYPE FM|:SOUR1:FM:SOUR EXT|:PA?|:COUP ON|*RST
 *TRG|:TRIG1|:SOUR1:BURS:IDLE FPT|:SOUR1:BURS:MODE GAT|:SOUR1:BURS:TDEL 1|:SOUR1:SWE:TRIG:SOUR EXT|:SOUR1:SWE:SPAC STE|:SOUR1:SWE:RTIM 1"""
 
 
@@ -44,8 +47,10 @@ def test_only_questions_go_out_directly_and_each_command_has_its_page_and_channe
     for page, header, *values in map(str.split, SENT.replace("\n", "|").split("|")):
         header = header if header[0] in ":*" else f":SOURce{{}}:{header}"
         ask = header.removesuffix("?") + "?"
-        ask = header[:-1] if header[-1] == "!" else ask
-        for sent in [ask, *(f"{header} {value}" for value in values)]:
+        alone, header = header[-1] == "!", header.removesuffix("!")
+        ask = header if alone and not values else ask
+        asks = [] if alone and values else [ask]
+        for sent in [*asks, *(f"{header} {value}" for value in values)]:
             effect = EFFECTS.get(sent, "PASSIVE" if sent[-1] == "?" else "CONFIGURE")
             for text in {sent.format(1), sent.format(2)}:
                 form = (got := parse(catalog, text)).form

@@ -53,9 +53,9 @@
 
 ## dg1000z-new-mode
 
-- **What we do:** After a sweep or a burst is switched on or off, Beamfind waits half a second before it asks anything.
+- **What we do:** After a sweep, a burst or FM is switched on or off, Beamfind waits half a second before it asks anything.
 - **What isn't known:** Whether the generator stays silent then, as one owner's DG1022Z did for 0.35 s after a new waveform. A question in that time costs the connection.
-- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, and `:SOUR1:BURS ON` and `OFF`, in place of the waveforms.
+- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, `:SOUR1:BURS ON` and `OFF`, and `:SOUR1:FM:STAT ON` and `:SOUR1:MOD OFF`, in place of the waveforms.
 - **If it turns out fine:** Shorten the wait for a mode in `write_setting`, or take it out.
 
 ## dg1000z-sweep-peaks
@@ -67,10 +67,24 @@
 
 ## dg1000z-sweep-off-only
 
-- **What we do:** The switch of a sweep or a burst, and what starts it, change only while the channel is off. One that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
-- **What isn't known:** What comes out as they change. A sweep or a burst comes on with the settings that it had last, which nobody has approved. No level is among them.
-- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times, and the Burst key. Then a new waveform while one is on: does its key stay lit?
-- **If it turns out fine:** Take `sweep_mode` and `trigger_source` out of `off_only`. The switches stay there. If a new waveform ends a mode, take the OFF out of `write_setting`.
+- **What we do:** The switch of a sweep, a burst or FM, what starts it, and FM's shape change only while the channel is off. One that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
+- **What isn't known:** What comes out as they change. Each comes on with the settings that it had last, which nobody has approved. No level is among them.
+- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times, then the Burst key, and the Mod key with FM. Then a new waveform while one is on: does its key stay lit?
+- **If it turns out fine:** Take `sweep_mode`, `trigger_source` and `fm_shape` out of `off_only`. The switches stay there. If a new waveform ends a mode, take the OFF out of `write_setting`.
+
+## dg1000z-fm-switch
+
+- **What we do:** Beamfind turns FM on with `:FM:STATe ON`, which names it, and off with `:MOD OFF`. It never sends `:MOD ON`, since that brings back the kind of modulation that was last, which can be AM.
+- **What isn't known:** Whether `:FM:STATe ON` makes it FM in one go if the last kind was AM. The guide only says that it turns FM on (PG p. 2-131). The kind is read right after it, and with any other one Beamfind sets nothing more.
+- **What settles it:** No step yet. With the output off: AM at the panel, then off, then `fm=True`. Does the screen show FM?
+- **If it turns out fine:** Nothing to do. If it doesn't, send `:MOD:TYPe FM` first and read it back.
+
+## dg1000z-fm-peaks
+
+- **What we do:** With FM on, the peaks count as those of the plain signal, at its frequency plus the deviation. Beamfind keeps that sum at the waveform's highest frequency.
+- **What isn't known:** Whether the levels stay the same as the frequency moves. The guide only has them cut to 2 Vpp for a sine that goes above its highest frequency (PG p. 2-127).
+- **What settles it:** No step yet. It takes a scope on CH1, and a sine of 1 Vpp at 5 MHz with a deviation of 4 MHz, 10 times a second by a square: how high does it go at 1 MHz and at 9 MHz?
+- **If it turns out fine:** Take the entry out. If the signal goes past its levels, let `peaks_unknown` name FM again.
 
 ## dg1000z-burst-idle
 

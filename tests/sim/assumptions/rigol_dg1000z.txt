@@ -121,10 +121,24 @@ untested: dg1000z-gated-unknown
 The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
 What it makes of the signal isn't modelled. Not yet settled on the bench.
 
-A modulation, harmonics and SUM: they're set at the panel only, and the question for each gives
-ON or OFF (PG pp. 2-113, 2-152 and 2-162). Guess: a new waveform doesn't end them, and nothing
-else shows them. What they make of the signal isn't modelled, but at_socket has them too. Not
-yet settled on the bench.
+Harmonics and SUM: they're set at the panel only, and the question for each gives ON or OFF (PG
+pp. 2-113 and 2-162). Guess: a new waveform doesn't end them, and nothing else shows them. What
+they make of the signal isn't modelled, but at_socket has them too. Not yet settled on the
+bench.
+
+A modulation: :MOD turns it on as the kind that it was last, by the factory AM, and off whatever
+it is (PG pp. 2-152 and 2-153). :FM:STATe turns FM on, and off if it's that (PG p. 2-131). Both
+end a sweep or a burst, and do nothing with harmonics on or for a pulse, DC or noise (PG pp.
+2-131 and 2-152). Guess: :FM:STATe makes FM the kind, in one go, and leaves another kind alone
+when it says OFF. Not yet settled on the bench.
+untested: dg1000z-fm-switch
+
+FM: by the factory it's 1 kHz up and down, 100 times a second, by an inner sine (PG pp. 2-127 to
+2-130). The answers are INT or EXT, and SIN, SQU, TRI, RAMP, NRAMP, NOIS or USER. Its rate goes
+from 2 mHz to 1 MHz (PG p. 2-128), and its deviation up to the frequency, and with it up to 1 kHz
+past the waveform's highest, where a sine has only 2 Vpp (PG p. 2-127). Guess: what's too high is
+cut, and stays so. Not yet settled on the bench.
+untested: dg1000z-fm-peaks
 
 A sweep: its switch ends a modulation or a burst, and does nothing with harmonics on or for a
 pulse, DC or noise (PG p. 2-167). It has a start and a stop, in either order (PG p. 2-99), 1 ms

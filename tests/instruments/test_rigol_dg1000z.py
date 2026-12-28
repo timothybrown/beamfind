@@ -174,6 +174,11 @@ AGAINS = f"FUNCtion SQUARE; BURSt ON; BURSt:MODE TRIGGERED; {SOURCE} MANUAL;"
 AGAINS += f" BURSt:TDELay 0; BURSt:PHASe 0; {SOURCE} INTERNAL; BURSt:IDLE BOTTOM"
 MOST = of(frequency=1e6, burst_cycles=500_000, trigger_timer=0.500002)
 MOSTS = "BURSt:INTernal:PERiod 0.500002; FREQuency 1000000; BURSt:NCYCles 500000"
+RADIO = of(mode="MOD", mod_type="FM", frequency=1e4, fm_deviation=5e3, fm_frequency=1e3)
+VARY = of(fm=True, fm_shape="ramp", fm_deviation=200.0, fm_frequency=50.0)
+VARIES = "FM:STATe ON; FM:INTernal:FUNCtion RAMP; FM 200; FM:INTernal:FREQuency 50"
+NOISY = of(fm_source="EXT", fm_shape="NOIS")
+NOISYS = "FM:STATe ON; FM:SOURce INTERNAL; FM:INTernal:FUNCtion SINUSOID"
 ONCES = "FREQuency:STARt 5000; FREQuency:STOP 20; SWEep:TRIGger:SOURce MANUAL;"
 ONCES += " SWEep:SPACing LOGARITHMIC; SWEep:TIME 0.5"
 ON, WAITS = "SWEep:STATe ON", "SWEep:HTIMe:STARt 0; SWEep:HTIMe 0; SWEep:RTIMe 0"
@@ -252,7 +257,21 @@ SETTINGS = [
     (TEN | of(says=("BURSt:MODE", "NCYC")), of(offset=1.0), "burst couldn't be read"),
     (TEN | of(says=("BURSt:IDLE", "BOT")), of(burst_cycles=2), "BURSt:NCYCles 2"),
     ({}, of(burst_idle="low"), "Give burst=True with burst_idle, since the burst is off"),
-    ({}, of(fm=True), "can't set fm on this generator. It leaves modulation and noise"),
+    ({}, VARY, VARIES),
+    (NOISY, of(fm=True), NOISYS),
+    # The deviation is no more than the frequency at every step.
+    (RADIO, of(frequency=2e3, fm_deviation=1e3), "FM 1000; FREQuency 2000"),
+    (RADIO, of(fm_deviation=15e3, frequency=2e4), "FREQuency 20000; FM 15000"),
+    (RADIO, of(fm_frequency=5e4), "FM:INTernal:FREQuency 50000"),  # above the signal's
+    (RADIO | of(frequency=9e6, amplitude=15.0), of(fm_deviation=2e6), "above 10 MHz, not 15"),
+    (RADIO, of(fm=False, frequency=9.0), "MOD OFF; FREQuency 9"),
+    (RADIO, of(shape="square"), "MOD OFF; FUNCtion SQUARE"),
+    # Only FM by its inner source is worked out, and only if its deviation was read.
+    *((RADIO | kind, of(offset=1.0), "and AM may go past the levels that are shown. Turn it off")
+      for kind in (of(mod_type="AM"), of(mod_type="PSK"), of(says=("MOD:TYPe", "2FSK")),
+                   of(fm_source="EXT"), of(says=(":FM?", "5E+3")))),
+    (RADIO | of(says=("FM:INTernal:FREQ", "1KHZ")), of(fm_deviation=100.0), "FM 100"),
+    ({}, of(am=True), "can't set am on this generator. It leaves other modulation and noise"),
 ]  # fmt: skip
 
 
@@ -347,6 +366,11 @@ LIVE = [
     ("burst", {}, FIVE, "Turn CH1 off to change its burst"),
     ("starts", TEN, of(trigger_source="manual"), "Turn CH1 off to change its trigger_source"),
     ("waits", TEN, of(burst_idle="high"), "Turn CH1 off to change its burst_idle"),
+    ("varied", RADIO, of(fm_deviation=6e3, fm_frequency=900.0),
+     "FM:INTernal:FREQuency 900; FM 6000"),
+    ("up to a step", RADIO | of(frequency=9.9e6), of(fm_deviation=2e5), "Going past 10 MHz"),
+    ("FM", {}, of(fm=True), "Turn CH1 off to change its fm"),
+    ("its shape", RADIO, of(fm_shape="square"), "Turn CH1 off to change its fm_shape"),
 ]  # fmt: skip
 
 
@@ -379,7 +403,7 @@ FOUND = [of(gated=True), of(held=True), of(summed=True), of(harmonics=True)]
 FOUND += [of(mode="MOD"), of(unit="VRMS"), of(load=75), of(tracking="INVERTED")]
 FOUND += [of(inverted=True, offset=0.1), of(coupled={"phase"}), of(frequency=5e3)]
 FOUND += [of(says=("1:POL", "INVERT"))]
-FOUND += [of(amplitude=4.0), SWEPT | OUTSIDE, TEN | GATED, None]
+FOUND += [of(amplitude=4.0), SWEPT | OUTSIDE, TEN | GATED, RADIO | NOISY, None]
 
 
 @pytest.mark.parametrize("pause", [False, True])
@@ -423,6 +447,8 @@ UPTO = of(sweep=True, sweep_stop=1e7, sweep_mode="manual")
 ITS = "sine, sweep {} on request{}, 5 Vpp, offset 0 V: peaks −2.5 V to +2.5 V at High Z"
 PASSES = "On its way CH1 passes 10 MHz and 30 MHz, where this generator's output may"
 PASSES += " jump for a moment."
+VARIED = "sine 10.0001 MHz, FM 200 Hz at 50 Hz (ramp), 5 Vpp, offset 0 V: peaks −2.5 V"
+VARIED += " to +2.5 V at High Z"
 IGNORED = "CH1 is off, and this generator does nothing with a trigger then."
 CLOCK = of(shape="pulse", frequency=1e4, high=3.3, low=0.0, pulse_duty=50.0) | FIVE
 CLOCKS = "pulse 10 kHz, 5 cycles on request, 3.3 Vpp, offset 1.65 V: peaks +0 V to"
@@ -435,6 +461,7 @@ ANY = "Between bursts CH1 stands still at one level of its signal, which can be 
 MODES = [
     (BOTH, {}, ITS.format("40 MHz to 1 kHz in 1 s", ", down"), PASSES),
     (UPTO, {}, ITS.format("100 Hz to 10 MHz in 1 s", ""), None),
+    (VARY | of(frequency=10000100.0), {}, VARIED, PASSES.replace(" and 30 MHz", "")),
     (CLOCK, {}, CLOCKS, WAITS_AT.format("0")),
     (CLOCK | of(burst_idle="high"), {}, CLOCKS, WAITS_AT.format("3.3")),
     (FIVE | of(offset=-1.0), {}, WAVE_AT, WAITS_AT.format("−1")),
@@ -444,8 +471,11 @@ MODES = [
     (CLOCK, of(says=("VOLTage:LOW", "3.300000E+00")), CLOCKS, WAITS_AT.format("0")),
     (FIVE | of(polarity="inverted"), {}, STRAIGHT, ANY),
 ]
-SWEEPS = "SWEep", "phase, symmetry and sweep", of(sweep_time=2.0)
-BURSTS = "BURSt", "frequency, symmetry, burst and pulse", of(burst_cycles=4)
+OF = {  # each mode's header, what may change with it, and such a change
+    "sweep": ("SWEep", "phase, symmetry and sweep", of(sweep_time=2.0)),
+    "burst": ("BURSt", "frequency, symmetry, burst and pulse", of(burst_cycles=4)),
+    "fm": (None, "frequency, phase, symmetry and FM", of(fm_deviation=100.0)),
+}
 LINES = "On its way", "By Rigol's guide", "Between bursts"
 
 
@@ -454,15 +484,16 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(
     rig, asked, panel, words, line
 ):
     async with rig(model="DG1062Z") as r:
-        header, mine, change = SWEEPS if "sweep" in asked else BURSTS
+        [mode] = asked.keys() & OF.keys()
+        header, mine, change = OF[mode]
         found = await r.call("gen_trigger", channel="CH1")
         assert "CH1 has no sweep or burst that waits for a trigger." in found.text
         assert not sent(r)
         found = await r.call("gen_configure", channel="CH1", **asked)
-        assert panel or "sweep" in asked or line in found.data["notes"], found.text
+        assert panel or header != "BURSt" or line in found.data["notes"], found.text
         put(r, panel)
         found = await r.call("gen_trigger", channel="CH1")
-        assert IGNORED in found.data["notes"], found.text
+        assert IGNORED in found.text or not header, found.text
         given = await approved(r, "output_on", channels=["CH1"])
         assert given["expect"]["CH1"] == words
         assert f"High Z, {mine} settings may change without" in given["notes"][1]
@@ -472,10 +503,10 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(
             assert [n for n in notes if n.startswith(LINES)] == [line] * bool(line)
         sent(r)
         found = await r.call("gen_trigger", channel="CH1")
-        assert not found.error and IGNORED not in found.text, found.text
-        assert sent(r) == [f":SOURce1:{header}:TRIGger"]
-        one, two = ((ch.sweeps, ch.bursts) for ch in r.sim.channels.values())
-        assert (one, two) == ((1, 0) if "sweep" in asked else (0, 1), (0, 0))
+        assert found.error is (not header) and IGNORED not in found.text, found.text
+        assert sent(r) == [f":SOURce1:{header}:TRIGger"] * bool(header)
+        ran = [(ch.sweeps, ch.bursts) for ch in r.sim.channels.values()]
+        assert ran == [(header == "SWEep", header == "BURSt"), (0, 0)]
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -503,6 +534,7 @@ LOST = [
     (LATE, of(burst=True), "TDELay 0", f"burst_delay{UNDONE}"),
     (LEFT, of(sweep=True), "RTIMe 0", f"sweep_return{UNDONE}"),
     (SWEPT, of(shape="square"), "STATe OFF", f"sweep{UNDONE}"),
+    (NOISY, of(fm=True), "FUNCtion SINUSOID", f"fm_shape{UNDONE}"),
     (TEN | of(burst_idle="TOP"), of(burst_idle="low"), "IDLE BOTTOM", f"burst_idle{UNDONE}"),
     # The old stop leaves less for the levels, and one of them can't be read.
     (of(amplitude=15.0, sweep_stop=2e7, says=("VOLTage:LOW", "-7.50000E+00")),

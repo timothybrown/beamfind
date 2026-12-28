@@ -183,6 +183,7 @@ class TwoChannelGenerator(GeneratorDriver):
         if settings.get("sweep_mode"):
             known["sweep"] = False
         # untested: sdg-fm-peaks
+        # untested: dg1000z-fm-peaks
         if settings.get("fm"):
             known["modulation"] = False
         if settings.get("burst_mode"):

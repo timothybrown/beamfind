@@ -760,13 +760,15 @@
       "header": "[:SOURce[<n>]]:MOD[:STATe]",
       "page": "2-152",
       "group": ":SOURce:MOD Commands",
-      "description": "Reads whether the channel is modulated. AM can go above the amplitude that's set.",
+      "description": "Whether the channel is modulated. Beamfind only sends OFF, since it comes on as the kind that it was last, which can be AM.",
       "pattern": "SOURce<n>:MOD[:STATe]",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": ":SOURce{n}:MOD",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:MOD", ":SOURce2:MOD"]}
       },
       "query": {
         "wire": ":SOURce{n}:MOD?",
@@ -775,6 +777,146 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {"dg1000z": [":SOURce1:MOD?", ":SOURce2:MOD?"]}
+      }
+    },
+    {
+      "id": "source.modulation.type",
+      "header": "[:SOURce[<n>]]:MOD:TYPe",
+      "page": "2-153",
+      "group": ":SOURce:MOD Commands",
+      "description": "Reads how the channel is modulated: AM, FM, PM, ASK, FSK, PSK or PWM.",
+      "pattern": "SOURce<n>:MOD:TYPe",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:MOD:TYPe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because FM has a switch of its own, and Beamfind sets no other modulation. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:MOD:TYPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:MOD:TYPe?", ":SOURce2:MOD:TYPe?"]}
+      }
+    },
+    {
+      "id": "source.fm",
+      "header": "[:SOURce[<n>]][:MOD]:FM:STATe",
+      "page": "2-131",
+      "group": ":SOURce[:MOD]:FM Commands",
+      "description": "Turns FM on. It ends a sweep or a burst, and doesn't come on with harmonics. Only for a sine, a square, a ramp and a stored waveform. Beamfind ends it with :MOD OFF.",
+      "pattern": "SOURce<n>[:MOD]:FM:STATe",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FM:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:STATe", ":SOURce2:FM:STATe"]}
+      }
+    },
+    {
+      "id": "source.fm.source",
+      "header": "[:SOURce[<n>]][:MOD]:FM:SOURce",
+      "page": "2-130",
+      "group": ":SOURce[:MOD]:FM Commands",
+      "description": "What moves the frequency. Beamfind only sends INTernal, the generator's own second signal.",
+      "pattern": "SOURce<n>[:MOD]:FM:SOURce",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:SOURce", ":SOURce2:FM:SOURce"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:SOURce?", ":SOURce2:FM:SOURce?"]}
+      }
+    },
+    {
+      "id": "source.fm.shape",
+      "header": "[:SOURce[<n>]][:MOD]:FM:INTernal:FUNCtion",
+      "page": "2-129",
+      "group": ":SOURce[:MOD]:FM Commands",
+      "description": "The waveform of that second signal. Noise and a stored one are never sent.",
+      "pattern": "SOURce<n>[:MOD]:FM:INTernal:FUNCtion",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "shape",
+            "type": "enum",
+            "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp"]
+          }
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:INTernal:FUNCtion", ":SOURce2:FM:INTernal:FUNCtion"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:INTernal:FUNCtion?", ":SOURce2:FM:INTernal:FUNCtion?"]}
+      }
+    },
+    {
+      "id": "source.fm.frequency",
+      "header": "[:SOURce[<n>]][:MOD]:FM:INTernal:FREQuency",
+      "page": "2-128",
+      "group": ":SOURce[:MOD]:FM Commands",
+      "description": "Its frequency, from 2 mHz to 1 MHz.",
+      "pattern": "SOURce<n>[:MOD]:FM:INTernal:FREQuency",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "min": 0.002, "max": 1000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:INTernal:FREQuency", ":SOURce2:FM:INTernal:FREQuency"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM:INTernal:FREQuency?", ":SOURce2:FM:INTernal:FREQuency?"]}
+      }
+    },
+    {
+      "id": "source.fm.deviation",
+      "header": "[:SOURce[<n>]][:MOD]:FM[:DEViation]",
+      "page": "2-127",
+      "group": ":SOURce[:MOD]:FM Commands",
+      "description": "How far the frequency goes up and down. No more than the frequency itself. Beamfind keeps their sum at the waveform's highest, since above that a sine is cut to 2 Vpp.",
+      "pattern": "SOURce<n>[:MOD]:FM[:DEViation]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FM",
+        "effect": "CONFIGURE",
+        "args": [{"name": "deviation", "type": "number", "min": 0, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM", ":SOURce2:FM"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FM?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FM?", ":SOURce2:FM?"]}
       }
     },
     {
@@ -1243,9 +1385,8 @@
       ]
     },
     {
-      "refused": "never sent because Beamfind doesn't set modulation here. Set it at the generator, with the outputs off",
+      "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the outputs off",
       "commands": [
-        {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
         {"[:SOURce[<n>]][:MOD]:AM:DSSC": ["SOURce<n>[:MOD]:AM:DSSC", "[SOURce:][MOD:]AM:DSSC"]},
         {
           "[:SOURce[<n>]][:MOD]:AM:INTernal:FREQuency": ["SOURce<n>[:MOD]:AM:INTernal:FREQuency", "[SOURce:][MOD:]AM:INTernal:FREQuency"]
@@ -1274,19 +1415,6 @@
         },
         {
           "[:SOURce[<n>]][:MOD]:ASKey:STATe": ["SOURce<n>[:MOD]:ASKey:STATe", "[SOURce:][MOD:]ASKey:STATe"]
-        },
-        {
-          "[:SOURce[<n>]][:MOD]:FM:INTernal:FREQuency": ["SOURce<n>[:MOD]:FM:INTernal:FREQuency", "[SOURce:][MOD:]FM:INTernal:FREQuency"]
-        },
-        {
-          "[:SOURce[<n>]][:MOD]:FM:INTernal:FUNCtion": ["SOURce<n>[:MOD]:FM:INTernal:FUNCtion", "[SOURce:][MOD:]FM:INTernal:FUNCtion"]
-        },
-        {
-          "[:SOURce[<n>]][:MOD]:FM:SOURce": ["SOURce<n>[:MOD]:FM:SOURce", "[SOURce:][MOD:]FM:SOURce"]
-        },
-        {"[:SOURce[<n>]][:MOD]:FM:STATe": ["SOURce<n>[:MOD]:FM:STATe", "[SOURce:][MOD:]FM:STATe"]},
-        {
-          "[:SOURce[<n>]][:MOD]:FM[:DEViation]": ["SOURce<n>[:MOD]:FM[:DEViation]", "[SOURce:][MOD:]FM[:DEViation]"]
         },
         {
           "[:SOURce[<n>]][:MOD]:FSKey:INTernal:RATE": ["SOURce<n>[:MOD]:FSKey:INTernal:RATE", "[SOURce:][MOD:]FSKey:INTernal:RATE"]

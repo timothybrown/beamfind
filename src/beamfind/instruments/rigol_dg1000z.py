@@ -15,7 +15,8 @@ It takes the nearest that it can do to what's asked, without an error, and then 
 can move with the amplitude (PG pp. 2-182 and 2-185). An owner's could jump while its output
 was on and its level changed. So no level goes out then.
 
-It sweeps and gives bursts, by itself or on request. Its other modes are only read."""
+It sweeps and gives bursts, by itself or on request, and has FM by its inner source. Its other
+modes are only read."""
 
 import re
 import time
@@ -34,6 +35,7 @@ from beamfind.instruments._two_channels import (
     ENDS,
     MODES,
     MOVES,
+    PARTS,
     SWING,
     TwoChannelGenerator,
     TwoChannelRow,
@@ -82,8 +84,7 @@ _HAS: Final = {
     shape: _ALWAYS | ({*_OWN.get(shape, ())} - {"square_duty"})
     for shape in ("sine", "square", "ramp", "pulse")
 } | {"dc": {"offset"}}
-_MODES: Final = {m: MODES[m] for m in ("sweep", "burst")}  # PG pp. 2-167 and 2-84
-_TAKES: Final = with_modes(_HAS, _MODES)
+_TAKES: Final = with_modes(_HAS, MODES)  # PG pp. 2-84, 2-131 and 2-167
 # Each setting's catalog entry, and its argument's name there.
 _SETTINGS: Final = {
     "shape": ("source.function", "shape"),
@@ -106,6 +107,7 @@ _SETTINGS: Final = {
     "burst_idle": ("source.burst.idle", "idle"),
     "trigger_source": ("source.burst.source", "source"),
     "trigger_timer": ("source.burst.period", "period"),
+    **{name: (name.replace("fm_", "source.fm."), name[3:]) for name in PARTS["fm"]},
 }
 _WORDS: Final = {
     "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
@@ -116,6 +118,9 @@ _WORDS: Final = {
     "burst_mode": {"triggered": "TRIGGERED"},
     "burst_idle": {"low": "BOTTOM", "center": "CENTER", "high": "TOP"},
     "trigger_source": {"timer": "INTERNAL", "manual": "MANUAL"},
+    "fm_source": {"internal": "INTERNAL"},
+    "fm_shape": {"sine": "SINUSOID", "square": "SQUARE", "triangle": "TRIANGLE"}
+    | {"ramp": "RAMP", "negative_ramp": "NRAMP"},
 }
 _SPACINGS: Final = {"LIN": "linear", "LOG": "logarithmic", "STE": "step"}
 _SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
@@ -123,25 +128,34 @@ _STARTS: Final = _SOURCES | {"INT": "timer"}  # of a burst
 _KINDS: Final = {"TRIG": "triggered", "INF": "infinite", "GAT": "gated"}
 _IDLES: Final = {"BOTTOM": "low", "CENTER": "center", "TOP": "high"}
 _IDLES |= {"FPT": "first_point"}
-# What a mode can have from its last use: its name, its entry, what goes out against it, and
-# what it reads then, by which words, or as a number. A sweep can stay at its start or its
+# Of the second signal that FM goes by. Beamfind doesn't know the last two.
+_FM_SHAPES: Final = {"SIN": "sine", "SQU": "square", "TRI": "triangle", "RAMP": "ramp"}
+_FM_SHAPES |= {"NRAMP": "negative_ramp", "NOIS": None, "USER": None}
+# What a mode can have from its last use: its name, its entry, what goes out against it if it
+# reads as none of the next, and by which words that is, or as a number. A sweep can stay at its start or its
 # stop for up to 500 s, and take as long from there back to the start (PG pp. 2-163 to 2-165).
-_BY_ITSELF: Final = "source.sweep.source", {"source": "INTERNAL"}, "internal", _SOURCES
-_ON_REQUEST: Final = "source.burst.source", {"source": "MANUAL"}, "manual", _STARTS
+_INNER: Final = {"source": "INTERNAL"}, ("internal",), _SOURCES
+_ON_REQUEST: Final = {"source": "MANUAL"}, ("manual",), _STARTS
+_COUNTED: Final = {"mode": "TRIGGERED"}, ("triggered",), _KINDS
+_KNOWN: Final = tuple(filter(None, _FM_SHAPES.values()))
 _AS_NEW: Final = {
     "sweep": (
-        ("sweep_source", *_BY_ITSELF),
+        ("sweep_source", "source.sweep.source", *_INNER),
         *(
-            (f"sweep_{x}", f"source.sweep.{x}", {x: 0}, 0.0, None)
+            (f"sweep_{x}", f"source.sweep.{x}", {x: 0}, (0.0,), None)
             for x in ("start_hold", "hold", "return")
         ),
     ),
     # A delay goes up to 100 s, and a phase to 360 degrees (PG pp. 2-85 and 2-87).
     "burst": (
-        ("burst_mode", "source.burst.mode", {"mode": "TRIGGERED"}, "triggered", _KINDS),
-        ("trigger_source", *_ON_REQUEST),
-        ("burst_delay", "source.burst.delay", {"delay": 0}, 0.0, None),
-        ("burst_phase", "source.burst.phase", {"phase": 0}, 0.0, None),
+        ("burst_mode", "source.burst.mode", *_COUNTED),
+        ("trigger_source", "source.burst.source", *_ON_REQUEST),
+        ("burst_delay", "source.burst.delay", {"delay": 0}, (0.0,), None),
+        ("burst_phase", "source.burst.phase", {"phase": 0}, (0.0,), None),
+    ),
+    "fm": (
+        ("fm_source", "source.fm.source", *_INNER),
+        ("fm_shape", "source.fm.shape", {"shape": "SINUSOID"}, _KNOWN, _FM_SHAPES),
     ),
 }
 # A new amplitude can move the offset too (PG p. 2-185), and a sweep's ends say which way it
@@ -191,6 +205,7 @@ class DG1000ZRow(TwoChannelRow):
     # untested: dg1000z-burst-timer
     burst_gap_s: ClassVar[float] = 2e-6  # PG p. 2-83. UG p. 2-67 has 1 us.
     timer_cycles: ClassVar[int] = 500_000  # PG p. 2-85
+    fm_rate_below: ClassVar[bool] = False  # PG p. 2-128
     digits: ClassVar[int] = 7
     hz_near: ClassVar[float] = 6e-7
     # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
@@ -267,11 +282,12 @@ class RigolDG1000Z(TwoChannelGenerator):
     takes = _TAKES
     instead = _INSTEAD
     moves = _MOVES
-    modes = _MODES
-    leaves = "modulation and noise"
+    modes = MODES
+    leaves = "other modulation and noise"
     # untested: dg1000z-sweep-off-only
     off_only = ("shape", "polarity", "sweep", "sweep_mode")
     off_only += ("burst", "burst_mode", "burst_idle", "trigger_source")
+    off_only += ("fm", "fm_source", "fm_shape")
     not_peaks = _NOT_PEAKS
     turn_off = ""  # each of them says how
     no_peaks = _NO_PEAKS
@@ -395,8 +411,9 @@ class RigolDG1000Z(TwoChannelGenerator):
         for name in SWING & settings.keys():  # without leftovers such as 4e-17
             if settings[name] is not None:
                 settings[name] = round(settings[name], 9) + 0.0
-        for name in ("modulation", "harmonics", "sum"):
+        for name in ("harmonics", "sum"):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
+        settings |= self._modulation(ctx, channel)
         settings |= self._sweep(ctx, channel) | self._burst(ctx, channel)
         held = {"ON": False, "OFF": True}
         settings["range_hold"] = self._word(ctx, "source.range", held, channel)
@@ -432,6 +449,28 @@ class RigolDG1000Z(TwoChannelGenerator):
         if shape == "pulse":
             kept = {"WIDT": "width", "DUTY": "duty"}
             settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
+        return settings
+
+    def _modulation(self, ctx: SequenceContext, channel: str) -> Settings:
+        """Whether one is on, and only then its kind. Only FM by the inner source, with the
+        deviation that the levels hang on, has any more to it. Its rate and its shape can be
+        None by themselves."""
+        if not (on := self._word(ctx, "source.modulation", _SWITCH, channel)):
+            return {"modulation": on, "fm": on}
+        found = self._ask(ctx, "source.modulation.type", "[A-Z]+", channel)
+        kind = found and found[0].lower()
+        if kind != "fm":
+            return {"modulation": kind or True, "fm": False}
+        source = self._word(ctx, "source.fm.source", _SOURCES, channel)
+        settings: Settings = {"modulation": kind, "modulation_source": source}
+        up = None
+        if source == "internal":
+            up = self._number(ctx, "source.fm.deviation", channel)
+        if up is None:
+            return settings | {"fm": None}
+        settings |= {"fm": True, "fm_source": source, "fm_deviation": up}
+        settings["fm_frequency"] = self._number(ctx, "source.fm.frequency", channel)
+        settings["fm_shape"] = self._word(ctx, "source.fm.shape", _FM_SHAPES, channel)
         return settings
 
     def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
@@ -547,6 +586,16 @@ class RigolDG1000Z(TwoChannelGenerator):
     def set_vpp(self, ctx: SequenceContext, channel: str) -> None:
         ctx.send("source.unit", {"n": int(channel[2:]), "unit": "VPP"})
 
+    # untested: dg1000z-fm-switch
+    def _argument(self, name: str, value: Setting) -> tuple[str, dict[str, Setting]]:
+        """FM has a switch of its own. The one for every modulation brings back the kind that
+        it was last, which can be AM. So that one only turns FM off, which it surely does."""
+        if name != "fm":
+            return super()._argument(name, value)
+        if value:
+            return "source.fm", {"state": "ON"}
+        return "source.modulation", {"state": "OFF"}
+
     def write_setting(
         self,
         ctx: SequenceContext,
@@ -559,24 +608,27 @@ class RigolDG1000Z(TwoChannelGenerator):
         a mode. The guide doesn't say that a new waveform ends one, so Beamfind does."""
         n = int(channel[2:])
         for mode in [m for m in self.modes if name == "shape" and current[m]]:
-            ctx.send(f"source.{mode}", {"n": n, "state": False})
+            entry, args = self._argument(mode, False)
+            ctx.send(entry, {"n": n, **args})
             self.sleep(0.5)
-            now = self._word(ctx, f"source.{mode}", _SWITCH, channel)
-            self._came_back(mode, False, now)
+            if (now := self._word(ctx, entry, _SWITCH, channel)) is not False:
+                raise self._astray(mode, False, now)
         moved = super().write_setting(ctx, channel, name, value, current)
         # untested: dg1000z-new-waveform
         # untested: dg1000z-new-mode
         if name == "shape" or name in self.modes:
             self.sleep(0.5)
-        for what, entry, args, reads, words in _AS_NEW[name] if value is True else ():
-            if current[name] and what in current:  # what the status shows may stay
+        for what, entry, args, fits, words in _AS_NEW[name] if value is True else ():
+            # What the status shows may stay.
+            if current[name] and current.get(what) is not None:
                 continue
             read = partial(self._number, ctx, entry)
             if words is not None:
                 read = partial(self._word, ctx, entry, words)
-            if read(channel) != reads:
+            if read(channel) not in fits:
                 ctx.send(entry, {"n": n, **args})
-                self._came_back(what, reads, read(channel))
+                if (now := read(channel)) not in fits:
+                    raise self._astray(what, *args.values(), now)
         # untested: dg1000z-align-phase
         if name == "phase":  # UG p. 2-9
             ctx.note(
@@ -585,13 +637,12 @@ class RigolDG1000Z(TwoChannelGenerator):
             )
         return moved
 
-    def _came_back(self, name: str, sent: Setting, read: Setting | None) -> None:
+    def _astray(self, name: str, sent: Setting, read: Setting | None) -> ToolError:
         """For what no call asked for, in the class's words."""
-        if read != sent:
-            raise ToolError(
-                f"{name} did not read back as requested. Sent {sent!r}, read {read!r}."
-                f" Check {self.unit.name}_status."
-            )
+        return ToolError(
+            f"{name} did not read back as requested. Sent {sent!r}, read {read!r}."
+            f" Check {self.unit.name}_status."
+        )
 
     # untested: dg1000z-level-steps
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
@@ -643,6 +694,8 @@ class RigolDG1000Z(TwoChannelGenerator):
         on both, the signal passes that step again and again."""
         ends = _ENDS if settings["sweep"] else ("frequency",)
         known = [hz for hz in map(settings.get, ends) if hz is not None]
+        up = settings.get("fm_deviation") if settings["fm"] else None
+        known = [hz + way for hz in known for way in (-(up or 0.0), up or 0.0)]
         return [{hz > step for hz in known} for step, _ in self._row.steps]
 
     # untested: dg1000z-burst-idle
