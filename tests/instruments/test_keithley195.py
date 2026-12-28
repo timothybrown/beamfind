@@ -124,7 +124,8 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
         status = (await b.call("status")).structured_content
         assert status["function"] == ("ADC" if function == DCA else "AAC")
         [_, last] = (await b.call("read")).structured_content["readings"]
-        assert last["unit"] == "A" and not b.meter.disturbed
+        assert last["unit"] == "A" and last["may_be_arbitrarily_old"]
+        assert not b.meter.disturbed
         assert b.meter.function == function
 
 

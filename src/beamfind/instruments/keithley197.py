@@ -150,32 +150,32 @@ class StatusResult(MeterResult):
         return self._summary(text)
 
 
-def _row(model: str, digits: int) -> KeithleyRow:
+def _row(model: str, digits: int, waits_s: float | None = None) -> KeithleyRow:
     return KeithleyRow(
         idn_maker=MAKER,
         idn_model=model,
         pid=None,
-        name_seen=False,
+        name_seen=waits_s is not None,
         bench_checked=frozenset(),
         # Its own, so that one's bench report doesn't count for the other.
         profile=f"keithley{model}",
         from_manual=True,
         digits=digits,
+        waits_s=waits_s,
     )
 
 
 class Keithley197(KeithleyX):
     model = "keithley197"
-    # untested: keithley197-word
-    models = (_row("197", 6), _row("175", 5))  # a 197A's and a 175A's word is the same
+    # A 197A says 197 (bench 2026-12-27), and by its manual a 175A says 175.
+    models = (_row("197", 6, waits_s=0.5), _row("175", 5))
     catalog_file = "keithley197.json"
     family_label = "Keithley 197/175"
     bench_sheet = "meter-keithley"
-    unsure = (
-        "whether each reading that it measures is a new one, and whether its keys work while"
-        " its RMT sign is on"
+    untested_sentence = (
+        "We've tried one 197A, in DC and AC volts, but not yet in ohms or in current, and no"
+        " 175. Compare its first readings with the meter's display."
     )
-    untested_sentence = "Compare its first readings with the meter's display."
     identity_sequence = IdentitySequence(question="U0X")
     absent_next_step = (
         "check that the meter is on, on line power, since its interface doesn't work from the"
@@ -322,8 +322,8 @@ class Keithley197(KeithleyX):
         show it. Leave REL out unless the user asks: they may have set a baseline by hand, and
         both true and false lose it.
         Nobody should use the panel during the call. If a setting changed meanwhile, no
-        reading is given. The meter's RMT sign stays on afterwards, and nobody has checked yet
-        whether its keys work then.
+        reading is given. The meter's RMT sign stays on afterwards. The range buttons and
+        AC/DC still work then, but the REL key does nothing: use rel in its place.
         A call takes about 3 s, and 1 s more for each further reading. No new reading begins
         after 45 s. Check validity, partial, reason and notes before using a value."""
         return await self._submit(

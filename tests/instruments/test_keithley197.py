@@ -115,7 +115,8 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
         assert reading["validity"] == ("overload" if sent[0] == "O" else "ok")
         assert ("baseline" in reading.get("not_the_input", "")) is (sent[0] == "Z")
         assert ("baseline" in text(result)) is (sent[0] == "Z")
-        assert reading["may_be_arbitrarily_old"] and "2.2" not in text(result)
+        assert not reading["may_be_arbitrarily_old"] and "0.5 s old" in text(result)
+        assert "2.2" not in text(result)
         assert ("reference impedance" in text(result)) is (expected[2] == "dB")
 
 
@@ -133,7 +134,7 @@ DB = 5.7404  # 1.5 V against 0.7746 V
         ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0T1X", (9, "V", "20V")),
         ("197", {"DCV": 9.0}, {}, "G0T1X", (9, "V", "20V")),
         ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm", "Mohm")),
-        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB", "2V")),
+        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB", "200V")),
         (
             "197",
             {"range": 3},

@@ -3,7 +3,8 @@ status word and the codes that Beamfind sends.
 
 The pages are those of the Model 1973 interface manual (1973-901-01 Rev C), as printed, and
 "1753" those of the 175's (1753-901-01 Rev E). In ``SimKeithley195`` they're those of the
-195A's manual (195A-901-01 Rev F). What it assumes beyond them is in
+195A's manual (195A-901-01 Rev F). The 197 does what a real 197A did (bench 2026-12-27). What
+it assumes beyond that is in
 ``tests/sim/assumptions/keithley197.txt`` and ``keithley195.txt``.
 """
 
@@ -45,8 +46,10 @@ class SimKeithley197:
         rb"[ \r\n]|(?P<code>R[0-5]|[ZDKGB][01]|T[0-5]|U0|L0)|(?P<value>V[+-]?[\d.]+)"
     )
 
-    # A real 197A's word has the range in use in autorange (bench 2026-12-27).
-    range_in_use = True
+    # What a real 197A showed, and nobody has seen of a 195A: in autorange the word has the
+    # range in use, a finished reading makes way for the next one, REL's own reading is 0
+    # already, and an overload has nines.
+    range_in_use = newest_waits = stored_is_zero = nines = True
 
     def __init__(self, model: str = "197", *, clock: Callable[[], float]) -> None:
         self._clock = clock
@@ -92,8 +95,8 @@ class SimKeithley197:
 
     def _takes_s(self) -> float:
         slow = self.function == OHM
-        if self.model == "197":
-            return 0.65 if slow else 0.5  # the specifications
+        if self.model == "197":  # ohms by the specifications
+            return 0.65 if slow else 0.52 if self.function in (ACV, AC_DB) else 0.4
         return 1.0 if slow else 0.7  # 1753, the specifications
 
     def _tops(self, function: int) -> tuple[float, ...]:
@@ -104,7 +107,8 @@ class SimKeithley197:
         while self._now is not None and self._now.ends <= self._clock():
             done, self._now = self._now, None
             self.shown = self._text(done)
-            self._waiting = self._waiting or self.shown
+            if self._waiting is None or self.newest_waits:
+                self._waiting = self.shown
             if self.running:
                 self._begin(done.ends)
 
@@ -115,17 +119,19 @@ class SimKeithley197:
         tops = [ranges[done.range - 1]] if done.range else ranges
         top = next((top for top in tops if abs(value) <= 1.1 * top), None)
         flag, self.used = "N", done.range or 1 + ranges.index(top or tops[-1])
-        if top is None:  # it looks like any number
+        if top is None and self.nines:
+            flag, value, top = "O", 9.99999e9, 1e9
+        elif top is None:  # it looks like any number
             flag, value, top = "O", 1.1 * tops[-1], tops[-1]
         elif done.function in (DC_DB, AC_DB):
-            value, top = 20 * math.log10(max(abs(value), 1e-6) / 0.7746), 10
+            value, top = 20 * math.log10(max(abs(value), 1e-6) / 0.7746), 100
+            self.used = 4
         if flag == "N" and self.baseline and self.baseline[0] == done.function:
             flag, stored = "Z", self.baseline[1]
-            if (
-                stored is None
-            ):  # the next one after REL is stored, and goes out as it is
+            if stored is None:  # the next one after REL is stored
                 self.baseline = done.function, value
-            value -= stored or 0.0
+                stored = value if self.stored_is_zero else 0.0
+            value -= stored
         exponent = math.floor(math.log10(top))
         number = f"{value / 10**exponent:+.{places}f}E{exponent:+d}"
         return (flag + _LETTERS[done.function] if self.prefix else "") + number
@@ -226,7 +232,7 @@ class SimKeithley195(SimKeithley197):
     """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
     it in current, where one can open or close the circuit."""
 
-    range_in_use = False
+    range_in_use = newest_waits = stored_is_zero = nines = False
 
     commands = re.compile(  # Table 4-11, pp. 4-15 and 4-16
         rb"[ \r\n]|(?P<code>[FP][0-6]|[RT][0-7]|S\d|[ZKBA][01]|G[0-5]|U0|L1|H\d)"

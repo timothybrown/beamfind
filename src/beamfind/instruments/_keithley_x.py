@@ -15,8 +15,10 @@ baseline, then the function in three letters, which gives the unit, then the num
 What stands after an ``O`` may look like a number, and is never shown.
 
 **How old a reading is, the manuals don't say.** Being asked to talk is the trigger, but the
-meter may first send one that was done before. So ``read``, which only listens, marks each as
-one that may be old, and ``_order`` takes these steps:
+meter may first send one that was done before. A 197A does that in ``T0``, and replaces it
+about three times a second (bench 2026-12-27), so there ``read`` gives one that's half a second
+old at most. Of the others nobody knows, and it marks each as one that may be old. ``_order``
+takes these steps:
 
 1. the settings, with one measurement for each time that the meter is asked to talk (``T1``);
 2. a wait until a measurement that was under way must be done, since T1 may not end it;
@@ -103,6 +105,7 @@ MAY_BE_OLD = (
     " one. Nobody has checked yet how old that can be: compare it with the display, or use"
     " the measure tool."
 )
+WAITED = "The first of these readings may be up to {:g} s old, so after a change go by the last one."
 DB_REFERENCE = (
     "dB is against 1 mW in a reference impedance: 600 ohms after power-on, but on a 197A"
     " somebody can choose another at the panel, and the meter doesn't tell which."
@@ -119,9 +122,11 @@ STANDS_STILL = (
 
 @dataclass(frozen=True, kw_only=True)
 class KeithleyRow(MeterModelRow):
-    """A model, with the digits in each of its readings."""
+    """A model, with the digits in each of its readings, and how long one can wait in the
+    meter, if a bench has shown it."""
 
     digits: int
+    waits_s: float | None = None
 
 
 class Heard(NamedTuple):
@@ -149,7 +154,7 @@ class KeithleyReadArgs(ToolInput):
         default=2,
         strict=True,
         ge=1,
-        description="Readings to take. The first may be an old one, so go by the last",
+        description="Readings to take. The first may be from before, so go by the last",
     )
 
 
@@ -246,14 +251,17 @@ class KeithleyX(MeterDriver):
             ) from silent
         return heard.decode("latin-1").strip()
 
+    def _model(self, ctx: SequenceContext) -> KeithleyRow:
+        identity = ctx.unit.identity
+        assert identity is not None and isinstance(identity.row, KeithleyRow)
+        return identity.row
+
     def _hear(self, ctx: SequenceContext) -> Heard:
         """The meter's next reading. Nothing else is ever taken, or shown, for one."""
         text = self._listen(ctx)
         if self.word_form.fullmatch(text):
             text = self._listen(ctx)
-        identity = ctx.unit.identity
-        assert identity is not None and isinstance(identity.row, KeithleyRow)
-        heard = parse_reading(text, identity.row.digits)
+        heard = parse_reading(text, self._model(ctx).digits)
         if heard is None:
             raise ToolError(
                 f"What {self.unit.link} sent isn't one reading of a {self.family_label}.",
@@ -270,7 +278,8 @@ class KeithleyX(MeterDriver):
         index: int,
         now: float,
         *,
-        old: bool,
+        ordered: bool,
+        old: bool = False,
         range_code: int | None = None,
     ) -> Reading:
         function, unit = KINDS[heard.letters]
@@ -282,7 +291,7 @@ class KeithleyX(MeterDriver):
             value=heard.value,
             validity="overload" if heard.value is None else "ok",
             read_at=now,
-            acquisition="latest" if old else "fresh",
+            acquisition="fresh" if ordered else "latest",
             may_be_arbitrarily_old=old,
             sample_index=index,
             not_the_input=BASELINE if heard.relative else None,
@@ -297,7 +306,9 @@ class KeithleyX(MeterDriver):
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
         # untested: keithley-read-may-be-old
-        return [self._reading(self._hear(ctx), index, wall(), old=True)], before
+        old = self._model(ctx).waits_s is None
+        heard = self._hear(ctx)
+        return [self._reading(heard, index, wall(), ordered=False, old=old)], before
 
     # Readings that Beamfind orders (see the module docstring)
 
@@ -342,7 +353,7 @@ class KeithleyX(MeterDriver):
         ) -> tuple[list[Reading], MeterConfiguration]:
             heard.append(one := self._hear(ctx))
             return [
-                self._reading(one, index, wall(), old=False, range_code=range_code)
+                self._reading(one, index, wall(), ordered=True, range_code=range_code)
             ], before
 
         try:
@@ -422,9 +433,9 @@ class KeithleyX(MeterDriver):
         """Take readings of whatever the meter is set to, current included, with their unit.
         No setting is sent, so all of them stay as they are. On a new connection the meter
         is asked who it is first, which puts it in remote.
-        The first reading may have waited in the meter for any time, so take two or more
-        after a change and go by the last. For one that surely began after the call, use
-        the measure tool. A reading that's relative to a baseline says so, and the meter
+        The first reading may be from before the call: up to half a second on a 197, and
+        nobody knows how long on a 175, 195 or 195A. So take two or more after a change and
+        go by the last. For one that surely began after the call, use the measure tool. A reading that's relative to a baseline says so, and the meter
         doesn't tell the baseline.
         If the meter waits for a trigger, no reading comes: the call ends within 10 s and
         says what to check. No new reading begins after 45 s. Check
@@ -438,7 +449,8 @@ class KeithleyX(MeterDriver):
     ) -> ReadResult:
         taken = take_readings(self, ctx, self._burst(ctx, args.count), wall)
         taken.statistics.clear()  # an old one among them would spoil the mean
-        taken.notes.append(MAY_BE_OLD)
+        waits_s = self._model(ctx).waits_s
+        taken.notes.append(MAY_BE_OLD if waits_s is None else WAITED.format(waits_s))
         return self._explained(taken)
 
     def _explained(self, taken: ReadResult) -> ReadResult:

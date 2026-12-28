@@ -2,67 +2,87 @@
 # list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
 # bench has settled it. A line break reads as a space. It's a Keithley 197 by the interface
 # manual of its Model 1973, 1973-901-01 Rev C, with the pages as printed, or a 175 by
-# 1753-901-01 Rev E ("1753"). "UM" is the 197A's users manual, 197A-901-01 Rev C. What
-# neither says is marked as a guess.
+# 1753-901-01 Rev E ("1753"). "UM" is the 197A's users manual, 197A-901-01 Rev C. The bench is
+# one 197A behind a GPIB adapter. What neither says is marked as a guess.
 
 A reading: N, O or Z, the function in three letters, a sign, a digit, a point and five
 digits, E, a sign and a digit, then CR and LF with the end of the message (pp. 4-3 and 4-10).
-A 175's has four digits after the point (1753 p. 3-14). Not yet settled on the bench.
+The exponent goes with the range: E-1 on 200 mV, E+0 on 2 V, E+1 on 20 V and E+2 on 200 V.
+Settled on the bench (2026-12-27) for one 197A, in DC and AC volts and in dB.
 
-Guess: the exponent goes with the range, such as E-1 on the 200 mV range and E+2 on the 200 V
-one. The manuals show only the form. Not yet settled on the bench.
+A 175's reading has four digits after the point (1753 p. 3-14), and its other ways are the 197A's
+here. Not yet settled on the bench.
 
-An overload has O in front (p. 4-10). Guess, the stricter one: the number after it looks like any
-other, a tenth over the range. A range takes 220,000 counts (UM p. 2-7). Not yet settled on
-the bench.
-untested: keithley-overflow
+An overload is ODCV+9.99999E+9. Settled on the bench (2026-12-27) for one 197A, in DC volts.
+
+A range takes 220,000 counts (UM p. 2-7). Not yet settled on the bench.
 
 The status word: 197, the function, the range, REL, the end signal, the trigger, the data
 logger, two digits for each of two masks and one character for how a reply ends, a colon for CR
-and LF (p. 4-7). A 175's begins with 175 and has nothing for the logger (1753 p. 3-12). It
-comes once after U0X, in place of the next reading. Guess: at once, also while a measurement
-is under way, and a 197A says 197 too. Not yet settled on the bench.
-untested: keithley197-word
+and LF (p. 4-7). A 197A says 197 too. It comes once after U0X, in place of the next reading, some
+40 times out of 40. Settled on the bench (2026-12-27) for one 197A.
 
 In autorange the word has the range in use, and never the 0 that the manual has for it (p. 4-7).
 Settled on the bench (2026-12-27) for one 197A, on four ranges.
 
+A 175's word begins with 175 and has nothing for the logger (1753 p. 3-12). Not yet settled on
+the bench.
+
 A string waits until an X, and one with a letter or number that the meter doesn't know is
 ignored whole (pp. 4-3 and 4-4). Not yet settled on the bench.
 
-A line feed after the X does no harm, nor in front of the next string. The manual's examples end
-in CR and LF, which its computer adds. Not yet settled on the bench.
-untested: keithley-lf-after-x
+A line feed after the X does no harm, nor in front of the next string: no string was ignored.
+Settled on the bench (2026-12-27) for one 197A.
 
-A measurement takes 0.5 s, and 0.65 s in ohms (specifications). On a 175 it's 0.7 s, and 1 s in
-ohms (1753, specifications). Not yet settled on the bench.
+In T1 a reading takes 0.4 s in DC volts and 0.52 s in AC, from being asked to talk. Settled on
+the bench (2026-12-27) for one 197A.
+
+In ohms it takes 0.65 s (specifications). On a 175 it's 0.7 s, and 1 s in ohms (1753,
+specifications). Not yet settled on the bench.
 
 Being asked to talk is the trigger in T0 and T1: T0 then goes on by itself, and T1 measures once
-(p. 4-6). Guess: asking for the status word is a trigger too. Not yet settled on the bench.
+(p. 4-6), each time anew. Settled on the bench (2026-12-27) for one 197A.
 
-Guess, the stricter one: a finished reading waits until somebody reads it, for any time, and the
-oldest stays. So the first one after T1 is from before. While a measurement is under way a
-trigger does nothing, and T1 doesn't end it. Not yet settled on the bench.
+Guess: asking for the status word is a trigger too. It fits that the word took 0.5 to 0.7 s in T1.
+Not yet settled on the bench.
+
+A finished reading waits until somebody reads it or the next one replaces it, about three times a
+second in T0. So the first one after a change was new each time. Settled on the bench
+(2026-12-27) for one 197A.
+
+Guess, the stricter one: while a measurement is under way a trigger does nothing, and T1 doesn't
+end it. It fits that one was there at once 1 s after T1. The first reading after T1 was new each
+time. Not yet settled on the bench.
 untested: keithley-first-after-t1
-untested: keithley-read-may-be-old
 
-From power-on it measures by itself. Guess, the stricter one: after T1, T0 alone doesn't start that
-again. Only being asked to talk does. Not yet settled on the bench.
+After T1, T0 and being asked to talk once the display goes on by itself. Settled on the bench
+(2026-12-27) for one 197A.
+
+Guess, the stricter one: T0 alone doesn't start it. Not yet settled on the bench.
 untested: keithley-display-runs
 
-REL stores the next reading as its baseline (UM p. 2-6), which belongs to one function (UM p. 2-7).
-Guesses, the stricter ones: that one still goes out as it is, though with a Z, a measurement that
-was under way can become the baseline, and Z1 while REL is on changes nothing. Not yet settled on the bench.
-untested: keithley-rel-baseline
+REL stores the next reading as its baseline (UM p. 2-6), and that one comes with a Z and is 0
+already. It came 0.5 s after Z1. Settled on the bench (2026-12-27) for one 197A, in DC volts.
+
+The baseline belongs to one function (UM p. 2-7). Guesses, the stricter ones: a measurement that
+was under way can become the baseline, and Z1 while REL is on changes nothing. Not yet settled on
+the bench.
+
+In dB the word has the 200 V range, in DC and in AC, and after dB it's the range in use again.
+Settled on the bench (2026-12-27) for one 197A that was in autorange.
 
 A range command does nothing in current (p. 4-5), and D1 nothing outside volts (p. 4-4). dB is
-against 1 mW in 600 ohms (UM p. 2-13). Guess: a change to or from dB goes to autorange. Not yet settled on the bench.
+against 1 mW in 600 ohms (UM p. 2-13). Guess: a change to or from dB goes to autorange from a
+fixed range too. Not yet settled on the bench.
 
 In autorange each reading is on the range that fits. A real one may need several measurements
-to find it. Not yet settled on the bench.
+to find it: the first after a change from 1.5 to 9 V was 0.1 % low, and the next one was right. Not
+yet settled on the bench.
 untested: keithley-auto-overload
 
-The panel works while the meter is in remote. Not yet settled on the bench.
+With RMT on, the range buttons and AC/DC work, and the word shows them. The REL key does nothing,
+and nobody has tried dB or the buttons for V, ohms and A. The pretend panel does all of them. Not
+yet settled on the bench.
 untested: keithley-remote-keys
 
 T2 and T3 wait for a trigger on the bus, which nobody gives here. The masks for service requests,

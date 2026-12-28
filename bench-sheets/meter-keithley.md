@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** a Keithley 197, 197A, 175 or 175A with its IEEE-488 interface, or a 195 or 195A, behind a VXI-11 adapter. Their drivers were written from Keithley's manuals, so **every step here is tried for the first time.** Where the two groups differ, the step says **197** for the first four and **195A** for the last two. The steps call the meter `dmm`: use the name in the bench file. If you have one of each, run the sheet once for each, with a report of its own.
+**For:** a Keithley 197, 197A, 175 or 175A with its IEEE-488 interface, or a 195 or 195A, behind a VXI-11 adapter. Their drivers were written from Keithley's manuals. **One 197A has done steps 1 to 9** (2026-12-27), and steps 10, 14 and 15 are left there. On a 175, 195 or 195A every step is tried for the first time. Where the two groups differ, the step says **197** for the first four and **195A** for the last two. The steps call the meter `dmm`: use the name in the bench file. If you have one of each, run the sheet once for each, with a report of its own.
 
 **What it shows:** the meter says who it is as its manual has it, its keys work while Beamfind uses it, each reading that Beamfind orders is a new one, and in current it's only listened to. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 more. No step has an approval prompt: Beamfind sends the meter nothing but settings.
 
@@ -25,15 +25,15 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 **Ask the person to check:**
 
 - **No other program is using the adapter,** and nobody needs the settings of the meter.
-- **197:** it runs on line power. The CALIBRATION switch at the back is on DISABLED. At its panel **V** is pressed, **AC/DC** is out and **AUTO** is in, and REL and dB are off. The jack for 10 A is empty.
+- **197:** it runs on line power. The CALIBRATION switch at the back is on DISABLED. At its panel **V** is pressed, **AC/DC** is out and **AUTO** is in, and REL and dB are off. If REL is on and its key does nothing, `dmm_measure(rel=false)` ends it. The jack for 10 A is empty.
 - **195A:** the AMPS jack is empty, front and rear. The INPUTS switch at the back is on the jacks in use. VOLTS and AUTO are lit, and AC, ZERO, FILTER and TRIG aren't. The decimal point flashes.
 - The two leads are on the volts input and LO, and hold nothing.
 
 ## Part 1: who it is, and its keys
 
-1. `dmm_status()`. **Expect:** the model, DC volts, the range in use (on a 195A perhaps auto), REL or ZERO off. <!-- untested: keithley195-auto-digit --> Then `bench_log(limit=50)`. **Write down** the reply to the last `U0X`, as text and as hex. **Expect:** on a 197 `197`, ten digits, a colon and `\r`. On a 195A `195A` or `195`, a space, 18 characters and `\r`. Say which of those 18 aren't digits, and where they stand. <!-- untested: keithley197-word --> <!-- untested: keithley195-word -->
+1. `dmm_status()`. **Expect:** the model, DC volts, the range in use (on a 195A perhaps auto), REL or ZERO off. <!-- untested: keithley195-auto-digit --> Then `bench_log(limit=50)`. **Write down** the reply to the last `U0X`, as text and as hex. **Expect:** on a 197 `197`, ten digits, a colon and `\r`. On a 195A `195A` or `195`, a space, 18 characters and `\r`. Say which of those 18 aren't digits, and where they stand. <!-- untested: keithley195-word -->
 2. `dmm_status()` nine more times. **Expect:** an answer each time, and the same one. Write down any that isn't. <!-- untested: keithley-lf-after-x -->
-3. **Do the keys still work?** <!-- untested: keithley-remote-keys --> **Ask:** "Is RMT or REMOTE on now?" Then the person presses, with `dmm_status()` after each: **REL** (on a 195A **ZERO**), the same again, a range button, **AUTO**, the button for ohms, and **V** or VOLTS. **Expect:** the status shows each. **Write down** which keys did nothing. If none works, have them switch the meter off and on and set it as above, and write down whether that helped. Then do the panel's part of each later step right after switching it on.
+3. **Do the keys still work?** <!-- untested: keithley-remote-keys --> **Ask:** "Is RMT or REMOTE on now?" Then the person presses, with `dmm_status()` after each: **REL** (on a 195A **ZERO**), the same again, **dB** twice on a 197, a range button, **AUTO**, the button for ohms, and **V** or VOLTS. **Expect:** the status shows each, but AUTO only as the range in use, and on a 197A not REL, whose key did nothing. **Write down** which keys did nothing. If none works, have them switch the meter off and on and set it as above, and write down whether that helped. Then do the panel's part of each later step right after switching it on.
 
 ## Part 2: is each reading a new one?
 

@@ -1,5 +1,6 @@
 # What the pretend 195A in src/beamfind/sim/keithley_x.py assumes beyond keithley197.txt, whose
-# entries on strings, on old readings and on a baseline hold for it too. Its comments call this
+# entries on strings and triggers hold for it too. Nobody has seen a real one, so where a 197A
+# has shown something kinder, this one keeps the stricter guess. Its comments call this
 # list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
 # bench has settled it. A line break reads as a space. The pages are those of the 195A's
 # instruction manual, 195A-901-01 Rev F, as printed. What it doesn't say is marked as a guess.
@@ -15,9 +16,21 @@ The two bytes of the delay are no text (p. 4-20, note 8). Guess, the stricter on
 and a byte over 127. Not yet settled on the bench.
 untested: keithley195-word
 
+A string isn't spoiled by the line feed that follows its X, as on a 197A. Not yet settled on the
+bench.
+untested: keithley-lf-after-x
+
 In autorange the word has 0 for the range, by the table. It can also have the range in use, as
 a 197A's has. Not yet settled on the bench.
 untested: keithley195-auto-digit
+
+Guess, the stricter one: a finished reading waits until somebody reads it, for any time, and the
+oldest stays. Not yet settled on the bench.
+untested: keithley-read-may-be-old
+
+An overload has O in front (p. 4-24). Guess, the stricter one: the number after it looks like any
+other, a tenth over the range. Not yet settled on the bench.
+untested: keithley-overflow
 
 It wakes up in DC volts, with two samples of one line cycle, the filter of 8 readings and T6,
 continuous on the external trigger (p. 4-13). Guess: in autorange, where the table has the 1000 V
@@ -44,7 +57,9 @@ bench.
 untested: keithley195-trigger-back
 
 Z1 stores a new baseline also while zero is on (p. 4-18). Each function has its own (p. 4-18), and
-here only the last one is kept. Not yet settled on the bench.
+here only the last one is kept. Guess, the stricter one: the reading that's stored still goes out
+as it is, though with a Z. Not yet settled on the bench.
+untested: keithley-rel-baseline
 
 It has the Model 1950 option. Without it the panel shows NO OP for AC and AMPS (p. 2-5), and what the
 command for AC volts does isn't said. Not yet settled on the bench.
