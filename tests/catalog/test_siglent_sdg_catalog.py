@@ -49,6 +49,13 @@ SETS = {
     "C{}:SWWV DIR,": (26, "UP", "DOWN UP_DOWN"),
     "C{}:SWWV TRSR,": (26, "INT MAN", "EXT BUS"),
     "C{}:SWWV ": (26, "MTRIG", "TRMD,ON MTRIG,1 STATE"),
+    "C{}:BTWV STATE,": (47, "ON OFF", "AUTO ON,TIME,1"),
+    "C{}:BTWV TIME,": (47, "1 50000", "0 50001 INF 1.5"),
+    "C{}:BTWV PRD,": (47, "0.000001 1000", "0 0.0000009 1000.1 1e-03"),
+    "C{}:BTWV TRSR,": (47, "INT MAN", "EXT"),
+    "C{}:BTWV GATE_NCYC,": (47, "NCYC", "GATE"),
+    "C{}:BTWV STPS,": (47, "0", "90 0.1"),
+    "C{}:BTWV ": (47, "MTRIG", "DLAY,1 PLRT,NEG TRMD,RISE STATE"),
 }
 REFUSED = {
     "*RST": "every setting of both",
@@ -57,8 +64,7 @@ REFUSED = {
     "PACP C2,C1": "switch the other output too",
     "MODE INDEPENDENT": "both channels run",
     "EQPHASE": "both channels' waveforms again",
-    "C1:MDWV STATE,ON": "modulation or burst",
-    "C1:BTWV STATE,ON": "modulation or burst",
+    "C1:MDWV STATE,ON": "set modulation",
     "C1:HARM HARMSTATE,ON": "above the amplitude",
     "C1:BSWV MAX_OUTPUT_AMP,5": "MAX_OUTPUT_AMP",
     "C1:BSWV STDEV,1": "no noise",
@@ -76,7 +82,7 @@ REFUSED = {
     "SYST:COMM:LAN:IPAD A": "cut the link",
     "SYST:COMM:LAN:SMAS A": "cut the link",
     "SYST:COMM:LAN:GAT A": "cut the link",
-    # An underscore can't be in a pattern, and the last one isn't in the guide.
+    # A pattern's first word can't have an underscore, and the last one isn't in the guide.
     "C1:NOISE_ADD STATE,ON": "not catalogued",
     "OUT_BOTHCH ON": "not catalogued",
     "SYST:ERR?": "not catalogued",
