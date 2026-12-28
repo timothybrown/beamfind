@@ -493,6 +493,7 @@ def load_row(
     maker: str = "BK Precision",
     profile: str = "bk",
     ohms: tuple[float, float] = (0.1, 4000),
+    watts_step: float = 0.001,
 ) -> LoadModelRow:
     """M pp. 16 to 18 for BK's. Each step is one that the load keeps over the whole range.
     Only ohms and watts get coarser there, a BK's from 10 ohms and 100 W."""
@@ -509,7 +510,7 @@ def load_row(
         profile=profile,
         volts_step=0.01,
         amps_step=step,
-        watts_step=0.001,
+        watts_step=watts_step,
         ohms_step=0.01,
         ohms_range=ohms,
     )

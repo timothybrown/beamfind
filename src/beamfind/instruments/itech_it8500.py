@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Final
 
 from beamfind.instruments.bk_8500 import WHO, FramedLoad, State, load_row, simulated
-from beamfind.load.limits import LoadModelRow, matches, with_symbol
+from beamfind.load.limits import LoadModelRow, held_to, with_symbol
 from beamfind.workers import SequenceContext
 
 # untested: itech-amps-delay
@@ -33,9 +33,9 @@ def _row(
     ohms: float = 0.05,
 ) -> LoadModelRow:
     """U pp. 50 to 63, or ITECH's data sheet (2018, pp. 8 to 10) where that's stricter. The
-    steps are the high range's, but its watts have 0.01 W everywhere."""
+    steps are the high range's."""
     of = {"maker": "ITECH", "profile": "itech", "ohms": (ohms, 7500)}
-    return load_row(model, volts, amps, watts, step, **of)
+    return load_row(model, volts, amps, watts, step, watts_step=0.01, **of)
 
 
 class ITECHIT8500(FramedLoad):
@@ -148,7 +148,7 @@ class ITECHIT8500(FramedLoad):
         if delay != DELAY_S:
             reads = "unknown" if delay is None else f"{delay} s"
             return f"The delay of its shutoff for amps reads {reads}, not {DELAY_S} s"
-        if not matches(amps, limit, self._rated().amps_step):
+        if limit is None or not held_to(amps, limit, self._rated().amps_step):
             reads = "unknown" if limit is None else with_symbol("amps", limit)
             wanted = with_symbol("amps", amps)
             return f"Its limit for amps reads {reads}, not the approved {wanted}"

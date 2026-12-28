@@ -13,7 +13,8 @@ yet settled on the bench.
 Frames: 26 bytes with a sum at the end, and every one gets an answer (M pp. 46 and 47). Guess:
 the answer starts 10 ms after the last byte of the question, a frame that comes before 10 ms
 after an answer isn't heard, and one that stops for 100 ms is dropped. A command counts as soon
-as its bytes are handed to the port, which is up to 55 ms early. Not yet settled on the bench.
+as its bytes are handed to the port, which is up to 55 ms early. It answers one thing after the
+other, so an answer that's late holds up the next one. Not yet settled on the bench.
 untested: bk-link-times
 
 Address: from 0 to 254 (M p. 47), or to 31 (FG p. 9), with 0 as it comes (FG p. 7). With a wrong
