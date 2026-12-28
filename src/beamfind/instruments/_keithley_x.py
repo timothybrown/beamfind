@@ -98,8 +98,9 @@ _ANY_WORD = re.compile(r"(\d{3}A?) ?\d{7}.{3,}", re.DOTALL)
 
 BASELINE = (
     "It's relative: the meter subtracted a baseline that it doesn't tell, so the input itself"
-    " can be at any voltage."
+    " can {}."
 )
+HIDDEN = {"ohm": "have any resistance", "A": "carry any current"}  # and else a voltage
 # untested: keithley-read-may-be-old
 MAY_BE_OLD = (
     "The first of these readings may have waited in the meter for any time, so go by the last"
@@ -308,7 +309,9 @@ class KeithleyX(MeterDriver):
             acquisition="fresh" if ordered else "latest",
             may_be_arbitrarily_old=old,
             sample_index=index,
-            not_the_input=BASELINE if heard.relative else None,
+            not_the_input=BASELINE.format(HIDDEN.get(unit, "be at any voltage"))
+            if heard.relative
+            else None,
         )
 
     def read_sample(
@@ -449,12 +452,13 @@ class KeithleyX(MeterDriver):
         No setting is sent, so all of them stay as they are. On a new connection the meter
         is asked who it is first, which puts it in remote.
         The first reading may be from before the call: up to half a second on a 197 that
-        measures by itself, and otherwise nobody knows how long. So take two or more after a change and
-        go by the last. For one that surely began after the call, use the measure tool. A reading that's relative to a baseline says so, and the meter
-        doesn't tell the baseline.
+        measures by itself, and otherwise nobody knows how long. So take two or more after a
+        change and go by the last. For one that surely began after the call, use the measure
+        tool. A reading that's relative to a baseline says so, and the meter doesn't tell the
+        baseline.
         If the meter waits for a trigger, no reading comes: the call ends within 10 s and
-        says what to check. No new reading begins after 45 s. Check
-        validity, partial, reason and notes before using a value."""
+        says what to check. No new reading begins after 45 s. Check validity, partial, reason
+        and notes before using a value."""
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )

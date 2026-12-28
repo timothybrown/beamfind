@@ -87,6 +87,7 @@ async def bench(tmp_path, model="197"):
         ("NDCD-0.52000E+1", ("VDC_DB", -5.2, "dB")),
         ("NACD+1.00000E+1", ("VAC_DB", 10, "dB")),
         ("ZDCV-0.00012E+0", ("VDC", -0.00012, "V")),
+        ("ZOHM+0.01105E+2", ("OHMS", 1.105, "ohm")),
         ("ODCV+2.20000E+0", ("VDC", None, "V")),
         ("OOHM", ("OHMS", None, "ohm")),
         ("NDCV+1.2345E+0", None),  # a digit was lost
@@ -117,6 +118,8 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
         assert reading["validity"] == ("overload" if sent[0] == "O" else "ok")
         assert ("baseline" in reading.get("not_the_input", "")) is (sent[0] == "Z")
         assert ("baseline" in text(result)) is (sent[0] == "Z")
+        hidden = {"ZDCV": "at any voltage", "ZOHM": "any resistance"}.get(sent[:4], "")
+        assert hidden in text(result)
         waits = b.meter.trigger == 1  # for any time, and not half a second
         assert reading["may_be_arbitrarily_old"] is waits
         assert ("0.5 s old" in text(result)) is not waits
