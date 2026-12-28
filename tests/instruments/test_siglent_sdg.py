@@ -162,6 +162,7 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
 
 
 WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
+GIVEN = "C1:BTWV STATE,ON,PRD,0.02S,STPS,0,TRSR,INT,TRMD,OFF,TIME,5,GATE_NCYC,NCYC"
 SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,DIR,UP"
 
 
@@ -192,6 +193,11 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (f"{SWEPT},SYM,1.2e-47,CARR,W", {"sweep_stop": 4e7, "sweep_mode": "manual"}),
         (f"{SWEPT},CARR,W".replace("DIR,UP", "DIR,"), {"sweep": None}),
         (SWEPT, {"sweep": None}),
+        (f"{GIVEN},CARR,W", {"burst_cycles": 5, "trigger_timer": 0.02}),
+        (f"{GIVEN},CARR,W".replace("02S,", "02,"), {"burst": None}),
+        (f"{GIVEN},CARR,W".replace("TIME,5", "TIME,5e3"), {"burst": None}),
+        (GIVEN, {"burst": None}),
+        ("C1:BTWV STATE,ON,PLRT,POS,CARR,W", {"burst_mode": "gated"}),  # noise
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
         ("C1:CMBN", {"combined": None}),
     ],
@@ -242,7 +248,10 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ({"mode": AM}, None, "modulation is on", None),
         ({"mode": SWEEP}, (-2, 2), None, None),
         ({"mode": SWEEP, "sweep_source": "EXT"}, None, "a sweep is on that a", None),
-        ({"mode": BURST, "burst_source": "EXT"}, None, "a burst is on", None),
+        ({"mode": BURST}, (-2, 2), None, None),
+        ({"mode": BURST, "burst_source": "EXT"}, None, "a signal at the rear", None),
+        ({"mode": BURST, "burst_gated": True}, None, "as a gate is open", None),
+        ({"mode": BURST, "burst_cycles": None}, None, "that never ends", None),
         ({"shape": "NOISE"}, None, "how high noise goes", None),
         ({"shape": "ARB"}, None, "how high arb goes", None),
         ({"combined": True}, None, "other channel's signal", "CH1's Wave Combine"),

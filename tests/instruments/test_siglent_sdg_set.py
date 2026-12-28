@@ -57,6 +57,14 @@ OTHERS = "LOAD,50 STATE,ON TRSR,INT DIR,UP START,9 STOP,99"
 HIGH, SINE = SWEPT | of(sweep_stop=25e6), of(shape="sine")
 ENDS = "WVTP,SINE FRQ,1000 AMP,15"
 UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
+EACH, FIVE = of(mode=BURST), of(burst=True, burst_cycles=5)
+TEN, MANUAL = EACH | of(burst_cycles=10, burst_period=0.02), of(burst_source="MAN")
+AGAIN = of(burst_gated=True, burst_source="EXT", burst_cycles=None, phase=90.0)
+AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,INT STPS,0 PRD,0.1"
+ASKED, PLAIN = of(trigger_source="manual"), of(burst_mode="triggered")
+FASTER = of(frequency=1e4, burst_cycles=100, trigger_timer=0.0101)
+SLOWER = of(frequency=100.0, burst_cycles=9, trigger_timer=0.1)
+ITSELF = of(trigger_source="timer", trigger_timer=0.0011, burst_cycles=1)
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
     ("CH1", {}, of(amplitude=12.345702), "AMP,12.345702", {}),  # it shows six digits
@@ -89,6 +97,19 @@ SETTINGS = [
     ("CH1", HIGH, of(frequency=1e3, amplitude=15.0) | SINE, ENDS, of(mode=None)),
     ("CH1", HIGH, of(sweep=False, amplitude=15.0), "STATE,OFF AMP,15", {}),
     ("CH1", {}, of(shape="dc", sweep=False), "WVTP,DC STATE,OFF", {}),
+    ("CH1", {}, FIVE | ASKED, "STATE,ON STPS,0 TRSR,MAN TIME,5", MANUAL),
+    ("CH2", AGAIN, of(burst=True, trigger_timer=0.1), AGAINS, of(phase=0.0)),
+    ("CH1", SLOW, of(burst=True) | PLAIN, "STATE,ON GATE_NCYC,NCYC", EACH),
+    # The timer fits the cycles at every step, or the generator would lengthen it for good.
+    ("CH1", TEN, FASTER, "FRQ,10000 TIME,100 PRD,0.0101", {}),
+    ("CH1", TEN, SLOWER, "PRD,0.1 TIME,9 FRQ,100", {}),
+    ("CH1", TEN | MANUAL, ITSELF, "TRSR,INT TIME,1 PRD,0.0011", {}),
+    ("CH1", TEN, of(burst=False, frequency=9.0), "STATE,OFF FRQ,9", {}),
+    ("CH1", TEN, of(shape="ramp", frequency=9.0), "WVTP,RAMP FRQ,9", of(mode=None)),
+    # Either one's OFF would end the other.
+    ("CH1", SWEPT, of(burst=True, sweep=False), "STATE,OFF STATE,ON STPS,0", EACH),
+    ("CH1", TEN, WIDE | of(burst=False), "STATE,OFF STATE,ON STOP,9000", SWEPT),
+    ("CH1", TEN, of(sweep=False, burst_cycles=2), "TIME,2", EACH),
 ]
 
 
@@ -104,7 +125,10 @@ async def test_settings_go_out_one_by_one_and_read_back(
         assert not found.error and found.data["unexpected"] == [], found.text
         assert [m.split()[1] for m in sent(r)] == messages.split()
         held, settings = vars(r.sim.channels[name]), found.data["after"]["settings"]
-        assert ("ended CH1's sweep" in found.text) is ("mode" in holds)
+        mode = holds.get("mode", held["mode"])
+        ended = "The new waveform ended CH1's" in found.text
+        assert held["mode"] == mode and ended is ("mode" in holds and mode is None)
+        holds = {key: value for key, value in holds.items() if key != "mode"}
         assert {key: held[key] for key in holds} == pytest.approx(holds)
         asked = change | ({"phase": 1.5 * math.pi} if "phase" in change else {})
         assert {key: settings[key] for key in asked} == pytest.approx(asked)
@@ -168,6 +192,23 @@ REFUSED = [
     ("CH1", {}, WIDE | of(shape="ramp", sweep_stop=2e6), "up to 1000000 Hz, not 2"),
     ("CH1", SLOW, of(sweep=True), "The shape pulse has no sweep"),
     ("CH1", of(amplitude=15.0), WIDE | of(sweep_stop=3e7), "above 20 MHz, not 15"),
+    ("CH1", {}, FIVE | of(trigger_timer=1e-3), "at least 0.005001 s"),
+    ("CH1", {}, FIVE | of(burst_cycles=11), "Only the burst was set."),
+    ("CH1", TEN, of(trigger_timer=0.01), "at least 0.01001 s"),
+    ("CH1", TEN, of(burst_cycles=20), "20 cycles at 1000 Hz"),
+    ("CH1", TEN, of(frequency=400.0), "10 cycles at 400 Hz"),
+    ("CH1", TEN, of(frequency=0.001), "at least 0.002 Hz"),
+    ("CH1", TEN, of(phase=1.0), "A burst starts at phase 0"),
+    ("CH1", TEN | MANUAL, of(trigger_timer=1.0), 'Give trigger_source="timer" too'),
+    ("CH1", TEN, of(sweep=True), "can't be on together"),
+    ("CH1", SWEPT, FIVE, "can't be on together"),
+    ("CH1", {}, WIDE | FIVE, "can't be on together"),
+    ("CH1", {}, of(trigger_timer=1.0), "Give burst=True with trigger_timer"),
+    ("CH1", {}, FIVE | of(shape="dc"), "The shape dc has no burst"),
+    ("CH1", TEN, of(trigger_source="external"), "only timer and manual"),
+    ("CH1", TEN, of(burst_mode="gated"), "only triggered"),
+    ("CH1", TEN, of(burst_cycles="infinite"), "only a number"),
+    ("CH1", TEN, of(burst_delay=1.0), "Leave it out"),
 ]
 
 
@@ -185,6 +226,8 @@ async def test_what_it_would_cut_off_or_hasnt_got_is_refused_first(
         assert found.error and why in found.text, found.text
         only = ["C1:BSWV WVTP,PULSE"] if "Only the shape" in why else []
         only += ["C1:SWWV STATE,ON"] * ("Only the sweep" in why)
+        if "Only the burst" in why:
+            only = ["C1:BTWV STATE,ON", "C1:BTWV STPS,0"]
         assert sent(r) == only and (only or vars(r.sim.channels[name]) == before)
 
 
@@ -254,10 +297,11 @@ def couple(r, how):
 
 
 COUPLED = ["tracking", "frequency", "amplitude", "phase", "CH2 combined", "unread"]
-FOUND = [of(mode=AM), SWEPT | OTHER, of(mode=BURST), of(harmonics=True)]
+FOUND = [of(mode=AM), SWEPT | OTHER, of(harmonics=True), EACH | of(burst_source="EXT")]
+FOUND += [EACH | of(burst_gated=True), EACH | MANUAL | of(burst_cycles=None)]
 FOUND += [of(shape="NOISE"), of(inverted=True, offset=1.0), of(combined=True)]
 SINCE = [of(amplitude=6.0), of(load=50, amplitude=9.0), of(frequency=2e3), of(on=True)]
-SINCE += [SWEPT]
+SINCE += [SWEPT, EACH]
 
 
 @pytest.mark.parametrize("since", [*COUPLED, *FOUND, *SINCE], ids=str)
@@ -340,6 +384,11 @@ LIVE = [
     (SWEPT, of(sweep=False), "Turn CH1 off to change its sweep"),
     ({}, WIDE, "Turn CH1 off to change its sweep"),
     (SWEPT, of(frequency=9.0), "Give sweep_start and sweep_stop, or"),
+    (TEN, of(burst_cycles=2, trigger_timer=0.003), "TIME,2 PRD,0.003"),
+    (TEN, of(burst=False), "Turn CH1 off to change its burst"),
+    ({}, FIVE, "Turn CH1 off to change its burst"),
+    (TEN, ASKED, "Turn CH1 off to change its trigger_source"),
+    (TEN, of(frequency=400.0), "10 cycles at 400 Hz"),
 ]
 
 
@@ -366,49 +415,85 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         assert not r.sim.channels["CH1"].on
 
 
-async def test_a_sweep_is_approved_in_words_and_sent_on_request(tmp_path, monkeypatch):
+CLOCK = of(shape="pulse", frequency=1e4, high=3.3, low=0.0) | FIVE | ASKED
+CLOCK |= of(pulse_duty=50.0)
+WORDS = "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"
+WORDS += " 0 V: peaks −2 V to +2 V at High Z"
+CLOCKS = "pulse 10 kHz, 5 cycles on request, 3.3 Vpp, offset 1.65 V: peaks +0 V to"
+CLOCKS += " +3.3 V at High Z"
+
+
+@pytest.mark.parametrize(
+    "mode,asked,words,itself",
+    [
+        (SWEEP, ONCE, WORDS, "in 0.5 s, "),
+        (BURST, CLOCK, CLOCKS, ", 5 cycles every 0.01 s, "),
+    ],
+)
+async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
+    tmp_path, monkeypatch, mode, asked, words, itself
+):
     async with sdg_rig(tmp_path, monkeypatch) as r:
-        one = r.sim.channels["CH1"]
+        one, name = r.sim.channels["CH1"], "sweep" if mode == SWEEP else "burst"
         found = await r.call("gen_trigger", channel="CH1")
-        assert "no sweep that waits for a trigger" in found.text and sent(r) == []
-        await r.call("gen_configure", channel="CH1", **ONCE)
+        assert "no sweep or burst that waits" in found.text and sent(r) == []
+        await r.call("gen_configure", channel="CH1", **asked)
+        sent(r)
         given = await approved(r, "output_on", channels=["CH1"])
-        assert given["expect"]["CH1"] == (
-            "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"
-            " 0 V: peaks −2 V to +2 V at High Z"
-        )
-        assert "symmetry, sweep and pulse settings may change" in given["notes"][1]
-        # The same ends, but by itself.
-        r.sim.panel_set("CH1", sweep_source="INT")
+        assert given["expect"]["CH1"] == words
+        assert "symmetry, sweep, burst and pulse settings may" in given["notes"][1]
+        rests = "Between bursts CH1 stands still at one level of its signal,"
+        rests += " which can be its highest."
+        assert (rests in given["notes"]) is (mode == BURST)
+        # The same, but by itself.
+        r.sim.panel_set("CH1", **{f"{name}_source": "INT"})
         assert (await r.call("gen_output_on", **given)).error and not one.on
-        r.sim.panel_set("CH1", sweep_source="MAN")
+        by_itself = await approved(r, "output_on", channels=["CH1"])
+        assert itself in by_itself["expect"]["CH1"]
+        found = await r.call("gen_trigger", channel="CH1")
+        assert f"has a {name}, but not one that waits" in found.text and sent(r) == []
+        r.sim.panel_set("CH1", **{f"{name}_source": "MAN"})
         r.sim.panel_output("CH1")  # not by this session, so its sweep isn't either
         found = await r.call("gen_trigger", channel="CH1")
-        assert "no current approval" in found.text and not one.sweeps
+        assert "no current approval" in found.text and sent(r) == []
         r.sim.panel_output("CH1")
-        assert not (await r.call("gen_output_on", **given)).error
-        r.sim.panel_set("CH2", mode=SWEEP, sweep_source="MAN", on=True)  # not by us
+        found = await r.call("gen_output_on", **given)
+        assert not found.error and (rests in found.text) is (mode == BURST)
+        # The other channel's isn't ours.
+        r.sim.panel_set("CH2", mode=mode, on=True, **{f"{name}_source": "MAN"})
         sent(r)
         r.sim.triggers_both = True
         found = await r.call("gen_trigger", channel="CH1")
         assert "may start both of gen's channels" in found.text and sent(r) == []
         r.sim.triggers_both = False
         assert not (await r.call("gen_trigger", channel="CH1")).error
-        assert sent(r) == ["C1:SWWV MTRIG"] and one.sweeps == 1 and one.on
+        assert sent(r) == [f"C1:{mode[0]} MTRIG"] and one.on
+        assert (one.sweeps, one.bursts) == ((1, 0) if mode == SWEEP else (0, 1))
+
+
+SLOWLY = of(sweep_time=2.0, sweep_spacing="logarithmic"), "sweep_spacing", "SWMD,LOG"
+OFTEN = of(burst_cycles=9, trigger_timer=0.0095), "trigger_timer", "TIME,9 PRD,0.0095"
 
 
 @pytest.mark.parametrize("live", [False, True])
-async def test_a_sweep_that_somebody_ends_is_told(tmp_path, monkeypatch, live):
-    """What's sent after that is thrown away without a word."""
+@pytest.mark.parametrize(
+    "panel,change,name,messages,then",
+    [(SWEPT, *SLOWLY, of(mode=None)), (TEN, *OFTEN, of(burst_cycles=12))],
+)
+async def test_what_somebody_undoes_of_a_sweep_or_burst_is_told(
+    tmp_path, monkeypatch, live, panel, change, name, messages, then
+):
+    """What's sent of one that's off is thrown away without a word, and a timer that's too
+    short for the cycles gets longer."""
     async with sdg_rig(tmp_path, monkeypatch) as r:
-        r.sim.panel_set("CH1", mode=SWEEP)
+        r.sim.panel_set("CH1", **panel)
         if live:
             await turned_on(r, "CH1")
-        r.tap.before = lambda sent: "SWMD" in sent and r.sim.panel_set("CH1", mode=None)
-        change = of(sweep_time=2.0, sweep_spacing="logarithmic")
+        last = messages.split()[-1]
+        r.tap.before = lambda sent: last in sent and r.sim.panel_set("CH1", **then)
         found = await r.call("gen_configure", channel="CH1", **change)
-        assert found.error and "sweep_spacing" in found.text, found.text
-        assert sent(r) == ["C1:SWWV SWMD,LOG"]
+        assert found.error and f"{name} " in found.text, found.text
+        assert [m.split()[1] for m in sent(r)] == messages.split()
 
 
 async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeypatch):

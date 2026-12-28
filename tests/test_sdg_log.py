@@ -6,7 +6,7 @@ from conftest import FakeClock
 from sdg_log import SDGLog
 
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.siglent_sdg import AM, SWEEP, SimSiglentSDG
+from beamfind.sim.siglent_sdg import AM, BURST, SWEEP, SimSiglentSDG
 from beamfind.transports.base import ReplyContract, ReplyKind
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from tests.scope.conformance import DeviceTap
@@ -14,7 +14,9 @@ from tests.scope.conformance import DeviceTap
 LEVELS = {"high": 0.6, "low": -0.6}
 HIDDEN = [{"mode": AM}, {"harmonics": True}, {"combined": True}, {"shape": "NOISE"}]
 HIDDEN += [{"shape": "ARB"}, {"inverted": True, "offset": 0.05}]
-HIDDEN += [{"mode": SWEEP, "sweep_source": "EXT"}]
+HIDDEN += [{"mode": SWEEP, "sweep_source": "EXT"}, {"mode": BURST, "burst_gated": True}]
+HIDDEN += [{"mode": BURST, "burst_source": "EXT"}]
+HIDDEN += [{"mode": BURST, "burst_cycles": None}]
 
 
 class Story:

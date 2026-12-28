@@ -187,6 +187,12 @@ class TwoChannelGenerator(GeneratorDriver):
             )
             raise ToolError(f"Beamfind can't set {name} on this generator. {instead}")
         entry, argument = self.settings[name]
+        words = self.words.get(name, {str(value).lower()} - {"infinite"})
+        if name != "shape" and str(value).lower() not in words:
+            only = listed(list(words)) or "a number"
+            raise ToolError(
+                f"Beamfind can't set {name}={value} on this generator, only {only}."
+            )
         if name == "shape" and str(value).lower() not in self.words[name]:
             raise ToolError(
                 f"Beamfind can't set the shape {value} on this generator, only"
@@ -265,7 +271,7 @@ class TwoChannelGenerator(GeneratorDriver):
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
         """No step may be clipped on the way: the levels go ahead of a frequency that allows
-        less, and a pulse has to fit its period throughout."""
+        less, a pulse has to fit its period throughout, and a burst its timer."""
 
         def grows(name: str) -> bool:
             old = current.get(name)
@@ -280,8 +286,12 @@ class TwoChannelGenerator(GeneratorDriver):
         def place(name: str) -> int:
             if name in ("shape", "polarity"):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
-            if name == "sweep":
+            if name in ("sweep", "burst", "burst_mode", "trigger_source"):
                 return 1
+            if name == "trigger_timer":  # one that isn't known yet may be longer
+                return 1 if current.get(name) and grows(name) else 5
+            if name == "burst_cycles":
+                return 4 if grows(name) else 2
             if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):
                 return 8 if grows(name) else 1
             before = less if name in SWING else name == f"pulse_{held}" and up
