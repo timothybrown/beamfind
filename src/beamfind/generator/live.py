@@ -243,6 +243,42 @@ def _hertz(value: float) -> str:
     return f"{_number(value)} Hz"
 
 
+def _sweep(settings: Settings) -> str:
+    ends = f"{_hertz(settings['sweep_start'])} to {_hertz(settings['sweep_stop'])}"
+    time = settings["sweep_time"]
+    said = "an unknown time" if time is None else seconds_text(time)
+    words = [f"sweep {ends} in {said}"]
+    if settings["sweep_mode"] == "manual":
+        words[0] += " on request"
+    if settings["sweep_spacing"] != "linear":
+        words.append(settings["sweep_spacing"] or "unknown spacing")
+    if settings["sweep_direction"] != "up":
+        words.append(settings["sweep_direction"] or "unknown direction")
+    return ", ".join(words)
+
+
+def _fm(settings: Settings) -> str:
+    rate, shape = settings["fm_frequency"], settings["fm_shape"]
+    at = "an unknown frequency" if rate is None else _hertz(rate)
+    named = "" if shape == "sine" else f" ({shape or 'unknown shape'})"
+    return f"FM {_hertz(settings['fm_deviation'])} at {at}{named}".replace("_", " ")
+
+
+def _burst(settings: Settings) -> str:
+    cycles, how = settings["burst_cycles"], "on request"
+    if settings["trigger_source"] == "timer":
+        timer = settings["trigger_timer"]
+        how = f"every {seconds_text(timer)}" if timer else "at an unknown interval"
+    words = [f"{cycles} cycle{'s' * (cycles != 1)} {how}"]
+    count, delay = settings.get("burst_count", 1), settings.get("burst_delay", 0.0)
+    if count != 1:
+        words.append(f"{count or 'an unknown number of'} bursts for one trigger")
+    if delay != 0:
+        late = "an unknown time" if delay is None else seconds_text(delay)
+        words.append(f"delayed by {late}")
+    return ", ".join(words)
+
+
 def describe(
     row: GeneratorModelRow, settings: Settings, nominal: Levels, load: Load
 ) -> str:
@@ -251,9 +287,16 @@ def describe(
     names is read; its peaks are the displayed ones."""
     shape = settings.get("shape")
     parts = [str(shape)]
-    if shape != "dc" and isinstance(settings.get("frequency"), int | float):
+    modes = {key: word for key, word in _MODES if settings.get(key) is True}
+    if row.names_modes and modes.pop("sweep", None):
+        parts.append(_sweep(settings))
+    elif shape != "dc" and isinstance(settings.get("frequency"), int | float):
         parts[0] += f" {_hertz(settings['frequency'])}"
-    modes = [word for key, word in _MODES if settings.get(key) is True]
+    if row.names_modes and modes.pop("fm", None):
+        parts.append(_fm(settings))
+    if row.names_modes and modes.pop("burst", None):
+        parts.append(_burst(settings))
+    modes = [*modes.values()]
     if settings.get("noise_add") is True:
         modes.append("noise added")
     if modes:
@@ -279,11 +322,15 @@ def timer_note(
 
 
 def envelope_note(
-    row: GeneratorModelRow, channel: str, envelope: Levels, load: Load
+    row: GeneratorModelRow,
+    channel: str,
+    envelope: Levels,
+    load: Load,
+    settings: Settings,
 ) -> str:
     return (
-        f"Within {format_range(row, channel, envelope, load)}, {row.may_change} may"
-        " change without asking."
+        f"Within {format_range(row, channel, envelope, load)},"
+        f" {row.may_change_now(settings)} may change without asking."
     )
 
 
@@ -296,14 +343,16 @@ def approval_notes(
     *,
     change: bool = False,
     link: str = "USB",
+    settings: Mapping[str, Settings] | None = None,
 ) -> list[str]:
     """The consequence lines a turn-on or a live change is approved with: each
     channel's timer and envelope, then each output that is always live. ``link`` is what
-    lies between them and the computer."""
+    lies between them and the computer, and ``settings`` what each channel shows."""
     lines = []
     for channel, envelope in envelopes.items():
         lines.append(timer_note(channel, timer_s, change=change, link=link))
-        lines.append(envelope_note(row, channel, envelope, loads[channel]))
+        shows = (settings or {}).get(channel, {})
+        lines.append(envelope_note(row, channel, envelope, loads[channel], shows))
     lines.extend(f"{line}." for line in always_live)
     return lines
 

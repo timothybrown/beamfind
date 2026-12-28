@@ -72,6 +72,12 @@ class GeneratorHooks(ABC):
         approval say it, and the peaks still count as known."""
         return None
 
+    # untested: sdg-burst-rests
+    def rests(self, channel: str, settings: Settings) -> str | None:
+        """What a channel that's on gives while its signal waits, in a sentence that names
+        it, or None. Each approval and the result of a turn-on say it."""
+        return None
+
     def coupling(self, ctx: SequenceContext) -> str | None:
         """What makes a change of one channel reach another one now, in one sentence that
         also says how to end it, or None. If it can't be read, say that. The status shows
@@ -82,6 +88,11 @@ class GeneratorHooks(ABC):
     @abstractmethod
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
         """Preflight the command and return the normalized value that will be sent."""
+
+    def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
+        """The one of ``changes`` that brings values of its own, so that the rest can only
+        be judged and put in order once it's read, or None."""
+        return "shape" if self.waveform_first and "shape" in changes else None
 
     def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
         """Whether only "high" or only "low" can go out first when both change, or None if

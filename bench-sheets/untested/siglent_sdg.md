@@ -89,11 +89,18 @@
 - **What settles it:** The sheet, part 7, on Linux.
 - **If it turns out fine:** Once it ran well on several, take the warnings off the pages and out of the Siglent's section in `src/beamfind/guides/setup.md`, which has no tag, and offer both links alike. Take the first half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and look at `no_class_requests` again. In `reached_by`, `untried=True` goes for each link that the sheet has run over, the network too.
 
+## sdg-output-word
+
+- **What we do:** In the answer to `OUTP?`, only what the guide shows counts, and `POWERON_STATE`, which newer firmware added. With any other word in it the output reads `unknown`, also behind an OFF, and a note shows the generator's whole answer. Nothing is set or turned on then. A turn-off goes out, but it can't be confirmed.
+- **What isn't known:** Whether newer firmware adds another word there, and what it means.
+- **What settles it:** No step. An answer from a real one, in that note.
+- **If it turns out fine:** Add that word to `_OUTPUT` by its name, once we know what it means. Never let an unknown one pass behind an OFF: it could mean that the output is live all the same.
+
 ## sdg-usb-ids
 
 - **What we do:** Each of the three USB IDs stands for all five models.
 - **What isn't known:** Which model has which. Owners saw two of them on an SDG2122X, `1102` and `ee38`.
-- **What settles it:** The sheet, step 17, which writes them down.
+- **What settles it:** The sheet, step 20, which writes them down.
 - **If it turns out fine:** Say in INSTRUMENTS.md which model was seen with which. Once every model has been seen with one ID only, correct `_ROWS`, and `rows_for_pid` can go.
 
 ## sdg-rear-sockets
@@ -102,3 +109,61 @@
 - **What isn't known:** Whether they give anything then, and how many volts. The manuals don't say that turning an output off stops them. For a high level on Aux In/Out, the data sheet has only the least, 3.8 V (DS p. 12).
 - **What settles it:** The sheet, step 14.
 - **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`, on the pages, and where there's no tag: in README.md, and in the Siglent's section in `src/beamfind/guides/setup.md`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.
+
+## sdg-sweep-peaks
+
+- **What we do:** With a sweep on, the peaks count as those of the plain signal.
+- **What's known:** An owner's SDG2122X (2.01.01.23R8) gave 1.03 to 1.04 V from peak to peak for 1 Vpp, from 1 kHz to 1 MHz, up and down, linear and logarithmic, by itself and on request. Our AFG2021 kept its peaks too.
+- **What isn't known:** Whether that holds above 1 MHz and for the other models, and what the output gives while a sweep waits for its trigger.
+- **What settles it:** The sheet, step 17.
+- **If it turns out fine:** Take the point off the page. If the signal goes past its levels, let `peaks_unknown` name the sweep again.
+
+## sdg-sweep-off-only
+
+- **What we do:** The sweep's switch, and whether it waits for a trigger, change only while the channel is off.
+- **What isn't known:** What comes out as they change. The sweep comes on with the settings that it had last, which nobody has approved. No level is among them.
+- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times.
+- **If it turns out fine:** Take `sweep_mode` out of `off_only`, and off the page. The switch stays there.
+
+## sdg-sweep-first
+
+- **What we do:** The sweep goes on first, and only then its start, stop, time, spacing and source go out.
+- **What isn't known:** Which firmware throws away what's sent before. One owner's SDG2042X did, on 2.01.01.38R4. Another one's took it, on 2.01.01.23R7.
+- **What settles it:** No step yet, and nothing hangs on it: this order suits both.
+- **If it turns out fine:** Nothing to do. Take the entry out once an SDG1000X has been seen.
+
+## sdg-burst-rests
+
+- **What we do:** While a burst is on, each approval and the turn-on's result say that the output stands still at one level of its signal between two bursts, which can be its highest. The page says it too.
+- **What isn't known:** Which level that is, for a sine, a square and a pulse. An owner's SDG2122X (2.01.01.23R8) waited at 0 V with a sine without an offset. For a square and a pulse, neither the guide nor an owner says. It should always be inside the peaks.
+- **What settles it:** The sheet, step 18.
+- **If it turns out fine:** Say in the approval which level it is, or leave the line out for a waveform that waits at its offset or its low level.
+
+## sdg-burst-timer
+
+- **What we do:** Beamfind refuses a timer that's shorter than the cycles and 0.99 µs. A generator that lengthens one all the same ends the call with "did not read back as requested".
+- **What isn't known:** Whether the manual's formula is exact, and whether more cycles or a lower frequency lengthen the timer as well. One owner's SDG2042X lengthened one by the formula, with a gate. A delay doesn't lengthen it: the same owner asked for one longer than the timer, and the delay was cut.
+- **What settles it:** The sheet, step 18, last part.
+- **If it turns out fine:** Nothing to do. If less is needed, take the 0.99 µs out of `_burst_problem`.
+
+## sdg-burst-set-back
+
+- **What we do:** As a burst comes on, Beamfind sets the number of bursts for one trigger to 1 and the delay to 0, each only if the generator shows more. If it shows more all the same, the status and the approval say so.
+- **What isn't known:** Whether newer firmware takes `COUNT`, as the guide has it (PG p. 47), for what its answer calls `COUNTER`. An owner's older SDG2042X ignored it and showed no such number. The same one took a delay of 0 as 0.68 µs.
+- **What settles it:** No step yet. With newer firmware and nothing connected: at the panel, a burst of 5 cycles that waits, with a Burst Counter of 3 and a delay of 1 ms, and the burst off again. Then `gen_configure(channel="CH1", burst=True)`. What does the screen show for both?
+- **If it turns out fine:** Nothing to do. If the counter stays at 3, send it by its other name, or say on the page that the person sets it back.
+
+## sdg-trigger-both
+
+- **What we do:** Before each trigger, Beamfind asks whether one trigger starts both channels, and sends none if so.
+- **What isn't known:** Whether that holds for a sweep too. The guide (p. 60) doesn't say, and somebody's notes on newer firmware have it for bursts only. Where the setting is at the panel is from those notes too.
+- **What settles it:** No step yet. With newer firmware on an SDG2000X: both channels with a burst that waits, the setting on, and one press of the Trigger softkey. Then the same with a sweep.
+- **If it turns out fine:** Keep it for bursts, and take it off for sweeps if the second channel stays still.
+
+## sdg-fm-peaks
+
+- **What we do:** With FM on, the peaks count as those of the plain signal. The highest frequency that it reaches decides whether the levels halve.
+- **What's known:** An owner's SDG2122X (2.01.01.23R8) gave 2.05 V from peak to peak for 2 Vpp with 10 kHz and a deviation of 2 kHz. With 100 kHz at 1 Vpp it gave 1.03 V, the same with a deviation of 0 and of 50 kHz.
+- **What isn't known:** Whether that holds for the other models and firmware, and whether a real one halves its levels by the frequency that it reaches or by the plain one. We take the stricter.
+- **What settles it:** The sheet, step 19, for the first. For the second there's no step yet: at the generator, 19 MHz with 15 Vpp and FM with a deviation of 2 MHz. Does the amplitude on the screen change?
+- **If it turns out fine:** Take the point off the page. If the signal goes past its levels, let `peaks_unknown` name FM again.

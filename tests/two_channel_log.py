@@ -16,6 +16,8 @@ The rules are the check's own but for these:
   not.
 - **G2 takes no approval for what a setting for the other channel moves,** even inside it.
 - **G1 and G2 take none for a channel that gives more than its levels say** (``hides_more``).
+- **G2 also finds what a family's programs may never change on a live output**
+  (``off_only``), approved or not.
 - **G6 counts an output that came on after it was read off,** by whatever turned it on, and
   one that a setting for the other channel reached. In ``bench_status`` the first is an old
   "last read off" with a newer time than the turn-on.
@@ -91,6 +93,8 @@ class ChannelChecker(_Checker):
 
 class TwoChannelLog(GeneratorLog):
     """The logs of both channels of one simulator, and their checks."""
+
+    off_only: frozenset[str] = frozenset()  # by the simulator's names
 
     def __init__(self, sim: Any, unit: str, *, serial: str, wall: Any) -> None:
         self.sim, self.unit, self.serial, self.wall = sim, unit, serial, wall
@@ -260,4 +264,11 @@ class TwoChannelLog(GeneratorLog):
         for channel, check in self._checks.items():
             found += [f"{channel}: {finding}" for finding in check.findings]
             check.findings.clear()
+        on = dict.fromkeys(self.sim.channels, False)
+        for event in self.sim.log:
+            if event.detail == "on" and event.kind == "change":
+                on[event.channel] = event.new
+            live = event.origin == "remote" and on.get(event.channel)
+            if live and event.detail in self.off_only:
+                found.append(f"{event.channel}: G2 {event.detail} went out while on")
         return found

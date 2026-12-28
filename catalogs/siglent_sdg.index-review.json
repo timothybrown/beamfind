@@ -1,6 +1,6 @@
 {
-  "alphabetical": 62,
-  "group_tables": 62,
+  "alphabetical": 82,
+  "group_tables": 82,
   "corrections": {},
   "only_in_alphabetical": [],
   "only_in_group_tables": [],
@@ -9,7 +9,7 @@
   "checked": "2026-12-27",
   "notes": {
     "method": "Written by hand from the text of Siglent's SDG Series Programming Guide PG02_E05C, chapter 3 (pp. 12 to 133). Each page is the one printed at the foot, where the command's syntax or the parameter stands. A script wrote the files.",
-    "scope": "Only what the guide gives for the SDG2000X or the SDG1000X. Left out are CHDR (p. 14), the I/Q commands (pp. 134 to 140), and what it gives for the SDG7000A alone, but for KEY (p. 59): the SWEep tree, the counter, sequences, the digital channels, frequency hopping, FILTer, the output skew, date and time, POWER:ON:MODE and the files. Left out too are the parameters of BSWV that are for other series. NOISE_ADD, OUT_BOTHCH and MAX_OUTPUT_AMP (pp. 15 to 17) are in, though the guide has no word on which series take the first and the last.",
+    "scope": "Only what the guide gives for the SDG2000X or the SDG1000X. Left out are CHDR (p. 14), the I/Q commands (pp. 134 to 140), and what it gives for the SDG7000A alone, but for KEY (p. 59): the SWEep tree, the counter, sequences, the digital channels, frequency hopping, FILTer, the output skew, date and time, POWER:ON:MODE and the files. Left out too are the parameters of BSWV that are for other series, and those of SWWV and BTWV that Beamfind doesn't set. NOISE_ADD, OUT_BOTHCH and MAX_OUTPUT_AMP (pp. 15 to 17) are in, though the guide has no word on which series take the first and the last.",
     "headers": "As the syntax lines print them, with a parameter of OUTPut and BaSic_WaVe behind its command. The guide's own index (pp. 185 to 187) has the short form of each, and the catalog's patterns are those.",
     "discrepancies": "The guide prints MODE's answer as PHASELOCKED (p. 132), and owners read PHASE-LOCKED. Its answer to MDWV? has the type before STATE (p. 24), and owners read it after. Its answer to HARM? starts with a comma (p. 131), which some firmware leaves out."
   }

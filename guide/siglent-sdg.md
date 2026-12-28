@@ -59,7 +59,7 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 - **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator. A higher frequency can change it, and then the result lists `square_duty` under `side_effects`.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. It keeps its width when the frequency changes. While the channel is on, give `pulse_width` along with a higher frequency.
 - **`phase`** is in radians. The generator takes it only while Utility > Mode says Phase-locked (UM p. 125).
-- **Not supported yet:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms. If the generator says that one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
+- **Not supported yet:** modulation other than FM, harmonics, noise, stored and your own waveforms. If the generator says that one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
 
 ## Two channels
 
@@ -71,6 +71,65 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 - **Output Setup**, **Wave Combine** for the two channels on one output (UM p. 109). Both have to say CH1 and CH2 alone.
 
 **A new frequency on one channel starts the other one's waveform again** in the Phase-locked mode (UM p. 124), which these generators start in. The levels stay. If CH2 is a clock for something, set CH1's frequency first.
+
+## Sweep the frequency
+
+A sweep takes a sine, a square or a ramp from one frequency up to another, to see what a filter, a speaker or a tuned circuit does on the way. Set it while the channel is off:
+
+```text
+gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, sweep=True, sweep_start=100, sweep_stop=10000, sweep_time=1)
+```
+
+- **By itself or one at a time.** It starts again after each one, unless you ask for `sweep_mode="manual"`. Then it waits, and `gen_trigger(channel="CH1")` sends one, so that a scope catches it. Once you've approved the turn-on, that asks you nothing more.
+- **`sweep_spacing`** is `"linear"` or `"logarithmic"`, and `sweep_time` goes from 1 ms to 500 s.
+- **It only goes up.** `sweep_stop` can be as high as that waveform goes, and it counts for the levels: above 20 MHz, or 10 MHz on an SDG1000X, there's half as much.
+- **While the channel is on,** the start, the stop, the time and the spacing can change. The sweep itself goes on or off only while the channel is off, since it comes back with the settings that it had last. Look at them in the result. <!-- untested: sdg-sweep-off-only -->
+- **While it's on, the start and the stop set the frequency.** Beamfind refuses a plain `frequency` then. The status shows the middle of the two there.
+- **A new waveform ends the sweep.** The result says so. Give `sweep=True` along with it to keep it.
+- **Give the levels along with the sweep, or look at them in the result.** It comes on with the stop that it had last. If that was above 20 MHz (10 MHz), the generator may cut levels that were set before. The result then says to what, and you set them again.
+- **The voltage should stay inside the levels all the way.** On one owner's SDG2122X it did, from 1 kHz to 1 MHz: 1.04 V from peak to peak for 1 Vpp. We haven't measured it on another one. <!-- untested: sdg-sweep-peaks -->
+
+A sweep that a signal at the back starts isn't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
+
+## Send a few cycles at a time
+
+A burst is a number of cycles and then a pause: a handful of pulses to clock a chip by hand, or a short train again and again, so that a scope's picture stands still. Set it while the channel is off:
+
+```text
+gen_configure(channel="CH1", shape="pulse", frequency=10000, pulse_duty=50, high=3.3, low=0, burst=True, burst_cycles=5, trigger_source="manual")
+```
+
+- **One at a time or by itself.** It waits, and `gen_trigger(channel="CH1")` sends one burst. Once you've approved the turn-on, that asks you nothing more. With `trigger_source="timer"` one comes by itself every `trigger_timer` seconds. Without `trigger_source` a burst that comes on always waits, whatever it did last.
+- **Between two bursts the output stands still at one level of its signal.** With a sine, one owner's SDG2122X waited at its offset. For a square or a pulse we don't know: it can be the high level, for as long as nobody triggers it. So a 0 to 3.3 V clock may wait at 3.3 V. Each approval says that. <!-- untested: sdg-burst-rests -->
+- **Sine, square, ramp and pulse** can do it, from 2 mHz up to that waveform's highest frequency, with 1 to 1,000,000 cycles (EN02H and EN01I, p. 11). It always starts at phase 0, so the channel's phase goes to 0 with it, and the result lists `phase` under `side_effects`.
+- **One trigger is one burst, and it comes at once.** At the panel somebody can set a delay, and newer firmware can give several bursts for one trigger. As a burst comes on, Beamfind sets both back. If you change them while it's on, the status and the next approval say so.
+- **The timer** goes from 1 µs to 1000 s, and has to fit the cycles: at least their own length and 0.99 µs (UM p. 79). The generator would lengthen a shorter one and not say so. So Beamfind refuses it first and tells you the shortest that fits, also for more cycles or a lower frequency. <!-- untested: sdg-burst-timer -->
+- **While the channel is on,** the cycles, the timer and the frequency can change. The burst itself goes on or off only while the channel is off, and so does the choice between `"manual"` and `"timer"`.
+- **A sweep and a burst can't be on together.** To change over, give both in one call: `sweep=False, burst=True`.
+- **A new waveform ends the burst.** The result says so. Give `burst=True` along with it to keep it.
+
+A burst that a signal at the back starts, one that lasts as long as a gate is open, and one without an end aren't supported. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
+
+**On an SDG2000X, one trigger can be set to start both channels.** Beamfind sends no trigger then, since the other channel may be on without your approval. The setting should be under **Utility**, **CH Copy Coupling**. <!-- untested: sdg-trigger-both -->
+
+## Modulate the frequency
+
+With FM the frequency goes up and down around the one that you set, as in an FM radio's signal. Set it while the channel is off:
+
+```text
+gen_configure(channel="CH1", shape="sine", frequency=10700000, amplitude=0.1, offset=0, fm=True, fm_deviation=75000, fm_frequency=1000)
+```
+
+- **`fm_deviation`** is how far it goes up and down, and **`fm_frequency`** how often. `fm_shape` is `"sine"`, `"square"`, `"triangle"`, `"ramp"` or `"negative_ramp"`. What you leave out is as it was last used, so look at it in the result. Only noise or a stored waveform, which somebody chose at the panel, becomes a sine.
+- **Sine, square and ramp** can do it.
+- **The deviation can't be above the frequency,** and both together can't be above that waveform's highest (UM p. 58). `fm_frequency` goes up to 1 MHz, or 20 kHz on an SDG1000X (EN02H and EN01I, p. 10), and no higher than the frequency either: an owner's generator cut it there.
+- **The highest frequency that it reaches counts for the levels.** On an SDG2000X at 19 MHz, there's half as much with a deviation of 2 MHz as with none.
+- **While the channel is on,** the frequency, `fm_deviation` and `fm_frequency` can change. FM itself and its shape only change while the channel is off.
+- **A new waveform ends FM.** The result says so. Give `fm=True` along with it to keep it.
+- **A sweep, a burst and FM can't be on together.** To change over, give both in one call: `sweep=False, fm=True`.
+- **The voltage should stay inside the levels,** since only the frequency moves. On one owner's SDG2122X it did: 2.05 V from peak to peak for 2 Vpp, and the same with FM as without. We haven't measured it on another one. <!-- untested: sdg-fm-peaks -->
+
+FM that a signal at the back or the other channel moves isn't supported, and neither is AM or any other modulation. If one is on, Beamfind sets nothing on that channel and doesn't turn it on.
 
 ## What the peaks don't cover
 

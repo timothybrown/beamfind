@@ -7,6 +7,9 @@ from conftest import FakeClock
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
 
+ON, GIVES = "SWWV STATE,ON", "BTWV STATE,ON"
+VARY, FAR = "MDWV STATE,ON/MDWV FM", "BSWV FRQ,19000000/MDWV FM,DEVI,2000000"
+
 
 class Bench:
     def __init__(self, model="SDG2042X", **how):
@@ -83,16 +86,39 @@ def test_a_setting_in_a_hurry_is_lost_a_turn_off_too(first, runs, between):
         ("SDG2042X", "BSWV WVTP,PULSE/BSWV RISE,0.000000001", "RISE,8.4e-09S DLY,0"),
         ("SDG1032X", "BSWV WVTP,PULSE/BSWV WIDTH,0.00000001", "WIDTH,3.26e-08"),
         ("SDG2042X", "BSWV DUTY,20/BSWV WVTP,SQUARE", "DUTY,50"),  # not for a sine
+        # A sweep's middle is the frequency, and its stop counts for the levels.
+        ("SDG2042X", "SWWV STATE,ON/SWWV START,9000", "FRQ,1500HZ"),
+        ("SDG2042X", "SWWV STATE,ON/SWWV STOP,9/BSWV FRQ,700", "FRQ,700HZ"),
+        ("SDG2042X", "BSWV AMP,20/SWWV STATE,ON/SWWV STOP,30000000", "AMP,10V"),
+        ("SDG2042X", "BSWV FRQ,2000/SWWV STOP,9000", "FRQ,2000HZ"),
+        ("SDG2042X", "SWWV STOP,9000/SWWV STATE,ON", "FRQ,1000HZ"),
+        ("SDG2042X", f"{ON}/SWWV STOP,9000/BSWV WVTP,RAMP/{ON}", "FRQ,4750HZ"),
+        # A burst's timer always fits its cycles, and some parts do nothing beside others.
+        ("SDG2042X", f"BTWV TIME,5/{GIVES}", "PRD,0.01S STPS,0 TRSR,INT TIME,1"),
+        ("SDG2042X", f"{GIVES}/BTWV TIME,20", "PRD,0.02000099S TIME,20"),
+        ("SDG2042X", f"{GIVES}/BSWV FRQ,50/BSWV FRQ,99", "PRD,0.02000099S"),
+        ("SDG2042X", f"{GIVES}/BTWV TIME,INF/BTWV TRSR,INT", "TRSR,EXT TIME,INF"),
+        ("SDG2042X", f"{GIVES}/BTWV TRSR,MAN/BTWV PRD,1/BTWV TRSR,INT", "PRD,0.01S"),
+        ("SDG2042X", f"{GIVES}/BTWV TRSR,MAN/BTWV GATE_NCYC,GATE", "TRSR,INT PLRT,NEG"),
+        ("SDG2042X", f"{GIVES}/BTWV STPS,90/BTWV STATE,OFF/{GIVES}", "STPS,90 PHSE,90"),
+        # FM stays inside the waveform's frequencies, and what it goes up to halves the levels.
+        ("SDG2042X", "MDWV FM,DEVI,5/MDWV STATE,ON", "AM DEPTH,120"),
+        ("SDG2042X", f"{VARY}/MDWV FM,DEVI,5000", "FM FRQ,100HZ DEVI,1000HZ"),
+        ("SDG2042X", f"{VARY}/MDWV FM,FRQ,9000/BSWV FRQ,50", "INT,FRQ,50HZ,DEVI,50HZ"),
+        ("SDG2042X", f"BSWV AMP,20/{VARY}/{FAR}/MDWV FM,DEVI,5", "AMP,10V DEVI,5HZ"),
+        ("SDG2042X", f"{VARY}/MDWV STATE,OFF/MDWV STATE,ON", "FM SRC,INT"),
+        ("SDG2042X", f"{GIVES}/{ON}/BTWV TIME,2/{GIVES}/SWWV STATE,OFF", "STATE,OFF"),
     ],
 )
 def test_it_clips_without_a_word_and_what_was_clipped_stays(model, settings, shown):
     b = Bench(model)
     b.sim.loses = False
     b.tell(*(f"C1:{setting}" for setting in settings.split("/")))
-    answer = b.ask("C1:BSWV?")
+    asked = [word for word in ("BTWV", "MDWV") if word in settings] or ["BSWV"]
+    answer = b.ask(f"C1:{asked[0]}?")
     for part in shown.split():
         assert f",{part}," in f",{answer.partition(' ')[2]},", answer
-    assert not {e.kind for e in b.sim.log} - {"set", "change", "ask"}
+    assert not {e.kind for e in b.sim.log} - {"set", "change", "ask", "ignored"}
     assert b.ask("C2:BSWV?").startswith(
         "C2:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V"
     )
