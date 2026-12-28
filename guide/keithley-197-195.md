@@ -61,7 +61,7 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 - **dB is against 1 mW in 600 ohms,** unless somebody chose another impedance at a 197A's panel (197A p. 2-13). The meter doesn't tell.
 - **With a 195A's `filter` on,** nobody has checked yet that a reading has nothing in it from before the call. <!-- untested: keithley195-filter --> The filter also slows the next call, and so does the FILTER key: Beamfind first waits until a reading from before must be done.
 - **A 197A's diode test comes as DC volts on the 2V range,** with the drop in volts. The meter doesn't tell the two apart, so neither can Beamfind. You choose it with the ohms button, then the ones for 2k and 200k together.
-- **If a 195A's display stands still and it doesn't answer any more,** switch it off and on, once nothing is on its amps jack. An overload may freeze it at the first `dmm_measure` after it was switched on. A 197A froze in a similar way, until Beamfind left its trigger alone. <!-- untested: keithley195-overload-freeze -->
+- **If a 195A's display stands still and it doesn't answer any more,** switch it off and on, once nothing is on its amps jack. An overload may freeze it at the first `dmm_measure` after it was switched on. <!-- untested: keithley195-overload-freeze -->
 - **If no reading comes,** the meter is off, or it waits for a trigger that another program chose. The call ends within 10 s and says what to check.
 
 The 197's data logger and the 195A's buffer aren't supported. With a 195A in temperature Beamfind only listens, and `dmm_read` gives °C or °F.
