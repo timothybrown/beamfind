@@ -6,15 +6,17 @@ that's outside the data sheet's ranges, or that another setting would still cut 
 A family's row and these attributes say what differs: ``settings`` (each one's catalog entry
 and argument), ``words`` for a shape or polarity, ``high_z``, ``takes`` (what each waveform
 has), ``off_only`` (what waits until the output is off), ``not_peaks`` (its modes that go past
-the levels shown, and why), ``no_peaks`` (its waveforms without any), ``leaves`` (what's left
-to the panel) and ``menus`` (where its channels are coupled). With a ``pulse_hold`` of "duty" in its settings, a pulse keeps its duty
+the levels shown, and why), ``no_peaks`` (its waveforms without any), ``modes`` (what Beamfind
+sets of them), ``leaves`` (what's left to the panel) and ``menus`` (where its channels are
+coupled). With a ``pulse_hold`` of "duty" in its settings, a pulse keeps its duty
 cycle as the frequency changes, else its width."""
 
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
-from math import degrees, isclose, radians
+from decimal import ROUND_CEILING, Context, Decimal
+from math import degrees, inf, isclose, radians
+from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn
 
 from beamfind.catalog.model import Catalog, Form
@@ -38,7 +40,7 @@ SWING = {"amplitude", "offset", *ENDS}
 _FIRST = {"sweep", "burst", "burst_mode", "fm", "fm_source", "fm_shape"}
 # What else can read differently after a setting. A waveform has values of its own.
 MOVES = {
-    "shape": {"frequency", "phase", *SWING},
+    "shape": {"frequency", "phase", *SWING, "sweep", "burst", "fm", "modulation"},
     "frequency": {"pulse_width", "pulse_duty", "square_duty"},
     "amplitude": ENDS,
     "offset": ENDS,
@@ -46,12 +48,51 @@ MOVES = {
     "low": SWING,
     "pulse_width": {"pulse_duty"},
     "pulse_duty": {"pulse_width"},
+    "fm": {"modulation"},
+    # A sweep's middle is the plain frequency, and a burst's start the plain phase, as owners
+    # of a Siglent read.
+    "burst": {"phase"},
+    "sweep_mode": {"sweep_source"},
+    **{x: {"frequency", "square_duty"} for x in ("sweep", "sweep_start", "sweep_stop")},
 }
+# The modes that Beamfind sets, only one at a time, and the waveforms that they go with. The
+# others only take it off.
+_SWEPT = ("sine", "square", "ramp")
+MODES = {"sweep": _SWEPT, "burst": (*_SWEPT, "pulse"), "fm": _SWEPT}
+PARTS = {
+    "sweep": {f"sweep_{x}" for x in ("start", "stop", "time", "spacing", "mode")},
+    "burst": {"burst_mode", "burst_cycles", "trigger_source", "trigger_timer"},
+    "fm": {"fm_source", "fm_shape", "fm_frequency", "fm_deviation"},
+}
+_CALLED = {"sweep": "the sweep", "burst": "the burst", "fm": "FM"}
+# What an approval lets change beside the levels while one is on. The rest is refused then.
+_MAY_CHANGE = {
+    "sweep": "phase, symmetry and sweep settings",
+    "burst": "frequency, symmetry, burst and pulse settings",
+    "fm": "frequency, phase, symmetry and FM settings",
+}
+_ON_REQUEST = {
+    "sweep": 'sweep=True and sweep_mode="manual"',
+    "burst": 'burst=True and trigger_source="manual"',
+}
+_FITS = {"burst", "burst_cycles", "trigger_timer", "frequency"}  # one another
 _POLARITY_UNREAD = "The peaks aren't known, since the polarity couldn't be read."
 _INSTEAD = {
     "pulse_period": "Give the frequency.",
     "pulse_hold": "A pulse keeps its width when the frequency changes.",
+    **dict.fromkeys(("sweep_center", "sweep_span"), "Give sweep_start and sweep_stop."),
+    **dict.fromkeys(("sweep_hold", "sweep_return"), "Leave it out."),
 }
+
+
+def with_modes(
+    takes: Mapping[str, set[str]], modes: Mapping[str, tuple[str, ...]]
+) -> dict[str, set[str]]:
+    """What each waveform takes, with these modes and what belongs to them."""
+    return {
+        shape: has.union(modes, *(PARTS[m] for m in modes if shape in modes[m]))
+        for shape, has in takes.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -64,11 +105,21 @@ class TwoChannelRow(GeneratorModelRow):
     steps: tuple[tuple[float, float], ...]
     min_pulse_s: float
     min_edge_s: float
+    fm_max_hz: float  # the highest rate that FM has
     digits: ClassVar[int] = 6  # of a level that it shows
     hz_near: ClassVar[float] = 1e-9  # as what part of itself a frequency reads back
     # By how much one can be off at another load than 50 ohms and High Z
     odd_load_v: ClassVar[str] = "0"
     steps_halve_peak: ClassVar[bool]  # or else the highest peak stays
+    levels_live: ClassVar[bool]  # whether they may change while the output is on
+    burst_gap_s: ClassVar[float]  # what a burst's timer takes beside its cycles
+    sweeps_down: ClassVar[bool] = False  # with a start above the stop
+    fm_rate_below: ClassVar[bool]  # whether it stays below the waveform's frequency
+
+    def may_change_now(self, settings: Settings) -> str:
+        on = [what for mode, what in _MAY_CHANGE.items() if settings.get(mode)]
+        what = on[0] if on else "frequency, phase, symmetry and pulse settings"
+        return f"levels, {what}" if self.levels_live else what
 
     def step(self, hz: float) -> tuple[float, float]:
         """The last one that ``hz`` is above, or 0 Hz with the most that it gives."""
@@ -101,6 +152,9 @@ class TwoChannelGenerator(GeneratorDriver):
     # Where an inverted output's offset goes isn't known: why, for its two refusals. A family
     # that knows it has None.
     inverted_offset = None
+    modes = MappingProxyType({})  # those of MODES that Beamfind sets
+    # The channel and what it read right before its last mode came on.
+    _came_on = "", {}
 
     @property
     def _row(self) -> TwoChannelRow:
@@ -108,9 +162,33 @@ class TwoChannelGenerator(GeneratorDriver):
         assert isinstance(row, TwoChannelRow)
         return row
 
+    def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
+        """Another channel's signal counts as external, and a source that wasn't asked for as
+        unknown."""
+        found, own = {}, (None, "internal", "timer", "manual")
+        settings = settings | {"burst_source": settings.get("trigger_source")}
+        for mode in ("modulation", "sweep", "burst"):
+            source = settings.get(f"{mode}_source")
+            unread = settings.get(mode) is None or (settings[mode] and source is None)
+            found[mode] = None if unread else source not in own
+        return found
+
     def peaks_unknown(self, settings: Settings) -> str | None:
+        """A mode counts as staying inside the levels once its parts were read, unless a signal
+        at the rear panel starts it, or a burst has no end of its own."""
+        known = settings.copy()
+        # untested: sdg-sweep-peaks
+        if settings.get("sweep_mode"):
+            known["sweep"] = False
+        # untested: sdg-fm-peaks
+        if settings.get("fm"):
+            known["modulation"] = False
+        if settings.get("burst_mode"):
+            known["gated_burst"] = settings["burst_mode"] == "gated"
+            known["endless_burst"] = settings.get("burst_cycles") == "infinite"
+            known["burst"] = settings["trigger_source"] == "external"
         for name, what in self.not_peaks.items():
-            state = settings.get(name, False)
+            state = known.get(name, False)
             if state is None:
                 said = name.replace("_", " ")
                 return f"The peaks aren't known, since {said} couldn't be read."
@@ -180,6 +258,20 @@ class TwoChannelGenerator(GeneratorDriver):
             " Trigger it at its panel."
         )
 
+    def waiting(self, channel: str, settings: Settings) -> str:
+        """The mode that waits for a trigger, or a refusal."""
+        mode = "burst" if settings.get("burst") else "sweep"
+        if "manual" in (settings.get("sweep_mode"), settings.get("trigger_source")):
+            return mode
+        starts = [name for name in _ON_REQUEST if name in self.modes]
+        none = f"no {listed(starts, 'or')}"
+        there = f"a {mode}, but not one" if settings[mode] else none
+        raise ToolError(
+            f"{channel} has {there} that waits for a trigger. For one, use"
+            f" {self.unit.name}_configure with"
+            f" {', or '.join(_ON_REQUEST[name] for name in starts)}, while its output is off."
+        )
+
     # Settings
 
     def _argument(self, name: str, value: Setting) -> tuple[str, dict[str, Setting]]:
@@ -234,6 +326,11 @@ class TwoChannelGenerator(GeneratorDriver):
     ) -> set[str]:
         entry, args = self._argument(name, value)
         ctx.send(entry, {"n": int(channel[2:]), **args})
+        if name in self.modes and value:
+            self._came_on = channel, current
+        if name == "shape" and (ended := [m for m in self.modes if current[m]]):
+            what = _CALLED[ended[0]].removeprefix("the ")
+            ctx.note(f"The new waveform ended {channel}'s {what}.")
         return self.moves.get(name, set()) - {name}
 
     def display_error(self, name: str, settings: Settings) -> Decimal | None:
@@ -259,23 +356,52 @@ class TwoChannelGenerator(GeneratorDriver):
 
     def highest(self, settings: Settings) -> float:
         """The highest frequency that the signal reaches, or 0 if it isn't known."""
-        return settings.get("frequency") or 0.0
+        if settings.get("sweep"):
+            ends = settings.get("sweep_start"), settings.get("sweep_stop")
+            return max(hz or 0.0 for hz in ends)
+        up = settings.get("fm_deviation") if settings.get("fm") else None
+        return (settings.get("frequency") or 0.0) + (up or 0.0)
 
     def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        """Also the levels from before a mode that came on. A sweep's old stop, for example, can
+        cut them before Beamfind has set the new one."""
         units = dict.fromkeys(SWING, " V") | {"amplitude": " Vpp"}
-        return [
+        said = [
             f"{name} reads {settings[name]:.7g}{units.get(name, '')} now, not"
             f" {value:.7g}{units.get(name, '')}: a later setting moved it."
             for name, value in sent.items()
             if isinstance(settings.get(name), int | float)
             and not self.setting_matches(name, value, settings)
         ]
+        for mode in filter(sent.get, self.modes):
+            channel, before = self._came_on
+            swing, center = self.swing(sent, before, before["shape"])
+            kept = {"amplitude": swing, "offset": center}.items()
+            if not all(self.setting_matches(*level, settings) for level in kept):
+                said.append(
+                    f"As {_CALLED[mode]} came on, {channel}'s levels changed to"
+                    f" {settings['low']:.6g} V to {settings['high']:.6g} V. Set them again."
+                )
+        return said
+
+    # untested: sdg-sweep-first
+    def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
+        """What a mode had last can only be read once it's on. The other one goes off before
+        that, since on a Siglent its OFF would end both."""
+        first = super().comes_first(changes, current)
+        opens = [m for m in self.modes if changes.get(m) and not current[m]]
+        ends = [m for m in self.modes if opens and m in changes and current[m]]
+        return first or next(iter(ends + opens), None)
 
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
         """No step may be clipped on the way: the levels go ahead of a frequency that allows
-        less, a pulse has to fit its period throughout, and a burst its timer."""
+        less, a pulse has to fit its period throughout, and a burst its timer. An owner's
+        Siglent kept the start and the stop of a sweep from passing each other."""
+        stop, start = changes.get("sweep_stop"), current.get("sweep_start")
+        if None not in (stop, start) and stop >= start:
+            changes = {"sweep_stop": stop} | changes
 
         def grows(name: str) -> bool:
             old = current.get(name)
@@ -336,6 +462,8 @@ class TwoChannelGenerator(GeneratorDriver):
         self, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
         """With a new waveform, what depends on its own values waits until they're read."""
+        if (problem := self._mode_problem(changes, settings)) is not None:
+            return problem
         shape = str(changes.get("shape", settings["shape"]))
         if shape == "square" and "pulse_duty" in changes:
             top = self._row.shape_max_hz["pulse"] / 1e6
@@ -349,6 +477,106 @@ class TwoChannelGenerator(GeneratorDriver):
         return self.level_problem(changes, settings, shape) or (
             self._pulse_problem(changes, settings) if shape == "pulse" else None
         )
+
+    def _mode_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        shape, ends = str(changes.get("shape", settings["shape"])), "shape" in changes
+        on = {m: changes.get(m, settings[m] and not ends) for m in self.modes}
+        if len(both := [mode for mode, state in on.items() if state]) > 1:
+            one, two = both[:2]
+            return (
+                f"Only one of {listed(self.modes)} can be on. Give {one}=False with"
+                f" {two}=True, or {two}=False with {one}=True."
+            )
+        for mode, shapes in self.modes.items():
+            given = sorted(changes.keys() & PARTS[mode])
+            if given and not on[mode]:
+                off = f"since {_CALLED[mode]} is off then"
+                return f"Give {mode}=True with {listed(given)}, {off}."
+            if on[mode] and shape not in shapes:
+                these = listed(shapes, "or")
+                what = _CALLED[mode].removeprefix("the ")
+                return f"The shape {shape} has no {what}. Choose {these}."
+        if on.get("burst"):
+            comes_on = ends or not settings["burst"]
+            waits = {"trigger_source": "manual"} if comes_on else {}
+            return self._burst_problem(changes, settings | waits | changes)
+        if on.get("fm"):
+            return self._fm_problem(changes, settings | changes, shape)
+        if on.get("sweep"):
+            return self._sweep_problem(changes, settings, shape)
+        return None
+
+    def _fm_problem(
+        self, changes: dict[str, Setting], after: Settings, shape: str
+    ) -> str | None:
+        """The frequency stays above 0 and below the waveform's highest, which is Siglent's limit
+        (UM p. 58) and is inside Rigol's (PG p. 2-127)."""
+        hz, rate = after.get("frequency"), after.get("fm_frequency") or 0.0
+        up = after.get("fm_deviation") or 0.0
+        asked = {"fm", "fm_deviation", "fm_frequency", "frequency"} & changes.keys()
+        if not hz or not asked:
+            return None
+        row = self._row
+        if up > (most := min(hz, max(0.0, row.shape_max_hz[shape] - hz))):
+            return (
+                f"With a {shape} at {hz:.10g} Hz, fm_deviation goes up to {most:.10g} Hz, not"
+                f" {up:.10g} Hz."
+            )
+        if rate > (most := min(hz if row.fm_rate_below else inf, row.fm_max_hz)):
+            return (
+                f"With a {shape} at {hz:.10g} Hz, fm_frequency goes up to {most:.10g} Hz, not"
+                f" {rate:.10g} Hz."
+            )
+        return None
+
+    # untested: sdg-burst-timer
+    def _burst_problem(
+        self, changes: dict[str, Setting], after: Settings
+    ) -> str | None:
+        """What isn't known yet waits until the burst is on."""
+        if changes.get("phase"):
+            return "A burst starts at phase 0. Leave phase out, or give burst=False."
+        waits, hz = after.get("trigger_source") == "manual", after.get("frequency")
+        if waits and "trigger_timer" in changes:
+            return 'The burst waits for a trigger. Give trigger_source="timer" too.'
+        if not hz or changes.keys().isdisjoint(_FITS):
+            return None
+        if hz < 0.002:
+            return f"A burst's signal has at least 0.002 Hz, not {hz:.10g} Hz."
+        cycles, timer = after.get("burst_cycles"), after.get("trigger_timer")
+        if waits or not isinstance(cycles, int) or timer is None:
+            return None
+        least = (cycles / hz + self._row.burst_gap_s) * (1 - 1e-9)
+        if timer >= least:
+            return None
+        shown = Context(prec=4, rounding=ROUND_CEILING).create_decimal_from_float(least)
+        return (
+            f"{cycles} cycle{'s' * (cycles > 1)} at {hz:.10g} Hz take a trigger_timer of at"
+            f" least {shown.normalize():f} s, not {timer:.10g} s. Give a longer one, fewer"
+            ' cycles or trigger_source="manual".'
+        )
+
+    def _sweep_problem(
+        self, changes: dict[str, Setting], settings: Settings, shape: str
+    ) -> str | None:
+        if "frequency" in changes:
+            return (
+                "While a sweep is on, its start and stop set the frequency. Give"
+                " sweep_start and sweep_stop, or sweep=False to turn it off."
+            )
+        after, row = settings | changes, self._row
+        start, stop = after.get("sweep_start"), after.get("sweep_stop")
+        if None not in (start, stop) and start > stop and not row.sweeps_down:
+            return (
+                "A sweep goes up, so sweep_start can't be above sweep_stop:"
+                f" {start:.10g} Hz is above {stop:.10g} Hz."
+            )
+        top = row.shape_max_hz[shape]
+        if (highest := max(start or 0.0, stop or 0.0)) > top:
+            return f"A {shape} sweeps up to {top:.10g} Hz, not {highest:.10g} Hz."
+        return None
 
     @staticmethod
     def swing(
@@ -369,6 +597,8 @@ class TwoChannelGenerator(GeneratorDriver):
         self, changes: dict[str, Setting], settings: Settings, shape: str
     ) -> str | None:
         """Only the user's own load counts."""
+        if "shape" in changes:  # which ends a sweep or FM, and with it what that allows
+            settings = settings | {"sweep": False, "fm": False}
         row, load = self._row, settings["load"]
         swing, center = self.swing(changes, settings, shape)
         # One that couldn't be read may be inverted.

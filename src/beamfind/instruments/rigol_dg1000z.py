@@ -128,7 +128,7 @@ _GATED = (
 @dataclass(frozen=True)
 class DG1000ZRow(TwoChannelRow):
     profile: str
-    may_change: ClassVar[str] = "frequency, phase, symmetry and pulse settings"
+    levels_live: ClassVar[bool] = False
     digits: ClassVar[int] = 7
     hz_near: ClassVar[float] = 6e-7
     # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
@@ -154,8 +154,8 @@ class DG1000ZRow(TwoChannelRow):
         return "load must be whole ohms" if load % 1 else None
 
 
-# UG pp. 5-1 to 5-3 for the ranges, UG p. 2-19 for the levels at High Z and PG p. 2-56 for
-# the load. Owners have seen the USB ID on a DG1022Z, and the guide has it for a DG1062Z (PG
+# UG pp. 5-1 to 5-3 for the ranges, UG p. 2-19 for the levels at High Z, PG p. 2-56 for the
+# load and p. 2-128 for FM. Owners have seen the USB ID on a DG1022Z, and the guide has it for a DG1062Z (PG
 # p. 2-197).
 _ROWS = tuple(
     DG1000ZRow(
@@ -175,6 +175,7 @@ _ROWS = tuple(
         steps=((10e6, 10.0), (30e6, 5.0)),
         min_pulse_s=16e-9,
         min_edge_s=10e-9,
+        fm_max_hz=1e6,
     )
     for model, sine, ramp, pulse in (
         ("DG1022Z", 25e6, 500e3, 15e6),
@@ -365,11 +366,6 @@ class RigolDG1000Z(TwoChannelGenerator):
             kept = {"WIDT": "width", "DUTY": "duty"}
             settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
         return settings
-
-    def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
-        """Where a mode's source is isn't asked, so with one on that's unknown."""
-        modes = ("modulation", "sweep", "burst")
-        return {mode: False if settings[mode] is False else None for mode in modes}
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 2-22 and 2-180."""
