@@ -21,7 +21,7 @@ from typing import Final
 from beamfind.config import ChannelLimit
 from beamfind.cover import CoverReasons
 from beamfind.instruments.base import ToolError
-from beamfind.limits import NONE, ChannelPolicy
+from beamfind.limits import ChannelPolicy
 from beamfind.load.limits import (
     _FIELDS,
     _KINDS,
@@ -29,7 +29,7 @@ from beamfind.load.limits import (
     LoadModelRow,
     _exact,
     bound,
-    rating_problems,
+    by_rating,
     with_symbol,
 )
 from beamfind.load.types import MODES, TRIPS, Mode
@@ -119,15 +119,9 @@ def trip_levels(
     policy: ChannelPolicy,
     max_volts: float,
     max_amps: float,
-    *,
-    name: str,
 ) -> Levels:
     """The levels that hold an envelope, once it is checked against the bench limits
     as it was given: rounding never brings a request inside them."""
-    if problems := rating_problems(policy, row):
-        raise ToolError(
-            " ".join(problems), next_step=f"lower it with {name}_limits_lower first"
-        )
     for quantity, value in (("volts", max_volts), ("amps", max_amps)):
         limit = bound(policy, quantity, row)
         if _decimal(value) > _decimal(limit):
@@ -304,12 +298,12 @@ def _shuts_off(
 def _ratings_that_apply(
     row: LoadModelRow, policy: ChannelPolicy, levels: Levels
 ) -> list[str]:
-    """The model's ratings that set these levels, with no bench limit to do it."""
+    """The model's ratings that set these levels, with no lower bench limit to do it."""
     return [
         f"The bench uses the {row.idn_model}'s {_exact(getattr(row, quantity))}"
         f" {symbol} rating."
         for quantity, symbol in _FIELDS
-        if policy[quantity] == NONE
+        if by_rating(policy, quantity, row)
         and getattr(levels, quantity)
         == round_down(getattr(row, quantity), step_of(row, quantity))
     ]
@@ -407,7 +401,7 @@ def grant_notes(
     most = _decimal(volts) * _decimal(amps)
     ceiling = _decimal(bound(policy, "watts", row))
     levels = Levels(volts, amps, _held(row, "watts", min(most, ceiling)))
-    lower = policy["watts"] != NONE and ceiling < most
+    lower = not by_rating(policy, "watts", row) and ceiling < most
     limits = [
         (
             f"{name}: approved shutoff settings go up to {_exact(amps)} A,"

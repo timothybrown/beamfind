@@ -617,6 +617,8 @@ async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
             asked = edited(await client.call_tool("bench_identify_network", call))
         assert asked["outcome"] == "identified" and model in asked["model"], asked
         assert "nobody has confirmed" in str(asked["notes"])
+        assert asked["serial"] == asked["add"]["instrument_serial"]
+        assert asked["channels"] == ["CH1", "CH2"]
         range_ = {"high": 1, "low": -1, "load": "high_z"}
         entry = asked["add"] | {"wiring_date": "2026-12-27"}
         entry |= {"limits": {"CH1": range_, "CH2": range_}}

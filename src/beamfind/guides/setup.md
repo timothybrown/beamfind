@@ -28,8 +28,9 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 - A `support_request`, or a model not in `supported`: see the last section.
 - An instrument on the network never shows here. If the user has one, see "On a network
   port of its own" or "Behind a network adapter".
-- A model in a `from_manual` list: say now that its commands come from the manual, that
-  nobody here has tried one, and that step 5 asks whether they accept that.
+- A model in a `from_manual` list: say now that its commands come from the manual. If it
+  doesn't say confirmed there, say too that nobody has tried one, and that step 5 asks
+  whether they accept that.
 
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
@@ -45,6 +46,9 @@ unless step 4's exception fits. Take the others one at a time.
 instrument's label or menus show the same? **If they differ, stop: don't add this
 instrument.** It may be another one. Have the user trace its cable. Never enter the
 label's number instead. The others can go on. The USB serial number may differ.
+
+If `serial` is null, there's nothing to compare. Have the user check the model at its front
+and that the cable or address is this instrument's. An older Korad is one of those.
 
 **Only if Beamfind says that setup can't ask an instrument who it is,** confirm its
 model, driver, channels and name with the user. Take `usb_serial` from the scan and
@@ -69,8 +73,9 @@ a yes, `bench_release` what this session holds and set `restart` to true, in tha
 only.
 
 Then call `bench_file_edit` with the name in `instrument`, a short `reason`, and in
-`after` everything from `add` plus what `add_also_needs` lists. Keep it plugged in and
-on: Beamfind checks the entry against it.
+`after` everything from `add` plus what `add_also_needs` lists. Beamfind checks the entry
+against the answer from step 3, and asks only a USB instrument that hasn't given one. So keep
+it plugged in and on: the restart connects to it anew, and step 9 shows whether it answers.
 
 **7. Right after the first add, offer to allow the stop tools.** Otherwise Claude Code
 may ask before a turn-off. They come first in `allow_rules`: `bench_safe`, then the
@@ -643,7 +648,7 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
   watts it holds and goes on drawing (M pp. 43 and 44). An ITECH shuts off at volts and amps, and
   holds at its watts (U pp. 41 and 42). So the source needs a current limit of its own. Its settings
   round down to 0.01 V, to 0.001 A or 0.01 A by the model, and to 0.001 W on a BK or 0.01 W on an
-  ITECH.
+  ITECH. Each limit has to be at least that, or no turn-on works.
 - **Each turn-on leaves the load's own limits low.** Its panel then takes no higher setting until
   the user sets them again (M pp. 13, 43 and 72).
 - **An ITECH, before its first turn-on, with nothing connected:** under Shift and 9, PROTECT, have

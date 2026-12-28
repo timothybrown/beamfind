@@ -293,23 +293,33 @@ def test_limits_are_shown_on_one_line(load_unit):
     driver.row = ROW
     policy = {"volts": 150.001, "amps": 2, "watts": 300}
     assert driver.limit_lines(policies={"INPUT": policy}) == [
-        "INPUT up to 150.001 V, 2 A and 300 W"
+        "INPUT up to 150 V (the L1's rating), 2 A and 300 W"
     ]
     [warning] = driver.limit_notices_for({"INPUT": policy})
-    assert (
-        "150.001 V" in warning and "150 V" in warning and "load_limits_lower" in warning
-    )
+    assert "150.001 V is above" in warning and "150 V, which applies" in warning
     assert not driver.limit_notices_for({"INPUT": policy | {"volts": 150}})
 
+    # What the file has already stays, also beside a change. A new one has to fit.
     driver.replace_unit(load_unit(limits={"INPUT": policy | {"amps": 21}}))
-    with pytest.raises(ToolError) as refused:
-        driver._lower_policies({"INPUT": {"volts": 150}})
-    assert (
-        "A limit of 21 A is above the L1's rating of 20 A. Lower it in the same call."
-        in str(refused.value)
-    )
-    _, after = driver._lower_policies({"INPUT": {"volts": 150, "amps": 20}})
-    assert after == {"INPUT": {"volts": 150, "amps": 20, "watts": 300}}
+    with pytest.raises(ToolError, match="150.0005 V is above the L1's rating"):
+        driver._lower_policies({"INPUT": {"volts": 150.0005}})
+    _, after = driver._lower_policies({"INPUT": {"volts": 150}})
+    assert after == {"INPUT": {"volts": 150, "amps": 21, "watts": 300}}
+
+
+def test_a_limit_above_the_rating_allows_what_none_does(load_unit):
+    """Setup saves limits before anybody knows the model."""
+    found = []
+    for limit in ("none", 1000):
+        policy = dict.fromkeys(LIMITS, limit)
+        driver = ExampleFamily(load_unit(limits={"INPUT": policy}))
+        driver.row = replace(ROW, volts_step=0.001, amps_step=0.001, watts_step=0.001)
+        most = driver.ceilings("INPUT")
+        grant = driver.grant_notes({"INPUT": most})
+        found.append((most, driver._levels(150, 20), driver.limit_lines(), grant))
+        with pytest.raises(ToolError, match="limit of 150 V"):
+            driver._levels(150.001, 20)
+    assert found[0] == found[1] and found[1][1] == Levels(150, 20, 300)
 
 
 def test_a_value_is_formatted_as_a_plain_decimal_at_the_step():
