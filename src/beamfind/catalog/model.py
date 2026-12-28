@@ -112,6 +112,7 @@ _RENDERED = re.compile(r"[!-~]+(?: [ -~]*)?")
 
 # A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
 _MNEMONIC = r"[A-Z]+[a-z]*"
+_SECOND_WORD = r"[A-Z]+(?:[_,][A-Z]+)*[a-z]*"  # also GATE_NCYC and FM,DEVI
 _INFIX = r"<[a-z]+>"
 # Optional nodes before the first required node carry their colon after the name
 # ("[SOURce:]VOLTage"), the others before it ("VOLTage[:LEVel]"). Only required nodes
@@ -121,9 +122,9 @@ _PATTERN = re.compile(
     rf"(?:\[:{_MNEMONIC}\]|:{_MNEMONIC}(?:{_INFIX})?)*"
     # A second word, for an instrument that names a setting there: ``CH1 VOLts:0.1``, or
     # ``C1:BSWV FRQ,1000``.
-    rf"(?: {_MNEMONIC}(?:{_INFIX})?)?"
+    rf"(?: {_SECOND_WORD}(?:{_INFIX})?)?"
 )
-_NODE = re.compile(rf"(\[)?[: ]?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
+_NODE = re.compile(rf"(\[)?[: ]?({_SECOND_WORD})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
 # U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.

@@ -413,11 +413,11 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 **We haven't tested this driver on a real generator yet.** Its commands come from Siglent's programming guide, its turn-off included. We aren't sure yet whether its USB connection holds up, and whether it takes every command that comes close behind another. Claude adds it with you by its own network port or over USB, and asks whether you accept that (`unconfirmed = true`). You approve every turn-on. [Its page](guide/siglent-sdg.md) says what it can do and how to stop it, and the [bench sheet](bench-sheets/siglent-sdg.md) would confirm it.
 
-- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC. The waveform changes only while the channel is off.
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC, with a sweep, bursts or FM. The waveform changes only while the channel is off, and so does whether one of the three is on.
 - **While tracking, a coupling or Wave Combine is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
 - **Aux In/Out and 10 MHz In/Out on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
 - **Its USB IDs are from owners.** Nobody has told us which model has which, so Beamfind goes by the name that the generator gives.
-- **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
+- **Not supported:** modulation other than FM, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
 
 ### Rigol DG1000Z (`rigol_dg1000z` driver)
 

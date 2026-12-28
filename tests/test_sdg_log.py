@@ -6,7 +6,7 @@ from conftest import FakeClock
 from sdg_log import SDGLog
 
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
+from beamfind.sim.siglent_sdg import AM, BURST, FM, SWEEP, SimSiglentSDG
 from beamfind.transports.base import ReplyContract, ReplyKind
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from tests.scope.conformance import DeviceTap
@@ -14,6 +14,9 @@ from tests.scope.conformance import DeviceTap
 LEVELS = {"high": 0.6, "low": -0.6}
 HIDDEN = [{"mode": AM}, {"harmonics": True}, {"combined": True}, {"shape": "NOISE"}]
 HIDDEN += [{"shape": "ARB"}, {"inverted": True, "offset": 0.05}]
+HIDDEN += [{"mode": SWEEP, "sweep_source": "EXT"}, {"mode": BURST, "burst_gated": True}]
+HIDDEN += [{"mode": BURST, "burst_source": "EXT"}]
+HIDDEN += [{"mode": BURST, "burst_cycles": None}, {"mode": FM, "fm_source": "EXT"}]
 
 
 class Story:
@@ -183,8 +186,15 @@ def after_a_loss(story: Story) -> None:
     story.tell("C1:OUTP OFF")
 
 
+def sweeps_all_of_a_sudden(story: Story) -> None:
+    """Approved, and as it was last used."""
+    story.turn_on("CH2")
+    story.call("configure")
+    story.tell("C2:SWWV STATE,ON", "C2:SWWV STOP,9000")
+
+
 def another_mode(story: Story) -> None:
-    story.tell("C1:MDWV STATE,ON")
+    story.tell("C1:MDWV PM")
 
 
 @pytest.mark.parametrize(
@@ -204,6 +214,7 @@ def another_mode(story: Story) -> None:
         (cut_answer, "", "G6"),
         (came_on_since, "", "G6"),
         (after_a_loss, "G4", "G4"),
+        (sweeps_all_of_a_sudden, "", "G2"),
         (another_mode, "G5", "G5"),
     ],
     ids=lambda value: getattr(value, "__name__", ""),

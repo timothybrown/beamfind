@@ -91,7 +91,7 @@ class LineTransport(Transport):
     def open(self) -> None:
         if self._port is not None:
             raise TransportError("already open")
-        self._port = self._open_port()
+        self._port, self._heard = self._open_port(), False
         # Something sent on the connection before may just have arrived.
         self._last_byte = self._clock()
         self._next_send = self._last_byte + self._framing.after_set_s
@@ -213,7 +213,9 @@ class LineTransport(Transport):
         """The next bytes of a reply, or AmbiguousIO at ``end``."""
         data = self._read(port, end)
         if not data or self._clock() > end:
-            raise self._lost(f"only {got + len(data)} bytes by the deadline")
+            lost = self._lost(f"only {got + len(data)} bytes by the deadline")
+            lost.nobody = not self._heard
+            raise lost
         return data
 
     def _take_strays(
@@ -251,6 +253,7 @@ class LineTransport(Transport):
                 raise DeviceGone("the serial port hung up") from error
             raise self._failed("read", error, when) from error
         if data:
+            self._heard = True
             self._last_byte = self._clock()
         elif waiting or self._clock() < end:
             raise DeviceGone("the serial port hung up")

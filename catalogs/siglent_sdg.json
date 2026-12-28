@@ -366,13 +366,15 @@
       "header": "<channel>:MoDulateWaVe",
       "page": "21",
       "group": "Modulate Wave Command",
-      "description": "Reads whether a channel is modulated, and how. AM can go above the amplitude that's set.",
+      "description": "Reads whether a channel is modulated, and how, or chooses FM. Every other kind is only read.",
       "pattern": "C<n>:MDWV",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": "C{n}:MDWV",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["FM"]}],
+        "internal": "use <unit>_configure to set FM, with its inner source. Beamfind sets no other modulation",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV", "C2:MDWV"]}
       },
       "query": {
         "wire": "C{n}:MDWV?",
@@ -386,17 +388,105 @@
       }
     },
     {
+      "id": "modulation.state",
+      "header": "<channel>:MoDulateWaVe STATE",
+      "page": "21",
+      "group": "Modulate Wave Command",
+      "description": "Turns the modulation on or off. It has to be on before anything else of it is set, and it comes on as it was last used, which can be AM. It ends a sweep or a burst.",
+      "pattern": "C<n>:MDWV STATE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV STATE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV STATE,", "C2:MDWV STATE,"]}
+      }
+    },
+    {
+      "id": "fm.source",
+      "header": "<channel>:MoDulateWaVe FM,SRC",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "What moves the frequency. Beamfind only sends INT, the generator's own second signal.",
+      "pattern": "C<n>:MDWV FM,SRC",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,SRC,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INT"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,SRC,", "C2:MDWV FM,SRC,"]}
+      }
+    },
+    {
+      "id": "fm.shape",
+      "header": "<channel>:MoDulateWaVe FM,MDSP",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "The waveform of that second signal. NOISE and ARB are never sent.",
+      "pattern": "C<n>:MDWV FM,MDSP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,MDSP,",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "shape",
+            "type": "enum",
+            "values": ["SINE", "SQUARE", "TRIANGLE", "UPRAMP", "DNRAMP"]
+          }
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,MDSP,", "C2:MDWV FM,MDSP,"]}
+      }
+    },
+    {
+      "id": "fm.frequency",
+      "header": "<channel>:MoDulateWaVe FM,FRQ",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "Its frequency, from 1 mHz to 1 MHz, or to 20 kHz on an SDG1000X (data sheets, p. 10). An owner's generator took no more than the waveform's own frequency.",
+      "pattern": "C<n>:MDWV FM,FRQ",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,FRQ,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "min": 0.001, "max": 1000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,FRQ,", "C2:MDWV FM,FRQ,"]}
+      }
+    },
+    {
+      "id": "fm.deviation",
+      "header": "<channel>:MoDulateWaVe FM,DEVI",
+      "page": "22",
+      "group": "Modulate Wave Command",
+      "description": "How far the frequency goes up and down. No more than the frequency itself, and with it no more than the waveform's highest (SDG2000X user manual p. 58).",
+      "pattern": "C<n>:MDWV FM,DEVI",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:MDWV FM,DEVI,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "deviation", "type": "number", "min": 0, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:MDWV FM,DEVI,", "C2:MDWV FM,DEVI,"]}
+      }
+    },
+    {
       "id": "sweep",
       "header": "<channel>:SweepWaVe",
       "page": "25",
       "group": "Sweep Wave Command",
-      "description": "Reads whether a channel sweeps its frequency, and how.",
+      "description": "Reads whether a channel sweeps its frequency, and how, or starts one sweep (MTRIG), if its source is MAN.",
       "pattern": "C<n>:SWWV",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": "C{n}:SWWV",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "part", "type": "enum", "values": ["MTRIG"]}],
+        "internal": "use <unit>_configure to set a sweep, and <unit>_trigger to start one. Beamfind sets its start and stop, its time, linear or logarithmic, and whether it runs by itself, and nothing else of it",
+        "manual_by_profile": {"sdg2000x, sdg1000x": {"C1:SWWV": "SDG PG02_E05C p. 26", "C2:SWWV": "SDG PG02_E05C p. 26"}}
       },
       "query": {
         "wire": "C{n}:SWWV?",
@@ -410,17 +500,131 @@
       }
     },
     {
+      "id": "sweep.state",
+      "header": "<channel>:SweepWaVe STATE",
+      "page": "25",
+      "group": "Sweep Wave Command",
+      "description": "Turns the sweep on or off. It has to be on before anything else of it is set, and it comes on with its old settings. It ends a modulation or a burst. Only for a sine, a square, a ramp and a stored waveform (SDG2000X user manual p. 70).",
+      "pattern": "C<n>:SWWV STATE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV STATE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV STATE,", "C2:SWWV STATE,"]}
+      }
+    },
+    {
+      "id": "sweep.start",
+      "header": "<channel>:SweepWaVe START",
+      "page": "25",
+      "group": "Sweep Wave Command",
+      "description": "The frequency in hertz that each sweep starts with. One above the stop is brought down to it.",
+      "pattern": "C<n>:SWWV START",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV START,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "start", "type": "number", "min": 1e-06, "max": 120000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV START,", "C2:SWWV START,"]}
+      }
+    },
+    {
+      "id": "sweep.stop",
+      "header": "<channel>:SweepWaVe STOP",
+      "page": "25",
+      "group": "Sweep Wave Command",
+      "description": "The frequency in hertz that each sweep ends with. The highest is the waveform's own (data sheets pp. 7 and 8). Above 20 MHz, or 10 MHz on an SDG1000X, the levels halve (data sheets p. 9).",
+      "pattern": "C<n>:SWWV STOP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV STOP,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "stop", "type": "number", "min": 1e-06, "max": 120000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV STOP,", "C2:SWWV STOP,"]}
+      }
+    },
+    {
+      "id": "sweep.time",
+      "header": "<channel>:SweepWaVe TIME",
+      "page": "25",
+      "group": "Sweep Wave Command",
+      "description": "How long a sweep takes, in seconds, from 1 ms to 500 s (data sheets p. 11).",
+      "pattern": "C<n>:SWWV TIME",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV TIME,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "time", "type": "number", "min": 0.001, "max": 500, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV TIME,", "C2:SWWV TIME,"]}
+      }
+    },
+    {
+      "id": "sweep.spacing",
+      "header": "<channel>:SweepWaVe SWMD",
+      "page": "26",
+      "group": "Sweep Wave Command",
+      "description": "How the frequency goes up: the same number of hertz each second (LINE), or of decades (LOG).",
+      "pattern": "C<n>:SWWV SWMD",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV SWMD,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "spacing", "type": "enum", "values": ["LINE", "LOG"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV SWMD,", "C2:SWWV SWMD,"]}
+      }
+    },
+    {
+      "id": "sweep.direction",
+      "header": "<channel>:SweepWaVe DIR",
+      "page": "26",
+      "group": "Sweep Wave Command",
+      "description": "Whether a sweep goes up or down. Beamfind only sends UP, from the start to the stop.",
+      "pattern": "C<n>:SWWV DIR",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV DIR,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "direction", "type": "enum", "values": ["UP"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV DIR,", "C2:SWWV DIR,"]}
+      }
+    },
+    {
+      "id": "sweep.source",
+      "header": "<channel>:SweepWaVe TRSR",
+      "page": "26",
+      "group": "Sweep Wave Command",
+      "description": "What starts a sweep: the end of the one before (INT), or a trigger that's sent (MAN). Beamfind doesn't choose a signal at the rear panel.",
+      "pattern": "C<n>:SWWV TRSR",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:SWWV TRSR,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INT", "MAN"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:SWWV TRSR,", "C2:SWWV TRSR,"]}
+      }
+    },
+    {
       "id": "burst",
       "header": "<channel>:BursTWaVe",
       "page": "47",
       "group": "Burst Wave Command",
-      "description": "Reads whether a channel gives bursts, and how.",
+      "description": "Reads whether a channel gives bursts, and how, or starts one burst (MTRIG), if its source is MAN.",
       "pattern": "C<n>:BTWV",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": "C{n}:BTWV",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "part", "type": "enum", "values": ["MTRIG"]}],
+        "internal": "use <unit>_configure to set a burst, and <unit>_trigger to start one. Beamfind sets its number of cycles, its timer, and whether it runs by itself, and nothing else of it",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV", "C2:BTWV"]}
       },
       "query": {
         "wire": "C{n}:BTWV?",
@@ -431,6 +635,134 @@
         "manual_by_profile": {
           "sdg2000x, sdg1000x": {"C1:BTWV?": "SDG PG02_E05C p. 48", "C2:BTWV?": "SDG PG02_E05C p. 48"}
         }
+      }
+    },
+    {
+      "id": "burst.state",
+      "header": "<channel>:BursTWaVe STATE",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "Turns the burst on or off. It has to be on before anything else of it is set, and it comes on with its old settings. It ends a modulation or a sweep. Not for DC.",
+      "pattern": "C<n>:BTWV STATE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV STATE,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV STATE,", "C2:BTWV STATE,"]}
+      }
+    },
+    {
+      "id": "burst.cycles",
+      "header": "<channel>:BursTWaVe TIME",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "How many cycles a burst has, up to 1,000,000 (data sheets p. 11, and two owners' generators took it). The user manuals have 50,000 (SDG2000X p. 79, SDG1000X p. 75). INF, a burst without an end, is never sent.",
+      "pattern": "C<n>:BTWV TIME",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV TIME,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "cycles", "type": "int", "min": 1, "max": 1000000}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV TIME,", "C2:BTWV TIME,"]}
+      }
+    },
+    {
+      "id": "burst.period",
+      "header": "<channel>:BursTWaVe PRD",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "The time from one burst's start to the next one's, in seconds, from 1 us to 1000 s (data sheets p. 11). Only with the source INT. One that's shorter than the cycles and 0.99 us is lengthened without an error (SDG2000X user manual p. 79).",
+      "pattern": "C<n>:BTWV PRD",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV PRD,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "period", "type": "number", "min": 1e-06, "max": 1000, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV PRD,", "C2:BTWV PRD,"]}
+      }
+    },
+    {
+      "id": "burst.source",
+      "header": "<channel>:BursTWaVe TRSR",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "What starts a burst: the inner timer (INT), or a trigger that's sent (MAN). Beamfind doesn't choose a signal at the rear panel.",
+      "pattern": "C<n>:BTWV TRSR",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV TRSR,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INT", "MAN"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV TRSR,", "C2:BTWV TRSR,"]}
+      }
+    },
+    {
+      "id": "burst.mode",
+      "header": "<channel>:BursTWaVe GATE_NCYC",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "Whether a burst has a number of cycles (NCYC) or lasts as long as a gate is open. Beamfind only sends NCYC.",
+      "pattern": "C<n>:BTWV GATE_NCYC",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV GATE_NCYC,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["NCYC"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV GATE_NCYC,", "C2:BTWV GATE_NCYC,"]}
+      }
+    },
+    {
+      "id": "burst.count",
+      "header": "<channel>:BursTWaVe COUNT",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "How many bursts one trigger gives. Beamfind only sends 1, and only if the answer has a COUNTER above that. An owner's older one ignored it and showed none.",
+      "pattern": "C<n>:BTWV COUNT",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV COUNT,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "count", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV COUNT,", "C2:BTWV COUNT,"]}
+      }
+    },
+    {
+      "id": "burst.delay",
+      "header": "<channel>:BursTWaVe DLAY",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "How long a burst waits after its trigger, in seconds, up to 100 s (data sheets p. 11). Beamfind only sends 0, which gives the shortest, 0.68 us on an owner's.",
+      "pattern": "C<n>:BTWV DLAY",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV DLAY,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "delay", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV DLAY,", "C2:BTWV DLAY,"]}
+      }
+    },
+    {
+      "id": "burst.phase",
+      "header": "<channel>:BursTWaVe STPS",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "The phase in degrees that a burst starts with. It's the waveform's own phase too. Beamfind only sends 0. Not for a pulse.",
+      "pattern": "C<n>:BTWV STPS",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV STPS,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "phase", "type": "number", "min": 0, "max": 0, "unit": "deg"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV STPS,", "C2:BTWV STPS,"]}
       }
     },
     {

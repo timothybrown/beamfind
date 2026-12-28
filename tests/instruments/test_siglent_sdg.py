@@ -12,7 +12,7 @@ from sdg_log import SDGLog
 
 from beamfind import daemon
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
-from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
+from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
 from beamfind.transports.base import NotSent
 from beamfind.transports.vxi11 import OWN_PORT
@@ -162,6 +162,10 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
 
 
 WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
+VARIED = "C1:MDWV STATE,ON,FM,MDSP,SINE,SRC,INT,FRQ,100HZ,DEVI,200HZ"
+OTHER = {"modulation": "fm", "fm": None}
+GIVEN = "C1:BTWV STATE,ON,PRD,0.02S,STPS,0,TRSR,INT,TRMD,OFF,TIME,5,GATE_NCYC,NCYC"
+SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,DIR,UP"
 
 
 @pytest.mark.parametrize(
@@ -201,15 +205,52 @@ WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
         (f"{WAVE},LLEV,-2V,PHSE,0".replace(",", ", "), {"phase": 0, "low": -2}),
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
+        (f"{VARIED},CARR,W", {"fm": True, "fm_deviation": 200.0}),
+        (f"{VARIED},CARR,W".replace("STATE,ON,FM", "FM,STATE,ON"), {"fm": True}),
+        (f"{VARIED},CARR,W".replace("SINE", "SINC").replace("100", ""), {"fm": True}),
+        (f"{VARIED},CARR,W".replace("FM", "AM"), {"modulation": "am", "fm": False}),
+        (f"{VARIED},CARR,W".replace("INT", "CH2"), OTHER),
+        (f"{VARIED},CARR,W".replace("200HZ", "200"), OTHER),
+        (f"{VARIED},DEVI,9HZ,CARR,W", OTHER),
+        (f"{VARIED},NEW,ON,CARR,W", OTHER),
+        (f"{VARIED},CARR,NEW,ON", OTHER),
+        (f"{VARIED},NEW,1,CARR,W", {"fm": True, "note": "NEW,1"}),
+        (VARIED, OTHER),
         ("C1:MDWV STATE,OFF,NEW,1", {"modulation": False}),
         ("C1:MDWV STATE,OFFSET,1", {"modulation": None}),
         ("C1:MDWV STATE,OFF,NEW,ON", {"modulation": None}),
         ("C1:SWWV STATE,OFF,NEW, ON", {"sweep": None}),
         ("C1:BTWV STATE,OFF,STATE,O", {"burst": None}),
+        ("C1:SWWV STATE,OFF,NEW,1", {"sweep": False}),
+        ("C1:BTWV STATE,OFF,NEW,1", {"burst": False}),
         ("C1:CMBN OFF, ON", {"combined": None}),
         ("C1:CMBN OFF,C2:CMBN OFF", {"combined": None}),
         ("C1:CMBN OFF,NEW,1", {"combined": False}),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
+        (f"{SWEPT},SYM,1.2e-47,CARR,W", {"sweep_stop": 4e7, "sweep_mode": "manual"}),
+        (f"{SWEPT},CARR,W".replace("DIR,UP", "DIR,"), {"sweep_mode": "manual"}),
+        (f"{SWEPT},CARR,W".replace("MAN", "BUS"), {"sweep": None}),
+        (f"{SWEPT},CARR,W".replace("4e+07HZ", "40MHZ"), {"sweep": None}),
+        (SWEPT, {"sweep": None}),
+        (f"{SWEPT},TRMD,ON,CARR,W", {"sweep_stop": 4e7}),
+        (f"{SWEPT},NEW,CARR,W", {"sweep_stop": 4e7, "note": "NEW in"}),
+        (f"{SWEPT},CARR,W,NEW,ON", {"sweep": None}),
+        (f"{SWEPT},STOP,9HZ,CARR,W", {"sweep": None}),
+        (f"{SWEPT},STATE,O,CARR,W", {"sweep": None}),
+        (f"{GIVEN},CARR,W", {"burst_cycles": 5, "trigger_timer": 0.02}),
+        (f"{GIVEN},CARR,W".replace("02S,", "02,"), {"burst_cycles": 5}),
+        (f"{GIVEN},COUNTER,50,DLAY,9S,CARR,W", {"burst_count": 50, "burst_delay": 9.0}),
+        (f"{GIVEN},DLAY,6.78035e-07S,CARR,W", {"burst_delay": 0.0}),
+        (f"{GIVEN},CARR,W".replace("INT", "BUS"), {"burst": None}),
+        (f"{GIVEN},CARR,W".replace("C,NCYC", "C,N"), {"burst": None}),
+        (f"{GIVEN},CARR,W".replace("TIME,5", "TIME,5e3"), {"burst": None}),
+        (GIVEN, {"burst": None}),
+        (f"{GIVEN},NEW,1,CARR,W", {"burst_cycles": 5, "note": "NEW,1 in"}),
+        (f"{GIVEN},NEW, ON,CARR,W", {"burst": None}),
+        (f"{GIVEN},TRSR,EXT,CARR,W", {"burst": None}),
+        (f"{GIVEN},COUNTER,5,COUNTER,1,CARR,W", {"burst_cycles": 5, "note": "no bur"}),
+        ("C1:BTWV STATE,ON,PLRT,POS,NEW,ON,CARR,W", {"burst": None}),
+        ("C1:BTWV STATE,ON,PLRT,POS,CARR,W", {"burst_mode": "gated"}),  # noise
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
         ("C1:CMBN", {"combined": None}),
     ],
@@ -230,7 +271,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
             key: channel[key] if key == "output" else channel["settings"][key]
             for key in known
         } == known, found.text
-        odd = not note and (None in known.values() or "unknown" in known.values())
+        odd = not note and known != OTHER
+        odd = odd and not {None, "unknown"}.isdisjoint(known.values())
         assert (f"answered {question} with" in found.text) is odd, found.text
         assert not note or f"answer to {question} has {note}" in found.text, found.text
         if odd or known.get("modulation"):
@@ -260,8 +302,14 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ({"inverted": True, "offset": 1.0}, None, "inverted with an offset", None),
         ({"harmonics": True}, None, "harmonics are on", None),
         ({"mode": AM}, None, "modulation is on", None),
-        ({"mode": SWEEP}, None, "a sweep is on", None),
-        ({"mode": BURST}, None, "a burst is on", None),
+        ({"mode": SWEEP}, (-2, 2), None, None),
+        ({"mode": SWEEP, "sweep_source": "EXT"}, None, "a sweep is on that a", None),
+        ({"mode": FM}, (-2, 2), None, None),
+        ({"mode": FM, "fm_source": "EXT"}, None, "modulation is on", None),
+        ({"mode": BURST}, (-2, 2), None, None),
+        ({"mode": BURST, "burst_source": "EXT"}, None, "a signal at the rear", None),
+        ({"mode": BURST, "burst_gated": True}, None, "as a gate is open", None),
+        ({"mode": BURST, "burst_cycles": None}, None, "that never ends", None),
         ({"shape": "NOISE"}, None, "how high noise goes", None),
         ({"shape": "ARB"}, None, "how high arb goes", None),
         ({"combined": True}, None, "other channel's signal", "CH1's Wave Combine"),
@@ -306,9 +354,7 @@ async def test_peaks_and_what_couples_the_channels(
         assert len(about) == (coupled is not None) and (
             not about or coupled in about[0]
         )
-        external = (
-            "mode" in panel and isinstance(panel, dict) and panel["mode"] == BURST
-        )
+        external = isinstance(panel, dict) and panel.get("burst_source") == "EXT"
         assert channel["external_inputs"]["burst"] is external
 
 

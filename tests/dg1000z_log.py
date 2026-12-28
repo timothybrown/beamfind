@@ -8,11 +8,12 @@ _NAMED = re.compile(r"Rigol Technologies,DG10\d2Z,([^,]+),([^,]+)")
 _LEVEL = "VOLTage(?::OFFSet|:HIGH|:LOW|:UNIT)?"
 _PULSE = "PULSe:(?:WIDTh|DCYCle|TRANsition(?::TRAiling)?)"
 _SET = rf"{_LEVEL}|{_PULSE}|FUNCtion(?::RAMP:SYMMetry)?|FREQuency|PHASe"
-# What no program may change while the output is on.
-_OFF_ONLY = {"shape", "inverted", "load", "unit", "amplitude", "offset", "dc"}
 
 
 class DG1000ZLog(TwoChannelLog):
+    off_only = frozenset(
+        ("shape", "inverted", "load", "unit", "amplitude", "offset", "dc")
+    )
     question = re.compile(r"[*:][A-Za-z\d:]+\?")
     forms = (  # by Rigol's programming guide pp. 2-56 to 2-187
         (r":OUTPut([12]) (ON|OFF)", "OUTPut{0} {1}"),
@@ -40,12 +41,6 @@ class DG1000ZLog(TwoChannelLog):
         return any(on) or held["shape"] in ("NOISE", "ARB")
 
     def check(self) -> list[str]:
-        """And no ON brought the old signal, and nothing that can jump was set live."""
-        found, on = super().check(), dict.fromkeys(self.sim.channels, False)
-        for event in self.sim.log:
-            if event.detail == "on" and event.kind == "change":
-                on[event.channel] = event.new
-            live = event.origin == "remote" and on.get(event.channel)
-            if event.kind == "old" or (live and event.detail in _OFF_ONLY):
-                found.append(f"{event.channel}: {event.kind} {event.detail} while on")
-        return found
+        """And no ON brought the old signal."""
+        old = [event.channel for event in self.sim.log if event.kind == "old"]
+        return super().check() + [f"{name}: old signal at the ON" for name in old]

@@ -113,7 +113,7 @@ class SignalChange(ToolInput):
     burst_mode: Literal["triggered", "gated"] | None = None
     burst_cycles: StrictInt | Literal["infinite"] | None = None
     burst_delay: Number | None = None
-    trigger_source: Literal["timer", "external"] | None = None
+    trigger_source: Literal["timer", "external", "manual"] | None = None
     trigger_timer: Number | None = None
     trigger_slope: Literal["positive", "negative"] | None = None
     trigger_output: Literal["trigger", "sync"] | None = None

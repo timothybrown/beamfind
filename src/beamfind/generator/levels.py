@@ -30,8 +30,14 @@ class GeneratorModelRow(ModelRow):
     load_range: tuple[float, float]
     resolution_v: float
 
+    # Whether an approval's first line says how FM, a sweep and bursts go.
+    names_modes: ClassVar[bool] = False
     # What an approved range lets change without asking.
     may_change: ClassVar[str] = "levels, frequency, shape and modulation"
+
+    def may_change_now(self, settings: Settings) -> str:
+        """The same with a channel at ``settings``, for a family where that differs."""
+        return self.may_change
 
     def __post_init__(self) -> None:
         if (
