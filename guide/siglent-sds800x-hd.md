@@ -14,7 +14,7 @@ This page is for the SDS802X HD, 804X HD, 812X HD, 814X HD, 822X HD and 824X HD,
 | `scope_capture` | Takes one new recording, or with `record="on_screen"` saves the one that the scope holds. Either way it's the scope's own samples, 12 bits each. Then `capture_window` and `capture_info` read them |
 | `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
 
-**It reads 1,250,000 points at most, of all channels together.** A longer recording is refused before anything changes. Ask for a shorter `record_length`, or name fewer channels. The scope has 10,000, 100,000, 1,000,000 and more. **Start with a short one:** nobody has told us yet how fast these scopes send their points. <!-- untested: sds800-most-points --> A million of them are 6 MB, since a new recording takes three reads. Beamfind gives each read a minute.
+**It reads 1,250,000 points at most, of all channels together.** A longer one is refused before any of it is read. For a new recording, the scope says how long it is only once it has taken one. So what was on the screen is gone then, and the scope is stopped, in its single mode. Ask for a shorter `record_length`, or name fewer channels. The scope has 10,000, 100,000, 1,000,000 and more. **Start with a short one:** nobody has told us yet how fast these scopes send their points. <!-- untested: sds800-most-points --> A million of them are 6 MB, since a new recording takes three reads. Beamfind gives each read a minute.
 
 ## Is a recording really new?
 

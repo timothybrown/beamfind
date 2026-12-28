@@ -10,7 +10,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.siglent_sds import TIMES, SiglentSDS
-from beamfind.scope.uncounted import RAN_ON
+from beamfind.scope.uncounted import LEFT_STOPPED, RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
 
@@ -306,7 +306,6 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
         ({"history": True}, "its history is on"),
         ({"sequence": True}, "its sequence mode is on"),
         ({"type": "AVERage"}, "acquisition mode is average"),
-        ({"depth": 1_000_000, "time_scale": 1e-3}, "can have up to 1,000,000 points"),
     ],
 )
 async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why):
@@ -321,13 +320,19 @@ async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why)
         for tool in ("scope_capture", "scope_arm"):
             assert why in await call(tool, fails=True)
         assert all("?" in message for message in tap.received[mark:])
-        if "depth" in panel:  # one channel alone has room
-            assert await call("scope_capture", channels=["CH2"], if_no_trigger="force")
-            sim.panel_set(depth=10_000)  # and what it holds is long
-            assert await call("scope_capture", if_no_trigger="force")
-            # Many allowed, and the rate is still that of few.
-            sim.panel_set(depth=10_000_000)
-            assert "can have up to 10,000,000" in await call("scope_arm", fails=True)
-            # Many allowed, and few taken in so short a time.
-            sim.panel_set(time_scale=1e-6)
-            assert await call("scope_capture", if_no_trigger="force")
+
+
+async def test_how_much_is_read_goes_by_the_points_that_the_scope_has(bench):
+    """Not by its highest rate, which it only has with one channel on."""
+    async with bench() as (call, sim, tap, _, _):
+        sim.panel_set("C2", on=True)
+        sim.panel_set(time_scale=1e-4, depth=10_000_000)  # which gives a million each
+        assert await call("scope_capture", channels=["CH1"], if_no_trigger="force")
+        for tool in ("scope_capture", "scope_arm"):
+            mark = len(tap.received)
+            why = await call(tool, fails=True)
+            assert "each channel has 1,000,000 points" in why and LEFT_STOPPED in why
+            assert not any(":WAV" in message for message in tap.received[mark:])
+            assert not sim.running and sim.settings.sweep == "SING"
+        sim.panel_set(depth=10_000)  # though what it holds is long
+        assert await call("scope_capture", if_no_trigger="force")
