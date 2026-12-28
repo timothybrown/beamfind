@@ -526,8 +526,8 @@ class RigolDG1000Z(TwoChannelGenerator):
         """UG pp. 1-6 and 1-9. Held down, Help locks the keys."""
         return (
             "If the keys do nothing, press Help briefly, which gives the panel back. Then"
-            " press a channel's Output key only if it's lit: it toggles. If unsure, switch"
-            " off the generator."
+            " press a channel's Output key only if it's lit: it toggles, and dark means OFF."
+            " If unsure, switch off the generator."
         )
 
     # untested: dg1000z-rear-sockets
