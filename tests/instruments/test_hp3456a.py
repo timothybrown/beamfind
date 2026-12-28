@@ -343,7 +343,7 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         assert value(result) == 1.234567
         zero = asked.get("autozero", True)
         first = message(settings, "", zero)
-        ordered = [first, message(settings, "T3", zero), b"T1\n"]
+        ordered = [first, message(settings, "T3", zero), b"SW1\n", b"T1\n"]
         assert b.meter.written == [first, quick(settings, zero), *ordered]
         assert ("Auto zero is off, and stays off" in text(result)) is not zero
         off_in_ac = asked["function"] == "VAC" and asked.get("filter") is False
@@ -359,7 +359,7 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         plain = await b.read()
         assert value(plain) == 1.234567 and NO_UNIT in text(plain)
         assert plain.structured_content["readings"][0]["unit"] is None
-        assert len(b.meter.written) == 5
+        assert len(b.meter.written) == 6
 
 
 @pytest.mark.parametrize(
@@ -424,11 +424,11 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 @pytest.mark.parametrize(
     ("first", "answer", "sent"),
     [
-        (b"+1.234567E+0", None, 5),
-        (b"+1999999.E9", None, 5),
+        (b"+1.234567E+0", None, 6),
+        (b"+1999999.E9", None, 6),
         (b"ACME", None, 0),
-        (None, b"1", 6),
-        (None, b"0", 6),
+        (None, b"1", 7),
+        (None, b"0", 7),
         (None, b"ACME", 1),
         (None, None, 1),
     ],
@@ -452,8 +452,8 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
 
         b.meter.say = speak
         result = await b.call("dvm_measure", function="VDC")
-        assert result.is_error is (sent < 5)
-        ordered = [message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
+        assert result.is_error is (sent < 6)
+        ordered = [message(VOLTS), message(VOLTS, "T3"), b"SW1\n", b"T1\n"]
         whole = [b"SW1\n", message(VOLTS), quick(VOLTS), *ordered]
         assert b.meter.written == (whole[-sent:] if sent > 1 else whole[:sent])
         if result.is_error:
@@ -548,6 +548,58 @@ async def test_an_overload_may_come_at_once_and_a_number_may_not(
             return
         assert value(result) == expected
         assert ("negative" in text(result)) is (expected == -9.8e7)
+
+
+async def test_each_measurement_says_which_terminals_it_is_from(tmp_path):
+    async with bench(tmp_path) as b:
+        status = (await b.call("dvm_status")).structured_content
+        assert (status["terminals"], status["terminals_read_at"]) == (None, None)
+        for front, moved in ((True, ""), (False, "from front to rear"), (False, "")):
+            b.meter.front = front
+            result = await b.call("dvm_measure", function="VDC", count=2)
+            side = "front" if front else "rear"
+            said = result.structured_content
+            assert said["terminals"] == side and f"{side} terminals" in text(result)
+            assert ("has moved" in text(result)) is bool(moved)
+            assert moved in text(result)
+            status = (await b.call("dvm_status")).structured_content
+            assert status["terminals"] == side and status["terminals_read_at"]
+
+
+@pytest.mark.parametrize(
+    ("comes", "side"),
+    [  # after SW1
+        ([b"+1.234567E+0", b"0"], "rear"),  # its last reading once more, first
+        ([b"+1.0\x00121E+0", b"0"], "rear"),
+        ([b"+0.000001E+0"], None),
+        ([], None),
+        ([None], None),  # a lost reply
+    ],
+)
+async def test_the_answer_and_a_reading_are_never_taken_for_each_other(
+    tmp_path, comes, side
+):
+    """And without an answer the reading stands."""
+    async with bench(tmp_path) as b:
+        say, left = b.meter.say, list(comes)
+
+        def speak(size, wait_s):
+            if b.meter.written[-1:] != [b"SW1\n"]:
+                return say(size, wait_s)
+            if left == [None]:
+                b.server.spoil, left[0] = (lambda answer: None), b"0"
+            return (0.0, left.pop(0) + b"\r\n", True) if left else None
+
+        b.meter.say = speak
+        result = await b.call("dvm_measure", function="VDC")
+        assert value(result) == 1.234567
+        assert result.structured_content["terminals"] == side
+        assert ("didn't say whether" in text(result)) is (side is None)
+        b.meter.say = say
+        again = await b.call("dvm_measure", function="VDC")
+        assert value(again) == 1.234567
+        assert again.structured_content["terminals"] == "front"
+        assert ("from rear to front" in text(again)) is (side == "rear")
 
 
 # What is wrong with the entry -> what the check says.

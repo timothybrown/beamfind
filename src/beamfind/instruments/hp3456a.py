@@ -48,6 +48,11 @@ that's either the quick one, or the old one, which is done then.
 
 The meter reports nothing back, so a code that it refused shows only on its display (p. 3-4),
 and each result says so.
+
+**It does say whether it measures its front or its rear terminals** (SW1, p. 3-27), and a
+reading from the wrong ones looks like any other. ``measure`` asks right after its last
+reading (``_ask_terminals``). The meter is in Hold then and has nothing else to say, but for
+its last reading once more.
 """
 
 import re
@@ -198,6 +203,11 @@ ZERO_OFF = (
 )
 # untested: hp3456a-panel-free
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
+# untested: hp3456a-terminals
+WHICH_TERMINALS = (
+    "The meter didn't say whether it measures its front or its rear terminals. Ask the user"
+    " how its FRONT/REAR switch stands, and whether the leads are on that side."
+)
 OVERWRITTEN = (
     "What was set at the meter's panel is overwritten, and Beamfind couldn't tell what it"
     " was."
@@ -286,6 +296,9 @@ class MeasureArgs(ToolInput):
         return self.function in _AC if self.filter is None else self.filter
 
 
+Terminals = Literal["front", "rear"]
+
+
 class MeasureResult(ReadResult):
     """Readings that Beamfind ordered with these settings."""
 
@@ -295,10 +308,25 @@ class MeasureResult(ReadResult):
     filter: bool
     autozero: bool
     unit: Literal["V", "ohm"]
+    terminals: Terminals | None = Field(
+        description="Which ones the meter measured, by its FRONT/REAR switch, asked right"
+        " after the last reading. Null: it didn't say"
+    )
 
     def summary(self) -> str:
-        what = f"{self.function}, range {self.range}, {self.speed:g} power line cycles."
+        what = (
+            f"{self.function}, range {self.range}, {self.speed:g} power line cycles,"
+            f" {self.terminals or 'unknown'} terminals."
+        )
         return f"{what} {super().summary()}"[:SUMMARY_MAX]
+
+
+class DvmStatus(StatusResult):
+    terminals: Terminals | None = Field(
+        description="As the meter last said in a measurement. The switch may have moved"
+        " since. Null: not since Beamfind started"
+    )
+    terminals_read_at: float | None
 
 
 class HP3456A(MeterDriver):
@@ -348,6 +376,10 @@ class HP3456A(MeterDriver):
     # sent settings: one may be spoilt (the module docstring), and with Hold it comes once
     # more, unless T1 went out after it.
     _to_drop = 0
+    # What the meter last said of its FRONT/REAR switch, and when.
+    _terminals: Terminals | None = None
+    _terminals_read_at: float | None = None
+    _owes_side = False  # it was asked, and the answer hasn't come
 
     @staticmethod
     def simulator(
@@ -378,6 +410,9 @@ class HP3456A(MeterDriver):
             hint = "The call's time limit came first."
         try:
             reply = ctx.listen(replace(_READING, deadline_s=wait_s))
+            if self._owes_side and _SWITCH.fullmatch(reply):  # that answer, late
+                self._owes_side = False
+                reply = ctx.listen(replace(_READING, deadline_s=wait_s))
         except NothingHeard as silent:
             raise NothingHeard(
                 f"{self.unit.name} gave no reading within {wait_s:.3g} s. {hint}"
@@ -545,6 +580,36 @@ class HP3456A(MeterDriver):
         )
         return [reading], before
 
+    def _ask_terminals(
+        self, ctx: SequenceContext, wall: Callable[[], float]
+    ) -> Terminals | None:
+        """Which terminals the readings just taken are from. Whatever goes wrong here, they
+        stand."""
+        side: Terminals | None = None
+        self._owes_side = True
+        try:
+            ctx.send_codes(["code.sw1"])
+            # untested: hp3456a-terminals
+            for _ in range(OLD_MAX):  # its last reading may come once more first
+                reply = ctx.listen(replace(_READING, deadline_s=SILENT_S))
+                if _SWITCH.fullmatch(reply):
+                    side = "front" if reply[:1] == b"1" else "rear"
+                    self._owes_side = False
+                    break
+        except TransportError:  # silence too. The worker reports a fault
+            pass
+        if side is None:
+            ctx.note(WHICH_TERMINALS)
+            return None
+        if self._terminals not in (None, side):
+            ctx.note(
+                f"The meter's FRONT/REAR switch has moved from {self._terminals} to {side}"
+                " since Beamfind's last measurement, perhaps during this one. Check that"
+                f" the leads are on the {side} terminals."
+            )
+        self._terminals, self._terminals_read_at = side, wall()
+        return side
+
     def _run_again(self, ctx: SequenceContext, args: MeasureArgs) -> None:
         """Let the meter measure by itself again, and say what stays changed."""
         if not ctx.wrote:  # nothing reached it, so nothing changed
@@ -580,6 +645,7 @@ class HP3456A(MeterDriver):
                 wall,
                 partial(self._order, args),
             )
+            terminals = self._ask_terminals(ctx, wall)
         finally:
             self._run_again(ctx, args)
         taken.notes.append(NOT_CONFIRMED)
@@ -600,6 +666,14 @@ class HP3456A(MeterDriver):
             filter=args.filtered,
             autozero=args.autozero,
             unit=unit,
+            terminals=terminals,
+        )
+
+    def _status(self, ctx: SequenceContext) -> DvmStatus:
+        return DvmStatus(
+            **dict(adapter_status(self, ctx, NO_UNIT)),
+            terminals=self._terminals,
+            terminals_read_at=self._terminals_read_at,
         )
 
     # The tools
@@ -612,7 +686,8 @@ class HP3456A(MeterDriver):
         most the input may see is 1000 V peak for VDC, for VAC and VACDC 1000 V peak, 700 V
         rms and 10^8 V Hz, whichever is least, and 350 V peak for ohms. The low terminal may
         be 200 V peak from the guard, and the guard 500 V peak from the case. A range is no
-        permission. For ohms, switch the circuit off and discharge it first: the meter sends
+        permission. terminals says whether the meter measured its front or its rear ones: a
+        reading from the wrong side looks like any other. For ohms, switch the circuit off and discharge it first: the meter sends
         up to 1 mA through it, and has up to 9.5 V with nothing connected.
         This overwrites what the user set at the panel, and can't notice what that was. The
         meter then keeps this function, range and speed and measures by itself, with its
@@ -648,15 +723,13 @@ class HP3456A(MeterDriver):
         )
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
-    async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
+    async def status(self, call: CallContext, args: StatusArgs) -> DvmStatus:
         """Check that the meter's adapter is the one in the bench file, and show the last
-        reading that Beamfind took. This asks the meter nothing: it can't say who it is,
+        reading that Beamfind took and which terminals it last measured. This asks the meter nothing: it can't say who it is,
         its function, its range or its unit. Ask the user what its panel shows.
         lock says whether other programs on the network were kept off the meter during the
         last call. Between calls they can use it. It's unknown until the first reading."""
-        return await self._passive(
-            call, "status", lambda ctx: adapter_status(self, ctx, NO_UNIT)
-        )
+        return await self._passive(call, "status", self._status)
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:

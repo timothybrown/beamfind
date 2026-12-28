@@ -86,7 +86,9 @@ readings for each trigger, and the delay, where a negative number means the mete
 (p. 3-11). Not yet settled on the bench.
 
 SW1 is answered with 1 or 0, CR and LF, also in Hold (p. 3-27). Guess: a finished reading
-goes out before it. Not yet settled on the bench.
+goes out before it. The pretend meter doesn't send its last reading once more after SW1, as a real
+one might, and a test does that in its place. Not yet settled on the bench.
+untested: hp3456a-terminals
 
 The analog filter changes neither the reading nor its time here. On a real one it adds 0.8 s
 in AC (p. 3-11). Not yet settled on the bench.
