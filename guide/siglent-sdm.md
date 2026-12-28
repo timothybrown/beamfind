@@ -45,7 +45,7 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 These are Siglent's (PG pp. 80, 83, 87, 88 and 101). At 60 Hz, an SDM3065X's panel calls 0.5 and 0.005 by 0.6 and 0.006 (PG p. 84). Give the numbers in the table. <!-- untested: sdm-60-hz -->
 
 - **`settled`** waits until three readings agree. It works in DC volts and ohms, and not on an SDM3065X, since Siglent's manuals don't say how fine its readings are. There, take a `burst` and compare its readings. On an SDM3045X's highest ranges it may run out of time. <!-- untested: sdm-settled -->
-- **`latest`** gives the meter's last reading, of unknown age. Beamfind gives it only if its unit fits the function, or dB or dBm with those on. Otherwise it says what came, and you take a fresh one. <!-- untested: sdm-last-unit -->
+- **`latest`** gives the meter's last reading, of unknown age. Beamfind gives it only if its unit fits the function, or dB or dBm with those on. If it can't read the function, it goes by the reading's unit alone. Otherwise it says what came, and you take a fresh one. <!-- untested: sdm-last-unit -->
 - **A setting that the meter didn't take** ends the call, and the result says what it reads instead. The guide has no question for the meter's errors, so Beamfind goes by that alone. <!-- untested: sdm-no-error-list -->
 - **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null (**Rel** at the panel) or dB waits for its first reading, which would become the new zero (PG pp. 36 and 99).
 - **Null, dB and dBm change the number.** The result says when one is on.

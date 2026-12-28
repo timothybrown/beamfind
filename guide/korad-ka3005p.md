@@ -16,7 +16,7 @@ On this page, KG is Korad's guide for the KA3000 and KA6000 series.
 **To stop it through Claude,** ask for `psu_output_off` or `bench_safe`, where `psu` is your supply's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 
 - **The OFF goes out at once, and twice,** since the supply can drop a command without a sign. <!-- untested: korad-off-twice --> Beamfind says "off" about 3 seconds later. <!-- untested: korad-pauses -->
-- **It's called off only if everything fits:** the supply says so twice, and gives under 0.5 V and no current. Otherwise it's `unknown`. <!-- untested: korad-battery-unknown -->
+- **It's called off only if everything fits:** the supply says so twice, and gives under 0.5 V and under 10 mA. Otherwise it's `unknown`. <!-- untested: korad-battery-unknown -->
 - **If a stop doesn't read off, Beamfind tries again every 10 seconds.** Until it has read off, you can't turn it on or change it live. Use the power button meanwhile.
 
 **The cable is for this supply alone.** A stop sends its OFF before it asks who's there. Something else on that cable would get it, too. Before every other call, Beamfind asks for the name first.

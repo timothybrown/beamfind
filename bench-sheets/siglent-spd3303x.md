@@ -93,7 +93,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## Put it back
 
-`psu_output_off()`, and `psu_configure` with the settings from step 1. **Ask** for the lights and the meter once more. Then fill in the form in [result.md](result.md) and call `bench_report`.
+`psu_output_off()`, and `psu_configure` with the settings from step 1. If they're above your limits, the person sets them at the panel. **Ask** for the lights and the meter once more. Then fill in the form in [result.md](result.md) and call `bench_report`.
 
 ## One more, without Beamfind
 

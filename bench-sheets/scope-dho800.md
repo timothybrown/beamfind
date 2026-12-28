@@ -75,7 +75,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 ## Put it back
 
-23. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start. Then fill in the form in [result.md](result.md), and call `bench_report`.
+23. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start. If you go on with the two below, all this waits until after them. Then fill in the form in [result.md](result.md), and call `bench_report`.
 
 ## Two more, if you have a few minutes
 

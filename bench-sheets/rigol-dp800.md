@@ -103,9 +103,9 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **Ask:** "What voltage and current settings does the screen show for each output now? Is anything on?"
 - **If not:** if anything is on, **Stop**. If the numbers differ, **Note it** and end the sheet here.
 
-**7. The keys, while Beamfind is reading.** Rigol says that the On/Off keys work while a computer has control. Here we see. A full read takes about 30 answers on a DP832 and 20 on the others. From the time of one answer in step 4, work out how many reads fill about 8 seconds.
+**7. The keys, while Beamfind is reading.** Rigol says that the On/Off keys work while a computer has control. Here we see. Call `supply_status()` once, without `full`, since a full read also sends commands. See in `bench_log` how long it took, and work out how many such calls fill about 8 seconds.
 - **Ask first:** "I'm going to read the supply for about 8 seconds. Look at the top of its screen: does a new icon come up while I read, and go away afterwards? While it's there, press CH2's **On/Off** key once, and not again: I turn CH2 off. Are you ready?"
-- **Then:** `supply_status(full=true)`, as many times in a row as you worked out, and right after it `supply_output_off()`. **Expect:** every output reads `off` after the last call. A read in between may show CH2 `on`.
+- **Then:** `supply_status()`, as many times in a row as you worked out, and right after it `supply_output_off()`. **Expect:** every output reads `off` after the last call. A read in between may show CH2 `on`.
 - **Ask:** "Did an icon come up, and is it gone now? Did CH2's key work while it was there? Is every output off?" If the icon is still there: "Press **Back** once. Does it go away?" <!-- untested: dp800-panel-back -->
 - **If not:** if anything is on after the turn-off, **Stop**. If the key did nothing, or the icon stayed, **Note it**.
 
@@ -268,7 +268,7 @@ Only if the supply has a network port, and only after parts 1 to 3 went well ove
 ## Put it back
 
 1. `supply_output_off()`. Every output reads `off`. Nothing is connected.
-2. `supply_configure` for each output, with its volts and amps from step 2. If a value is over a bench limit, Beamfind refuses it: ask the person to set it at the panel.
+2. `supply_configure` for each output, with its volts and amps from step 2. Beamfind refuses a value over a bench limit, or one that isn't below the output's shutoff: ask the person to set that one at the panel.
 3. **Tell the person that the shutoffs of the outputs you turned on have changed,** and what OVP and OCP were in step 2. Beamfind can't put them back. They set them at the panel: select the output, press **OVP** or **OCP**, type the value and press **OK** briefly. Pressing **OVP** or **OCP** again switches it on or off. This goes for the short version too.
 4. **If step 1 raised a limit,** lower it to what you wrote down with `supply_limits_lower`. If step 1 asked for the shutoffs or gave a limit of `"none"` a number, the bench file has that from now on. If the person doesn't want that, `supply_limits_raise` changes it, with its own prompt.
 5. `supply_status()`: everything is off, and the settings match step 2.
