@@ -316,12 +316,7 @@ class LoadDriver(LoadHooks, Driver):
         if self.row is None:
             return None
         before = self.policy(INPUT)
-        problems = rating_problems(
-            policy,
-            self.row,
-            before=before,
-            lower_tool=f"{self.unit.name}_limits_lower",
-        )
+        problems = rating_problems(policy, self.row, before=before)
         problems.extend(step_problems(policy, self.row, before=before))
         if problems:
             return "limits are out of range. " + " ".join(problems)
@@ -1494,9 +1489,7 @@ class LoadDriver(LoadHooks, Driver):
         return setpoint_range(row, self.policy(INPUT), mode, highest)
 
     def _levels(self, volts: float, amps: float) -> Levels:
-        return trip_levels(
-            self._rated(), self.policy(INPUT), volts, amps, name=self.unit.name
-        )
+        return trip_levels(self._rated(), self.policy(INPUT), volts, amps)
 
     def _checked_setpoint(self, mode: Mode, value: Setpoint) -> tuple[float, float]:
         """A setpoint that the bench limits and the model allow, and its step."""

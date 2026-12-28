@@ -86,7 +86,7 @@ def setpoint_range(
         raise ToolError(f"The {row.idn_model}'s {mode} range or step is unknown.")
     if mode == "cr":
         return row.ohms_range
-    high = min(bound(policy, field, row), getattr(row, field))
+    high = bound(policy, field, row)
     low = row.volts_low if mode == "cv" else 0
     return low, high if highest is None else min(high, highest)
 
@@ -168,11 +168,15 @@ LIMITS_WORDS = LimitsWords(
 )
 
 
+def by_rating(policy: ChannelPolicy, name: str, row: LoadModelRow) -> bool:
+    """Whether the model's rating is what holds: ``policy`` has "none", or more than that.
+    The file's limits can be older than the identity."""
+    return policy[name] == NONE or policy[name] > getattr(row, name)
+
+
 def bound(policy: ChannelPolicy, name: str, row: LoadModelRow) -> float:
-    """The number ``policy`` sets for volts, amps or watts, a "none" being the
-    model's rating."""
-    value = policy[name]
-    return float(getattr(row, name) if value == NONE else value)
+    """The most volts, amps or watts that ``policy`` allows, never above the rating."""
+    return float(getattr(row, name) if by_rating(policy, name, row) else policy[name])
 
 
 def _exact(value: float) -> str:
@@ -187,13 +191,13 @@ def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
     (``row`` None) a "none" has no number to show."""
     shown = []
     for name, unit in _FIELDS:
-        if policy[name] != NONE:
-            shown.append(f"{_exact(policy[name])} {unit}")
-        elif row is None:
-            shown.append(f"the model's rating in {name}")
-        else:
+        if row is not None and by_rating(policy, name, row):
             rating = f"{_exact(getattr(row, name))} {unit}"
             shown.append(f"{rating} (the {row.idn_model}'s rating)")
+        elif policy[name] == NONE:
+            shown.append(f"the model's rating in {name}")
+        else:
+            shown.append(f"{_exact(policy[name])} {unit}")
     volts, amps, watts = shown
     return f"{INPUT} up to {volts}, {amps} and {watts}"
 
@@ -203,30 +207,20 @@ def rating_problems(
     row: LoadModelRow,
     *,
     before: ChannelPolicy | None = None,
-    lower_tool: str = "limits_lower",
 ) -> list[str]:
-    """Excessive limits may already be in the file, but a change must fit."""
+    """Excessive limits may already be in the file, where the rating holds. A new one must
+    fit."""
     problems = []
     for field, symbol in _FIELDS:
         allowed = getattr(row, field)
-        value = bound(policy, field, row)
+        value = policy[field]
+        if value == NONE or (before is not None and before[field] == value):
+            continue
         if value > allowed:
-            problem = (
+            problems.append(
                 f"A limit of {_exact(value)} {symbol} is above the"
                 f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
             )
-            if before is not None and before[field] == value:
-                lowering = any(
-                    LOAD_LIMITS.direction(key, old, policy[key]) == "tighter"
-                    for key, old in before.items()
-                )
-                problem += (
-                    " Lower it in the same call."
-                    if lowering
-                    else " It is already in the bench file, so lower it first with"
-                    f" {lower_tool}."
-                )
-            problems.append(problem)
     return problems
 
 
@@ -287,9 +281,7 @@ def limit_warnings(
     warnings = [limit_line(policy, row)] if NONE in policy.values() else []
     if row is not None:
         for problem in rating_problems(policy, row):
-            warnings.append(
-                f"{problem} Use {name}_limits_lower before turning the input on."
-            )
+            warnings.append(f"{problem[:-1]}, which applies instead.")
         for problem in step_problems(policy, row):
             warnings.append(
                 f"{problem} Use {name}_limits_raise before turning the input on."
