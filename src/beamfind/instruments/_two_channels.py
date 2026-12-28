@@ -35,6 +35,8 @@ from beamfind.workers import Refused, SequenceContext
 ENDS = {"high", "low"}
 FREQUENCIES = {"frequency", "sweep_start", "sweep_stop"}
 SWING = {"amplitude", "offset", *ENDS}
+_FIRST = {"sweep", "burst", "burst_mode", "trigger_source", "fm", "fm_shape"}
+_FIRST |= {"fm_source"}
 # What else can read differently after a setting. A waveform has values of its own.
 MOVES = {
     "shape": {"frequency", "phase", *SWING},
@@ -286,11 +288,11 @@ class TwoChannelGenerator(GeneratorDriver):
         def place(name: str) -> int:
             if name in ("shape", "polarity"):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
-            if name in ("sweep", "burst", "burst_mode", "trigger_source"):
+            if name in _FIRST:
                 return 1
             if name == "trigger_timer":  # one that isn't known yet may be longer
                 return 1 if current.get(name) and grows(name) else 5
-            if name == "burst_cycles":
+            if name in ("burst_cycles", "fm_deviation", "fm_frequency"):
                 return 4 if grows(name) else 2
             if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):
                 return 8 if grows(name) else 1

@@ -9,7 +9,8 @@ value outside the data sheet's ranges, sends one setting at a time and reads the
 after each. A setting can also get lost behind one that still runs, and the question in
 between prevents that.
 
-It sweeps and gives bursts, by itself or on request. Its other modes are only read.
+It sweeps and gives bursts, by itself or on request, and has FM by its inner source. Its other
+modes are only read.
 
 Each answer starts with its question's header, and with that its channel. One that names
 another channel, or hasn't the guide's form, counts for nothing."""
@@ -73,12 +74,14 @@ _TAKES: Final = {
     for shape, keys in _WAVES.items()
 }
 _TAKES["pulse"].add("pulse_duty")
-# UM pp. 70 and 75 have these and stored waveforms. The others only take it off.
+# UM pp. 70 and 75 and DS p. 10 have these and stored waveforms. The others only take it off.
 _SWEPT: Final = ("sine", "square", "ramp")
-_MODES: Final = {"sweep": _SWEPT, "burst": (*_SWEPT, "pulse")}
+_MODES: Final = {"sweep": _SWEPT, "burst": (*_SWEPT, "pulse"), "fm": _SWEPT}
+_CALLED: Final = {"sweep": "the sweep", "burst": "the burst", "fm": "FM"}
 _PARTS: Final = {
     "sweep": {f"sweep_{x}" for x in ("start", "stop", "time", "spacing", "mode")},
     "burst": {"burst_mode", "burst_cycles", "trigger_source", "trigger_timer"},
+    "fm": {"fm_source", "fm_shape", "fm_frequency", "fm_deviation"},
 }
 for _mode, _shapes in _MODES.items():
     for _shape, _takes in _TAKES.items():
@@ -90,10 +93,14 @@ _WORDS: Final = {
     "sweep_mode": {"auto": "INT", "manual": "MAN"},
     "burst_mode": {"triggered": "NCYC"},
     "trigger_source": {"timer": "INT", "manual": "MAN"},
+    "fm_source": {"internal": "INT"},
+    "fm_shape": {"sine": "SINE", "square": "SQUARE", "triangle": "TRIANGLE"}
+    | {"ramp": "UPRAMP", "negative_ramp": "DNRAMP"},
 }
 # A sweep's middle is the plain frequency, and a burst's start the plain phase, as owners read.
 _MOVES: Final = MOVES | {
-    "shape": MOVES["shape"] | {"sweep", "burst"},
+    "shape": MOVES["shape"] | {"sweep", "burst", "fm", "modulation"},
+    "fm": {"modulation"},
     "burst": {"phase"},
     "sweep_mode": {"sweep_source"},
     **{x: {"frequency", "square_duty"} for x in ("sweep", "sweep_start", "sweep_stop")},
@@ -163,15 +170,18 @@ _SETTINGS: Final = {
     "burst_cycles": ("burst.cycles", "cycles"),
     "trigger_source": ("burst.source", "source"),
     "trigger_timer": ("burst.period", "period"),
+    "fm": ("modulation.state", "state"),
+    **{name: (name.replace("_", "."), name[3:]) for name in _PARTS["fm"]},
 }
 
 
 @dataclass(frozen=True)
 class SDGRow(TwoChannelRow):
     profile: str
+    fm_max_hz: float
     names_modes: ClassVar[bool] = True
     may_change: ClassVar[str] = (
-        "levels, frequency, phase, symmetry, sweep, burst and pulse settings"
+        "levels, frequency, phase, symmetry, sweep, burst, FM and pulse settings"
     )
     # untested: sdg-load-rounding
     # An owner's SDG2042X showed six digits.
@@ -216,6 +226,7 @@ _ROWS = tuple(
         load_range=(50, 100000),
         resolution_v=0.0001,
         profile=profile,
+        fm_max_hz=1e6 if profile == "sdg2000x" else 20e3,
         from_manual=True,
         shape_max_hz={
             "sine": sine,
@@ -269,10 +280,10 @@ class SiglentSDG(TwoChannelGenerator):
     # where an offset goes when the output is inverted isn't known. A sweep or a burst comes
     # on as it was last used, which nobody has approved.
     off_only = ("shape", "polarity", "sweep", "sweep_mode")
-    off_only += ("burst", "burst_mode", "trigger_source")
+    off_only += ("burst", "burst_mode", "trigger_source", "fm", "fm_source", "fm_shape")
     moves = _MOVES
     instead = _INSTEAD
-    leaves = "modulation and noise"
+    leaves = "other modulation and noise"
     not_peaks = _NOT_PEAKS
     no_peaks = _NO_PEAKS
     menus = ("Utility > CH Copy Coupling", "Utility > Output Setup")
@@ -443,11 +454,24 @@ class SiglentSDG(TwoChannelGenerator):
         form = r"(?:STATE,OFF|(?:(\w+),)?STATE,ON,((\w+),.+))"
         found = self._ask(ctx, "modulation", form, channel)
         if found is None or found[2] is None:
-            return {"modulation": found and False}
+            return dict.fromkeys(("modulation", "fm"), found and False)
         source = re.search(r",SRC,(\w+)", found[2])
         said = source and _SOURCES.get(source[1], source[1])
         kind = (found[1] or found[3]).lower()
-        return {"modulation": kind, "modulation_source": said}
+        settings = {"modulation": kind, "modulation_source": said, "fm": False}
+        own, whole, _ = found[2].partition(",CARR,")
+        if (kind, said, bool(whole)) != ("fm", "internal", True):
+            return settings
+        # As with a sweep, only what the levels hang on has to be read: its deviation.
+        own = own.split(",")[0 if found[1] else 1 :]
+        parts = dict(zip(own[::2], own[1::2], strict=False))
+        shapes = {word: name for name, word in _WORDS["fm_shape"].items()}
+        settings["fm_shape"] = shapes.get(parts.get("MDSP"))
+        for name, word in (("fm_frequency", "FRQ"), ("fm_deviation", "DEVI")):
+            number = re.fullmatch(f"{_NUMBER}HZ", parts.get(word, ""))
+            settings[name] = number and float(number[1])
+        fm = settings["fm_deviation"] is not None
+        return settings | {"fm": fm, "fm_source": said}
 
     def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
         """Whether it's on, and then its parts. Without its source or its ends, which the
@@ -510,6 +534,8 @@ class SiglentSDG(TwoChannelGenerator):
         known = settings | ({"harmonics": False} if unasked else {})
         if settings.get("sweep_mode"):  # nothing from outside starts it
             known["sweep"] = False
+        if settings.get("fm"):
+            known["modulation"] = False
         if settings.get("burst"):
             known["gated"] = settings["burst_mode"] == "gated"
             known["endless"] = settings.get("burst_cycles") == "infinite"
@@ -571,15 +597,15 @@ class SiglentSDG(TwoChannelGenerator):
         value: Setting,
         current: Settings,
     ) -> set[str]:
-        """An owner's SDG2042X threw away what's sent of a sweep or a burst while it's off.
-        Each comes on as it was last used, so here also with another source, downwards or
-        with a gate. And an OFF for one ended the other."""
+        """An owner's SDG2042X threw away what's sent of a mode while it's off. Each comes on
+        as it was last used, so here also with another source, downwards, with a gate or as
+        AM. And an OFF for one ended the others."""
         n = int(channel[2:])
-        other = {"sweep": "burst", "burst": "sweep"}.get(name)
-        if other and current[other] and not value:
+        others = [m for m in _MODES if m != name] if name in _MODES else []
+        if not value and any(current[mode] for mode in others):
             return set()
         moved = super().write_setting(ctx, channel, name, value, current)
-        if other and value:
+        if others and value:
             self._came_on = channel, current
         if name == "sweep" and value:
             again = self._sweep(ctx, channel).get("sweep_mode")
@@ -594,13 +620,19 @@ class SiglentSDG(TwoChannelGenerator):
             if current["shape"] != "pulse":
                 self._burst(ctx, channel)
                 ctx.send("burst.phase", {"n": n, "phase": 0})
+        elif name == "fm" and value:
+            if self._modulation(ctx, channel).get("modulation") != "fm":
+                ctx.send("modulation", {"n": n, "type": "FM"})
+            if self._modulation(ctx, channel).get("modulation_source") != "internal":
+                ctx.send("fm.source", {"n": n, "source": "INT"})
         elif name == "shape" and (ended := [m for m in _MODES if current[m]]):
-            ctx.note(f"The new waveform ended {channel}'s {ended[0]}.")
+            what = _CALLED[ended[0]].removeprefix("the ")
+            ctx.note(f"The new waveform ended {channel}'s {what}.")
         return moved
 
     def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
-        """Also the levels from before a sweep or a burst that came on. An old stop, for
-        example, can cut them before Beamfind has set the new one."""
+        """Also the levels from before a mode that came on. A sweep's old stop, for example, can
+        cut them before Beamfind has set the new one."""
         said = super().moved_since(sent, settings)
         for mode in filter(sent.get, _MODES):
             channel, before = self._came_on
@@ -608,7 +640,7 @@ class SiglentSDG(TwoChannelGenerator):
             kept = {"amplitude": swing, "offset": center}.items()
             if not all(self.setting_matches(*level, settings) for level in kept):
                 said.append(
-                    f"As the {mode} came on, {channel}'s levels changed to"
+                    f"As {_CALLED[mode]} came on, {channel}'s levels changed to"
                     f" {settings['low']:.6g} V to {settings['high']:.6g} V. Set them again."
                 )
         return said
@@ -624,7 +656,8 @@ class SiglentSDG(TwoChannelGenerator):
     def highest(self, settings: Settings) -> float:
         if settings.get("sweep"):
             return settings.get("sweep_stop") or 0.0
-        return super().highest(settings)
+        up = settings.get("fm_deviation") if settings.get("fm") else None
+        return super().highest(settings) + (up or 0.0)
 
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
@@ -647,23 +680,49 @@ class SiglentSDG(TwoChannelGenerator):
     ) -> str | None:
         shape, ends = str(changes.get("shape", settings["shape"])), "shape" in changes
         on = {m: changes.get(m, settings[m] and not ends) for m in _MODES}
-        if all(on.values()):
+        if len(both := [mode for mode, state in on.items() if state]) > 1:
+            one, two = both[:2]
             return (
-                "A sweep and a burst can't be on together. Give sweep=False with burst=True,"
-                " or burst=False with sweep=True."
+                f"Only one of {listed(_MODES)} can be on. Give {one}=False with {two}=True, or"
+                f" {two}=False with {one}=True."
             )
         for mode, shapes in _MODES.items():
             given = sorted(changes.keys() & _PARTS[mode])
             if given and not on[mode]:
-                return f"Give {mode}=True with {listed(given)}, since the {mode} is off then."
+                off = f"since {_CALLED[mode]} is off then"
+                return f"Give {mode}=True with {listed(given)}, {off}."
             if on[mode] and shape not in shapes:
                 these = listed(shapes, "or")
-                return f"The shape {shape} has no {mode}. Choose {these}."
+                what = _CALLED[mode].removeprefix("the ")
+                return f"The shape {shape} has no {what}. Choose {these}."
         if on["burst"]:
             comes_on = ends or not settings["burst"]
             waits = {"trigger_source": "manual"} if comes_on else {}
             return self._burst_problem(changes, settings | waits | changes)
+        if on["fm"]:
+            return self._fm_problem(changes, settings | changes, shape)
         return self._sweep_problem(changes, settings, shape) if on["sweep"] else None
+
+    def _fm_problem(
+        self, changes: dict[str, Setting], after: Settings, shape: str
+    ) -> str | None:
+        """UM p. 58 and DS p. 10. An owner's kept its frequency under the waveform's too."""
+        hz, rate = after.get("frequency"), after.get("fm_frequency") or 0.0
+        up = after.get("fm_deviation") or 0.0
+        asked = {"fm", "fm_deviation", "fm_frequency", "frequency"} & changes.keys()
+        if not hz or not asked:
+            return None
+        if up > (most := min(hz, max(0.0, self._row.shape_max_hz[shape] - hz))):
+            return (
+                f"With a {shape} at {hz:.10g} Hz, fm_deviation goes up to {most:.10g} Hz, not"
+                f" {up:.10g} Hz."
+            )
+        if rate > (most := min(hz, self._row.fm_max_hz)):
+            return (
+                f"With a {shape} at {hz:.10g} Hz, fm_frequency goes up to {most:.10g} Hz, not"
+                f" {rate:.10g} Hz."
+            )
+        return None
 
     def _burst_problem(
         self, changes: dict[str, Setting], after: Settings
@@ -739,8 +798,8 @@ class SiglentSDG(TwoChannelGenerator):
                 "The generator takes no phase in its independent mode. Choose Phase-locked"
                 " there under Utility > Mode."
             )
-        if "shape" in changes:  # which ends the sweep, and with it what its stop allows
-            settings = settings | {"sweep": False}
+        if "shape" in changes:  # which ends a sweep or FM, and with it what that allows
+            settings = settings | {"sweep": False, "fm": False}
         return super().level_problem(changes, settings, shape)
 
     def panel_stop(self) -> str:

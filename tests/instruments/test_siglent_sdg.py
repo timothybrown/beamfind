@@ -12,7 +12,7 @@ from sdg_log import SDGLog
 
 from beamfind import daemon
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
-from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
+from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
 from beamfind.transports.base import NotSent
 from beamfind.transports.vxi11 import OWN_PORT
@@ -162,6 +162,8 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
 
 
 WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
+VARIED = "C1:MDWV STATE,ON,FM,MDSP,SINE,SRC,INT,FRQ,100HZ,DEVI,200HZ"
+OTHER = {"modulation": "fm", "fm": False}
 GIVEN = "C1:BTWV STATE,ON,PRD,0.02S,STPS,0,TRSR,INT,TRMD,OFF,TIME,5,GATE_NCYC,NCYC"
 SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,DIR,UP"
 
@@ -189,6 +191,13 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,1V", {"shape": None}),
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
+        (f"{VARIED},CARR,W", {"fm": True, "fm_deviation": 200.0}),
+        (f"{VARIED},CARR,W".replace("STATE,ON,FM", "FM,STATE,ON"), {"fm": True}),
+        (f"{VARIED},CARR,W".replace("SINE", "SINC").replace("100", ""), {"fm": True}),
+        (f"{VARIED},CARR,W".replace("FM", "AM"), OTHER | {"modulation": "am"}),
+        (f"{VARIED},CARR,W".replace("INT", "CH2"), OTHER),
+        (f"{VARIED},CARR,W".replace("200HZ", "200"), OTHER),
+        (VARIED, OTHER),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
         (f"{SWEPT},SYM,1.2e-47,CARR,W", {"sweep_stop": 4e7, "sweep_mode": "manual"}),
         (f"{SWEPT},CARR,W".replace("DIR,UP", "DIR,"), {"sweep_mode": "manual"}),
@@ -252,6 +261,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ({"mode": AM}, None, "modulation is on", None),
         ({"mode": SWEEP}, (-2, 2), None, None),
         ({"mode": SWEEP, "sweep_source": "EXT"}, None, "a sweep is on that a", None),
+        ({"mode": FM}, (-2, 2), None, None),
+        ({"mode": FM, "fm_source": "EXT"}, None, "modulation is on", None),
         ({"mode": BURST}, (-2, 2), None, None),
         ({"mode": BURST, "burst_source": "EXT"}, None, "a signal at the rear", None),
         ({"mode": BURST, "burst_gated": True}, None, "as a gate is open", None),

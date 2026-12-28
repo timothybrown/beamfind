@@ -257,6 +257,13 @@ def _sweep(settings: Settings) -> str:
     return ", ".join(words)
 
 
+def _fm(settings: Settings) -> str:
+    rate, shape = settings["fm_frequency"], settings["fm_shape"]
+    at = "an unknown frequency" if rate is None else _hertz(rate)
+    named = "" if shape == "sine" else f" ({shape or 'unknown shape'})"
+    return f"FM {_hertz(settings['fm_deviation'])} at {at}{named}".replace("_", " ")
+
+
 def _burst(settings: Settings) -> str:
     cycles, how = settings["burst_cycles"], "on request"
     if settings["trigger_source"] == "timer":
@@ -278,6 +285,8 @@ def describe(
         parts.append(_sweep(settings))
     elif shape != "dc" and isinstance(settings.get("frequency"), int | float):
         parts[0] += f" {_hertz(settings['frequency'])}"
+    if row.names_modes and modes.pop("fm", None):
+        parts.append(_fm(settings))
     if row.names_modes and modes.pop("burst", None):
         parts.append(_burst(settings))
     modes = [*modes.values()]

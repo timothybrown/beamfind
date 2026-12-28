@@ -7,7 +7,7 @@ from functools import partial
 
 import pytest
 
-from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP
+from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP
 from tests.instruments.test_siglent_sdg import OFF, PORTS, sdg_rig
 
 pytestmark = pytest.mark.anyio
@@ -67,6 +67,12 @@ FASTER = of(frequency=1e4, burst_cycles=100, trigger_timer=0.0101)
 SLOWER = of(frequency=100.0, burst_cycles=9, trigger_timer=0.1)
 ITSELF = of(trigger_source="timer", trigger_timer=0.0011, burst_cycles=1)
 CHANGED = "STATE,OFF STATE,ON TRSR,MAN STPS,0"
+RADIO = of(mode=FM, frequency=1e4, fm_deviation=5e3, fm_frequency=1e3)
+LEFT = of(modulation=FM, fm_source="EXT")
+FASTER_FM, LOUD = RADIO | of(frequency=19e6, fm_deviation=2e6), "WVTP,SQUARE AMP,15"
+HIGHER = RADIO | of(frequency=18e6, amplitude=20.0)
+VARY = of(fm=True, fm_shape="ramp", fm_deviation=200.0, fm_frequency=50.0)
+VARIES = "STATE,ON FM FM,MDSP,UPRAMP FM,FRQ,50 FM,DEVI,200"
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
     ("CH1", {}, of(amplitude=12.345702), "AMP,12.345702", {}),  # it shows six digits
@@ -116,6 +122,17 @@ SETTINGS = [
     ("CH1", SWEPT, of(burst=True, sweep=False), CHANGED, EACH),
     ("CH1", TEN, WIDE | of(burst=False), "STATE,OFF STATE,ON STOP,9000", SWEPT),
     ("CH1", TEN, of(sweep=False, burst_cycles=2), "TIME,2", EACH),
+    # FM comes on as AM, or from outside, if that was its last use.
+    ("CH1", {}, VARY, VARIES, of(mode=FM)),
+    ("CH1", LEFT, of(fm=True), "STATE,ON FM,SRC,INT", of(fm_source="INT")),
+    # The deviation is no more than the frequency at every step.
+    ("CH1", RADIO, of(frequency=2e3, fm_deviation=1e3), "FM,DEVI,1000 FRQ,2000", {}),
+    ("CH1", RADIO, of(fm_deviation=15e3, frequency=2e4), "FRQ,20000 FM,DEVI,15000", {}),
+    ("CH1", HIGHER, of(fm_deviation=3e6, amplitude=9.0), "AMP,9 FM,DEVI,3000000", {}),
+    ("CH1", FASTER_FM, of(shape="square", amplitude=15.0), LOUD, of(mode=None)),
+    ("CH1", SWEPT, of(sweep=False, fm=True), "STATE,OFF STATE,ON FM", of(mode=FM)),
+    ("CH1", RADIO, of(burst=False, fm_deviation=9.0), "FM,DEVI,9", of(mode=FM)),
+    ("CH1", RADIO, of(fm=False), "STATE,OFF", {}),
 ]
 
 
@@ -168,8 +185,12 @@ async def test_each_model_takes_what_its_data_sheet_has(tmp_path, monkeypatch, m
         await edge(of(frequency=can.halves + 1, amplitude=10.0), of(offset=0.1))
         least = 0.001 if "SDG1" in model else 0.002  # at 50 ohms
         await edge(of(amplitude=least), of(amplitude=least * 0.9), "CH2")
+        rate = 2e4 if "SDG1" in model else 1e6
+        moved = of(frequency=3e6, fm=True, fm_frequency=rate)
+        await edge(moved, of(fm_frequency=rate * 1.001), "CH2")
 
 
+HALVED = "above 20 MHz, not 15 Vpp"
 REFUSED = [
     ("CH1", {}, of(amplitude=16.0, offset=2.1), "±10 V at High Z, not 10.1"),
     ("CH2", {}, of(amplitude=10.1), "0.002 to 10 Vpp at 50 Ω, not 10.1"),
@@ -184,7 +205,7 @@ REFUSED = [
     ("CH1", PULSE, of(pulse_delay=1.1e-7), "up to one period"),
     ("CH1", TURNED, UP, "can't have an offset here"),
     ("CH1", TURNED, of(shape="dc"), "can't have an offset here"),
-    ("CH1", {}, of(am=True), "can't set am on this generator. It leaves mod"),
+    ("CH1", {}, of(am=True), "can't set am on this generator. It leaves other mod"),
     ("CH1", {}, of(shape="user1"), "only sine, square, ramp, pulse and dc"),
     ("CH1", {}, of(pulse_period=1e-3), "Give the frequency."),
     ("CH1", {}, of(phase=1.0), "Choose Phase-locked"),
@@ -207,9 +228,19 @@ REFUSED = [
     ("CH1", TEN, of(frequency=0.001), "at least 0.002 Hz"),
     ("CH1", TEN, of(phase=1.0), "A burst starts at phase 0"),
     ("CH1", TEN | MANUAL, of(trigger_timer=1.0), 'Give trigger_source="timer" too'),
-    ("CH1", TEN, of(sweep=True), "can't be on together"),
-    ("CH1", SWEPT, FIVE, "can't be on together"),
-    ("CH1", {}, WIDE | FIVE, "can't be on together"),
+    ("CH1", TEN, of(sweep=True), "Give sweep=False with burst=True, or burst=False"),
+    ("CH1", SWEPT, FIVE, "Only one of sweep, burst and fm can be on"),
+    ("CH1", {}, WIDE | FIVE, "Only one of sweep, burst and fm can be on"),
+    ("CH1", RADIO, of(burst=True), "Give burst=False with fm=True, or fm=False"),
+    ("CH1", RADIO, of(fm_deviation=10001.0), "fm_deviation goes up to 10000 Hz, not 1"),
+    ("CH1", RADIO, of(frequency=4e3), "fm_deviation goes up to 4000 Hz, not 5000"),
+    ("CH1", HIGHER, of(shape="ramp") | VARY, "up to 0 Hz, not 200 Hz"),
+    ("CH1", RADIO, of(fm_frequency=2e4), "fm_frequency goes up to 10000 Hz, not 2"),
+    ("CH1", of(amplitude=15.0, frequency=15e6), of(fm=True, fm_deviation=6e6), HALVED),
+    ("CH1", HIGHER, of(fm_deviation=3e6), "above 20 MHz, not 20 Vpp"),
+    ("CH1", {}, of(fm_deviation=9.0), "Give fm=True with fm_deviation, since FM"),
+    ("CH1", SLOW, of(fm=True), "The shape pulse has no FM"),
+    ("CH1", RADIO, of(fm_source="external"), "only internal"),
     ("CH1", {}, of(trigger_timer=1.0), "Give burst=True with trigger_timer"),
     ("CH1", {}, FIVE | of(shape="dc"), "The shape dc has no burst"),
     ("CH1", TEN, of(trigger_source="external"), "only timer and manual"),
@@ -304,9 +335,10 @@ def couple(r, how):
 COUPLED = ["tracking", "frequency", "amplitude", "phase", "CH2 combined", "unread"]
 FOUND = [of(mode=AM), SWEPT | OTHER, of(harmonics=True), EACH | of(burst_source="EXT")]
 FOUND += [EACH | of(burst_gated=True), EACH | MANUAL | of(burst_cycles=None)]
+FOUND += [RADIO | of(fm_source="EXT")]
 FOUND += [of(shape="NOISE"), of(inverted=True, offset=1.0), of(combined=True)]
 SINCE = [of(amplitude=6.0), of(load=50, amplitude=9.0), of(frequency=2e3), of(on=True)]
-SINCE += [SWEPT, EACH]
+SINCE += [SWEPT, EACH, RADIO]
 
 
 @pytest.mark.parametrize("since", [*COUPLED, *FOUND, *SINCE], ids=str)
@@ -390,6 +422,11 @@ LIVE = [
     ({}, WIDE, "Turn CH1 off to change its sweep"),
     (SWEPT, of(frequency=9.0), "Give sweep_start and sweep_stop, or"),
     (TEN, of(burst_cycles=2, trigger_timer=0.003), "TIME,2 PRD,0.003"),
+    (RADIO, of(fm_deviation=6e3, fm_frequency=9e2), "FM,FRQ,900 FM,DEVI,6000"),
+    (RADIO, of(fm=False), "Turn CH1 off to change its fm"),
+    ({}, of(fm=True), "Turn CH1 off to change its fm"),
+    (RADIO, of(fm_shape="square"), "Turn CH1 off to change its fm_shape"),
+    (RADIO, of(frequency=4e3), "fm_deviation goes up to 4000 Hz"),
     (TEN, of(burst=False), "Turn CH1 off to change its burst"),
     ({}, FIVE, "Turn CH1 off to change its burst"),
     (TEN, ASKED, "Turn CH1 off to change its trigger_source"),
@@ -420,6 +457,7 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         assert not r.sim.channels["CH1"].on
 
 
+STRANGE = "sine 10 kHz, FM 5 kHz at an unknown frequency (unknown shape), 4 Vpp"
 ODD = "sine, sweep 500 Hz to 1.5 kHz in an unknown time, unknown spacing, unknown direction, "
 
 
@@ -428,6 +466,7 @@ ODD = "sine, sweep 500 Hz to 1.5 kHz in an unknown time, unknown spacing, unknow
     [
         (SWEPT, "TIME,1S TIME,1 LINE LINEAR UP Up", ODD, of(sweep_time=1.0)),
         (TEN, "02S 02", "10 cycles at an unknown interval, ", of(trigger_timer=0.02)),
+        (RADIO, "1000HZ 1KHZ MDSP,SINE MDSP,SIN", STRANGE, of(fm_frequency=1e3)),
     ],
 )
 async def test_what_the_levels_dont_hang_on_can_be_unknown(
@@ -453,6 +492,7 @@ async def test_what_the_levels_dont_hang_on_can_be_unknown(
 
 HALF = of(amplitude=8.0, offset=4.0)
 STALE = HALF | of(sweep_stop=3e7)
+FAR = HALF | of(modulation=FM, frequency=19e6, fm_deviation=2e6)
 
 
 @pytest.mark.parametrize(
@@ -464,6 +504,7 @@ STALE = HALF | of(sweep_stop=3e7)
         (HALF, WIDE, None),
         (HALF, FIVE, "As the burst came on, CH1's levels changed to 3.5 V to 4.5 V."),
         (HALF, FIVE | of(amplitude=6.0), None),
+        (FAR, of(fm=True), "As FM came on, CH1's levels changed to 3 V to 5 V."),
     ],
 )
 async def test_levels_that_change_as_a_sweep_or_burst_comes_on_are_told(
@@ -505,7 +546,7 @@ async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
         sent(r)
         given = await approved(r, "output_on", channels=["CH1"])
         assert given["expect"]["CH1"] == words
-        assert "symmetry, sweep, burst and pulse settings may" in given["notes"][1]
+        assert "symmetry, sweep, burst, FM and pulse settings may" in given["notes"][1]
         rests = "Between bursts CH1 stands still at one level of its signal,"
         rests += " which can be its highest."
         assert (rests in given["notes"]) is (mode == BURST)
@@ -533,6 +574,25 @@ async def test_a_sweep_or_burst_is_approved_in_words_and_sent_on_request(
         assert not (await r.call("gen_trigger", channel="CH1")).error
         assert sent(r) == [f"C1:{mode[0]} MTRIG"] and one.on
         assert (one.sweeps, one.bursts) == ((1, 0) if mode == SWEEP else (0, 1))
+
+
+async def test_fm_is_approved_in_words_and_stays_inside_its_approval(
+    tmp_path, monkeypatch
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        change = of(frequency=10.7e6, fm=True, fm_deviation=75e3, fm_frequency=1e3)
+        await r.call("gen_configure", channel="CH1", **change)
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert given["expect"]["CH1"].startswith("sine 10.7 MHz, FM 75 kHz at 1 kHz, 4")
+        assert "sweep, burst, FM and pulse settings may" in given["notes"][1]
+        r.sim.panel_set("CH1", fm_deviation=5e3)
+        assert (await r.call("gen_output_on", **given)).error
+        r.sim.panel_set("CH1", fm_deviation=75e3)
+        assert not (await r.call("gen_output_on", **given)).error
+        sent(r)
+        r.tap.drop = lambda message: message == "C1:MDWV FM,DEVI,50000"
+        found = await r.call("gen_configure", channel="CH1", fm_deviation=5e4)
+        assert found.error and "read 75000.0" in found.text, found.text
 
 
 SLOWLY = of(sweep_time=2.0, sweep_spacing="logarithmic"), "sweep_spacing", "SWMD,LOG"
