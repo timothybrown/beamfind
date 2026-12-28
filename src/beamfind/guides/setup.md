@@ -557,17 +557,18 @@ found it:
 For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
 "Behind a network adapter" has found it:
 
-- **Say first that we haven't tested these drivers on a real meter yet.** Step 5's
-  `unconfirmed` question is about that.
-- The meter gives its model number and no serial number or firmware. A 197A should say 197,
-  and a 175A 175.
+- A 197 and a 197A are confirmed. **Of a 175, 195 or 195A say first that nobody has tried
+  one yet.** Step 5's `unconfirmed` question is about that.
+- The meter gives its model number and no serial number or firmware. A 197A says 197, and a
+  175A should say 175.
 - `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.
 - **On a 197A or 175A, have the user check that the CALIBRATION switch at the back is on
   DISABLED.**
 - Beamfind never puts one into current. There it only listens.
-- **The question put the meter in remote,** and nobody has checked yet whether its keys work
-  then. If they don't, switching it off and on gives them back. That puts a 195A in DC volts,
-  so ask first what's on its amps jack.
+- **The question put the meter in remote.** On a 197 the buttons for the function, AC/DC
+  and the ranges work then, but its REL and dB keys do nothing: use `rel` and `db` in their
+  place. On a 195A nobody has tried its keys. If they don't work, switching it off and on
+  gives them back. That puts it in DC volts, so ask first what's on its amps jack.
 - `guide/keithley-197-195.md` has the rest.
 
 ## Load

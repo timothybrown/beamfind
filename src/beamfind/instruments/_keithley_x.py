@@ -15,28 +15,36 @@ baseline, then the function in three letters, which gives the unit, then the num
 What stands after an ``O`` may look like a number, and is never shown.
 
 **How old a reading is, the manuals don't say.** Being asked to talk is the trigger, but the
-meter may first send one that was done before. So ``read``, which only listens, marks each as
-one that may be old, and ``_order`` takes these steps:
+meter may first send one that was done before. A 197A does that in ``T0``, and replaces it
+about three times a second (bench 2026-12-27), so there ``read`` gives one that's half a second
+old at most. In another trigger mode it can wait for any time, and of the other models nobody
+knows. So ``read`` goes by the last status word on the connection, and otherwise marks each as
+one that may be old. ``_order`` takes these steps:
 
-1. the settings, with one measurement for each time that the meter is asked to talk (``T1``);
-2. a wait until a measurement that was under way must be done, since T1 may not end it;
-3. a reading, which is thrown away: it may be from before. Asking for it orders the next one.
-   For a new baseline, REL goes on now, and the first reading with a ``Z`` is what was stored;
+1. the settings. The meter stays in ``T0``, in which it measures by itself, and ``T0`` goes out
+   only if its trigger is another one. ``T1``, one measurement for each time that it's asked to
+   talk, isn't in the catalogs: after an overload in ``T1``, the ``T0`` that ended it froze a real
+   197A 3 times out of 7 (bench 2026-12-27), until it was switched off and on;
+2. a wait until a measurement that was under way must be done, since no code may end it;
+3. a reading, which is thrown away: it may be from before. The next one began after the
+   settings. For a new baseline, REL goes on now, and the first reading with a ``Z`` is what was
+   stored, or a later one;
 4. the readings that count;
 5. the status word again: every reading has to fit it, and it has to fit what was sent. A
    string with one code that the meter doesn't know is ignored whole (p. 4-3), and only this
-   shows it;
-6. continuous measuring on talk (``T0``), and one more reading, thrown away: by p. 4-6 only
-   being asked to talk starts the measurements again, and with them the display.
+   shows it.
+
+**A digit of the status word that no manual has** refuses nothing by itself, since a real 197A gave
+one. It's said as it is, and only an unknown function counts as current.
 
 ``look_first`` runs right before each string, so that a family whose settings could reach a
 circuit in the amps jack can ask for the function there.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 from pydantic import Field
 
@@ -83,26 +91,37 @@ KINDS = {
     "ACA": ("AAC", "A"),
     "DCD": ("VDC_DB", "dB"),
     "ACD": ("VAC_DB", "dB"),
+    "DEGC": ("TEMPERATURE", "°C"),  # a 195A's (its manual, p. 4-24)
+    "DEGF": ("TEMPERATURE", "°F"),
 }
-_READING = re.compile(r"([NZ])([A-Z]{3})([+-](?=[\d.]+E)\d*\.\d*E[+-]\d)")
+_READING = re.compile(r"([NZ])([A-Z]{3,4})([+-](?=[\d.]+E)\d*\.\d*E[+-]\d)")
 # untested: keithley-overflow
-_OVERFLOW = re.compile(r"O([A-Z]{3})[ -~]*")
+_OVERFLOW = re.compile(r"O(DEG[CF]|[A-Z]{3})[ -~]*")
 # For what comes in place of the status word: any reading, a word without its model number, and
 # any Keithley's.
-_ANY_READING = re.compile(r"(?:\d{3},)?(?:[NOZ][A-Z]{3})?[+-][\d.]+E[+-]?\d+")
+_ANY_READING = re.compile(r"(?:\d{3},)?(?:[NOZ][A-Z]{3,4})?[+-][\d.]+E[+-]?\d+")
 _NO_MODEL = re.compile(r"\d{9,10}[0-?]")
-_ANY_WORD = re.compile(r"(\d{3}A?) ?\d{7}.{3,}", re.DOTALL)
+_ANY_WORD = re.compile(r"(\d{3}A?) ?.{10,}", re.DOTALL)
 
 BASELINE = (
     "It's relative: the meter subtracted a baseline that it doesn't tell, so the input itself"
-    " can be at any voltage."
+    " can {}."
 )
+HIDDEN = {  # and else a voltage
+    "ohm": "have any resistance",
+    "A": "carry any current",
+    "°C": "be at any temperature",
+    "°F": "be at any temperature",
+}
 # untested: keithley-read-may-be-old
 MAY_BE_OLD = (
     "The first of these readings may have waited in the meter for any time, so go by the last"
     " one. Nobody has checked yet how old that can be: compare it with the display, or use"
     " the measure tool."
 )
+WAITED = "The first of these readings may be up to {:g} s old, so after a change go by the last one."
+UNKNOWN_FUNCTION = "a function that Beamfind doesn't know"
+OTHER_TRIGGER = "The meter's trigger was {} before. Now it's continuous on talk."
 DB_REFERENCE = (
     "dB is against 1 mW in a reference impedance: 600 ohms after power-on, but on a 197A"
     " somebody can choose another at the panel, and the meter doesn't tell which."
@@ -111,17 +130,42 @@ MAY_BE_ON = (
     " may still be on, and the next reading would become its baseline: have the user look"
     " for its sign, and switch it off."
 )
-STANDS_STILL = (
-    "Beamfind couldn't make the meter measure by itself again, so its display may stand still at"
-    " an old value."
-)
 
 
 @dataclass(frozen=True, kw_only=True)
 class KeithleyRow(MeterModelRow):
-    """A model, with the digits in each of its readings."""
+    """A model, with the digits in each of its readings, and how long one can wait in the
+    meter in T0, if a bench has shown it."""
 
     digits: int
+    waits_s: float | None = None
+
+
+TRIGGERS = (  # by the number after T (p. 4-6)
+    "continuous on talk",
+    "one-shot on talk",
+    "continuous on GET",
+    "one-shot on GET",
+    "continuous on X",
+    "one-shot on X",
+    "continuous on the external trigger",
+    "one-shot on the external trigger",
+)
+
+
+def named(names: Sequence[Any], digit: str, other: Any = None) -> Any:
+    """What this digit of a status word stands for, or ``other``, or that it's unknown."""
+    if digit.isdecimal() and int(digit) < len(names):
+        return names[int(digit)]
+    return f"unknown ({digit})" if other is None else other
+
+
+def flag(digit: str) -> bool | None:
+    return {"0": False, "1": True}.get(digit)
+
+
+def on_off(state: bool | None) -> str:
+    return {True: "on", False: "off"}.get(state, "unknown")
 
 
 class Heard(NamedTuple):
@@ -149,26 +193,28 @@ class KeithleyReadArgs(ToolInput):
         default=2,
         strict=True,
         ge=1,
-        description="Readings to take. The first may be an old one, so go by the last",
+        description="Readings to take. The first may be from before, so go by the last",
     )
 
 
 class KeithleyX(MeterDriver):
     """The base of these meters. A family sets ``word_form``, its status word, ``rel_key``,
     the name of the key for a baseline, ``wait_s``, how long to wait for one reading, and
-    what the user can do ``if_silent`` and ``if_it_stands_still``."""
+    what the user can do ``if_silent``."""
 
     word_form: ClassVar[re.Pattern[str]]
     rel_key: ClassVar[str]
     wait_s: ClassVar[float]
     if_silent: ClassVar[str]
-    if_it_stands_still: ClassVar[str]
 
     vid = None
     reached_by = (Vxi11(behind_adapter=True),)
     checked_text = None
     suggested_name = "dmm"
     wiring_keys = frozenset({"input"})
+
+    # The connection on which the meter is in T0, as its last status word said.
+    _in_t0: int | None = None
 
     # Who it is
 
@@ -215,6 +261,10 @@ class KeithleyX(MeterDriver):
         cls._check_form(reply)
         return super().found_identity(reply)
 
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == IDN_ENTRY and (word := self.word_form.fullmatch(reply.strip())):
+            self._in_t0 = ctx.unit.generation if word["trigger"] == "0" else None
+
     # Codes, the status word and readings
 
     def look_first(self, ctx: SequenceContext) -> None:
@@ -246,14 +296,22 @@ class KeithleyX(MeterDriver):
             ) from silent
         return heard.decode("latin-1").strip()
 
+    def _model(self, ctx: SequenceContext) -> KeithleyRow:
+        identity = ctx.unit.identity
+        assert identity is not None and isinstance(identity.row, KeithleyRow)
+        return identity.row
+
+    def _waits_s(self, ctx: SequenceContext) -> float | None:
+        """How long a finished reading can wait in the meter now, or None for any time."""
+        in_t0 = self._in_t0 == ctx.unit.generation
+        return self._model(ctx).waits_s if in_t0 else None
+
     def _hear(self, ctx: SequenceContext) -> Heard:
         """The meter's next reading. Nothing else is ever taken, or shown, for one."""
         text = self._listen(ctx)
         if self.word_form.fullmatch(text):
             text = self._listen(ctx)
-        identity = ctx.unit.identity
-        assert identity is not None and isinstance(identity.row, KeithleyRow)
-        heard = parse_reading(text, identity.row.digits)
+        heard = parse_reading(text, self._model(ctx).digits)
         if heard is None:
             raise ToolError(
                 f"What {self.unit.link} sent isn't one reading of a {self.family_label}.",
@@ -270,7 +328,8 @@ class KeithleyX(MeterDriver):
         index: int,
         now: float,
         *,
-        old: bool,
+        ordered: bool,
+        old: bool = False,
         range_code: int | None = None,
     ) -> Reading:
         function, unit = KINDS[heard.letters]
@@ -282,10 +341,12 @@ class KeithleyX(MeterDriver):
             value=heard.value,
             validity="overload" if heard.value is None else "ok",
             read_at=now,
-            acquisition="latest" if old else "fresh",
+            acquisition="fresh" if ordered else "latest",
             may_be_arbitrarily_old=old,
             sample_index=index,
-            not_the_input=BASELINE if heard.relative else None,
+            not_the_input=BASELINE.format(HIDDEN.get(unit, "be at any voltage"))
+            if heard.relative
+            else None,
         )
 
     def read_sample(
@@ -297,31 +358,46 @@ class KeithleyX(MeterDriver):
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
         # untested: keithley-read-may-be-old
-        return [self._reading(self._hear(ctx), index, wall(), old=True)], before
+        old = self._waits_s(ctx) is None
+        heard = self._hear(ctx)
+        return [self._reading(heard, index, wall(), ordered=False, old=old)], before
 
     # Readings that Beamfind orders (see the module docstring)
 
     def _order(
         self,
         ctx: SequenceContext,
+        before: re.Match[str],
         settings: list[str],
         count: int,
         wall: Callable[[], float],
         chosen: Callable[[re.Match[str]], bool],
-        fits: Callable[[re.Match[str], list[Heard]], bool],
+        letters: str,
+        rel: bool | None,
         *,
         baseline: bool = False,
         range_code: int | None = None,
         settles_s: float = ONE_S,
         hint: str = "",
     ) -> tuple[ReadResult, re.Match[str]]:
-        """``count`` readings in these settings, and the status word after them. ``chosen``
-        says whether a word has the settings that were asked for, ``fits`` whether each
-        reading and the baseline go with it too, and ``hint`` what else may be wrong if not.
-        With ``baseline``, what the input has now becomes the baseline first."""
+        """``count`` readings in these settings, and the status word after them. ``before`` is
+        the word before them, and ``chosen`` says whether one has what was asked for. Each
+        reading has these ``letters``, and is relative if the word says so, which has to be
+        ``rel`` unless that's None. ``hint`` is what else may be wrong if not. With
+        ``baseline``, what the input has now becomes the baseline first."""
+        if before["trigger"] != "0":
+            settings = [*settings, "T0"]
 
-        def check(right: bool) -> None:
-            if not right:
+        def check(word: re.Match[str], heard: list[Heard]) -> None:
+            on = flag(word["relative"])
+            fits = all(one.letters == letters for one in heard) and (
+                None in (on, rel) or on is rel or not heard
+            )
+            if on is not None:
+                fits &= all(
+                    one.relative is on for one in heard if one.value is not None
+                )
+            if not (fits and chosen(word) and word["trigger"] == "0"):
                 raise ToolError(
                     f"{self.unit.name}'s settings weren't the ones that were asked for all"
                     " the time, so its readings aren't given.",
@@ -342,27 +418,28 @@ class KeithleyX(MeterDriver):
         ) -> tuple[list[Reading], MeterConfiguration]:
             heard.append(one := self._hear(ctx))
             return [
-                self._reading(one, index, wall(), old=False, range_code=range_code)
+                self._reading(one, index, wall(), ordered=True, range_code=range_code)
             ], before
 
         try:
-            self._send(ctx, *settings, "T1")
+            self._send(ctx, *settings)
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
             self._hear(ctx)
             if baseline:  # and not in another function, whose own would be lost
-                check(chosen(self._word(ctx)))
+                check(self._word(ctx), [])
                 self._store_baseline(ctx)
             ctx.check_cancelled()
             taken = take_readings(self, ctx, self._burst(ctx, count), wall, sample)
             after = self._word(ctx)
-            check(chosen(after) and fits(after, heard))
+            check(after, heard)
+            if before["trigger"] != "0":
+                was = named(TRIGGERS, before["trigger"])
+                taken.notes.append(OTHER_TRIGGER.format(was))
             return taken, after
         except BaseException:
             self.last_sample = []  # nobody may be shown what wasn't given
             raise
-        finally:
-            self._run_again(ctx)
 
     def _burst(self, ctx: SequenceContext, count: int) -> ReadArgs:
         left = max(0.1, ctx.remaining_s() - LAST_S)
@@ -399,22 +476,6 @@ class KeithleyX(MeterDriver):
                 next_step="choose a range that fits what's connected, then call again",
             )
 
-    # untested: keithley-display-runs
-    def _run_again(self, ctx: SequenceContext) -> None:
-        """Let the meter measure by itself again, and its display with it."""
-        if not ctx.wrote:  # nothing reached it, so nothing changed
-            return
-        again = False
-        try:
-            with ctx.cleanup():
-                self._send(ctx, "T0")
-                ctx.listen(ReplyContract(ReplyKind.LINE, 256, self.wait_s))
-                again = True
-        except TransportError, Refused, ToolError:  # the worker reports a fault
-            pass
-        if not again:
-            ctx.note(f"{STANDS_STILL} {self.if_it_stands_still}")
-
     # The tool that all of them have alike
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
@@ -422,13 +483,14 @@ class KeithleyX(MeterDriver):
         """Take readings of whatever the meter is set to, current included, with their unit.
         No setting is sent, so all of them stay as they are. On a new connection the meter
         is asked who it is first, which puts it in remote.
-        The first reading may have waited in the meter for any time, so take two or more
-        after a change and go by the last. For one that surely began after the call, use
-        the measure tool. A reading that's relative to a baseline says so, and the meter
-        doesn't tell the baseline.
+        The first reading may be from before the call: up to half a second on a 197 that
+        measures by itself, and otherwise nobody knows how long. So take two or more after a
+        change and go by the last. For one that surely began after the call, use the measure
+        tool. A reading that's relative to a baseline says so, and the meter doesn't tell the
+        baseline.
         If the meter waits for a trigger, no reading comes: the call ends within 10 s and
-        says what to check. No new reading begins after 45 s. Check
-        validity, partial, reason and notes before using a value."""
+        says what to check. No new reading begins after 45 s. Check validity, partial, reason
+        and notes before using a value."""
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
@@ -438,23 +500,11 @@ class KeithleyX(MeterDriver):
     ) -> ReadResult:
         taken = take_readings(self, ctx, self._burst(ctx, args.count), wall)
         taken.statistics.clear()  # an old one among them would spoil the mean
-        taken.notes.append(MAY_BE_OLD)
+        waits_s = self._waits_s(ctx)
+        taken.notes.append(MAY_BE_OLD if waits_s is None else WAITED.format(waits_s))
         return self._explained(taken)
 
     def _explained(self, taken: ReadResult) -> ReadResult:
         if any(reading.unit == "dB" for reading in taken.readings):
             taken.notes.append(DB_REFERENCE)
         return taken
-
-
-Trigger = Literal[
-    "continuous on talk",
-    "one-shot on talk",
-    "continuous on GET",
-    "one-shot on GET",
-    "continuous on X",
-    "one-shot on X",
-    "continuous on the external trigger",
-    "one-shot on the external trigger",
-]
-TRIGGERS: tuple[Trigger, ...] = Trigger.__args__  # by the number after T (p. 4-6)

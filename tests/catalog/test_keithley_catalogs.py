@@ -15,17 +15,17 @@ from beamfind.instruments.base import ToolError
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 # Of both: the calibration and its storage, what changes how a reply ends or looks, service
-# requests, stored readings, and triggers that Beamfind can't give.
-NEVER = "V1.9 V1.9X L0 L0X L1 L1X K0 K1 Y0 M1 M33 B1 G1 T2 T3 T4 T5"
+# requests, stored readings, triggers that Beamfind can't give, and T1, which froze a 197A.
+NEVER = "V1.9 V1.9X L0 L0X L1 L1X K0 K1 Y0 M1 M33 B1 G1 T1 T2 T3 T4 T5"
 FAMILIES = {
     "keithley197": (
-        "R0 R1 R2 R3 R4 R5 Z0 Z1 D0 D1 G0 T0 T1 X",
+        "R0 R1 R2 R3 R4 R5 Z0 Z1 D0 D1 G0 T0 X",
         "B0 R6 F3 F4 H1 J1 Q1",
         {"keithley197": "1973-901-01", "keithley175": "1753-901-01"},
     ),
     "keithley195": (
         """F0 F1 F2 R0 R1 R2 R3 R4 R5 R6 R7 S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 P0 P1 Z0 Z1 B0 G4
-        T0 T1 X""",
+        T0 X""",
         # Current and temperature, a key press, the self-test, the display, the buffer, the
         # multiplexer and the delay
         "F3 F4 F5 F6 F3X H2 H2X J1 DX D1 Q01 A1 W250 P2 P3 T6 T7 U1 U5",

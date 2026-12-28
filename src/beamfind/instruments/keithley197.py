@@ -9,6 +9,13 @@ word lacks one for the data logger (1753 pp. 3-12 and 3-14).
 REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into current or takes it
 out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
 
+**In ``T0`` it sends each reading once,** and the next one 0.32 s later (bench 2026-12-27).
+
+**In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
+(p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself. The one button
+for megohms has three ranges, and with open leads the digit was 7. So 5, 6 and 7 are taken for
+2, 20 and 200 megohms.
+
 **A range that was set stays,** and the buttons still show the old one, by which the meter goes from
 power-on (p. 4-5). The manual doesn't say what a button does after that.
 
@@ -35,12 +42,15 @@ from beamfind.instruments._keithley_x import (
     KINDS,
     MAKER,
     TRIGGERS,
-    Heard,
+    UNKNOWN_FUNCTION,
     KeithleyRow,
     KeithleyX,
-    Trigger,
+    flag,
+    named,
+    on_off,
 )
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUMMARY_MAX,
     CallContext,
     IdentitySequence,
@@ -60,23 +70,22 @@ from beamfind.sim.vxi11 import SimGateway
 from beamfind.workers import SequenceContext
 
 # The letters of the status word's function digit, by Figure 4-1 (p. 4-7). 3 is none.
-_FUNCTIONS = dict(zip("0124567", KINDS, strict=True))
+_FUNCTIONS = ("DCV", "ACV", "OHM", "unknown (3)", "DCA", "ACA", "DCD", "ACD")
 # The ranges in the order of their codes, R0 to R5 (Table 4-4, p. 4-6). In current the
 # buttons alone choose them, and the word has 1 to 6.
 _VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
-_OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm")
+# untested: keithley197-megohms
+_OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm", "Mohm", "Mohm")
 _AMPS = ("auto", "200uA", "2mA", "20mA", "200mA", "2A", "10A")
 
+RANGE_IN_USE = "The one in use. The meter doesn't tell whether AUTO is on"
 RANGE_STAYS = (
     "The meter stays in this range, whatever its range buttons show, until another one is set"
     " or it's switched off and on."
 )
 STILL_RANGING = (
-    "An overload in auto can mean that the meter was still looking for its range. Measure once"
-    " more."
-)
-OTHER_TRIGGER = (
-    "The meter's trigger was {} before. Now it's continuous on talk, as from power-on."
+    "With AUTO on, an overload can mean that the meter was still looking for its range. Measure"
+    " once more."
 )
 
 
@@ -87,9 +96,8 @@ Range = Literal[
 
 
 def _ranges(function: str) -> tuple[str, ...]:
-    if function in ("DCA", "ACA"):
-        return _AMPS
-    return _OHMS if function == "OHM" else _VOLTS
+    others = {"OHM": _OHMS, "DCA": _AMPS, "ACA": _AMPS}
+    return others.get(function, _VOLTS if function in KINDS else ())
 
 
 class MeasureArgs(ToolInput):
@@ -115,29 +123,29 @@ class MeasureResult(ReadResult):
     """Readings that Beamfind ordered."""
 
     function: str = Field(description="As it was chosen at the panel")
-    range: str
-    relative: bool = Field(
+    range: str = Field(description=RANGE_IN_USE)
+    relative: bool | None = Field(
         description="Whether REL was on, so that no value is the input's"
     )
 
     def summary(self) -> str:
-        what = f"{self.function}, range {self.range}, REL {'on' if self.relative else 'off'}."
+        what = f"{self.function}, range {self.range}, REL {on_off(self.relative)}."
         return f"{what} {super().summary()}"[:SUMMARY_MAX]
 
 
 class StatusResult(MeterResult):
     model: str | None
     function: str = Field(description="As it's chosen at the panel")
-    range: str
-    relative: bool = Field(description="Whether REL is on")
-    trigger: Trigger
+    range: str = Field(description=RANGE_IN_USE)
+    relative: bool | None = Field(description="Whether REL is on")
+    trigger: str
     notice: str | None
     last_reading: Reading | None
 
     def summary(self) -> str:
         text = (
             f"Keithley {self.model}: {self.function}, range {self.range},"
-            f" REL {'on' if self.relative else 'off'}, trigger {self.trigger}."
+            f" REL {on_off(self.relative)}, trigger {self.trigger}."
         )
         if self.last_reading is not None:
             text += _last_reading(self.last_reading)
@@ -146,32 +154,34 @@ class StatusResult(MeterResult):
         return self._summary(text)
 
 
-def _row(model: str, digits: int) -> KeithleyRow:
+def _row(model: str, digits: int, waits_s: float | None = None) -> KeithleyRow:
     return KeithleyRow(
         idn_maker=MAKER,
         idn_model=model,
         pid=None,
-        name_seen=False,
-        bench_checked=frozenset(),
+        name_seen=waits_s is not None,
+        # The meter can't say which firmware it has, so this holds for each one, and for a 197
+        # as for a 197A, which give the same word. Tried was all but AC amps (2026-12-27).
+        bench_checked=frozenset(() if waits_s is None else {NOT_REPORTED}),
         # Its own, so that one's bench report doesn't count for the other.
         profile=f"keithley{model}",
         from_manual=True,
         digits=digits,
+        waits_s=waits_s,
     )
 
 
 class Keithley197(KeithleyX):
     model = "keithley197"
-    # untested: keithley197-word
-    models = (_row("197", 6), _row("175", 5))  # a 197A's and a 175A's word is the same
+    # A 197A says 197 (bench 2026-12-27), and by its manual a 175A says 175.
+    models = (_row("197", 6, waits_s=0.5), _row("175", 5))
     catalog_file = "keithley197.json"
     family_label = "Keithley 197/175"
     bench_sheet = "meter-keithley"
-    unsure = (
-        "whether each reading that it measures is a new one, and whether its keys work while"
-        " its RMT sign is on"
+    checked_text = "one 197A, whose firmware is not reported"
+    untested_sentence = (
+        "Nobody has tried a 175. Compare its first readings with the meter's display."
     )
-    untested_sentence = "Compare its first readings with the meter's display."
     identity_sequence = IdentitySequence(question="U0X")
     absent_next_step = (
         "check that the meter is on, on line power, since its interface doesn't work from the"
@@ -187,15 +197,12 @@ class Keithley197(KeithleyX):
         " file's link. If another program left it waiting for a trigger, switching it off and"
         " on ends that"
     )
-    if_it_stands_still = (
-        "The next measure call tries again, or the user switches it off and on."
-    )
     # The function, the range, REL, how a reply ends, the trigger, the logger on a 197, two
     # masks for service requests and the last character of a reply (Figure 4-1, p. 4-7; 1753
     # p. 3-12).
     word_form = re.compile(
-        r"(?:(197)|175)(?P<function>[0-24-7])(?P<range>[0-5]|(?<=[45])6)(?P<relative>[01])[01]"
-        r"(?P<trigger>[0-5])(?(1)[01])\d{4}[0-?]"
+        r"(?:(197)|175)(?P<function>\d)(?P<range>\d)(?P<relative>\d)\d(?P<trigger>\d)"
+        r"(?(1)\d)\d{4}[0-?]"
     )
 
     @staticmethod
@@ -216,64 +223,51 @@ class Keithley197(KeithleyX):
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> MeasureResult:
         before = self._word(ctx)
-        now = _FUNCTIONS[before["function"]]
+        now = named(_FUNCTIONS, before["function"])
         self._check(args, now)
         settings, wanted = [], now
         if args.db not in (None, now.endswith("D")):  # it can change the range as well
             settings.append(f"D{args.db:d}")
             wanted = now[:2] + ("D" if args.db else "V")
-        same = wanted == now
-        # The manual doesn't say what a change to or from dB does to the range.
-        code = before["range"] if same else None
+        code = None  # any range fits but for a fixed one that was asked for
         if args.range is not None:
-            code = str(_ranges(now).index(args.range))
-            settings.append(f"R{code}")
+            index = _ranges(now).index(args.range)
+            settings.append(f"R{index}")
+            code = str(index) if index else None
         if args.rel is not None:
             settings.append("Z0")
         settings.append("G0")
         # Another function has a baseline of its own, or none.
         rel = args.rel
-        if rel is None and same:
-            rel = before["relative"] == "1"
+        if rel is None and wanted == now:
+            rel = flag(before["relative"])
 
         def chosen(word: re.Match[str]) -> bool:
-            return (
-                code in (None, word["range"])
-                and word["trigger"] == "1"
-                and _FUNCTIONS[word["function"]] == wanted
-            )
-
-        def fits(after: re.Match[str], heard: list[Heard]) -> bool:
-            on = after["relative"] == "1"
-            return (
-                rel in (None, on)
-                and all(one.letters == wanted for one in heard)
-                and all(one.relative is on for one in heard if one.value is not None)
-            )
+            fixed = code is None or args.range == named(_ranges(wanted), word["range"])
+            return fixed and named(_FUNCTIONS, word["function"]) == wanted
 
         taken, after = self._order(
             ctx,
+            before,
             settings,
             args.count,
             wall,
             chosen,
-            fits,
+            wanted,
+            rel,
             baseline=bool(args.rel),
             range_code=int(code or 0) or None,
         )
         if args.range not in (None, "auto"):
             taken.notes.append(RANGE_STAYS)
         # untested: keithley-auto-overload
-        if after["range"] == "0" and any(one.value is None for one in taken.readings):
+        if code is None and any(one.value is None for one in taken.readings):
             taken.notes.append(STILL_RANGING)
-        if before["trigger"] != "0":
-            had = TRIGGERS[int(before["trigger"])]
-            taken.notes.append(OTHER_TRIGGER.format(had))
         return MeasureResult(
             **dict(self._explained(taken)),
             function=KINDS[wanted][0],
-            range=_ranges(wanted)[int(after["range"])],
-            relative=after["relative"] == "1",
+            range=named(_ranges(wanted), after["range"]),
+            relative=flag(after["relative"]),
         )
 
     def _check(self, args: MeasureArgs, now: str) -> None:
@@ -284,17 +278,18 @@ class Keithley197(KeithleyX):
                 f"{what} No setting was sent.", unit=self.unit.name, next_step=step
             )
 
-        if now in ("DCA", "ACA"):
+        if now in ("DCA", "ACA") or now not in KINDS:
+            what = "current" if now in KINDS else UNKNOWN_FUNCTION
             refuse(
-                "The meter is in current, where Beamfind only listens.",
+                f"The meter is in {what}, where Beamfind only listens.",
                 f"use {self.unit.name}_read, or have the user choose volts or ohms at its panel",
             )
         kind = "ohms" if now == "OHM" else "volts"
         if args.range not in (None, *_ranges(now)):
             refuse(
                 f"The meter is in {kind}, and {args.range} isn't a range of {kind}.",
-                f"use {', '.join(_ranges(now))}, or have the user choose the function at the"
-                " panel",
+                f"use {', '.join(dict.fromkeys(_ranges(now)))}, or have the user choose the"
+                " function at the panel",
             )
         if args.db and now == "OHM":
             refuse(
@@ -304,7 +299,6 @@ class Keithley197(KeithleyX):
 
     # The tools
 
-    # untested: keithley-remote-keys
     @tool(name="measure", title="Take a measurement", effect=Effect.CONFIGURE)
     async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
         """Take one or more readings, with their unit, each measured after this call began.
@@ -319,29 +313,32 @@ class Keithley197(KeithleyX):
         show it. Leave REL out unless the user asks: they may have set a baseline by hand, and
         both true and false lose it.
         Nobody should use the panel during the call. If a setting changed meanwhile, no
-        reading is given. The meter's RMT sign stays on afterwards, and nobody has checked yet
-        whether its keys work then.
-        A call takes about 3 s, and 1 s more for each further reading. No new reading begins
-        after 45 s. Check validity, partial, reason and notes before using a value."""
+        reading is given. The meter's RMT sign stays on afterwards. The buttons for the
+        function, AC/DC and the ranges still work then, but the REL and dB keys do nothing:
+        use rel and db in their place.
+        A call takes about 2 s, and 0.3 s more for each further reading. On a 175 that's up to
+        3 s and 1 s. No new reading begins after 45 s. Check validity, partial, reason and
+        notes before using a value."""
         return await self._submit(
             call, "measure", lambda ctx: self._measure(ctx, args, call.app.wall)
         )
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
-        """Ask the meter for its model, function, range, REL and trigger, and show the last
-        reading that Beamfind took. This changes no setting, but the meter's RMT sign comes
-        on and stays on. It can't tell its input, REL's baseline or its firmware."""
+        """Ask the meter for its model, function, range in use, REL and trigger, and show the
+        last reading that Beamfind took. This changes no setting, but the meter's RMT sign
+        comes on and stays on. It can't tell whether AUTO is on, its input, REL's baseline or
+        its firmware."""
 
         def ask(ctx: SequenceContext) -> StatusResult:
             word, identity = self._word(ctx), ctx.unit.identity
-            function = _FUNCTIONS[word["function"]]
+            function = named(_FUNCTIONS, word["function"])
             return StatusResult(
                 model=identity.row.idn_model if identity else None,
-                function=KINDS[function][0],
-                range=_ranges(function)[int(word["range"])],
-                relative=word["relative"] == "1",
-                trigger=TRIGGERS[int(word["trigger"])],
+                function=KINDS.get(function, (function,))[0],
+                range=named(_ranges(function), word["range"]),
+                relative=flag(word["relative"]),
+                trigger=named(TRIGGERS, word["trigger"]),
                 notice=self.untested(identity) if identity else None,
                 last_reading=self.last_sample[0] if self.last_sample else None,
             )

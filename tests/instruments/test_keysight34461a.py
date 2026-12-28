@@ -359,6 +359,13 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
             await configure(rig, trigger="immediate")
         else:
             await rig.set("VOLT:DC:NULL OFF" if "null" in said else "CALC:SCAL OFF")
+        # A switch may answer in words, too.
+        rig.sim.garbled = {
+            "VOLT:NULL": "OFF",
+            "CALC:SCAL": "OFF",
+            "VOLT:RANG:AUTO": "ON",
+        }
+        assert (await configure(rig, range="auto")).stopped is None
         assert (await rig.read()).readings[0].value == 0
         assert rig.lines.count("READ?") == 1
 

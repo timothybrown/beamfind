@@ -16,6 +16,10 @@ page prints has AFG3021, and so has its description of the reply. That's the eas
 yet settled on the bench.
 untested: afg3000-name-and-id
 
+Panel lock: SYSTem:KLOCk? tells whether it's locked (PM p. 2-90). Guess: with 0 or 1, as on
+the AFG2021. It could also be OFF and ON, or +0 and +1 (lock_reads). Not yet settled on the
+bench.
+
 Frequencies: a sine goes from 1 uHz to 25 MHz, a square from 1 uHz to 12.5 MHz, a pulse
 or a stored waveform from 1 mHz to 12.5 MHz, and the other shapes from 1 uHz to 250 kHz
 (TR pp. 6 and 7). Guess: noise and DC take what a sine does. Not yet settled on the

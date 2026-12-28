@@ -59,6 +59,7 @@ def _spelled[T](words: Mapping[str, T]) -> dict[str, T]:
 
 
 _SWITCH = _spelled({"ON": True, "OFF": False})
+_REMOTE = _SWITCH | {"1": True, "0": False}  # p. 681 has only the words
 _COUPLINGS = _spelled({"AC": "ac", "DC": "dc", "GND": "gnd"})
 _BANDWIDTHS = _spelled({"20M": "20mhz", "FULL": "full", "200M": 200e6})
 _UNITS = _spelled({"V": "V", "A": "A"})
@@ -96,7 +97,6 @@ _DEPTH = re.compile(r"(\d+(?:\.\d+)?)([KMG]?)")
 _DIGITS = re.compile(r"CUST(?:OM)?,(\d+)")  # its other words have 7 and 14
 
 DIVISIONS = 10  # p. 1037
-FASTEST = 2e9  # samples a second, with one channel on
 DIGITS = 7  # what a number needs to read back as it was sent
 # Owners lost commands for up to 0.5 s after a new time base.
 # untested: sds800-waits
@@ -310,7 +310,7 @@ class SiglentSDS(UncountedScope):
         return []
 
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
-        locked = self._word(ctx, "system.remote", _SWITCH)
+        locked = self._word(ctx, "system.remote", _REMOTE)
         return {None: "unknown", True: "locked", False: "unlocked"}[locked]
 
     def panel_release(self, ctx: SequenceContext) -> None:
@@ -479,9 +479,8 @@ class SiglentSDS(UncountedScope):
     def scope_details(
         self, ctx: SequenceContext, trigger: TriggerSettings
     ) -> ScopeDetails:
-        """The next recording has as many points as the highest rate gives over the screen, or
-        fewer, and no more than the depth. A stopped scope's rate may be its old one. ``zoom`` stays unread if another mode does, so that nothing is taken for a
-        plain recording that may not be one."""
+        """A stopped scope's rate may be its old one. ``zoom`` stays unread if another mode
+        does, so that nothing is taken for a plain recording that may not be one."""
         coupling = noise = None
         if trigger.type == "edge":
             coupling = self._word(ctx, "trigger.edge.coupling", _TRIGGER_COUPLINGS)
@@ -499,19 +498,13 @@ class SiglentSDS(UncountedScope):
             other = "its sequence mode is on, which splits the memory"
         elif kind not in _SEND["acquisition"]:
             other = f"its acquisition mode is {kind}, which it works out by math"
-        rate = self._above_0(ctx, "acquire.rate")
-        scale = self._above_0(ctx, "timebase.scale")
-        coming = self._depth(ctx)
-        if coming is not None and scale is not None:
-            coming = min(coming, round(FASTEST * scale * DIVISIONS))
         return ScopeDetails(
-            sample_rate_hz=rate,
+            sample_rate_hz=self._above_0(ctx, "acquire.rate"),
             time_mode=self._word(ctx, "acquire.mode", _TIME_MODES),
             zoom=zoom,
             trigger_coupling=coupling,
             noise_reject=noise,
             points=self._held(ctx),
-            next_points=coming,
             other_mode=other,
         )
 

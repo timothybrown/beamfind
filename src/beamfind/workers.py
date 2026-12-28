@@ -1759,8 +1759,10 @@ class SequenceContext:
             )
         self._outcome = (status, {} if detail is None else detail)
 
-    def note(self, text: str) -> None:
-        self._notes.append(text)
+    def note(self, text: str, *, once: bool = False) -> None:
+        """With ``once``, not if this call has said it already."""
+        if not (once and text in self._notes):
+            self._notes.append(text)
 
     @property
     def safe_epoch(self) -> int:

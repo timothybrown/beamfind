@@ -73,6 +73,12 @@ _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _MOST_ERRORS = 30  # neither guide says how many there can be
 
 
+def _fields(preamble: str) -> tuple[list[str], list[float]]:
+    """What it has between its commas, as text and as numbers. NaN isn't a number."""
+    fields = [field.strip() for field in preamble.split(",")]
+    return fields, [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+
+
 @dataclass(frozen=True, kw_only=True)
 class RigolScopeRow(ScopeModelRow):
     """``refused`` is why Beamfind only recognises the model."""
@@ -153,8 +159,9 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         if "n" in parsed.args:
             self._n(ctx, f"CH{parsed.args['n']}")
         if entry == "timebase.offset":
-            if self._time_mode(ctx) in (None, "roll"):
-                why = "the scope is in roll mode, or its time mode couldn't be read"
+            mode = self._time_mode(ctx)
+            if mode is None or self._rolls(ctx, mode):
+                why = "the scope runs in roll mode, or its time mode couldn't be read"
         elif entry in _SOME_TRIGGERS:
             now = self.trigger_get(ctx)
             channel = (now.source or "").startswith("CH")
@@ -263,6 +270,11 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         """ "yt", "xy" or "roll"."""
         return self._word(ctx, "timebase.mode", TIME_MODES)
 
+    def _rolls(self, ctx: SequenceContext, mode: str | None) -> bool:
+        """Whether it has no offset, which it lacks only while it runs in roll mode (DS PG
+        p. 2-161, DHO PG p. 289)."""
+        return mode == "roll" and self.running(ctx) is not False
+
     def _points_in(self, reply: str) -> int | None:
         """How many points an answer about the depth says. No I/O."""
         return int(reply) if _WHOLE.fullmatch(reply) and int(reply) > 0 else None
@@ -272,10 +284,9 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         return str(length).upper()
 
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
-        """Not the offset in roll mode, which has none while it runs (DS PG p. 2-161)."""
         depth = self._reply(ctx, "acquire.depth")
         points = self._points_in(depth)
-        rolls = self._time_mode(ctx) == "roll"
+        rolls = self._rolls(ctx, self._time_mode(ctx))
         return Timebase(
             seconds_per_div=self._above_0(ctx, "timebase.scale"),
             delay_s=None if rolls else self._real(ctx, "timebase.offset"),
@@ -481,14 +492,13 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         same = details == self.channel_details(ctx, ch)
         scale = self._above_0(ctx, "channel.scale", n)
         time_scale = self._above_0(ctx, "timebase.scale")
-        fields = preamble.split(",")
-        numbers = [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+        fields, numbers = _fields(preamble)
         if len(fields) != 10 or numbers[:3] != [number, 0, count] or numbers[6] != 0:
             raise Turned(
                 f"its preamble isn't that of the screen's {count} points: {preamble!r}"
             )
         # The fourth field may count the averages that are done.
-        if not same or after.split(",")[4:] != fields[4:]:
+        if not same or _fields(after)[1][4:] != numbers[4:]:
             raise Turned("somebody was changing it while it was read")
         step, origin, reference = numbers[7:]
         # DS PG pp. 2-227 and 2-228, DHO PG pp. 408 and 410.
