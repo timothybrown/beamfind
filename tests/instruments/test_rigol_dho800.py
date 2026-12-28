@@ -244,6 +244,8 @@ def setting(**settings):
         # It rolls by itself from 50 ms a division on, and a shorter time ends that.
         ({}, {"time_scale": 0.05}, {"timebase": {"seconds_per_div": 0.02, "offset_s": 0.1}}, None),
         ({}, {"time_scale": 0.1}, {"timebase": {"seconds_per_div": 0.2}}, None),
+        # Stopped, it has an offset there too.
+        ({}, {"time_scale": 0.1}, {"timebase": {"offset_s": 0.1}, "run": False}, None),
         ({}, {"xy": True}, {"timebase": {"seconds_per_div": 0.02}}, "in the YT time mode"),
         ({}, {}, setting(probe_ratio=3.0), "nearest it can be: 2 and 5"),
         ({}, {}, setting(probe_ratio=10.0, scale_per_div=5.0, offset=12.34567), None),
