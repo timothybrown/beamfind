@@ -70,8 +70,8 @@ def _in_ascii(data: bytes) -> str:
 @dataclass(frozen=True)
 class Numbers:
     """What differs from one make to the next in the simulated model's own numbers. Its
-    steps for amps and watts have to be 0.001, and its volts and amps above the bench
-    file's limits."""
+    step for amps has to be 0.001, and its volts and amps above the bench file's
+    limits."""
 
     watts: int  # its rating
     volts_step: float
@@ -79,11 +79,12 @@ class Numbers:
     ohms_step: str
     past_ohms: tuple[float, float]  # one just under them, and one just over
     off_an_ohms_step: str
-    # A resistance that draws 1 to 2 mA from 5 V, that current and one step more, in amps.
+    # A resistance that draws 1 to 3 mA from 5 V, that current and one step more, in amps.
     few_amps: tuple[float, float, float]
     # Its shutoff settings and its setpoints as it's switched on, in cc.
     levels: dict[str, float]
     setpoints: dict[str, float]
+    watts_step: float = 0.001
 
 
 @dataclass(frozen=True)
@@ -162,10 +163,20 @@ class Adapter:
     starts_unseen: bool = False
     # Whether in local it answers all but the input as in remote.
     reads_in_local: bool = False
+    # What a turn-on sets behind the shutoff settings, and asks behind their questions.
+    more_sets: tuple[str, ...] = ()
+    more_asked: tuple[str, ...] = ()
+    # Whether its answer about the input has its warnings too. A load that shut itself off
+    # then gets no setting.
+    warns_beside: bool = False
     short_keeps_mode: bool = True  # whether SHORT holds back a change of the mode
     at_once_s: float = 0.1  # how long a stop's own first question takes
     # How long a live change's reads take, and those after its readings.
     reads_s: tuple[float, float] = (0.5, 0.045)
+
+    @property
+    def asks_levels(self) -> tuple[str, ...]:
+        return (*self.levels.values(), *self.more_asked)
 
     @property
     def spoils(self) -> tuple[bytes, ...]:
@@ -1097,7 +1108,7 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     queries = [
         a.mode,
         *a.setpoints.values(),
-        *a.levels.values(),
+        *a.asks_levels,
         a.measure,
         a.short,
         a.sense,
@@ -1241,7 +1252,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
         result = await r.tool("load_configure", mode=mode, setpoint=value)
         assert not result.is_error, text(result)
         # Where its shutoff settings cap the others, they're read before those.
-        caps = [*a.levels.values()] if r.driver.limits_first and mode != "cr" else []
+        caps = [*a.asks_levels] if r.driver.limits_first and mode != "cr" else []
         changes = [a.select[mode], a.mode, a.set_value[mode], a.setpoints[mode]]
         assert r.sent == [*first, a.input, *caps, *changes]
         assert result.structured_content["mode"] == mode
@@ -1311,7 +1322,7 @@ async def configure_refuses_a_setpoint_past_the_bench_limits(r):
         assert r.sent == []
     await r.reserve()  # No hand-back read after a refusal.
     r.tap.answers[a.mode] = [a.local_reply]
-    caps = [*a.levels.values()] if r.driver.limits_first else []
+    caps = [*a.asks_levels] if r.driver.limits_first else []
     for args, expected in (
         ({"setpoint": 1}, [a.remote, a.input, a.mode]),
         ({"mode": "cv", "setpoint": 1}, [a.input, *caps, a.select["cv"], a.mode]),
@@ -1702,7 +1713,7 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
             assert result.is_error and why in text(result), text(result)
             assert "load_input_off" in text(result)
             assert r.sent[0:2] == [a.remote, a.input] and r.sent[-1] == a.local
-            assert set(r.sent[2:-1]) == set(a.levels.values()) and r.sim.input_on
+            assert set(r.sent[2:-1]) == set(a.asks_levels) and r.sim.input_on
     # A family returning a non-finite reading hasn't established protection.
     levels = {"volts": 1, "amps": 1, "watts": float("nan")}
     with patch.object(r.driver, "read_levels", return_value=levels):

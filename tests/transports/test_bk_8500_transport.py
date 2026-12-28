@@ -92,74 +92,78 @@ LOST = {
 }
 
 
+def ask(link, clock, command):
+    if not command.endswith("?"):
+        link.hurry()  # as a stop does
+        return link.send(command, clock.now + 9)
+    link.send(command, clock.now + 9)
+    return link.receive(FRAME, clock.now + 9)
+
+
+OFF, WHO = summed("aa 00 21"), summed("aa 00 6a")
+# Each command with its frame, its right answer, and what the link makes of that.
+ASKED = {
+    "X23?": (ASK_VOLTS, VOLTS, b"80 3e" + b" 00" * 20),
+    "X21 0": (OFF, DONE, None),
+}
+
+
 @pytest.mark.parametrize("answer", LOST)
-@pytest.mark.parametrize("command", ["X23?", "X21 0"])
-def test_a_damaged_or_strange_answer_is_lost_and_a_refusal_is_told_from_it(
-    command, answer
-):
-    asks, asked = (
-        command.endswith("?"),
-        ASK_VOLTS if command == "X23?" else summed("aa 00 21"),
-    )
-
-    def ask(link, clock):
-        if not asks:
-            link.hurry()  # as a stop does
-        link.send(command, clock.now + 9)
-        return link.receive(FRAME, clock.now + 9) if asks else None
-
+@pytest.mark.parametrize("command", ASKED)
+def test_a_damaged_or_strange_answer_is_lost(command, answer):
+    asked, whole, gives = ASKED[command]
     data = LOST[answer]
-    if not asks and isinstance(data, bytes):  # the same damage to a set's answer
+    if command == "X21 0" and isinstance(data, bytes):  # the same damage to a set's
         data = data.replace(VOLTS, DONE).replace(VOLTS[:13], DONE[:13])
         data = data.replace(VOLTS[:-1] + b"\x8c", DONE[:-1] + b"\x3d")
     link, port, script, clock = opened({asked: data})
     with pytest.raises(AmbiguousIO) as lost:
-        ask(link, clock)
+        ask(link, clock, command)
     assert (lost.value.phase, lost.value.command) == ("read", command)
     assert link.poisoned and port.writes == [asked]
-    # Once it's quiet the link works again. The load may take 1 s, and a frame at 4800
-    # baud can come in parts. A refusal is an answer: nothing has to be cleared.
-    link.clear(clock.now + 9)
-    for status in (0x90, 0xA0, 0xB0, 0xC0):
+    link.clear(clock.now + 9)  # once it's quiet the link works again
+    script.answers[asked] = whole
+    assert ask(link, clock, command) == gives
+    # A stop behind a lost "done" doesn't take that for its own: it waits for it.
+    script.answers |= {REMOTE: [(0.13, DONE)], asked: b""}
+    for late in ("X20 1", command):
+        with pytest.raises(AmbiguousIO):
+            link.send(late, clock.now + 0.01) if late == "X20 1" else ask(
+                link, clock, late
+            )
+        link.clear(clock.now + 9)
+    with pytest.raises(DeadlineExceeded):
+        link.send(command, clock.now)
+
+
+@pytest.mark.parametrize("command", ASKED)
+def test_a_refusal_an_answer_in_parts_and_an_old_one_beside_it_are_no_loss(command):
+    asked, whole, gives = ASKED[command]
+    link, _, script, clock = opened({})
+    for status in (0x90, 0xA0, 0xB0, 0xC0):  # nothing has to be cleared behind these
         script.answers[asked] = summed(f"aa 00 12 {status:02x}")
         with pytest.raises(InstrumentRefused, match=f"0x{status:02X}") as refused:
-            ask(link, clock)
+            ask(link, clock, command)
         assert refused.value.command == command and not link.poisoned
-    whole = VOLTS if asks else DONE
+    # The load may take 1 s, and a frame at 4800 baud can come in parts.
     script.answers[asked] = [(0.06, whole[:20]), (0.9, whole[20:])]
-    assert ask(link, clock) == (b"80 3e" + b" 00" * 20 if asks else None)
-    # An old answer to another command beside it is set aside, however close it is.
-    old = summed("aa 00 5f 01") if asks else VOLTS
+    assert ask(link, clock, command) == gives
+    # An old answer to another command is set aside, however close it is.
+    old = summed("aa 00 5f 01") if gives else VOLTS
     link.take_unsolicited()
     for came in (old + whole, whole + old, [(0.1, old), (0.5, whole)]):
         script.answers[asked] = came
-        assert ask(link, clock) == (b"80 3e" + b" 00" * 20 if asks else None)
+        assert ask(link, clock, command) == gives
         assert link.take_unsolicited() == [("unexpected", old.hex(" "))]
-    # A stop behind a lost "done" doesn't take that for its own: it waits for it.
-    script.answers |= {REMOTE: [(0.13, DONE)], asked: b""}
-    with pytest.raises(AmbiguousIO):
-        link.send("X20 1", clock.now + 0.01)
-    link.clear(clock.now + 9)
-    with pytest.raises(AmbiguousIO):
-        ask(link, clock)
-    link.clear(clock.now + 9)
-    # A done where numbers were asked for is no answer to it.
-    if asks:
-        script.answers[asked] = DONE
-        with pytest.raises(AmbiguousIO):
-            ask(link, clock)
-        link.clear(clock.now + 9)
     # Who it is doesn't change, so the same answer twice is one. Two that differ are lost.
     who, other = summed("aa 00 6a 38"), summed("aa 00 6a 39")
-    link.take_unsolicited()
-    script.answers[summed("aa 00 6a")] = who * 2
-    link.send("X6A?", clock.now + 9)
-    assert link.receive(FRAME, clock.now + 9) == who[3:-1].hex(" ").encode()
-    assert link.take_unsolicited() == [("unexpected", who.hex(" "))]
-    script.answers[summed("aa 00 6a")] = who + other
-    link.send("X6A?", clock.now + 9)
+    script.answers[WHO] = who * 2
+    assert ask(link, clock, "X6A?") == who[3:-1].hex(" ").encode()
+    script.answers[WHO] = who + other
     with pytest.raises(AmbiguousIO, match="a second one"):
-        link.receive(FRAME, clock.now + 9)
-    link.clear(clock.now + 9)
-    with pytest.raises(DeadlineExceeded):
-        link.send(command, clock.now)
+        ask(link, clock, "X6A?")
+    if gives:  # a "done" where numbers were asked for is no answer to it
+        link.clear(clock.now + 9)
+        script.answers[asked] = DONE
+        with pytest.raises(AmbiguousIO):
+            ask(link, clock, command)
