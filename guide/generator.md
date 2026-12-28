@@ -23,7 +23,7 @@ The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User 
 **2.** Press the channel's **On** key, but only if it's lit (Tektronix *AFG3000 Series Quick Start User Manual*, 077-0957-02, pp. 25 and 38).<br>
 **Treat Trigger Out as live, even with CH1 off.** The manuals don't say whether it stops. They call it TTL and give no highest voltage, so connect it only to an input that can take 5 V. <!-- untested: afg3000-trigger-out -->
 
-The rest of this page applies too, with these ranges. Beamfind checks them before it sends a setting, but not the limits you've set on the generator itself. <!-- untested: afg3000-ranges -->
+The rest of this page applies too, with these ranges. Beamfind checks all but the last before it sends a setting, but not the limits you've set on the generator itself. <!-- untested: afg3000-ranges -->
 
 | | Range | Source |
 |---|---|---|
@@ -39,7 +39,7 @@ The rest of this page applies too, with these ranges. Beamfind checks them befor
 
 ## Set up a signal and turn it on
 
-For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works. Nobody knows yet whether it does [over a network or GPIB](#over-your-network-or-gpib). <!-- untested: afg-panel-over-link -->
+For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works.
 
 ```text
 afg_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0)
@@ -88,8 +88,16 @@ An AFG3021B has a network port and a GPIB port built in (its *Quick Start User M
 - **After a lost reply only a turn-off gets through.** Beamfind closes the connection and takes CH1 as unknown. `afg_output_off` or `bench_safe` then opens a new one, asks the generator who it is and turns CH1 off. After that the other calls work again.
 - **Beamfind loads a waveform only while CH1 reads off.** If the upload is cut short, the generator may take whatever comes next for the rest of it, a turn-off too. Then switch the generator off and on. <!-- untested: afg-cut-upload --> 131,072 points are 262 kB, and Beamfind gives up after 30 seconds, so the link has to carry about 10 kB a second.
 - **Before you switch the generator off and on behind an adapter, run `bench_safe`.** The adapter stays connected meanwhile. Beamfind sees the generator's power-on message in its next call and ends the approved range for live changes, but a [grant](#grant-a-range-for-repeated-calls) goes on. Over USB or its own network port that ends it too.
-- **What nobody knows yet:** whether the panel locks while Beamfind uses GPIB, and whether CH1 changes as a connection comes or goes. The manuals don't say. <!-- untested: afg-panel-over-link -->
+- **What nobody knows yet:** whether the panel locks while Beamfind uses the network or GPIB, and whether CH1 changes as a connection comes or goes. The manuals don't say. <!-- untested: afg-panel-over-link -->
 
 ## Use an arbitrary waveform
 
 First turn off any channel that might play edit memory, including through modulation. Use `afg_arb_load` to replace edit memory with one cycle of 2 to 131,072 integer samples from 0 to 16,382. Select it with `afg_configure(shape="edit")`. To save a copy, approve `afg_arb_save` for an unlocked slot from `user1` through `user4` that no channel or active modulator has selected. This overwrites the slot (Tektronix *AFG2021 Programmer Manual*, 077-0587-01, pp. 2-89 to 2-92 and 4-2 to 4-4).
+
+### Waveform files
+
+`afg_arb_load` also takes the samples from a file. Give its absolute path on the machine running Beamfind as `file`. It has to be UTF-8 text or CSV of at most 4 MiB.
+
+- **One sample on each line:** a whole number from 0 to 16382, and 2 to 131,072 of them.
+- **An index or a time may come before it,** as a number, with a comma, spaces or tabs between them. Then every line needs one.
+- **A header needs a word in it.** A first line of numbers alone is taken for data. pandas labels an unnamed column `0`, so name the column or pass `header=False`.
