@@ -67,5 +67,5 @@ Beamfind never clears this scope's connection. After a lost answer the next call
 
 ## Not supported
 
-- **Other Siglent scopes.** The 2000X Plus and HD have a generator, an output that Beamfind wouldn't switch off. Older ones speak another language.
+- **Other Siglent scopes.** The 2000X Plus and HD have a generator, an output that Beamfind wouldn't switch off. The 1000X HD's inputs can be 50 Ω, which this driver doesn't know. Older ones speak another language.
 - **Its network port,** digital lines, math, the scope's own measurements, decoders, saved setups, and any trigger but edge in `scope_configure`.
