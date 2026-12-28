@@ -1,0 +1,15 @@
+{
+  "alphabetical": 265,
+  "group_tables": 265,
+  "corrections": {":SYSTem:KLOCk": ":SYSTem:KLOCk[:STATe]"},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Rigol DG1000Z Programming Guide, October 2016, PGB09106-1110. A script read each heading of chapter 2 (pp. 2-3 to 2-208) from the PDF's text, with its section's title as the group and the page number printed at the foot of the page where the heading stands. alphabetical counts those headings. group_tables counts Appendix A (pp. 5-1 to 5-9), which lists the same 265.",
+    "headers": "As the headings print them. Appendix A adds [:STATe] to :SYSTem:KLOCk, which neither its heading nor its syntax has (p. 2-200). The title of the voltage commands is misspelt in the guide, and stays so here. A setting and its question share a heading, but for :MMEMory:RDIRectory (p. 2-52).",
+    "discrepancies": "The guide has each of a pulse's settings twice, under :FUNCtion:PULSe (pp. 2-103 to 2-107) and under :PULSe (pp. 2-156 to 2-159), and the examples on p. 2-159 are those of the other place. The catalog sends the shorter ones, which two owners have used. There's no command for a pulse's delay. The least amplitude is 2 mVpp on p. 2-182, and 1 mVpp at 50 ohms in the user's guide (p. 5-3): both are right if 2 mVpp is the open output's. The load at the factory is High Z in Appendix B (p. 5-10) and 50 ohms on p. 2-56. The user's guide has a square's duty cycle from 0.01 to 99.99 % (p. 5-2), and the programming guide gives no numbers."
+  }
+}

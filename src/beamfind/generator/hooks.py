@@ -14,9 +14,14 @@ from beamfind.workers import SequenceContext
 
 class GeneratorHooks(ABC):
     # untested: sdg-off-gap
+    # untested: dg1000z-off-gap
     # Seconds between one channel's first OFF of a stop and the next one's, for a family
     # that can lose one that comes too soon after another. The first waits for nothing.
     off_gap_s = 0.0
+    # untested: dg1000z-pause-before-on
+    # Seconds that a turn-on waits before it reads anything that it goes by, for a family
+    # whose output can still give the signal from before the last setting.
+    settle_s = 0.0
     # Whether each waveform comes with values of its own, so that what else a change asks
     # for can only be judged and put in order once the new waveform has been read.
     waveform_first = False
@@ -36,6 +41,12 @@ class GeneratorHooks(ABC):
     def output_state(self, reply: str, channel: str) -> OutputState:
         """The reply to a query of this channel's output as on or off, else unknown. A
         reply that names another channel is unknown."""
+
+    # untested: dg1000z-gated-unknown
+    def unknown_because(self, channel: str) -> str | None:
+        """Why the channel last read unknown although the generator answered, in sentences
+        that also say how to end that, or None. The status and a stop's result say it."""
+        return None
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
@@ -72,6 +83,12 @@ class GeneratorHooks(ABC):
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
         """Preflight the command and return the normalized value that will be sent."""
 
+    def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
+        """Whether only "high" or only "low" can go out first when both change, or None if
+        that's all the same. For a family whose amplitude can have a lower limit than its
+        peaks allow."""
+        return None
+
     @abstractmethod
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
@@ -105,6 +122,13 @@ class GeneratorHooks(ABC):
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""
+
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        """Which of ``sent``, each read back as asked right after it went out, read
+        differently in ``settings``, each in a sentence. While the output is off the result
+        has them as notes, and while it's on the call stops. A family that leaves that to
+        the settings it shows keeps this default."""
+        return []
 
     def display_error(self, name: str, settings: Settings) -> Decimal | None:
         """How far the reading of ``name`` in ``settings`` can lie from the level

@@ -406,9 +406,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return ChannelStatus(
             output=output,
             timer=self.timer.view(channel) if self.timer else None,
-            output_reason="The output state could not be read."
-            if output == "unknown"
-            else None,
+            output_reason=None
+            if output != "unknown"
+            else self.unknown_because(channel) or "The output state could not be read.",
             settings=settings,
             external_inputs=self.external_inputs(settings),
             declared_load=bounds.load,
@@ -522,9 +522,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if output == "off":
             return
         unit = self.unit.name
-        way = f"{unit}_set_live" if output == "on" else f"{unit}_status"
+        way = f"Use {unit}_set_live." if output == "on" else f"Use {unit}_status."
+        if output == "unknown":
+            way = self.unknown_because(channel) or way
         raise ToolError(
-            f"{channel} is {output}. Use {way}.",
+            f"{channel} is {output}. {way}",
             unit=unit,
             next_step=f"Use {unit}_configure for signal settings while off.",
         )
@@ -594,6 +596,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         load = current.declared_load
         change_load = current.settings["load"] != load
         change_unit = current.settings["unit"] != "Vpp"
+        if (change_load or change_unit) and current.output != "off":
+            self._require_live(channel, {"load": load}, current)
         if change_load:
             ctx.check_cancelled()
             self._forget(ctx, channel)
@@ -657,9 +661,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             # Move the end in the direction of travel first. This leaves
             # the wider intermediate swing, even at the minimum amplitude.
             total = Decimal(str(changes["high"])) + Decimal(str(changes["low"]))
-            if total < 2 * Decimal(str(old)):
-                order.remove("low")
-                order.insert(order.index("high"), "low")
+            first = "low" if total < 2 * Decimal(str(old)) else None
+            if first := self.first_end(changes, current.settings) or first:
+                order.remove(first)
+                order.insert(order.index("low" if first == "high" else "high"), first)
         if {"amplitude", "offset"} <= changes.keys():
             requested, present = changes["amplitude"], current.settings["amplitude"]
             offset_first = requested > present
@@ -804,7 +809,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 if name == "shape" and rest:
                     self.require_range(rest, current, "Only the shape was set.")
                     order += self._off_order(rest, current)
-            notes = list(found)
+            notes = [*found, *self.moved_since(changes, current.settings)]
             # The one rule every check uses: the peaks as the generator displays
             # them, at its resolution. What was sent may have digits the
             # display doesn't show; the turn-on judges the display, and so
@@ -1211,6 +1216,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 ch: (
                     f"{live}, read after the turn-off"
                     if live != "unknown"
+                    else f"unknown after the turn-off: {why}"
+                    if (why := self.unknown_because(ch))
                     else "unknown: the output couldn't be read after the turn-off"
                 )
                 for ch, live in readings.items()
@@ -1697,6 +1704,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if current.output == "on":
             return f"{channel} is on: {unit}_set_live changes a live signal"
         if current.output != "off":
+            if why := self.unknown_because(channel):
+                return f"{channel}'s output is unknown. {why}"
             return f"{channel}'s output is unknown: {unit}_status reads it"
         settings = current.settings
         if (why := self.peaks_unknown(settings)) is not None:
@@ -2000,7 +2009,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Read every channel off, set the display basis back, read the whole
         signal, check the envelope and the server's text, commit, record the
         timer and the unknown state, then send ON and read it back. Nothing the
-        call asks for is sent before the commit."""
+        call asks for is sent before the commit. With ``settle_s`` that wait comes first,
+        so nothing read before it counts, and no setting is sent after it."""
         row = self._configured_row(self.unit)
         unit = self.unit.name
         channels = list(args.channels)
@@ -2012,13 +2022,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.report_writes_on_error(),
             self.write_sequence(ctx) as found,
         ):
+            if self.settle_s:
+                self.sleep(self.settle_s)
             self._read_others(ctx, channels)
             self._require_independent(ctx)
             currents: dict[str, ChannelStatus] = {}
             for channel in channels:
                 current = self._channel(ctx, channel)
                 self.require_off(channel, current.output)
-                current = self.display_basis(ctx, channel, current)
+                if not self.settle_s:
+                    current = self.display_basis(ctx, channel, current)
                 self.require_off(channel, current.output)
                 self.require_basis(current)
                 self._require_no_external(channel, current)
@@ -2282,6 +2295,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 problem = (
                     f"{listed(sorted(unexpected))} moved unexpectedly after {name}"
                 )
+            elif later := self.moved_since(
+                {n: changes[n] for n in sent}, current.settings
+            ):
+                problem = " ".join(later).removesuffix(".")
             if problem is not None:
                 raise ToolError(
                     f"{problem}. Nothing more was sent.",

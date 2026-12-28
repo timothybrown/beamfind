@@ -403,6 +403,20 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 - **Its USB IDs are from owners.** Nobody has told us which model has which, so Beamfind goes by the name that the generator gives.
 - **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
 
+### Rigol DG1000Z (`rigol_dg1000z` driver)
+
+| Model | Switchable outputs | Sine up to | USB ID | Bench-checked firmware |
+|---|---|---:|---|---|
+| `DG1022Z`, `DG1032Z`, `DG1062Z` | CH1, CH2 | 25, 30 and 60 MHz | `1ab1:0642` | — |
+
+**We haven't tested this driver on a real generator yet.** Its commands come from Rigol's programming guide, its turn-off included. We aren't sure yet whether it takes a turn-off right behind a new waveform, and whether one stops an output that's gated. Claude adds it with you by its own network port or over USB, and asks whether you accept that (`unconfirmed = true`). You approve every turn-on. [Its page](guide/rigol-dg1000z.md) says what it can do and how to stop it, and the [bench sheet](bench-sheets/rigol-dg1000z.md) would confirm it.
+
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC. The waveform and the levels change only while the channel is off.
+- **While tracking or a coupling is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
+- **The three sockets on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
+- **What we know from owners** is all from the DG1022Z.
+- **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG800 and the DG900.
+
 ## Electronic loads
 
 ### OWON OEL (`owon_oel` driver)
