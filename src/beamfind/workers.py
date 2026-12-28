@@ -3796,15 +3796,17 @@ class InstrumentWorker:
                 break
             ctx._cleared = True
             tried, began = " and tried to clear it once", self._clock()
+            # The audit log's name for it, from a link where it's no USBTMC clear.
+            named = getattr(self._transport, "clear_for_stop_text", "USBTMC clear")
             try:
                 clear(ctx.deadline)
             except Exception as error:  # noqa: BLE001 - reported below
                 failed = error
                 ctx._note_fault(error)
                 if not isinstance(error, DeadlineExceeded):  # that one never went out
-                    ctx._audit("USBTMC clear", None, [_describe(error)])
+                    ctx._audit(named, None, [_describe(error)])
                 break
-            ctx._audit("USBTMC clear", None, [])
+            ctx._audit(named, None, [])
             tried = " and cleared it once"
             ctx.deadline += self._clock() - began
             ctx._ambiguous = None  # the lost answer is dealt with

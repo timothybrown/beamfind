@@ -415,6 +415,7 @@ async def test_an_old_or_slow_answer_holds_up_no_call(
     use_bk(monkeypatch)
     async with load_rig(ADAPTER, tmp_path) as r:
         r.sim.set_source(5, 2)
+        log = set()
         for late in range(95, 295, 6):  # the answer comes at any point of the next call
             await r.input_on()
             monkeypatch.setattr(bk_8500, "LATE_S", late / 100)
@@ -426,8 +427,12 @@ async def test_an_old_or_slow_answer_holds_up_no_call(
             found = await r.tool(stop)
             assert ADAPTER.off in r.sent, (late, text(found))
             assert r.live == "off" and not r.sim.input_on, (late, text(found))
+            log |= {each.get("command") for each in r.app.journal.recent_audit(12)}
             r.clock.sleep(3)
             await r.tool("load_status")  # which may still meet the old answer
+        # The log says what the link did, and it has no USBTMC clear.
+        assert "a wait for silence on the serial port" in log
+        assert "USBTMC clear" not in log
         # Each answer still comes in its time, and a whole call needs a lot of them.
         monkeypatch.setattr(bk_8500, "THINK_S", 0.65)
         await r.input_on()

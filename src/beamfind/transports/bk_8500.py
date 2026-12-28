@@ -141,6 +141,8 @@ class BK8500Transport(LineTransport):
         an OFF that went out too soon could take the "done" of a lost command for its own.
         After a whole reply the pause is short anyway."""
 
+    clear_for_stop_text = LineTransport.clear_text
+
     # untested: bk-link-times
     def clear_for_stop(self, deadline: float) -> None:
         """For a stop whose question who it is got no answer that counts. That can be a
