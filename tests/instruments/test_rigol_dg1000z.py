@@ -38,6 +38,8 @@ ANSWERS = [
     (":OUTPut1:POLarity?", "INV", {"polarity": "inverted"}),
     (":OUTPut1:POLarity?", "NORM", {"polarity": "normal"}),
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.0000000E+00,DEF"', DC),
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.00000E+00,DEF"', CUT),  # a digit got lost
+    (":SOURce1:VOLTage:HIGH?", "2.50000E+00", {"high": None}),
     (":SOURce1:VOLTage:UNIT?", "VRMS", {"unit": "Vrms", "peaks": None}),
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00"', DC),  # an owner's
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF"', DC),

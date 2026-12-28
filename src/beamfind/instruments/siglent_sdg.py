@@ -10,8 +10,9 @@ after each. A setting can also get lost behind one that still runs, and the ques
 between prevents that.
 
 Each answer starts with its question's header, and with that its channel. One that names
-another channel counts for nothing, and so does one without the output's state or a level in
-the guide's form. Whatever else is missing is unknown by itself, and a note says so."""
+another channel, anywhere in it, counts for nothing, and so does one without the output's
+state or a level in the guide's form. Whatever else is missing is unknown by itself, and a
+note says so."""
 
 import re
 import time
@@ -37,8 +38,8 @@ _NUMBER = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]\d+)?)"
 # PG pp. 15 and 16. Newer firmware adds what the output does at power-on, which has nothing
 # to do with what it does now.
 _OUTPUT = r"(ON|OFF),LOAD,(HZ|\d+)(?:,POWERON_STATE,\w+)?,PLRT,(NOR|INVT)"
-# Nor does it matter what stands behind an OFF, unless something there is ON.
-_MORE = r"(?!.*,ON\b)(?:,.*)?"
+# Nor does it matter what stands behind an OFF, but for an ON or a second state.
+_MORE = r"(?!.*,\s*(?:ON|STATE)\b)(?:,.*)?"
 # What the answer to BSWV? has for each waveform (PG pp. 17 to 19).
 _LEVELS = "FRQ AMP OFST HLEV LLEV"
 _WAVES: Final = {
@@ -263,8 +264,9 @@ class SiglentSDG(TwoChannelGenerator):
         reply = ctx.query(entry, args)
         asked = render(ctx._form(entry, "query"), args)
         found = re.fullmatch(f"{re.escape(asked.removesuffix('?'))} {form}", reply)
-        if found is None:
+        if found is None or re.search("C[12]:", reply[1:]):
             self._odd(ctx, asked, reply)
+            return None
         return found
 
     def _odd(self, ctx: SequenceContext, asked: str, reply: str) -> None:
@@ -287,13 +289,13 @@ class SiglentSDG(TwoChannelGenerator):
     def _pairs(
         found: re.Match[str] | None, names: Collection[str]
     ) -> tuple[dict[str, str], list[str]]:
-        """The value right behind each of ``names``, and the words that are left over. A
-        name that's there twice has none."""
-        words = found[1].split(",") if found else []
-        once = {word for word in names if words.count(word) == 1}
+        """The value right behind each of ``names``, and the words that are left over. For
+        a name that's there twice the value is empty."""
+        words = [word.strip() for word in found[1].split(",")] if found else []
         behind = pairwise(["", *words])
         left = [word for last, word in behind if not {last, word} & {*names}]
-        return {name: value for name, value in pairwise(words) if name in once}, left
+        pairs = {name: value for name, value in pairwise(words) if name in names}
+        return {n: v if words.count(n) == 1 else "" for n, v in pairs.items()}, left
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
         reply = ctx.query("output.state", {"n": int(channel[2:])})
@@ -427,7 +429,7 @@ class SiglentSDG(TwoChannelGenerator):
         found = self._ask(ctx, "coupling", "(.+)")
         pairs, left = self._pairs(found, _COUPLED.keys() | {"TRDUCH"})
         asked = ["TRACE"] if pairs.get("TRACE") == "ON" else list(_COUPLED)
-        if "PCOUP" in asked and pairs.get("PCOUP") != "ON":
+        if "PCOUP" in asked and pairs.get("PCOUP", "OFF") not in ("ON", ""):
             asked.remove("PCOUP")
         states = {_COUPLED[key]: pairs.get(key) for key in asked}
         if "ON" in left:

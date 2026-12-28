@@ -195,11 +195,19 @@ WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
         (f"{WAVE},LLEV,-2V,NEW,PHSE,0", {"phase": 0, "low": -2, "note": "NEW in"}),
         # A new one that's on may do something that the levels don't show.
         (f"{WAVE},LLEV,-2V,PHSE,0,DITHER,ON", {"shape": None, "amplitude": None}),
+        # One that ran into the other channel's, a second one behind a blank, and none
+        (f"C1:BSWV WVTP,SINE,C2{WAVE[2:]},LLEV,-2V,PHSE,0", {"shape": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0, AMP,8V", {"shape": None, "amplitude": None}),
+        (f"{WAVE},LLEV,-2V,PHSE,0".replace(",", ", "), {"phase": 0, "low": -2}),
         ("C1:MDWV AM,STATE,ON,MDSP,SINE,SRC,CH2,DEPTH,100,CARR", {"modulation": "am"}),
         ("C1:MDWV STATE,ON", {"modulation": None}),
         ("C1:MDWV STATE,OFF,NEW,1", {"modulation": False}),
         ("C1:MDWV STATE,OFFSET,1", {"modulation": None}),
         ("C1:MDWV STATE,OFF,NEW,ON", {"modulation": None}),
+        ("C1:SWWV STATE,OFF,NEW, ON", {"sweep": None}),
+        ("C1:BTWV STATE,OFF,STATE,O", {"burst": None}),
+        ("C1:CMBN OFF, ON", {"combined": None}),
+        ("C1:CMBN OFF,C2:CMBN OFF", {"combined": None}),
         ("C1:CMBN OFF,NEW,1", {"combined": False}),
         ("C2:SWWV STATE,OFF", {"sweep": None}),
         ("C1:HARM ,HARMSTATE,O", {"harmonics": None}),
@@ -265,6 +273,8 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         ("COUP TRACE,OFF,FCOUP,OFF", (-2, 2), None, "couldn't read whether"),
         ("COUP TRACE,OFF,FCOUP,OFF,PCOUP,ACOUP,OFF,TRDUCH,ON", (-2, 2), None, None),
         ("COUP TRACE,OFF,FCOUP,OFF,ACOUP,OFF,NEW,ON", (-2, 2), None, "couldn't read"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP,O,PCOUP,ON,ACOUP,OFF", (-2, 2), None, "read"),
+        ("COUP TRACE,OFF,FCOUP,OFF,PCOUP, ON,ACOUP,OFF", (-2, 2), None, "phase"),
     ],
 )
 async def test_peaks_and_what_couples_the_channels(
