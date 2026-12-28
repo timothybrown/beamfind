@@ -29,7 +29,7 @@ CLASSES = {
     "UncountedScope": ("Doesn't count them", "settings, new ones by guess"),
     "AnalogScope": ("Analog oscilloscope", "cursors, readings, setups"),
     "MeterDriver": ("Meter", "readings"),
-    "CurrentPathMeter": ("Measures current too", "can open the circuit"),
+    "CurrentPathMeter": ("Can switch to amps", "can open the circuit"),
     "GeneratorDriver": ("Generator", "signal limits, live changes"),
     "LoadDriver": ("Electronic load", "limits, timer, input"),
     "SwitchDriver": ("Relay switch", "opens before it closes"),
