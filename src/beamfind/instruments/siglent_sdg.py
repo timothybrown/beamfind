@@ -587,6 +587,15 @@ class SiglentSDG(TwoChannelGenerator):
                 f' {self.unit.name}_configure with sweep=True and sweep_mode="manual"'
                 " while its output is off."
             )
+        # untested: sdg-trigger-both
+        # PG p. 60. Firmware without this setting doesn't name it.
+        pairs = self._pairs(self._ask(ctx, "coupling", "(.+)"))
+        if not pairs or pairs.get("TRDUCH", "OFF") != "OFF":
+            raise ToolError(
+                f"One trigger may start both of {self.unit.name}'s channels now, also one that"
+                " nobody approved here. Turn that off at the generator: it should be under"
+                " Utility > CH Copy Coupling."
+            )
         ctx.send("sweep", {"n": int(channel[2:]), "part": "MTRIG"})
 
     def level_problem(

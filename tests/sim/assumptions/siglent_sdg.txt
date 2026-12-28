@@ -92,6 +92,12 @@ Guess: the stop decides whether the levels halve. With an outside source the ans
 in place of TRMD (A), and with newer = True a centre, a span and more, as C's. MTRIG starts
 one if its source is MAN (PG p. 26). Not yet settled on the bench.
 
+One trigger for both: with TRDUCH on, a manual trigger for one channel starts the other one's
+too, if that waits for one (PG p. 60, for the SDG2000X only). The notes in
+github.com/JaredCabot/sdg2000x-firmware have it for bursts only, so a sweep is the harder
+guess. Not yet settled on the bench.
+untested: sdg-trigger-both
+
 Harmonics: set at the panel only. HARM? has them, with a comma too many in front on D's, as in
 PG p. 131, and without on C's. Here the comma comes with newer = True. BSWV? doesn't show
 them. Not yet settled on the bench.

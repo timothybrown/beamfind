@@ -383,7 +383,12 @@ async def test_a_sweep_is_approved_in_words_and_sent_on_request(tmp_path, monkey
         assert "no current approval" in found.text and not one.sweeps
         r.sim.panel_output("CH1")
         assert not (await r.call("gen_output_on", **given)).error
+        r.sim.panel_set("CH2", mode=SWEEP, sweep_source="MAN", on=True)  # not by us
         sent(r)
+        r.sim.triggers_both = True
+        found = await r.call("gen_trigger", channel="CH1")
+        assert "may start both of gen's channels" in found.text and sent(r) == []
+        r.sim.triggers_both = False
         assert not (await r.call("gen_trigger", channel="CH1")).error
         assert sent(r) == ["C1:SWWV MTRIG"] and one.sweeps == 1 and one.on
 

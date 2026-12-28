@@ -167,6 +167,7 @@ class SimSiglentSDG:
         self.tracking = False
         self.coupled: frozenset[str] = frozenset()  # of frequency, phase and amplitude
         self.phase_locked = True
+        self.triggers_both = False
 
     def _note(self, kind: str, detail: str, origin: Origin = "remote") -> None:
         self.log.append(SimEvent(self.clock(), origin, kind, detail))
@@ -274,7 +275,8 @@ class SimSiglentSDG:
             letter, on = name[0].upper(), name in self.coupled
             said += f",{letter}COUP,{'ON' if on else 'OFF'}"
             ratios += f",{letter}RAT,1" * on
-        return said + ratios + ",TRDUCH,OFF" * self.newer
+        both = f",TRDUCH,{'ON' if self.triggers_both else 'OFF'}"
+        return said + ratios + both * (self.newer or self.triggers_both)
 
     def _wave(self, channel: Channel) -> str:
         shape, part = channel.shape, self._part(channel)
@@ -328,6 +330,11 @@ class SimSiglentSDG:
         self._note("set" if runs else "unknown", text)
         if runs:
             self._change("remote", name, **vars(after))
+            other = "CH2" if name == "CH1" else "CH1"
+            also = replace(self.channels[other])
+            if self.triggers_both and found[3] == "MTRIG" and also.mode:
+                self._set(also, also.mode[0], "MTRIG", None)
+                self._change("generator", other, **vars(also))
         return runs or 0.0
 
     def _set(self, channel: Channel, header: str, key: str, value: str) -> float | None:
