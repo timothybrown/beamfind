@@ -39,9 +39,11 @@ from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
-# Seven digits and an exponent, on every page with a number. Any other count of digits
-# passes too, but not without the whole exponent: a cut one would read as a smaller number.
-_NUMBER = r"[+-]?\d+(?:\.\d+)?[eE][+-]\d{2}"
+# Seven digits and an exponent, on every page with a number. More digits pass too, but not
+# fewer: 1.00000E+01 may be a 12 that lost its 2, and 1.000000E+0 a 10 that was cut. Only
+# the load can have any count of digits, since its 9.9E+37 may come short.
+_NUMBER = r"[+-]?\d\.\d{6,}[eE][+-]\d{2}"
+_LOAD = r"\d+(?:\.\d+)?[eE][+-]\d{2}"
 _HIGH_Z = 9.9e37  # PG p. 2-56
 _SWITCH: Final = {"ON": True, "OFF": False}
 # PG p. 2-72: the waveform, then its frequency, amplitude, offset and phase. An owner's
@@ -275,8 +277,10 @@ class RigolDG1000Z(TwoChannelGenerator):
         found = self._ask(ctx, entry, "|".join(words), channel)
         return None if found is None else words[found[0]]
 
-    def _number(self, ctx: SequenceContext, entry: str, channel: str) -> float | None:
-        found = self._ask(ctx, entry, _NUMBER, channel)
+    def _number(
+        self, ctx: SequenceContext, entry: str, channel: str, form: str = _NUMBER
+    ) -> float | None:
+        found = self._ask(ctx, entry, form, channel)
         return None if found is None else float(found[0])
 
     # untested: dg1000z-gated-unknown
@@ -310,7 +314,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         return "on" if reply == "ON" else "unknown"
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
-        ohms = self._number(ctx, "output.load", channel)
+        ohms = self._number(ctx, "output.load", channel, _LOAD)
         load = "high_z" if ohms == _HIGH_Z else ohms and int(ohms)
         units = {"VPP": "Vpp", "VRMS": "Vrms", "DBM": "dBm"}
         polarities = {"NORMAL": "normal", "INVERTED": "inverted"}
