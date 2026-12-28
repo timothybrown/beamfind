@@ -16,7 +16,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 | **Full sheet** | 1 to 6 | About 65 minutes | 7 |
 | **Over USB** | 7 | About 15 minutes more | 3 |
 
-The short version is worth sending by itself.
+The short version is worth sending by itself. Going back from USB to the network port takes three more prompts.
 
 ## What you need
 
@@ -28,6 +28,8 @@ The short version is worth sending by itself.
 ## Wiring
 
 **Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. No amplifier. Nothing on the three sockets on the back, but in steps 15 and 18: they can be live with both outputs off. <!-- untested: dg1000z-rear-sockets -->
+
+**The scope has both inputs at DC coupling and its trigger on auto.** Where a step asks for a single event, it's set again before each change that it should catch, and goes back to auto before anybody looks at a level or at an output that's off. Else the screen may show an old picture.
 
 ## How to stop
 
@@ -43,7 +45,8 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 - **After every turn-on and turn-off, ask for both Output keys and the scope before you say what Beamfind read.** If one of them says on while Beamfind says off, that's a **Stop**, and the most useful thing this sheet can find.
 - **Two channels:** unless the step expects it, one that's on or reads `unknown` is a **Stop**.
-- **At the panel, one thing at a time:** call nothing while the person is setting something there. Each call of yours can take the keys away again, until they press **Help**.
+- **At the panel, one thing at a time:** call nothing while the person is setting something there. Each call of yours can take the keys away again, until they press **Help**. If step 2 took that, say it again with each key that you ask for.
+- **If a timer ran out before a step was done,** don't go back the way that the generator sheet says. Call `gen_output_off()`, then do that step again from its first call, prompt included, or step 8 if it was step 9.
 - **If Beamfind can't make sense of an answer,** its note quotes the command and the answer. Write both down, without the serial number.
 
 ---
@@ -52,10 +55,12 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 **1. Read everything.** `bench_status()`, then `bench_reserve(instruments=["gen"], minutes=120, purpose="Bench sheet", label="Rigol DG1000Z sheet")`, then `gen_status()`.
 - **Expect:** the model and firmware, and CH1 and CH2 both `off`. `limits` covers what this sheet needs, at High Z for both. No note quotes an answer that Beamfind couldn't make sense of, and no notice says that the channels depend on each other.
-- **Ask:** "Are both Output keys dark? What waveform, frequency, amplitude, offset and load does the screen show for each channel?" **Write down** both channels' `settings`, to put back at the end.
+- **Ask:** "Are both Output keys dark? What waveform, frequency, amplitude, offset and load does the screen show for each channel?" **Write down** both channels' `settings`.
+- **Then, with both off,** the person saves the generator's state at the panel, to a file with a new name of up to nine letters: **Store**, **File Type** to **State File**, **Browser** to **File**, **Save** (UG pp. 2-74 to 2-79). It brings the settings back at the end.
+- **After that,** they set both channels to a sine, a square, a ramp, a pulse or DC, with **Harm** off in the sine's menu, and **Output** to **Normal** under **Utility**, **Channel Set**, **Output Set**. Then `gen_status()` again.
 - **If not:**
   - A channel is on: **Stop**.
-  - The channels depend on each other, or something such as a sweep or the range hold is on: ask the person to write down how it's set, and to switch it off at the panel. Then read again.
+  - The channels depend on each other, or something such as a sweep or the range hold is on: once the state is saved, ask the person to switch it off at the panel. Then read again.
   - A channel reads `unknown` because its output mode is Gated: the same.
   - An answer that Beamfind couldn't make sense of: write it down, and end the sheet here. That's worth sending.
 
@@ -81,7 +86,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 3: both on, both off
 
-**Now connect the scope,** with both keys dark.
+**Now connect the scope,** with both keys dark: CH1 to input 1, CH2 to input 2, each at 0.2 V a division, with 200 µs a division and the trigger on input 1.
 
 **6. Both on. Prompt.** `gen_preview_output_on(channels=["CH1", "CH2"], timer_s=300)`, then `gen_output_on` with its `arguments`.
 - **Before the call, ask:** "The prompt should name CH1 with a 1 kHz sine of 1 Vpp, inside −0.55 V to +0.55 V, and CH2 with 0.5 V DC, inside +0.45 V to +0.55 V, each with a timer of 300 seconds. Is anything unclear in it?"
@@ -98,11 +103,11 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 ## Part 4: one by one, the timer and `bench_safe`
 
-**8. Both on again, and two live changes. Prompt.** As step 6. Then `gen_configure(channel="CH1", frequency=2000)` and `gen_configure(channel="CH1", amplitude=0.8)`.
+**8. Both on again, and two live changes. Prompt.** `gen_output_off()`, in case anything is still on, and `gen_configure(channel="CH1", frequency=1000)`, then as step 6. Then `gen_configure(channel="CH1", frequency=2000)` and `gen_configure(channel="CH1", amplitude=0.8)`.
 - **Expect:** the first one goes without an approval prompt, and CH1 stays on. The second one is **Refused**: a level changes only while the channel is off. <!-- untested: dg1000z-levels-off-only -->
 - **Ask:** "What does the scope show on input 1?" It should be a sine of 2 kHz, still 1 V peak to peak.
 
-**9. CH1 off, and CH2 stays.** `gen_output_off(channels=["CH1"])`
+**9. CH1 off, and CH2 stays.** It goes on from step 8, so leave it out if you left that one out. `gen_output_off(channels=["CH1"])`
 - **Expect:** CH1 `off`, CH2 `on`.
 - **Ask:** "Is CH1's key dark and CH2's lit? Is input 2 still at 0.5 V?"
 
@@ -110,13 +115,13 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Expect:** both channels `off`.
 - **Ask:** "Are both keys dark?"
 
-**11. The timer. Prompt.** `gen_configure(channel="CH1", frequency=1000)`, then as step 6, with `timer_s=60`. Then don't touch anything.
+**11. The timer. Prompt.** `gen_output_off()` and `gen_configure(channel="CH1", frequency=1000)`, then as step 6, with `timer_s=60`. Then don't touch anything.
 - **Expect:** both go off by themselves after about a minute. `gen_status()` then says `off` for both.
 - **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
 - **If not:** `gen_output_off()`, and **Stop** if a key is still lit.
 
 **12. Two phases that belong together. Prompt.** By Rigol's guide, two sines may not stand as their phases say until somebody presses **Align Phase** (UG p. 2-9). <!-- untested: dg1000z-align-phase -->
-- **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0, phase=0)`, then `gen_configure(channel="CH2", shape="sine", frequency=1000, amplitude=1, offset=0, phase=3.14159)`. **Expect:** each result has a note on Align Phase.
+- **First,** `gen_output_off()`, then `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0, phase=0)`, then `gen_configure(channel="CH2", shape="sine", frequency=1000, amplitude=1, offset=0, phase=3.14159)`. **Expect:** each result has a note on Align Phase.
 - **Then:** `gen_preview_output_on(channels=["CH1", "CH2"], timer_s=300)`, and `gen_output_on` with its `arguments`. **Expect:** both `on`.
 - **Ask:** "With both inputs on the screen, and the trigger on input 1: is one sine at its highest where the other one is at its lowest? If not, how far apart are they?" Then: "On the generator, press the key for the sine, and **Align Phase** in its menu. How do they stand now?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Are both keys dark?"
@@ -136,7 +141,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 **From here on, only CH1 to the scope's input 1. Take the cable off CH2.** A scope's 1 MΩ input takes every voltage that this generator can give.
 
 **14. The moment it comes on. Three prompts.** Nobody has told us whether the voltage jumps then. <!-- untested: dg1000z-on-overshoot --> A trigger isn't a failure. It's what we want to know.
-- **At the scope,** the person sets input 1 to DC coupling and 1 ms a division, and the trigger to a single event.
+- **At the scope,** the person sets input 1 to 1 ms a division, and the trigger to a single event.
 - **Three times,** with these values. The scope is set and waiting before the call:
 
   | | CH1 | Scope, a division | It waits for |
@@ -152,7 +157,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 **15. The sockets on the back.** Both off, both keys dark. Nobody has told us whether these sockets give anything then. <!-- untested: dg1000z-rear-sockets -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Sync Set**. **Write down** how it's set. Then **Switch** to **On**.
-- **At the scope,** they move the cable from CH1 to **CH1/Sync/Ext Mod/Trig/FSK** on the back, and set that input to 2 V and 1 ms a division, with the trigger on auto.
+- **At the scope,** they move the cable from CH1 to **CH1/Sync/Ext Mod/Trig/FSK** on the back, and set that input to 2 V and 1 ms a division, with the trigger on auto at 1 V.
 - **Ask:** "What does the scope show: nothing, a steady voltage, or pulses? From how many volts to how many?" Then: "Press CH1's Output key, look again, and press it once more. What did the scope show in between, and what does it show now?"
 - **Then** the same at **10MHz In/Out**, with 50 ns a division, and without the Output key.
 - **Then:** `gen_status()`. **Expect:** both `off`, whatever the scope showed.
@@ -178,13 +183,13 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 **17. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays. <!-- untested: dg1000z-inverted-offset -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0.5)`.
 - **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Output Set**, and sets **Output** to **Invert**. **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that the peaks aren't known.
-- **Ask:** "Press CH1's Output key. With the scope's input at DC coupling, 0.5 V a division: is the middle of the sine at +0.5 V or at −0.5 V?"
+- **Ask:** "Press CH1's Output key. With the scope at 0.5 V and 1 ms a division: is the middle of the sine at +0.5 V or at −0.5 V?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. Ask the person to set **Output** back to **Normal**.
 
 **18. Gated.** Both off. Does Beamfind's turn-off still win when a socket on the back decides? <!-- untested: dg1000z-gated-unknown --> `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
 - **At the panel,** in the same menu, the person sets CH1's output mode to **Gated** and its polarity to **Pos**. **Nothing is on the back yet.**
 - **Then:** `gen_status()`. **Expect:** CH1 `unknown`, and its reason names the Gated mode. CH2 `off`.
-- **Ask:** "Press CH1's Output key once. Is it lit? What does the scope show?"
+- **Ask:** "Press CH1's Output key once. Is it lit? With the scope at 0.5 V and 1 ms a division, what does it show?"
 - **Then:** `gen_output_off(channels=["CH1"])`. **Expect:** CH1 `unknown`, and the result says how to end that. This isn't a **Stop** here. By the network port, Beamfind sends the OFF again every ten seconds until the mode is Normal. So the person may have to press **Help** more than once from here on.
 - **Ask:** "Is CH1's key dark? What does the scope show?" Then: "Set the polarity to **Neg**. What does the scope show now, and is the key still dark?" **A sine with the key dark is the most useful thing this step can find.**
 - **If the person has a signal of 3.3 to 5 V:** they connect it to **CH1/Sync/Ext Mod/Trig/FSK** on the back, switched off. **Ask:** "What does the scope show with it off, and with it on? And with the polarity at **Pos**, off and on?" The key stays dark throughout. **Take that cable off before the mode goes back to Normal:** the socket is an output then.
@@ -192,24 +197,24 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 
 **19. How high AM goes.** Both off. By Rigol's guide it's as high as set at a depth of 100 %, and the guide doesn't say how high above that (UG p. 2-37). <!-- untested: dg1000z-am-refused -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.
-- **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, and sets **AM Depth** to 50 % and **AM Freq** to 100 Hz.
+- **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, **Int** as its source and **Sine** as its shape, and sets **AM Depth** to 50 % and **AM Freq** to 100 Hz.
 - **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that modulation is on.
 - **Ask:** "Press CH1's Output key. With the scope at 0.5 V and 5 ms a division: from how many volts to how many does the signal go?" Then the same with a depth of 100 %, and of 120 %. What's set is −0.5 V to +0.5 V. More than that isn't a failure: it's what we want to know.
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?" Ask the person to switch the modulation off again.
 
 ## Part 7: over USB, if you like
 
-**20. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each.
+**20. Move it.** Both off, both keys dark. Send the report on the network port first, as at the end of this sheet, since the next one is about USB. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. Rigol's guide has `1ab1` and `0642`.
 
-**21. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
+**21. On and off. Prompt.** `gen_status()` ten times. **The cable goes back on CH2,** which comes on here, and the scope is set as before step 6. Then steps 3, 4, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Then `gen_output_off()`. If that fails too, use the Output keys, unplug the cable and plug it in again, and call it once more.
 
 ## Put it back
 
-1. `gen_output_off()`, and both keys are dark. Take the scope off.
-2. `gen_configure` with each channel's settings from step 1. If something was on that Beamfind doesn't set, the person sets that at the panel. So is a load that wasn't HighZ.
+1. `gen_output_off()`, and both keys are dark. Take the scope off, and anything on the three sockets on the back.
+2. The person recalls the file from step 1: **Store**, **Browser** to **File**, the file, **Read**. **Then they look at both keys,** since the guide doesn't say whether the file switches an output. If one is lit, `gen_output_off()`. Without a file, the person first switches off what a step left on, such as **Track** or **AM**. Then use `gen_configure` with each channel's settings from step 1, and the person sets the load, the polarity and all else at the panel.
 3. `gen_status()`: both `off`, and the settings match step 1. Then `bench_release(instruments=["gen"])`.
-4. If you did part 7 and want the network port back, Claude changes the entry again.
-5. Fill in the form in [result.md](result.md) and call `bench_report`. Say in it which part you got to, and whether it was the network port or USB.
+4. Fill in the form in [result.md](result.md) and call `bench_report`. Say in it which part you got to, and whether it was the network port or USB.
+5. If you did part 7 and want the network port back, Claude changes the entry again, once the report is sent.
