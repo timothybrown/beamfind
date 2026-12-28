@@ -76,6 +76,12 @@ class Player(korad_play.Player):
             lambda: r.plug_in(self.own): 1.5,
         }
 
+    async def change(self):
+        """Not while the volts still rise: a trip of its own between a look and the setting
+        behind it is nobody's fault, and the check has no excuse for it."""
+        await self.r.wait(2)
+        await super().change()
+
     async def end(self):
         """All is well again. With a battery connected it would never read off."""
         self.r.spoils = lambda asked: None

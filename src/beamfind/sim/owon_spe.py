@@ -194,11 +194,7 @@ class SimOwonSPE:
             if old != new:
                 setattr(self, f"_{name}", new)
                 self._log.append(SimEvent(at, origin, "change", name, old, new))
-        volts, amps, _ = self._target()
-        writes = "ocp" in changes and self.sides.level_trips
-        if self._on and volts > float(self._ovp):
-            self._trip(at, "ovp")
-        elif self._on and (amps >= float(self._ocp) or (writes and amps)):
+        if "ocp" in changes and self.sides.level_trips and self._target()[1]:
             self._trip(at, "ocp")
 
     def _trip(self, at: float, which: Literal["ovp", "ocp", "otp", "other"]) -> None:
@@ -231,7 +227,19 @@ class SimOwonSPE:
         return words == ("none", "none") and numbers == (115200, 8, 1)
 
     def _advance(self, now: float) -> None:
-        """Nothing happens by itself: a command ends with its line feed."""
+        """It trips once the volts or the amps have come up to the level."""
+        volts, amps, _ = self._target()
+        due, rise = [], volts - self._was if self._on else 0.0
+        for which, gives, level, over in (
+            ("ovp", volts, float(self._ovp), volts - float(self._ovp) > 0),
+            ("ocp", amps, float(self._ocp), amps >= float(self._ocp)),
+        ):
+            if self._on and over:
+                begins, whole = (self._was, rise) if which == "ovp" else (0.0, gives)
+                share = max(0.0, (level - begins) / whole) if rise > 0 else 0.0
+                due.append((self._changed_at + RISE_S * share, which))
+        if due and min(due)[0] <= now:
+            self._trip(*min(due))
 
     @_up_to_now
     def receive_bytes(self, data: bytes, now: float) -> None:
@@ -266,13 +274,13 @@ class SimOwonSPE:
         if (
             told := self.spoil(asked, (answer or "ERR").encode() + b"\r\n")
         ) is not None:
-            for byte in told:
-                self._send(at + ANSWER_S, bytes([byte]))
+            for nth, byte in enumerate(told):
+                self._send(at + ANSWER_S + nth * BYTE_S, bytes([byte]))
         self._busy_until = at + ANSWER_S + len(told or b"") * BYTE_S + AFTER_ANSWER_S
 
     def _send(self, at: float, byte: bytes) -> None:
         self._count += 1  # keeps bytes of the same moment in order
-        heapq.heappush(self._sent, (at + self._count * 1e-9, self._count, byte))
+        heapq.heappush(self._sent, (at, self._count, byte))
 
     def _answer(self, text: str) -> str | None:
         volts, amps, state = self._measured(self.clock())

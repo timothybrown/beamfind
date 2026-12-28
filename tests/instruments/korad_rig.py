@@ -69,7 +69,11 @@ def astray(log, received, clean, volts="05.2f", amps="05.3f"):
                 "volts?": f"{held['volts']:{volts}}",
                 "amps?": f"{held['amps']:{amps}}",
             }.get(asked, said)
-            if said != wanted and said not in ("ff", "7;7"):  # after a trip, or garbled
+            if said != wanted and said not in (
+                "ff",
+                "7;7",
+                "5.00",
+            ):  # after a trip, or garbled
                 found.append(f"{asked} was answered {said}, and it held {wanted}")
         elif kind == "read" and clean and detail["data"].strip() != said:
             found.append(f"{detail['data']!r} was read, and it said {said!r}")

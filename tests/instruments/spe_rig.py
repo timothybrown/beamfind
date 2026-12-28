@@ -42,7 +42,7 @@ class SPERig(Rig):
 
     def __init__(self, app, sim, clock, people, log):
         super().__init__(app, sim, clock, people, log)
-        self.garbled = []
+        self.garbled, self.garble = [], b"7;7\r\n"
         self.spoils = lambda asked: None  # by chance: "lost" or "garbled"
 
         def spoil(asked, answer):
@@ -51,7 +51,7 @@ class SPERig(Rig):
             if asked in self.garbled:
                 self.garbled.remove(asked)
                 how = "garbled"
-            return {None: answer, "lost": None, "garbled": b"7;7\r\n"}[how]
+            return {None: answer, "lost": None, "garbled": self.garble}[how]
 
         sim.spoil = spoil
 

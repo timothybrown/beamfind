@@ -7,8 +7,8 @@ import pytest
 from supply_check import SPES
 
 from beamfind.catalog.model import load_catalog
-from beamfind.instruments._owon_spe import OwonSPE
 from beamfind.instruments.base import ToolError
+from beamfind.instruments._owon_spe import OwonSPE
 from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.owon_spe import MODELS, Sides
 from tests.instruments.korad_play import BATTERY
@@ -46,6 +46,8 @@ async def turned_on(r):
             "unknown",
             "says that it's off, but",
         ),
+        ("OFF", "-12.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "it measures -12.00 V"),
+        ("OFF ON", "0.000,0.000,0.000,OFF,OFF,OFF,0", "on", None),  # a key in between
         ("OFF", "0.000,0.000", "unknown", "answered MEASure:ALL:INFO?"),
         ("ERR", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTPut?"),
         ("OFF,", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTPut?"),
@@ -55,10 +57,17 @@ async def test_only_two_answers_that_agree_say_off(
     tmp_path, monkeypatch, switch, info, live, why
 ):
     async with spe_rig(tmp_path, monkeypatch, judged=False) as r:
-        says = {"OUTPut?": switch, "MEASure:ALL:INFO?": info}
-        r.sim.spoil = lambda asked, answer: (
-            f"{says[asked]}\r\n".encode() if asked in says else answer
-        )
+        await r.wait(1)
+        says = {"OUTPut?": switch.split(), "MEASure:ALL:INFO?": [info]}
+
+        def spoil(asked, answer):
+            """The last one again and again."""
+            if asked not in says:
+                return answer
+            left = says[asked]
+            return f"{left.pop(0) if len(left) > 1 else left[0]}\r\n".encode()
+
+        r.sim.spoil = spoil
         found = await r.call("psu_status")
         assert found.data["outputs"]["CH1"]["output"] == live, found.text
         assert why is None or why in found.text, found.text
@@ -133,7 +142,10 @@ async def test_a_trip_is_told_and_blocks_a_turn_on_until_it_is_gone(
         blocked = (await r.call("psu_preview_output_on", channels=["CH1"])).data
         assert blocked["arguments"] is None
         assert "power button" in blocked["blocked"] or after == "on"
-        assert (await r.call("psu_output_off")).data["outputs"] == {"CH1": "off"}
+        found = await r.call("psu_output_off")
+        assert found.data["outputs"] == {"CH1": "off"}
+        told = f"CH1's {names[which]} shutoff had tripped before this OFF" in found.text
+        assert told is (which in ("ovp", "ocp")), found.text
         blocked = (await r.call("psu_preview_output_on", channels=["CH1"])).data
         assert (blocked["blocked"] is None) is (ends == "an off"), blocked
         if ends == "an on":  # as it says then
@@ -161,7 +173,23 @@ async def test_its_shutoffs_are_set_only_while_it_is_off(tmp_path, monkeypatch):
             "Its keys go on working",
         ):
             assert words in said, said
+        # Too hot since the preview, so the last look finds it, and no ON goes out.
+        r.behind, r.act = ["VOLTage:LIMit 14"], lambda: r.sim.shut_off("otp")
+        found = await r.turn_on()
+        assert found.error and "too hot" in found.text and "OUTPut ON" not in r.texts
+        r.sim.switch_off()
+        r.sim.switch_on()
+        r.sim.panel_set(volts=5, amps=0.5, ovp=62, ocp=10.2)
+        await r.wait(3)
+        r.clean, r.garbled, r.garble = (
+            False,
+            ["VOLTage?"],
+            b"5.00\r\n",
+        )  # a digit got lost
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        assert found.data["arguments"] is None and "b'" not in found.data["blocked"]
         found = await turned_on(r)
+        assert "V of 5 V and still coming up" in found.text, found.text
         assert (r.sim._ovp, r.sim._ocp) == (14, 2) and r.sim.tripped is None
         level = load_catalog(OwonSPE.catalog_path()).entry("limit.current").set
         with pytest.raises(ToolError, match="Only psu_output_on"):
@@ -228,14 +256,18 @@ async def test_one_that_was_off_works_once_it_is_on_and_only_if_it_is_the_right_
         assert {*r.texts} == {"*IDN?"}
         r.plug_in(name)
         # After a lost answer one garbled or lost name costs a stop nothing.
-        for lose, garble in ([], ["*IDN?"]), (["*IDN?"], []):
+        for lose, garble in (
+            ([], b"7;7\r\n"),
+            ([], b"7" * 129 + b"\n"),
+            (["*IDN?"], b""),
+        ):
             r.sim.switch_off()
             r.sim.switch_on()
             await r.wait(3)
             r.sim.panel_output()
             r.clean, r.lose = False, ["OUTPut?"]
             assert (await r.call("psu_status")).error
-            r.lose, r.garbled = lose, garble
+            r.lose, r.garble, r.garbled = lose, garble, ["*IDN?"] * bool(garble)
             found = await r.call("bench_safe")
             assert "'CH1': 'off'" in str(found.data) and not r.sim.on, found.text
         await turned_on(r)

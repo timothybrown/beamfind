@@ -4,9 +4,10 @@ Nobody on the project owns one. The commands are from OWON's Single Channel DC P
 Programming Manual (PM), and what holds at the panel from its SPE Series user manual V1.0.6
 (UM). How a real one behaves is what owners have reported.
 
-**An output is off only if two answers say so:** ``OUTP?``, and what it measures
-(``MEAS:ALL:INFO?``), which is next to nothing then. It measures only about every 0.3 s, so
-that one is asked again while it may still be an old one or the volts still fall.
+**An output is off only if three answers say so:** ``OUTP?``, what it measures
+(``MEAS:ALL:INFO?``), which is next to nothing then, and ``OUTP?`` again, since somebody can
+press its key in between. It measures only about every 0.3 s, so that one is asked again while
+it may still be an old one or the volts still fall.
 
 **Its two shutoffs are always on,** and Beamfind can set their levels. That happens only while
 the output is off: two owners report that writing the one for amps while current flows trips
@@ -53,6 +54,9 @@ LINE: Final = {  # UM p. 16
 }
 STEPS: Final = {"volts": Decimal("0.01"), "amps": Decimal("0.001")}
 _NUMBER = r"-?\d+(?:\.\d+)?"
+_HELD = (
+    r"\d{1,2}\.\d{3}"  # a setting or a level, so that a lost digit isn't another number
+)
 _WORDS: Final = {"1": True, "ON": True, "0": False, "OFF": False}
 _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _LEVELS: Final = {"volts": "limit.voltage", "amps": "limit.current"}
@@ -94,7 +98,7 @@ class Said(NamedTuple):
 
     @property
     def dead(self) -> bool:
-        still = self.volts < LIVE_VOLTS and abs(self.amps) < LIVE_AMPS
+        still = abs(self.volts) < LIVE_VOLTS and abs(self.amps) < LIVE_AMPS
         return still and self.state not in (1, 2)
 
 
@@ -187,6 +191,7 @@ class OwonSPE(SeparateSwitchSupply):
     # unknown, with the way out.
     _said = None
     _reason = None
+    _volts_set = None  # as last read
 
     @staticmethod
     def simulator(
@@ -227,7 +232,7 @@ class OwonSPE(SeparateSwitchSupply):
         one is asked for once more, after silence, before it counts."""
         try:
             return super().identify(ctx)
-        except ToolError:
+        except ToolError, ContractViolation:
             ctx.clear()
         return super().identify(ctx)
 
@@ -259,9 +264,15 @@ class OwonSPE(SeparateSwitchSupply):
             self.misread(ctx._form(entry, "query").wire, reply)
         return found
 
-    def _number(self, ctx: SequenceContext, entry: str) -> float | None:
-        found = self._ask(ctx, entry, _NUMBER)
+    def _number(
+        self, ctx: SequenceContext, entry: str, form: str = _HELD
+    ) -> float | None:
+        found = self._ask(ctx, entry, form)
         return found and float(found[0])
+
+    def _switch(self, ctx: SequenceContext) -> OutputState:
+        found = self._ask(ctx, "output.state", "|".join(_WORDS))
+        return "unknown" if found is None else "on" if _WORDS[found[0]] else "off"
 
     def _look(self, ctx: SequenceContext) -> Said | None:
         """What it measures. One that refuses the question for everything at once says the
@@ -279,8 +290,8 @@ class OwonSPE(SeparateSwitchSupply):
             self._said = Said(*map(float, found.groups()[:3]), trips, state)
             return self._said
         # untested: spe-answers
-        volts = self._number(ctx, "measure.voltage")
-        amps = self._number(ctx, "measure.current")
+        volts = self._number(ctx, "measure.voltage", _NUMBER)
+        amps = self._number(ctx, "measure.current", _NUMBER)
         if volts is not None and amps is not None:
             self._said = Said(volts, amps)
         return self._said
@@ -289,11 +300,11 @@ class OwonSPE(SeparateSwitchSupply):
         """Its word for "on" is enough. Its "off" has to fit what it measures, which is asked
         again until that has settled, unless a stop waits behind this one."""
         self._reason = None
-        switch = self._ask(ctx, "output.state", "|".join(_WORDS))
-        if (said := self._look(ctx)) is None or switch is None:
+        switch = self._switch(ctx)
+        if (said := self._look(ctx)) is None or switch == "unknown":
             self._said = None
             return "unknown"
-        if _WORDS[switch[0]]:
+        if switch == "on":
             return "on"
         began = fell = ctx.clock()
         last = said.volts
@@ -306,7 +317,7 @@ class OwonSPE(SeparateSwitchSupply):
             if said.volts < STILL_FALLING * last:
                 fell, last = now, said.volts
         if said.dead:
-            return "off"
+            return self._switch(ctx)
         held = f"{said.volts:.2f} V and {said.amps:.3f} A"
         # untested: spe-off-witness
         self._reason = (
@@ -329,12 +340,19 @@ class OwonSPE(SeparateSwitchSupply):
         if (said := self._said) is None:
             return Measured()
         mode = {1: "CV", 2: "CC"}.get(said.state) if on else None
+        # untested: spe-comes-on
+        if mode == "CV" and said.volts < 0.95 * (self._volts_set or 0):
+            ctx.note(
+                f"{output} is at {said.volts:.2f} V of {self._volts_set:g} V and still coming"
+                f" up, so a shutoff can still trip: read {self.unit.name}_status again in a few"
+                " seconds."
+            )
         return Measured(said.volts, said.amps, said.watts, mode)
 
     def read_setpoints(
         self, ctx: SequenceContext, output: str
     ) -> tuple[float | None, float | None]:
-        volts = self._number(ctx, "source.voltage")
+        volts = self._volts_set = self._number(ctx, "source.voltage")
         return volts, self._number(ctx, "source.current")
 
     def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
@@ -372,9 +390,18 @@ class OwonSPE(SeparateSwitchSupply):
     # What goes out. The link keeps the pauses.
 
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        """An OFF may take the sign of a trip away, so a stop says it if the last read had one."""
+        said, self._said = self._said, None
+        for name, tripped in zip(
+            ("over-voltage", "over-current"), said and said.trips or ()
+        ):
+            if tripped:
+                ctx.note(f"{outputs[0]}'s {name} shutoff had tripped before this OFF.")
         ctx.send("output.state", {"state": False})
 
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        if hot := self._hot(outputs[0]):  # by the last look
+            raise ToolError(hot, unit=self.unit.name)
         ctx.send("output.state", {"state": True})
 
     def write_setpoint(

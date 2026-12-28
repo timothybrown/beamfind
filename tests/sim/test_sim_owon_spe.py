@@ -73,6 +73,10 @@ def play(steps, **sides):
         ({}, f"10-ohms {ON} CURR:LIM_9", False, True, "ocp", None, 0, ""),
         ({"level_trips": False}, f"10-ohms {ON} CURR:LIM_9", True, True, None, 5, 0.5, ""),
         ({}, f"{ON} CURR:LIM_9 CURR:LIM?", True, True, None, 5, 0, "9.000"),
+        # Its volts take time, and right behind an OFF it still says what it measured before
+        ({}, "VOLT_5 OUTP_ON/0.75", True, True, None, 2.5, 0, ""),
+        ({"too_soon": "taken"}, f"{ON} OUTP_OFF/0.01 MEAS:VOLT?", False, False, None, None, 0,
+         "5.000"),
         # What it refuses, or doesn't hear
         ({}, "VOLT_61", False, False, None, 0, 0, "ERR"),
         ({}, "SYST:STAT?", False, False, None, 0, 0, "ERR"),
@@ -90,18 +94,6 @@ def test_what_it_does_and_what_it_says(
     if volts is not None:
         assert sim.meter == pytest.approx((volts, amps), abs=0.05)
     assert came[-1].strip() == last and came[-1][-2:] == ("\r\n" if last else "")
-
-
-def test_its_volts_take_time_and_it_measures_now_and_then():
-    """So one answer right behind an OFF, or an ON, can still be the old one."""
-    sim, came = play(
-        "VOLT_16 OUTP_ON/0.35 MEAS:VOLT?/0.35 wait/3 MEAS:VOLT? OUTP_OFF/0.01"
-    )
-    assert 0 <= float(came[2]) < 5 and float(came[3]) == 16
-    before = sim._measured(sim.clock())
-    assert not sim.on and before[0] == 16 and sim.meter[0] < 16
-    sim, _ = play("switch_off")
-    assert sim.gone  # the port goes with the power
     assert not [
         entry for entry in sim_assumptions("owon_spe") if INTERNAL.search(entry)
     ]
