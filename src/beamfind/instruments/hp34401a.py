@@ -280,7 +280,7 @@ class HP34401A(NoCurrentMeter):
                 command="*IDN?",
                 next_step=(
                     "if it's a 34461A, choose 34461A as its SCPI ID in the user settings at"
-                    " its panel, and connect it by USB with the keysight34461a driver"
+                    " its panel, and add it with the keysight34461a driver"
                 ),
             )
 
