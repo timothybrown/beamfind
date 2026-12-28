@@ -64,6 +64,7 @@ ambiguous.
 less, so that its own time-out still arrives here (B.4.4 and Observation B.4.6).
 """
 
+import errno
 import socket
 import struct
 import threading
@@ -297,6 +298,9 @@ def _cut(stream: Stream) -> None:
         stream.close(reset=True)
 
 
+_NOBODY_THERE = (errno.EHOSTUNREACH, errno.EHOSTDOWN, errno.ENETUNREACH)
+
+
 def _described(error: Exception) -> str:
     return str(error) or type(error).__name__
 
@@ -441,9 +445,13 @@ class Vxi11Transport(Transport):
         return f"{self.address} didn't open {name}: {why}"
 
     def _unreachable(self, error: Exception) -> TransportError:
-        return TransportError(
+        failed = TransportError(
             f"no VXI-11 connection to {self.address}: {_described(error)}"
         )
+        failed.nobody = isinstance(error, TimeoutError) or (
+            getattr(error, "errno", None) in _NOBODY_THERE
+        )
+        return failed
 
     def close(self) -> None:
         core, self._core = self._core, None
@@ -542,7 +550,9 @@ class Vxi11Transport(Transport):
                         " the bus was busy or the instrument doesn't listen"
                     )
                 detail += f", after {start + written} of {len(message)} bytes"
-                raise self._ambiguous("write", detail)
+                failed = self._ambiguous("write", detail)
+                failed.nobody = start + written == 0
+                raise failed
 
     def receive(self, contract: ReplyContract, deadline: float) -> bytes:
         core = self._usable()

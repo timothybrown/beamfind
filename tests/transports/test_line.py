@@ -73,8 +73,10 @@ def test_a_reply_ends_as_its_contract_says_or_is_none(kind, most, answer, expect
     if isinstance(expected, bytes):
         assert link.receive(contract(kind, most), clock.now + 9) == expected
     else:
-        with pytest.raises(expected):
+        with pytest.raises(expected) as lost:
             link.receive(contract(kind, most), clock.now + 9)
+        # Only silence looks like an instrument that's switched off.
+        assert getattr(lost.value, "nobody", False) is (answer == b"")
     # One that wasn't read to its end leaves nothing for the next question.
     assert link.poisoned is (expected is AmbiguousIO)
     if link.poisoned:

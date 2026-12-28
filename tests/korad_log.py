@@ -128,6 +128,7 @@ class KoradLog(SupplyLog):
         link = {"reachable": there, "connection": self._links}
         if kind in ("read", "broke"):
             detail["unserved"] = any(byte in sim._sent for byte in self._told)
+            detail["heard"] = bool(self._came)
         with self._lock:
             now = self.wall()
             if link != self._link:

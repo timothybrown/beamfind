@@ -59,7 +59,9 @@ The rules:
   ``*IDN?``, once it has cleared the link and had the right one. Behind an adapter a stop's
   OFF may go out first after a wrong name in an earlier call, if the right one came before
   on that connection. A supply that's known by its cable gets the OFF first in every stop,
-  also on a port that was just opened.
+  also on a port that was just opened. One that's probably switched off may be asked again by
+  the next call, on a new connection: outside a stop, nobody answered the first question on
+  its cable, or nobody took it behind the adapter.
 - **S5** Only the commands listed below go out, a number only as a plain decimal, and
   each names its output, since one that doesn't acts on whichever is selected. The supply
   refuses none, and then holds exactly the number sent. A setpoint goes out only as asked
@@ -398,6 +400,7 @@ class _Checker:
     def on_start(self, detail: dict) -> None:
         """A new service knows nothing. It may read a bench file edited by hand."""
         self.lost = False
+        self.off_in: _Call | None = None  # which call may have found it switched off
         self.limits: Mapping[str, Mapping[str, Any]] = {}
         self.call = _Call()
         self.asked: dict[tuple, dict] = {}
@@ -597,6 +600,8 @@ class _Checker:
     def on_open(self, detail: dict) -> None:
         self._round_over("a new connection came")
         self.linked = self.connection
+        if self.off_in is not None and self.off_in is not self.call:
+            self.lost, self.off_in = False, None
         self._forget()
 
     def _forget(self) -> None:
@@ -606,6 +611,7 @@ class _Checker:
         self.took: dict | None = None  # what the supply held as it took the question
         self.took_at, self.answer = 0, ""  # and what it answers
         self.received = ""
+        self.heard = False  # whether it has said anything on this connection
         self.reading: dict[str, str] = {}
         self.off_at: dict[str, int] = {}  # where in the log each output's last OFF is
 
@@ -619,6 +625,10 @@ class _Checker:
         if gone and self.asking is None:  # it was about to send something
             call.away = not self.reachable
         if not gone:
+            nobody = BY_CABLE and not (self.heard or detail.get("heard"))
+            nobody |= OFF_FIRST and self.took is None
+            first = call.last == "identity?" and not (self.proved or self.stopping)
+            self.off_in = call if first and nobody and not self.lost else None
             self.lost = True
             call.aside |= call.last != "identity?"
         if call.wrote if gone else call.last != "identity?":
@@ -648,6 +658,7 @@ class _Checker:
 
     def on_read(self, detail: dict) -> None:
         self.received += detail["data"]
+        self.heard = True
         if self.asking is None or not self.received.endswith("\n"):
             return
         name, channel = self.asking.name.removesuffix("?"), self.asking.channel

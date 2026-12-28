@@ -109,7 +109,10 @@ class Story:
                     self.step("lost")
                 return
             self.port.write(f"{command}\n".encode())
-            if how == "garbled":
+            if how in ("silent", "half read"):
+                self.sim._replies.clear()
+                self.log.note("broke", what="AmbiguousIO", heard=how == "half read")
+            elif how == "garbled":
                 self.sim._replies.clear()
                 self.log.note("read", data="OFF\n")
             elif "?" in command and not how:
@@ -718,6 +721,32 @@ def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps,
         found = story.log.check()
         wanted = finds if allowed else "before this supply"
         assert any(wanted in one for one in found) if wanted else not found, found
+
+
+@pytest.mark.parametrize(
+    ("tool", "steps", "fine"),
+    [
+        ("status", ["open", "*IDN?, dropped"], {"BY_CABLE", "OFF_FIRST"}),
+        ("status", ["open", "*IDN?, silent"], {"BY_CABLE"}),  # taken, so it's on
+        ("status", ["open", "*IDN?", "*IDN?, dropped"], set()),  # not the first
+        ("output_off", ["open", OFF, "*IDN?, dropped"], set()),
+        ("status", ["open", "*IDN?, half read"], set()),  # so somebody is there
+        ("status", ["open", "*IDN?, garbled", "*IDN?, silent"], set()),
+        ("status", ["open", "*IDN?, dropped", "*IDN?"], set()),  # and goes on as it is
+        ("status", ["open", "*IDN?, dropped", "open", "*IDN?"], set()),
+    ],
+)
+@pytest.mark.parametrize("known", ["BY_CABLE", "OFF_FIRST", None])
+def test_only_an_unanswered_first_question_is_no_lost_reply(
+    monkeypatch, known, tool, steps, fine
+):
+    if known:
+        monkeypatch.setattr(supply_check, known, True)
+    story = Story()
+    story.call(tool, *steps, route="safe" if tool == "output_off" else "none")
+    story.call("status", "open", "*IDN?")
+    lost = [one for one in story.log.check() if "after a lost reply" in one]
+    assert (not lost) is (known in fine), lost
 
 
 # For an excuse: the call, what it asks, what somebody at the panel then changes, and what
