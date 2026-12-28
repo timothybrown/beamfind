@@ -186,7 +186,7 @@ class HP66xx(SeparateSwitchSupply):
             reply = ctx.query(entry)
         except ContractViolation as error:
             reply = str(error)
-        found = re.fullmatch(form, reply)
+        found = re.fullmatch(form, reply.strip())
         if found is None:
             self.misread(ctx._form(entry, "query").wire, reply)
         return found
@@ -204,7 +204,9 @@ class HP66xx(SeparateSwitchSupply):
         return found and int(found[1])
 
     def connected(self, ctx: SequenceContext) -> Connected:
-        found = self._ask(ctx, "common.opt", r"\d+(?:, ?\d+)*")
+        # By number, says P p. 71, so each has a digit, whatever else it has.
+        option = r"[A-Za-z]*\d\w*"
+        found = self._ask(ctx, "common.opt", rf"{option}(?:\s*,\s*{option})*")
         self._options = found and found[0]
         setup, first = [f"Options fitted: {self._options or 'unknown'}."], []
         found = self._ask(ctx, "output.poweron", "RST|RCL0")
