@@ -112,7 +112,8 @@ FM: a modulation comes on as the kind that was on last, at first as AM, and nami
 setting a part of it chooses it (A). What's sent while it's off is thrown away (A). The
 deviation is never above the waveform's frequency, and both together never above its highest
 (UM p. 58). FM's own frequency isn't above the waveform's either (A). A lower frequency takes
-both down with it, and they stay there (A). With a new waveform it's off (A). Guess: the
+both down with it, and they stay there (A). With noise as its shape it shows no frequency
+(D). With a new waveform it's off (A). Guess: the
 highest frequency that it reaches decides whether the levels halve. Not yet settled on the
 bench.
 

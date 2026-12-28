@@ -35,8 +35,7 @@ from beamfind.workers import Refused, SequenceContext
 ENDS = {"high", "low"}
 FREQUENCIES = {"frequency", "sweep_start", "sweep_stop"}
 SWING = {"amplitude", "offset", *ENDS}
-_FIRST = {"sweep", "burst", "burst_mode", "trigger_source", "fm", "fm_shape"}
-_FIRST |= {"fm_source"}
+_FIRST = {"sweep", "burst", "burst_mode", "fm", "fm_source", "fm_shape"}
 # What else can read differently after a setting. A waveform has values of its own.
 MOVES = {
     "shape": {"frequency", "phase", *SWING},
@@ -216,7 +215,7 @@ class TwoChannelGenerator(GeneratorDriver):
             sent = re.split("[ ,]", render(form, {"n": 1, **args}))[-1]
         except CommandRefused as error:
             raise Refused(error.reason) from error
-        if name == "shape":
+        if name in self.words:
             return str(value).lower()  # as it reads
         if name == "phase":
             return round(radians(float(sent)), 6)
@@ -290,8 +289,10 @@ class TwoChannelGenerator(GeneratorDriver):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
             if name in _FIRST:
                 return 1
+            if name == "trigger_source":  # nothing has to fit an unchosen timer
+                return 5 if changes[name] == "timer" else 1
             if name == "trigger_timer":  # one that isn't known yet may be longer
-                return 1 if current.get(name) and grows(name) else 5
+                return 1 if current.get(name) and grows(name) else 6
             if name in ("burst_cycles", "fm_deviation", "fm_frequency"):
                 return 4 if grows(name) else 2
             if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):

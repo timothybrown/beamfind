@@ -285,7 +285,8 @@ class SimSiglentSDG:
 
     def _varies(self, channel: Channel) -> str:
         said = f"FM,MDSP,{channel.fm_shape},SRC,{channel.fm_source}"
-        said += f",FRQ,{_shown(channel.fm_frequency, 'HZ', 10)}"
+        if channel.fm_shape != "NOISE":
+            said += f",FRQ,{_shown(channel.fm_frequency, 'HZ', 10)}"
         return f"{said},DEVI,{_shown(channel.fm_deviation, 'HZ')}"
 
     def _bursts(self, channel: Channel) -> str:

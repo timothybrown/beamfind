@@ -67,10 +67,12 @@ WAITS, TIMED = of(sweep_source="MAN"), of(trigger_source="timer")
 ASKED, PLAIN = of(trigger_source="manual"), of(burst_mode="triggered")
 FASTER = of(frequency=1e4, burst_cycles=100, trigger_timer=0.0101)
 SLOWER = of(frequency=100.0, burst_cycles=9, trigger_timer=0.1)
+LONG, KEPT = EACH | MANUAL | of(burst_cycles=100), of(burst_period=0.01)
 ITSELF = of(trigger_source="timer", trigger_timer=0.0011, burst_cycles=1)
 CHANGED = "STATE,OFF STATE,ON TRSR,MAN STPS,0"
 RADIO = of(mode=FM, frequency=1e4, fm_deviation=5e3, fm_frequency=1e3)
 LEFT = of(modulation=FM, fm_source="EXT")
+NOISY, NOISYS = of(modulation=FM, fm_shape="NOISE"), "STATE,ON FM,MDSP,SINE FM,FRQ,50"
 FASTER_FM, LOUD = RADIO | of(frequency=19e6, fm_deviation=2e6), "WVTP,SQUARE AMP,15"
 HIGHER = RADIO | of(frequency=18e6, amplitude=20.0)
 VARY = of(fm=True, fm_shape="ramp", fm_deviation=200.0, fm_frequency=50.0)
@@ -119,7 +121,9 @@ SETTINGS = [
     # The timer fits the cycles at every step, or the generator would lengthen it for good.
     ("CH1", TEN, FASTER, "FRQ,10000 TIME,100 PRD,0.0101", {}),
     ("CH1", TEN, SLOWER, "PRD,0.1 TIME,9 FRQ,100", {}),
-    ("CH1", TEN | MANUAL, ITSELF, "TRSR,INT TIME,1 PRD,0.0011", {}),
+    ("CH1", TEN | MANUAL, ITSELF, "TIME,1 TRSR,INT PRD,0.0011", {}),
+    ("CH1", LONG, TIMED | of(burst_cycles=5), "TIME,5 TRSR,INT", KEPT),
+    ("CH1", LONG, TIMED | of(frequency=1e5), "FRQ,100000 TRSR,INT", KEPT),
     ("CH1", TEN, of(burst=False, frequency=9.0), "STATE,OFF FRQ,9", {}),
     ("CH1", TEN, of(shape="ramp", frequency=9.0), "WVTP,RAMP FRQ,9", of(mode=None)),
     # Either one's OFF would end the other.
@@ -129,6 +133,7 @@ SETTINGS = [
     # FM comes on as AM, or from outside, if that was its last use.
     ("CH1", {}, VARY, VARIES, of(mode=FM)),
     ("CH1", LEFT, of(fm=True), "STATE,ON FM,SRC,INT", of(fm_source="INT")),
+    ("CH1", NOISY, of(fm=True, fm_frequency=50.0), NOISYS, of(fm_shape="SINE")),
     # The deviation is no more than the frequency at every step.
     ("CH1", RADIO, of(frequency=2e3, fm_deviation=1e3), "FM,DEVI,1000 FRQ,2000", {}),
     ("CH1", RADIO, of(fm_deviation=15e3, frequency=2e4), "FRQ,20000 FM,DEVI,15000", {}),
@@ -190,7 +195,7 @@ async def test_each_model_takes_what_its_data_sheet_has(tmp_path, monkeypatch, m
         least = 0.001 if "SDG1" in model else 0.002  # at 50 ohms
         await edge(of(amplitude=least), of(amplitude=least * 0.9), "CH2")
         rate = 2e4 if "SDG1" in model else 1e6
-        moved = of(frequency=3e6, fm=True, fm_frequency=rate)
+        moved = of(frequency=3e6, fm=True, fm_frequency=rate, fm_shape="SQUARE")
         await edge(moved, of(fm_frequency=rate * 1.001), "CH2")
 
 

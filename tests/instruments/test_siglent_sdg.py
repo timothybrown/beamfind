@@ -163,7 +163,7 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
 
 WAVE = "C1:BSWV WVTP,SINE,FRQ,1000HZ,PERI,0.001S,AMP,4V,OFST,0V,HLEV,2V"
 VARIED = "C1:MDWV STATE,ON,FM,MDSP,SINE,SRC,INT,FRQ,100HZ,DEVI,200HZ"
-OTHER = {"modulation": "fm", "fm": False}
+OTHER = {"modulation": "fm", "fm": None}
 GIVEN = "C1:BTWV STATE,ON,PRD,0.02S,STPS,0,TRSR,INT,TRMD,OFF,TIME,5,GATE_NCYC,NCYC"
 SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,DIR,UP"
 
@@ -194,7 +194,7 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (f"{VARIED},CARR,W", {"fm": True, "fm_deviation": 200.0}),
         (f"{VARIED},CARR,W".replace("STATE,ON,FM", "FM,STATE,ON"), {"fm": True}),
         (f"{VARIED},CARR,W".replace("SINE", "SINC").replace("100", ""), {"fm": True}),
-        (f"{VARIED},CARR,W".replace("FM", "AM"), OTHER | {"modulation": "am"}),
+        (f"{VARIED},CARR,W".replace("FM", "AM"), {"modulation": "am", "fm": False}),
         (f"{VARIED},CARR,W".replace("INT", "CH2"), OTHER),
         (f"{VARIED},CARR,W".replace("200HZ", "200"), OTHER),
         (VARIED, OTHER),
@@ -232,7 +232,7 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
             key: channel[key] if key == "output" else channel["settings"][key]
             for key in known
         } == known, found.text
-        odd = None in known.values() or "unknown" in known.values()
+        odd = known != OTHER and not {None, "unknown"}.isdisjoint(known.values())
         assert (f"answered {question} with" in found.text) is odd
         if odd or "modulation" in known:
             assert channel["output"] != "off" or channel["peaks"] is None

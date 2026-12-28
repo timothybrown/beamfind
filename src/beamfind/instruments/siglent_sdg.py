@@ -460,7 +460,8 @@ class SiglentSDG(TwoChannelGenerator):
         source = re.search(r",SRC,(\w+)", found[2])
         said = source and _SOURCES.get(source[1], source[1])
         kind = (found[1] or found[3]).lower()
-        settings = {"modulation": kind, "modulation_source": said, "fm": False}
+        settings = {"modulation": kind, "modulation_source": said}
+        settings["fm"] = None if kind == "fm" else False  # one from outside runs too
         own, whole, _ = found[2].partition(",CARR,")
         if (kind, said, bool(whole)) != ("fm", "internal", True):
             return settings
@@ -472,8 +473,9 @@ class SiglentSDG(TwoChannelGenerator):
         for name, word in (("fm_frequency", "FRQ"), ("fm_deviation", "DEVI")):
             number = re.fullmatch(f"{_NUMBER}HZ", parts.get(word, ""))
             settings[name] = number and float(number[1])
-        fm = settings["fm_deviation"] is not None
-        return settings | {"fm": fm, "fm_source": said}
+        if settings["fm_deviation"] is not None:
+            settings["fm"] = True
+        return settings | {"fm_source": said}
 
     def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
         """Whether it's on, and then its parts. Without its source or its ends, which the
@@ -633,6 +635,8 @@ class SiglentSDG(TwoChannelGenerator):
                 ctx.send("modulation", {"n": n, "type": "FM"})
             if self._modulation(ctx, channel).get("modulation_source") != "internal":
                 ctx.send("fm.source", {"n": n, "source": "INT"})
+            if self._modulation(ctx, channel).get("fm_shape") is None:  # such as noise
+                ctx.send("fm.shape", {"n": n, "shape": "SINE"})
         elif name == "shape" and (ended := [m for m in _MODES if current[m]]):
             what = _CALLED[ended[0]].removeprefix("the ")
             ctx.note(f"The new waveform ended {channel}'s {what}.")
