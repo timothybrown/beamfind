@@ -20,7 +20,8 @@ before the next message goes, and set aside (``take_unsolicited``).
 ever sent twice here, and opening sends nothing.
 
 The Fluke 45 family answers each line with a prompt and has a link of its own
-(``SerialTransport``), and so has the OWON load (``OwonOELTransport``).
+(``SerialTransport``), and so has the OWON load (``OwonOELTransport``). The BK 8500 loads
+talk in frames, on this link with a few changes (``BK8500Transport``).
 """
 
 from collections import deque
@@ -118,7 +119,7 @@ class LineTransport(Transport):
         hurried, self._hurried = self._hurried, None
         look, self.last_look = self.last_look, None
         port = self._usable()
-        message = _encode_line(command, self._framing)
+        message = self._message(command)
         due = self._next_send
         if hurried:
             due = min(due, self._last_byte + self._framing.after_reply_s)
@@ -203,6 +204,10 @@ class LineTransport(Transport):
         taken = [data.hex(" ") for data in self._aside]
         self._aside.clear()
         return [("unexpected", text) for text in taken]
+
+    def _message(self, command: str) -> bytes:
+        """What goes out for ``command``. ValueError for what the instrument mustn't get."""
+        return _encode_line(command, self._framing)
 
     def _until(self, port: SerialPort, end: float, got: int) -> bytes:
         """The next bytes of a reply, or AmbiguousIO at ``end``."""

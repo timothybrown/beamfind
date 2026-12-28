@@ -8,7 +8,7 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 
 **Lab machine:**
 - Linux with systemd user services. Use the kernel's `usbtmc` module for the supply, scope and generator and a supported USB-serial adapter for the meter.
-- For an OWON load, the kernel's `ch341` module, which gives the load's own USB port a `/dev/ttyUSBn` node.
+- For an OWON load, the kernel's `ch341` module, which gives the load's own USB port a `/dev/ttyUSBn` node. For a BK Precision 8500 or ITECH IT8500+ load, the `pl2303` module does the same for the makers' USB adapters.
 - [uv](https://docs.astral.sh/uv/), on `PATH` or in `~/.local/bin`. If it's missing, the install script gives you the line that installs it. The deploy builds each release on a uv-managed Python 3.14 and downloads it the first time; it never uses the distribution's Python, so a system upgrade can't break an installed release.
 - git, a POSIX shell, GNU coreutils (`mv -T`, `realpath -m`), and `flock` from util-linux.
 - `sudo`, once, for the udev rule. The install script itself uses no `sudo`.
@@ -68,7 +68,7 @@ It exits 0 when nothing is left to fix. Run `beamfind` itself without `sudo`: th
 
 It works at once, also for an instrument that's plugged in already. You don't need a new group, a new login or a reboot. To read the rule first, run `beamfind udev-rule`.
 
-**A meter or an OWON load** has a serial port, `/dev/ttyUSBn` or `/dev/ttyACMn`. Beamfind can't tell what's on a cable, so the rule covers one only if you name it with `--cable`. `doctor` shows the line for each cable the service can't open. The rule finds the cable by its USB IDs and its USB serial number, so it still works if the port's number changes. A cable without a serial number is found by the USB port it's in, so keep it there. Another program, such as `brltty`, must not be using a load's port.
+**A meter or a load** has a serial port, `/dev/ttyUSBn` or `/dev/ttyACMn`. Beamfind can't tell what's on a cable, so the rule covers one only if you name it with `--cable`. `doctor` shows the line for each cable the service can't open. The rule finds the cable by its USB IDs and its USB serial number, so it still works if the port's number changes. A cable without a serial number is found by the USB port it's in, so keep it there. Another program, such as `brltty`, must not be using a load's port.
 
 A later `beamfind udev-rule` keeps the cables in the rule you've installed. The file says how to drop one.
 
@@ -176,6 +176,8 @@ For an **HP 34401A on its RS-232 port**, you need a USB-serial cable or adapter 
 For a **Keithley 2000**, you need a USB-serial cable or adapter and a straight cable, not a null modem, or a GPIB adapter that speaks VXI-11. At the meter, SHIFT, RS232 switches that port on and shows its baud rate, and SHIFT, GPIB shows the address: [here are the steps](keithley-2000.md#connect-it). TX TERM has to be LF. <!-- untested: k2000-cable --> We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Take the leads out of its AMPS jack, and look what's on the rear TRIGGER LINK connector. Beamfind doesn't measure current with it ([why](keithley-2000.md#read-this-first)). <!-- untested: k2000-amps-jack -->
 
 For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](../INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Compare the serial number that Claude reads with the load's own, and check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out, so that the load's timer does too.
+
+For a **BK Precision 8500 or ITECH IT8500+ load**, look at the cable before you plug it in. **An ordinary RS-232 cable can damage the load:** it needs [the maker's own adapter](bk-8500.md#connect-it). We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Leave its input unconnected until it has been added, and set it so that it doesn't [come up with its input on](bk-8500.md#read-this-first). An ITECH also needs a check at its panel before the first turn-on. Its limits and its timer work as the OWON's.
 
 Describe what's connected to each channel, or what you'll connect. For a supply, check the proposed limits against the wiring and load. On a Keithley, a requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
@@ -301,7 +303,7 @@ flowchart LR
 - **Inside `beamfindd`:** the MCP server, the tool registry, leases, arming grants, the intent journal and audit log, and one worker thread and queue per instrument. Each worker runs whole sequences through its instrument's driver.
 - **The scope, supply and generator drivers** speak SCPI (Standard Commands for Programmable Instruments, the text command language most bench instruments use, such as `VOLT 5` or `MEAS:CURR? CH1`) through the kernel's `usbtmc` driver. The instrument is found by USB vendor and product ID and serial number through sysfs on every open, since device numbers change when devices re-enumerate.
 - **The meter driver** finds the cable by its USB IDs and serial on each open, then checks the meter over RS-232. It sends one command per line and reads through the meter's prompt.
-- **The load driver** finds the load by its USB IDs and the USB port it's plugged in to. It sends nothing but `*IDN?` until the model and the load's own serial number match.
+- **The load driver** finds the load by its USB IDs and the USB port it's plugged in to. It sends nothing but `*IDN?` until the model and the load's own serial number match. A BK 8500 or ITECH IT8500+ doesn't know `*IDN?`, so it gets its makers' own question for the same in its place.
 - **The catalog** for each instrument family (`catalogs/keithley2230.json`, `catalogs/rigol_dp800.json`, `catalogs/tek_mso2000.json`, `catalogs/tek_afg.json`, `catalogs/fluke45.json` or `catalogs/owon_oel.json`) is written by hand: every command form with its effect class, arguments, ranges and whether the bench verified it. An index of the manual's command headers (header, group and page) beside it lets `command_search` say a command exists even when it isn't in the catalog.
 - **Drivers** are Python modules: the built-in ones, drop-in files in `~/.config/beamfind/instruments/` (the `instruments` folder beside the bench file), or packages that declare a `beamfind.instruments` entry point.
 - **The `beamfind` command line** on the lab machine talks to the same socket:

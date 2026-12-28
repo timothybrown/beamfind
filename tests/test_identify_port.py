@@ -198,6 +198,8 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "owon_oel": "OWON OEL1520",
         "hp34401a": "HEWLETT-PACKARD 34401A",
         "keithley2000": "KEITHLEY INSTRUMENTS INC. 2000",
+        "bk_8500": "BK Precision 8500",
+        "itech_it8500": "ITECH IT8512+",
     }.get(driver)
     rows = [
         row
