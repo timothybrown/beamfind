@@ -176,7 +176,8 @@ OHMS_NOT_CHECKED = (
 NEGATIVE_OHMS = (
     "A negative value in ohms is no resistance. A large one, such as -100 megohms, means that"
     " nothing is connected or that it's beyond the range. One close to 0 is the meter's own"
-    " error."
+    " error. With any other, check that the circuit is off and discharged, and in 4-wire ohms"
+    " that the sense leads aren't swapped."
 )
 # untested: hp3456a-refused-code
 NOT_CONFIRMED = (
