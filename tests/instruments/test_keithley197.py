@@ -142,10 +142,22 @@ DB = 5.7404  # 1.5 V against 0.7746 V
         ("197", {"range": 3}, {"range": "auto"}, "R0G0X", (NEW, "V", "2V")),
         ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0X", (9, "V", "20V")),
         ("197", {"DCV": 9.0}, {}, "G0X", (9, "V", "20V")),
-        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0X", (1e6, "ohm", "Mohm")),
+        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0X", (1e6, "ohm", "2Mohm")),
         # The three ranges of that button are 5, 6 and 7 in the word.
-        ("197", {**OHMS, "OHM": 3e7}, {"range": "Mohm"}, "R5G0X", (3e7, "ohm", "Mohm")),
-        ("197", {**OHMS, "OHM": 1e9}, {}, "G0X", (None, "ohm", "Mohm")),  # open leads
+        (
+            "197",
+            {**OHMS, "OHM": 3e7},
+            {"range": "Mohm"},
+            "R5G0X",
+            (3e7, "ohm", "200Mohm"),
+        ),
+        (
+            "197",
+            {**OHMS, "OHM": 1e9},
+            {},
+            "G0X",
+            (None, "ohm", "200Mohm"),
+        ),  # open leads
         ("197", {}, {"db": True}, "D1G0T0X", (DB, "dB", "200V")),  # another's trigger
         ("197", {"range": 3}, {"db": True}, "D1G0X", (DB, "dB", "200V")),
         (

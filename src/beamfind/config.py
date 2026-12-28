@@ -213,6 +213,69 @@ class ChannelLimit(_Model):
 LimitValue = StrictBool | StrictInt | StrictFloat | StrictStr
 
 
+def _shows_whole(words: str) -> str:
+    """Nothing in it that a prompt wouldn't show, or that turns its text around."""
+    if not words.isprintable():
+        raise ValueError("use one line of printable characters")
+    return words
+
+
+# The user's words for a part of a relay switch and for what's wired to it.
+Words = Annotated[
+    StrictStr, Field(min_length=1, max_length=60), AfterValidator(_shows_whole)
+]
+RelayNumber = Annotated[StrictStr, Field(pattern=r"^[0-9]{1,4}$")]
+
+
+class Part(_Model):
+    """A part of a relay switch, in the user's words. A selector joins its ``common`` to one
+    of its ``positions``, each with the relays that it closes, or to none. A ``relay``
+    ``joins`` two things while it's closed. The driver checks the numbers."""
+
+    common: Words | None = Field(None, exclude_if=lambda v: v is None)
+    positions: dict[Words, RelayNumber | list[RelayNumber]] = Field(
+        {}, exclude_if=lambda v: not v
+    )
+    relay: RelayNumber | None = Field(None, exclude_if=lambda v: v is None)
+    joins: Words | None = Field(None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> Self:
+        given = {name for name, value in self if value}
+        if given == {"common", "positions"}:
+            if NOWHERE in self.positions:
+                raise ValueError(f"a selector has {NOWHERE!r} by itself: name another")
+            if any(not self.channels(name) for name in self.positions):
+                raise ValueError("each position needs the number of a relay")
+            relays = [{*self.channels(name)} for name in self.positions]
+            if any(relays.count(each) > 1 for each in relays):
+                raise ValueError("two positions have the same relays")
+            return self
+        if given == {"relay", "joins"}:
+            return self
+        raise ValueError(
+            "a part is a selector, with common and positions, or one relay, with relay"
+            " and joins"
+        )
+
+    @property
+    def places(self) -> tuple[str, ...]:
+        """What it can be set to, the one with nothing closed last."""
+        if self.relay is not None:
+            return "closed", "open"
+        return *self.positions, NOWHERE
+
+    def channels(self, place: str) -> list[str]:
+        """The relays that are closed at ``place``."""
+        if self.relay is not None:
+            return [self.relay] if place == "closed" else []
+        found = self.positions.get(place, [])
+        return [found] if isinstance(found, str) else list(found)
+
+
+NOWHERE = "none"  # a selector with nothing closed
+
+
 class UnitConfig(_Model):
     name: str
     driver: str
@@ -227,6 +290,8 @@ class UnitConfig(_Model):
     # (``Driver.validate_unit``) and resolves them (``Driver.policy``, ``ceilings``).
     limits: dict[str, dict[str, LimitValue]] = {}
     wiring: dict[str, str] = {}
+    # What a relay switch's relays are for, by the user's names. No other driver takes it.
+    parts: dict[Words, Part] = Field({}, exclude_if=lambda parts: not parts)
     # When the wiring was declared (Design 6: declared wiring is dated); TOML's date
     # literal, such as 2026-12-09, loads as a date.
     wiring_date: date

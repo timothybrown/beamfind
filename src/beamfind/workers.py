@@ -2251,7 +2251,8 @@ class InstrumentWorker:
         # Why the address behind an adapter isn't asked *IDN? again, if it isn't.
         self._asked_in_vain: Callable[[], Exception] | None = None
         self._refused_reply: str | None = None  # the last *IDN? reply not accepted
-        # Whether one with outputs, whose link was let go, has to say again who it is.
+        # Whether one that is asked at each call, whose link was let go, has to say again
+        # who it is.
         self._ask_first = False
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
@@ -2319,6 +2320,9 @@ class InstrumentWorker:
         # Whether the unit has outputs: only then do refusals and notices say that
         # turning them off still works (Task 8).
         self._output_bearing = driver.output_bearing
+        self._asked_each_call = self._output_bearing or getattr(
+            driver, "asked_each_call", False
+        )
         # Whether the driver has every transport to it barred from a clear.
         self._barred = getattr(driver, "no_class_requests", None) is not None
         # Or says itself that a lost reply takes a new connection.
@@ -3244,7 +3248,7 @@ class InstrumentWorker:
                 # From here on anybody can put another instrument at that address. A
                 # connection to a port of its own stays with the one that it leads to.
                 behind = getattr(self._transport, "asks_behind", False)
-                self._ask_first = self._output_bearing and behind
+                self._ask_first = self._asked_each_call and behind
             elif self._by_cable:
                 self._ask_first = True
             with item.lock:

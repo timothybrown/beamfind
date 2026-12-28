@@ -344,7 +344,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts and ohms, from its manual | — |
 
-**Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. Nobody has checked ohms, AC, overload or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
+**Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. It has read ohms too (2026-12-28), but nobody compared those with its display. Nobody has checked AC or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
 
 ### Keithley 197 and 175 (`keithley197` driver)
 
@@ -359,7 +359,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | 195, 195A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO in volts and ohms, from its manual | — |
 
-**Tried on one real 197A so far** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC amps Beamfind only listened, as it should. So a 197 and a 197A are confirmed. Nobody has tried a 175, 195 or 195A. We aren't sure yet whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and for those three asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
+**Tried on one real 197A so far** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC and AC amps Beamfind only listened, as it should. So a 197 and a 197A are confirmed. Nobody has tried a 175, 195 or 195A. We aren't sure yet whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and for those three asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
 
 - **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
 - **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.
@@ -517,6 +517,22 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 - **It shuts itself off at volts and amps,** and holds at its watts (pp. 41 and 42). **Before its first turn-on, [check the amps shutoff at its panel](guide/bk-8500.md#read-this-first).** Nobody has checked the unit of that command yet.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/bk-8500.md) with Claude.
 - **Not supported:** its other protocol (SCPI), and what's missing for the BK.
+
+## Relay switches
+
+### HP 3488A (`hp3488a` driver)
+
+| Card | What it is | Driven | Bench-checked |
+|---|---|---|---|
+| 44470A | 10 channels onto one common, 2 wires | One selector | Tried on one 3488A |
+| 44471A | 10 single relays | Single relays, or selectors of your own | The same |
+| 44472A | Two 1-of-4 switches, 50 Ω, BNC | Two selectors | The same |
+| 44473A, 44474A and all others | Matrix, digital lines and more | Never touched | – |
+
+**This driver is written from HP's manual, and one real 3488A has confirmed it** (2026-12-28). Nobody has seen yet what it says of a relay that sticks. <!-- untested: hp3488a-checked --> It connects through a GPIB adapter that speaks VXI-11 and answers `*IDN?` itself. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and you [name what's wired](guide/bench-file.md#the-parts-of-a-relay-switch). **Closing a relay never asks you.** [Its page](guide/hp3488a.md) has the ratings and what to do with a source, and the [bench sheet](bench-sheets/hp3488a.md) tries yours.
+
+- **It gives no serial number and no firmware version,** so that one report holds for all of them.
+- **Not supported:** scan lists, stored setups, paired cards and the external trigger.
 
 ## Roadmap
 

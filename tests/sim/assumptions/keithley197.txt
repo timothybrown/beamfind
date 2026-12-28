@@ -9,7 +9,7 @@ A reading: N, O or Z, the function in three letters, a sign, a digit, a point an
 digits, E, a sign and a digit, then CR and LF with the end of the message (pp. 4-3 and 4-10).
 The exponent goes with the range: E-1 on 200 mV, E+0 on 2 V, E+1 on 20 V and E+2 on 200 V, E+2 on
 200 ohms and E+3 on 2 kilohms, and E-4 on 200 uA. Settled on the bench (2026-12-27) for one 197A,
-in DC and AC volts, ohms, DC amps and dB.
+in DC and AC volts, ohms, DC and AC amps and dB.
 
 A 175's reading has four digits after the point (1753 p. 3-14), and its other ways are the 197A's
 here. Not yet settled on the bench.
@@ -27,11 +27,11 @@ and LF (p. 4-7). A 197A says 197 too. It comes once after U0X, in place of the n
 In autorange the word has the range in use, and never the 0 that the manual has for it (p. 4-7).
 Settled on the bench (2026-12-27) for one 197A, on four ranges.
 
-One button has the three ranges for megohms, 2, 20 and 200. In autorange with open leads the word has
-7 for the range. Settled on the bench (2026-12-27) for one 197A.
+One button has the three ranges for megohms, 2, 20 and 200. In autorange the word has 5 for the range
+with 1 megohm, 6 with 10 megohms and 7 with open leads. Settled on the bench (2026-12-28) for one
+197A.
 
-Guess: 5 and 6 are the lower two of them, and after R5 the word has the one in use too. Not yet
-settled on the bench.
+Guess: after R5 the word has the one in use too. Not yet settled on the bench.
 untested: keithley197-megohms
 
 A 175's word begins with 175 and has nothing for the logger (1753 p. 3-12). Not yet settled on

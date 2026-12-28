@@ -115,6 +115,7 @@ from beamfind.benchfile import (
     describe_error,
     drop_unit_field,
     remove_unit,
+    set_part,
     set_unit_field,
     set_wiring,
     unit_tables,
@@ -136,10 +137,12 @@ from beamfind.config import (
     Kind,
     LimitValue,
     Parity,
+    Part,
     StopBits,
     UnitConfig,
     UsbId,
     UsbPort,
+    Words,
     ipv4,
 )
 from beamfind.effects import Effect
@@ -268,9 +271,10 @@ _FIELDS = (
     "timer_default_s",
     "wiring_date",
     "limits",
+    "parts",
     "wiring",
 )
-_TABLES = ("limits", "wiring")
+_TABLES = ("limits", "parts", "wiring")
 _IDENTITY = ("driver", "usb_serial")
 # Changing the cable's IDs requires removal. Moving it to another port or
 # changing the line settings takes effect at the next restart.
@@ -1826,7 +1830,8 @@ def _still_to_give(driver: type[Driver], identity: Identity) -> list[str]:
     limits = [] if driver.limits_model is None else ["limits"]
     jack = ["current_jack"] if getattr(driver, "current_jacks", None) else []
     line = ["unconfirmed"] if identity.unconfirmed else []
-    return ["wiring", "wiring_date", *limits, *jack, *line]
+    wired = "parts" if driver.takes_parts else "wiring"
+    return [wired, "wiring_date", *limits, *jack, *line]
 
 
 def _cant_be_added(
@@ -2166,6 +2171,15 @@ class UnitFields(ToolInput):
     limits: dict[str, dict[str, LimitValue]] | None = Field(
         None, description="Each channel's limits, as bench_file_read shows them"
     )
+    parts: dict[Words, Part | None] | None = Field(
+        None,
+        description=(
+            "A relay switch's parts, by the user's names. A selector has common, what's"
+            " wired to its common, and positions, each with its relay's number or a"
+            " list of them. A single relay has relay and joins. To add a part, give"
+            " null for it in before, and to take one out, null in after."
+        ),
+    )
     wiring: dict[Channel, WiringText | None] | None = Field(
         None,
         description=(
@@ -2325,11 +2339,14 @@ class _Plan:
 def _named(fields: UnitFields | None) -> dict[str, Any]:
     if fields is None:
         return {}
-    return {
+    named = {
         name: getattr(fields, name)
         for name in _FIELDS
         if getattr(fields, name) is not None
     }
+    if "parts" in named:  # as the bench file has them
+        named["parts"] = fields.model_dump(include={"parts"})["parts"]
+    return named
 
 
 def _as_json(fields: UnitFields | None) -> dict[str, Any] | None:
@@ -2370,6 +2387,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             ("driver", *kind.needs, "wiring_date", "wiring") if networked else _TO_ADD
         )
         missing = [name for name in needed if name not in after]
+        if driver is not None and driver.takes_parts and "wiring" in missing:
+            missing.remove("wiring")  # its parts say it, and may come later
         if networked and (extra := kind.not_its(after)):
             raise ToolError(
                 f"the {driver.model} driver reaches its instrument {kind.how}, so after"
@@ -2445,6 +2464,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         )
     if "wiring" in before and before["wiring"].keys() != after["wiring"].keys():
         raise ToolError("before and after must name the same wiring channels")
+    if "parts" in before and before["parts"].keys() != after["parts"].keys():
+        raise ToolError("before and after must name the same parts")
     _no_absent(after, "after")
     if all(_same(before[name], after[name]) for name in before):
         raise ToolError("before and after are the same. There is nothing to change")
@@ -2914,6 +2935,9 @@ def _write(
                 if name == "wiring":
                     for channel, text in value.items():
                         set_wiring(doc, unit, channel, text)
+                elif name == "parts":
+                    for part, values in value.items():
+                        set_part(doc, unit, part, values)
                 elif value is False:
                     # An older release refuses a file with a key it doesn't know, so
                     # `unconfirmed` is there only while it's true.
@@ -3076,7 +3100,16 @@ def _allowed(
         if plan.action == "remove":
             units = {name: kept for name, kept in current.units.items() if name != unit}
         else:
-            update = {name: v for name, v in plan.after.items() if name != "wiring"}
+            tables = ("parts", "wiring")
+            update = {name: v for name, v in plan.after.items() if name not in tables}
+            if "parts" in plan.after:
+                parts = old.model_dump()["parts"] if old.parts else {}
+                parts |= plan.after["parts"]
+                update["parts"] = {
+                    name: Part.model_validate(values)
+                    for name, values in parts.items()
+                    if values is not None
+                }
             if "wiring" in plan.after:
                 update["wiring"] = old.wiring | plan.after["wiring"]
             units = {**current.units, unit: old.model_copy(update=update)}
@@ -3108,21 +3141,21 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
             " from bench_file_read into before"
             for name in _FIELDS
             if name not in given
-            and not (name in _TABLES and not loaded[name])
+            and not (name in _TABLES and not loaded.get(name))
             and loaded.get(name) is not None
         )
     for name, value in given.items():
-        if name == "wiring" and plan.action == "change":
+        if name in ("parts", "wiring") and plan.action == "change":
             for channel, text in value.items():
-                have = loaded["wiring"].get(channel, _ABSENT)
+                have = loaded.get(name, {}).get(channel, _ABSENT)
                 if text is None:
                     if have is not _ABSENT:
                         problems.append(
-                            f"wiring.{channel} is {_shown(have)} in the bench file,"
+                            f"{name}.{channel} is {_shown(have)} in the bench file,"
                             " not absent"
                         )
                 elif have is _ABSENT or not _same(text, have):
-                    problems.append(_differs(f"wiring.{channel}", have, text))
+                    problems.append(_differs(f"{name}.{channel}", have, text))
         else:
             problems.extend(_differences(name, value, loaded.get(name)))
     return problems
@@ -3573,7 +3606,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " cable must have answered bench_identify_port first, and one on the"
                 " network, or behind an adapter there, bench_identify_network. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
-                " bench_file_read into before and omit after. To change wiring,"
+                " bench_file_read into before and omit after. To change wiring, parts,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
                 " serial instrument's usb_port or line settings, or a network one's address or"
                 " link, copy the current values from"

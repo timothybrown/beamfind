@@ -1,0 +1,14 @@
+{
+  "alphabetical": 31,
+  "group_tables": 31,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-28",
+  "notes": {
+    "method": "Written by hand from the command pages of the Operating, Programming and Configuration Manual 03488-90003 (pp. 69 to 83), which is a scan. The groups are its own: Standard, Digital and System. CPAIR is listed with p. 64, which alone says that it answers without slots.",
+    "scope": "All 30 commands of those pages, and REV, which only the service manual 03488-90012 has (SM, p. 3-13). That one's other commands, SREAD, SWRITE and KEY, are left out: they're for a breadboard card and for a test of the keyboard."
+  }
+}

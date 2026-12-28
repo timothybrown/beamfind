@@ -1,0 +1,294 @@
+{
+  "model": "hp3488a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "03488-90003",
+  "notes": "None goes out as a direct command, since a relay may move only as part of what the bench file names. Use <unit>_select and <unit>_open_all, and <unit>_status to ask.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "ID?",
+      "page": "79",
+      "group": "System",
+      "description": "Asks for the model, HP3488A. It has no serial number and tells no firmware here.",
+      "pattern": "ID",
+      "query": {
+        "wire": "ID?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["ID?"]},
+        "verified_by_profile": {"hp3488a": {"ID?": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
+      }
+    },
+    {
+      "id": "card.type",
+      "header": "CTYPE",
+      "page": "70",
+      "group": "Standard",
+      "description": "Asks which card a slot has. The answer isn't exact: a 44477A says 44471, and a 44478A says 44472.",
+      "pattern": "CTYPE",
+      "set": {
+        "wire": "CTYPE",
+        "effect": "PASSIVE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 5}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["CTYPE"]},
+        "verified_by_profile": {
+          "hp3488a": {
+            "CTYPE 1": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 2": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 3": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 4": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "CTYPE 5": "2026-12-28 bench, a 3488A, whose firmware is not reported"
+          }
+        }
+      }
+    },
+    {
+      "id": "card.pair",
+      "header": "CPAIR",
+      "page": "64",
+      "group": "Standard",
+      "description": "Asks which cards are paired, so that one command moves a relay on both. Beamfind never pairs any.",
+      "pattern": "CPAIR",
+      "set": {
+        "wire": "CPAIR",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["CPAIR"]},
+        "verified_by_profile": {"hp3488a": {"CPAIR": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
+      }
+    },
+    {
+      "id": "system.revision",
+      "header": "REV",
+      "page": "SM 3-13",
+      "group": "System",
+      "description": "Asks for the date of the firmware: the year less 1960, then the week. It's in the service manual, 03488-90012, alone.",
+      "pattern": "REV",
+      "set": {
+        "wire": "REV",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {
+          "hp3488a": {
+            "REV": "03488-90012 p. 3-13"
+          }
+        },
+        "verified_by_profile": {"hp3488a": {"REV": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "ERROR",
+      "page": "81",
+      "group": "System",
+      "description": "Asks for the error register and clears it. It's a sum: 1 an unknown command, 2 one that can't be done, 4 a trigger too fast, 8 a relay that didn't move, 16 the mains voltage.",
+      "pattern": "ERROR",
+      "set": {
+        "wire": "ERROR",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it, before and after it moves a relay: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["ERROR"]},
+        "verified_by_profile": {"hp3488a": {"ERROR": "2026-12-28 bench, a 3488A, whose firmware is not reported"}}
+      }
+    },
+    {
+      "id": "channel.view",
+      "header": "VIEW",
+      "page": "70",
+      "group": "Standard",
+      "description": "Asks whether a relay is open or closed, which is what it was told to be. On a digital card it can turn an output into an input, so it goes to relay cards only.",
+      "pattern": "VIEW",
+      "set": {
+        "wire": "VIEW",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3488a": ["VIEW"]},
+        "verified_by_profile": {
+          "hp3488a": {
+            "VIEW 100": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 101": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 102": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 103": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 104": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 105": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 106": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 107": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 108": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 109": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 110": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 111": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 112": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 113": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 200": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 201": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 202": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 203": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 204": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 205": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 206": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 207": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 208": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 209": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 210": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 211": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 212": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 213": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 300": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 301": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 302": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 303": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 304": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 305": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 306": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 307": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 308": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 309": "2026-12-28 bench, a 3488A, whose firmware is not reported",
+            "VIEW 310": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 311": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 312": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 313": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 400": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 401": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 402": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 403": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 404": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 405": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 406": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 407": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 408": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 409": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 410": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 411": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 412": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 413": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 500": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 501": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 502": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 503": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 504": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 505": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 506": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 507": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 508": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 509": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 510": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 511": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 512": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself",
+            "VIEW 513": "2026-12-28 bench, a 3488A, answered in this form for slots 1 to 3; not this number itself"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.close",
+      "header": "CLOSE",
+      "page": "69",
+      "group": "Standard",
+      "description": "Closes a relay. It opens no other, except on a 44472A, where a group has one closed at most.",
+      "pattern": "CLOSE",
+      "set": {
+        "wire": "CLOSE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["CLOSE"]}
+      }
+    },
+    {
+      "id": "channel.open",
+      "header": "OPEN",
+      "page": "69",
+      "group": "Standard",
+      "description": "Opens a relay. The switch doesn't check that it did.",
+      "pattern": "OPEN",
+      "set": {
+        "wire": "OPEN",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "int", "min": 100, "max": 513}],
+        "internal": "only the driver sends it, for a part that the bench file names: use <unit>_select",
+        "manual_by_profile": {"hp3488a": ["OPEN"]}
+      }
+    },
+    {
+      "id": "card.reset",
+      "header": "CRESET",
+      "page": "71",
+      "group": "Standard",
+      "description": "Opens every relay of a card, and on a 44470A and a 44471A checks that each did.",
+      "pattern": "CRESET",
+      "set": {
+        "wire": "CRESET",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 5}],
+        "internal": "only the driver sends it, and to relay cards only: use <unit>_open_all",
+        "manual_by_profile": {"hp3488a": ["CRESET"]}
+      }
+    },
+    {
+      "id": "display.text",
+      "header": "DISP",
+      "page": "83",
+      "group": "System",
+      "description": "Shows a text on the display. The text ends at a colon, a semicolon or a number sign, and what follows would be a command.",
+      "pattern": "DISP",
+      "set": {
+        "wire": "DISP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 125}],
+        "internal": "only the driver sends it, after it has checked each character: use <unit>_message",
+        "manual_by_profile": {"hp3488a": ["DISP"]}
+      }
+    },
+    {
+      "id": "display.on",
+      "header": "DON",
+      "page": "83",
+      "group": "System",
+      "description": "Gives the display back after a text.",
+      "pattern": "DON",
+      "set": {
+        "wire": "DON",
+        "effect": "CONFIGURE",
+        "internal": "only the driver sends it: use <unit>_message with an empty text",
+        "manual_by_profile": {"hp3488a": ["DON"]}
+      }
+    },
+    {
+      "refused": "never sent because it moves relays that nobody names in the call. Use <unit>_select, or <unit>_open_all to open everything",
+      "commands": ["SLIST", "STEP", "CHAN", "RESET", "RECALL"]
+    },
+    {
+      "refused": "never sent because it overwrites one of the setups that the user has stored",
+      "commands": ["STORE"]
+    },
+    {
+      "refused": "never sent because it's for a digital card, whose lines can drive anything that's wired to them. Beamfind doesn't use those cards",
+      "commands": ["DMODE", "DWRITE", "DREAD", "DBW", "DBR"]
+    },
+    {
+      "refused": "never sent because it can lock the panel, blank its display or hold up every instrument on the bus",
+      "commands": ["OLAP", "EHALT", "LOCK", "DELAY", "DOFF"]
+    }
+  ]
+}

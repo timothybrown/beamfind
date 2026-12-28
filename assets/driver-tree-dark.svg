@@ -1,12 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 2380" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 2464" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title>The tree of Beamfind's driver classes, from Driver to each instrument family</title>
-<rect width="1020" height="2380" rx="12" fill="#0E1511"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1192.5V169.0Q218 161.0 226 161.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1192.5V694.0Q218 686.0 226 686.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1192.5V988.0Q218 980.0 226 980.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1208.5V1392.0Q218 1400.0 226 1400.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1208.5V1896.0Q218 1904.0 226 1904.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 1200.5H210Q218 1200.5 218 1208.5V2232.0Q218 2240.0 226 2240.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<rect width="1020" height="2464" rx="12" fill="#0E1511"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1276.5V169.0Q218 161.0 226 161.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1276.5V694.0Q218 686.0 226 686.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1276.5V988.0Q218 980.0 226 980.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1292.5V1392.0Q218 1400.0 226 1400.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1292.5V1896.0Q218 1904.0 226 1904.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1292.5V2232.0Q218 2240.0 226 2240.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 1284.5H210Q218 1284.5 218 1292.5V2400.0Q218 2408.0 226 2408.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M450 161.0H462Q470 161.0 470 153.0V64.0Q470 56.0 478 56.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M450 161.0H462Q470 161.0 470 169.0V258.0Q470 266.0 478 266.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M694 56.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
@@ -224,8 +225,18 @@
 <text x="252" y="2228.0" font-size="16" fill="#F2F5EF" font-weight="600">Electronic load</text>
 <text x="252" y="2247.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LoadDriver</text>
 <text x="252" y="2266.0" font-size="13" fill="#B6CDB9">limits, timer, input</text>
-<rect x="20" y="1164.5" width="178" height="72" rx="8" fill="#B6CDB9" stroke="#4B6353" stroke-width="1.5"/>
-<text x="34" y="1188.5" font-size="16" fill="#0E1511" font-weight="600">Every instrument</text>
-<text x="34" y="1207.5" font-size="12.5" fill="#0E1511" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
-<text x="34" y="1226.5" font-size="13" fill="#0E1511">identity, approvals</text>
+<path d="M450 2408.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
+<rect x="734" y="2372" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
+<text x="748" y="2396" font-size="16" fill="#F2F5EF" font-weight="600">HP 3488A</text>
+<text x="748" y="2415" font-size="13" fill="#B6CDB9">3488A</text>
+<circle cx="753" cy="2429.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="2434" font-size="13" fill="#42ED3A">3488A tried on a real bench</text>
+<rect x="238" y="2372.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
+<text x="252" y="2396.0" font-size="16" fill="#F2F5EF" font-weight="600">Relay switch</text>
+<text x="252" y="2415.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SwitchDriver</text>
+<text x="252" y="2434.0" font-size="13" fill="#B6CDB9">opens before it closes</text>
+<rect x="20" y="1248.5" width="178" height="72" rx="8" fill="#B6CDB9" stroke="#4B6353" stroke-width="1.5"/>
+<text x="34" y="1272.5" font-size="16" fill="#0E1511" font-weight="600">Every instrument</text>
+<text x="34" y="1291.5" font-size="12.5" fill="#0E1511" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
+<text x="34" y="1310.5" font-size="13" fill="#0E1511">identity, approvals</text>
 </svg>
