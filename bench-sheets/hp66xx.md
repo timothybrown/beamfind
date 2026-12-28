@@ -13,7 +13,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
 | **Short version** | 1 and 2 | About 15 minutes | 1 |
-| **Full sheet** | 1 to 4 | About 35 minutes | 4 |
+| **Full sheet** | 1 to 5 | About 35 minutes | 4 |
 
 ## What you need
 
@@ -80,10 +80,17 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 - **Ask:** "Did the voltage come back?" **We want to know this.** <!-- untested: hp66xx-clear --> Then `OUTP?` once more, and `psu_output_off()`.
 - **Expect:** CH1 `off`. Have the person press **Shift** and **OCP** again, so that `OCP` is dark.
 
-## Part 4: the timer and a pulled cable
+## Part 4: the timer
 
 **9. The timer. Prompt.** `psu_configure(channel="CH1", volts=3.33, amps=0.5)`, preview with `timer_s=60`, then turn it on. Don't touch anything.
 - **Expect:** it goes off by itself after about a minute.
+
+**Now make the report, before part 5.** Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. It names the queries that are still missing. Send each of those once with `command_query`, and call `bench_report` again.
+- **Why now:** a lost cable leaves an error in the log, and a report with an error in it can't confirm your model.
+
+## Part 5: a fault
+
+This part gets no report of its own. The person adds what it showed to the issue, as a comment.
 
 **10. The GPIB cable. Prompt.** Turn it on with `timer_s=60`. Have the person pull the GPIB cable at the supply and wait two minutes.
 - **Ask:** "Is the output still on?" **We expect that it is.** Plug the cable in again and wait 30 seconds.
@@ -91,4 +98,4 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## Put it back
 
-`psu_output_off()` and `psu_configure` with the settings from step 1. The person presses **Local**, sets at the panel what was above your limits, and puts back the over-voltage level, if step 3's prompt said that it changes. Then fill in the form in [result.md](result.md) and call `bench_report`.
+`psu_output_off()` and `psu_configure` with the settings from step 1. The person presses **Local**, sets at the panel what was above your limits, and puts back the over-voltage level, if step 3's prompt said that it changes. If you haven't made the report yet, fill in the form in [result.md](result.md) and call `bench_report`.

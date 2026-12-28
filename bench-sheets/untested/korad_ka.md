@@ -6,7 +6,7 @@
 
 - **What we do:** A turn-on's prompt and each stop that reads off say that nobody has compared this supply's "off" with a meter. The notice, the page and setup say it too.
 - **What isn't known:** Whether the output is off each time the supply says so. Every owner's program that we found goes by that word, and none of them says that somebody looked with a meter.
-- **What settles it:** The sheet, steps 3, 4, 5 and 7.
+- **What settles it:** The sheet, steps 3, 4, 6 and 7.
 - **If it turns out fine:** Take out `OFF_CAVEAT` with `off_caveat`, the doubt in `unsure`, the box and the point on the page, and the first point of the Korad's section in `src/beamfind/guides/setup.md`. No other supply sets `off_caveat`, so the class can lose it too.
 
 ## korad-off-twice
@@ -48,7 +48,7 @@
 
 - **What we do:** The status, the prompt and each stop that fails say that its keys may be dead, and send the person to the power button.
 - **What isn't known:** How long the keys stay locked after Beamfind's last question. Korad's guide says only that they're locked while a computer has control (p. 15). Owners found from 10 seconds to over a minute.
-- **What settles it:** The sheet, step 6.
+- **What settles it:** The sheet, step 5.
 - **If it turns out fine:** Say the time in `keys_return` and on the page. If the output key works at any time, name it in `BY_HAND`, as a second way to stop.
 
 ## korad-name-twice

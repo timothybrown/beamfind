@@ -153,7 +153,12 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
   - The timer turned CH1 off before or between the key presses: that isn't a fault. **Note it**, call `bench_safe()`, and go on.
   - `all_off` is false because of another instrument: **Note it**, and check that instrument before going on.
 
+**Now make the report, before part 5.** Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. On an AFG3021B it names the queries that are still missing. Send each of those once with `command_query`, and call `bench_report` again.
+- **Why now:** a lost cable can leave an error in the log, and a report with an error in it can't confirm an AFG3021B.
+
 ## Part 5: faults
+
+This part gets no report of its own. The person adds what it showed to the issue, as a comment.
 
 **15. Pull the cable while CH1 is on. Prompt.** This shows what the timer can't do: with the cable out, Beamfind can't turn CH1 off. Preview as in step 6, with `timer_s=120`, then `afg_output_on` with its `arguments`.
 - **Before the call, ask:** "This time CH1 comes on for 120 seconds. Have your hand on the generator's USB cable. When I say CH1 is on, pull it out and leave it out. Then tell me when 150 seconds have passed since CH1 came on. Are you ready?"
@@ -196,6 +201,8 @@ You can do this part alone, or after the others. It needs a generator with a net
 - **Ask:** "Does the screen show a rising ramp?"
 - **If not:** switch the generator off and on, check that CH1's light is off before you go on, and **Note it**.
 
+**Now make this part's report,** as before part 5, and say in it that this was the network port. The person adds what steps 21 and 22 show to the issue, as a comment.
+
 **21. Pull the network cable while CH1 is on. Prompt.** Step 4, then step 15, with the network cable in place of the USB cable.
 - **Expect:** CH1 is `unknown` with the cable out, never `off`. Its light stays on past the 120 seconds.
 - **Ask:** "Did CH1's light or the screen change as you pulled the cable?" <!-- untested: afg-panel-over-link -->
@@ -206,7 +213,7 @@ You can do this part alone, or after the others. It needs a generator with a net
 - **Ask:** "Did anything else change as it went back in?" <!-- untested: afg-panel-over-link -->
 - **If not:** as in step 16.
 
-Then go to [Put it back](#put-it-back), and say in the report that this was the network port. Nobody knows yet what a generator does after an upload that was cut short. It may take the next commands, a turn-off too, for the rest of the waveform. Don't try it on purpose. <!-- untested: afg-cut-upload -->
+Then go to [Put it back](#put-it-back). Nobody knows yet what a generator does after an upload that was cut short. It may take the next commands, a turn-off too, for the rest of the waveform. Don't try it on purpose. <!-- untested: afg-cut-upload -->
 
 ## Part 7: by GPIB (20 minutes)
 
@@ -217,7 +224,7 @@ You can do this part alone too. It needs a generator with a GPIB socket and an a
 - **Then:** as in step 18, with the adapter's address and the link, such as `gpib0,11` for address 11.
 - **Expect, ask and if not:** as in step 18.
 
-**24. On and off, a waveform, and a pulled cable. Prompts.** Steps 19 to 22. In steps 21 and 22 use the adapter's network cable, and leave the GPIB cable in.
+**24. On and off, a waveform, and a pulled cable. Prompts.** Steps 19 to 22, with the report before step 21. Say in it that this was GPIB, and which adapter. In steps 21 and 22 use the adapter's network cable, and leave the GPIB cable in.
 - **Expect:** as there. The prompt names the network and the GPIB adapter.
 - **Ask, while CH1 is on:** "Do the generator's keys still work? Try **Utility**, not **Channel On/Off**. Does the screen say anything about remote or a lock?" Write the answer down, whatever it is: the manuals don't say. <!-- untested: afg-panel-over-link -->
 - **If not:** as there.
@@ -226,7 +233,7 @@ You can do this part alone too. It needs a generator with a GPIB socket and an a
 - **Expect:** `afg_status()` fails while it's off, and answers once it has started. CH1's light is off before you go on. If it says that the generator was set aside, call `afg_output_off()` first.
 - **If not:** as in step 17.
 
-Then go to [Put it back](#put-it-back), and say in the report that this was GPIB, and which adapter. What part 6 says at its end about an upload cut short holds here too: nobody knows, so don't try it on purpose.
+Then go to [Put it back](#put-it-back). What part 6 says at its end about an upload cut short holds here too: nobody knows, so don't try it on purpose.
 
 ## Put it back
 
@@ -236,4 +243,4 @@ Then go to [Put it back](#put-it-back), and say in the report that this was GPIB
 4. If you did step 17, the power cycle may have loaded the generator's default settings. Tell the person, since anything that step 2 didn't write down is then at its default.
 5. `afg_status()`: CH1 is off, and the settings match step 2.
 6. `bench_release(instruments=["afg"])`.
-7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.
+7. If you haven't made the report yet, fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

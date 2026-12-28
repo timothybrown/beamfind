@@ -79,7 +79,12 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 - **Ask:** "Did the key work?" <!-- untested: spd-keys --> If CH1 is off now, the person presses it once more, so that it's on.
 - The person holds the lock key until a lock shows, and tries CH1's key again. Then `psu_output_off()`. **Expect:** CH1 `off`, the light out, though the keys are locked. The person holds the lock key until the lock is gone.
 
+**Now make the report, before part 4.** Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. It names the queries that are still missing. Send each of those once with `command_query`, and call `bench_report` again.
+- **Why now:** a lost cable can leave an error in the log, and a report with an error in it can't confirm your model.
+
 ## Part 4: faults
+
+This part gets no report of its own. The person adds what it showed to the issue, as a comment.
 
 **9. A pulled cable. Prompt.** Turn CH1 on with `timer_s=60`. The person pulls the USB cable at the supply and waits two minutes.
 - **Ask:** "Is the output still on?" **We expect that it is.** Plug the cable in again and wait 30 seconds.
@@ -93,7 +98,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## Put it back
 
-`psu_output_off()`, and `psu_configure` with the settings from step 1. If they're above your limits, the person sets them at the panel. **Ask** for the lights and the meter once more. Then fill in the form in [result.md](result.md) and call `bench_report`.
+`psu_output_off()`, and `psu_configure` with the settings from step 1. If they're above your limits, the person sets them at the panel. **Ask** for the lights and the meter once more. If you haven't made the report yet, fill in the form in [result.md](result.md) and call `bench_report`.
 
 ## One more, without Beamfind
 

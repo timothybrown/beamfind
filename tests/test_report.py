@@ -189,6 +189,10 @@ async def test_what_keeps_a_model_unconfirmed(tmp_path, monkeypatch):
             ([*whole[:-1], lost], "errors came back (1)"),
             ([*whole, acme("SYSTem:ERRor?", '-113,"Orion"')], "errors came back (1)"),
             ([*whole, list_lost], "errors came back (1)"),
+            (
+                [*whole, acme("SYSTem:ERRor?", "0 No Error")],
+                None,
+            ),  # as a Siglent has it
             ([*whole, acme("*IDN?", "5")], "wasn't this instrument's"),
             ([*whole, newer["*IDN?"]], "firmware changed"),
             ([BEFORE, *newer.values(), opc], "firmware changed"),  # since the log

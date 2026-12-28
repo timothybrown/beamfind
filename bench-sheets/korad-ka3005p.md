@@ -57,21 +57,26 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
 
-## Part 3: the timer, a change and the cable
+## Part 3: a change, the timer and the keys
 
 **4. A live change. Prompt, twice.** Turn it on as in step 3, then `psu_set_live(channel="CH1", expect_before={"volts": 3.33, "amps": 0.123}, volts=4, timer_s=60)`.
 - **Ask:** "What does the meter show? Did the OUT light go out in between?" **Expect:** about 4 V, and it stayed on.
 - Then don't touch anything. **Expect:** it goes off by itself after about a minute. **Ask** for the light and the meter.
 
-**5. A pulled cable. Prompt.** Turn it on with `timer_s=60`. The person pulls the cable at the supply and waits two minutes.
-- **Ask:** "Is the output still on?" **We expect that it is.** Plug the cable in again and wait 30 seconds.
-- **Expect:** it goes off by itself. If it doesn't, `psu_output_off()`, and in doubt the power button.
-
-## Part 4: the keys and the power button
-
-**6. The keys.** `psu_status()`. Right after it, the person presses the output key every few seconds, for up to two minutes.
+**5. The keys.** `psu_status()`. Right after it, the person presses the output key every few seconds, for up to two minutes.
 - **Ask:** "After how long did the key work?" **We'd like to know this.** <!-- untested: korad-dead-keys --> If the output is on now, the person presses the key once more. Then `psu_output_off()`.
 - **Expect:** CH1 `off`, the light out.
+
+**Now make the report, before part 4.** Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. It names the queries that are still missing. Send each of those once with `command_query`, and call `bench_report` again.
+- **Why now:** a lost cable leaves an error in the log, and a report with an error in it can't confirm your model.
+
+## Part 4: faults
+
+This part gets no report of its own. The person adds what it showed to the issue, as a comment.
+
+**6. A pulled cable. Prompt.** Turn it on with `timer_s=60`. The person pulls the cable at the supply and waits two minutes.
+- **Ask:** "Is the output still on?" **We expect that it is.** Plug the cable in again and wait 30 seconds.
+- **Expect:** it goes off by itself. If it doesn't, `psu_output_off()`, and in doubt the power button.
 
 **7. The power button. Prompt.** Turn it on with `timer_s=300`. The person switches the supply off with its power button, waits 5 seconds, switches it on again, and waits 10 more.
 - **Ask:** "Is the OUT light off? What does the meter show?" Then `psu_status()`. If that's refused, `psu_output_off()`, and `psu_status()` again.
@@ -79,7 +84,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## Put it back
 
-`psu_output_off()`, and `psu_configure` with the settings from step 1. If they're above your limits, set them at the panel once its keys work again. **Ask** for the light and the meter once more. Then fill in the form in [result.md](result.md) and call `bench_report`.
+`psu_output_off()`, and `psu_configure` with the settings from step 1. If they're above your limits, set them at the panel once its keys work again. **Ask** for the light and the meter once more. If you haven't made the report yet, fill in the form in [result.md](result.md) and call `bench_report`.
 
 ## One more, without Beamfind
 
