@@ -415,6 +415,34 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         assert not r.sim.channels["CH1"].on
 
 
+HALF = of(amplitude=8.0, offset=4.0)
+STALE = HALF | of(sweep_stop=3e7)
+
+
+@pytest.mark.parametrize(
+    "panel,change,said",
+    [
+        (STALE, WIDE, "As the sweep came on, CH1's levels changed to 3 V to 5 V."),
+        (STALE, WIDE | of(offset=0.0), "changed to -1 V to 1 V. Set them again."),
+        (STALE, WIDE | of(high=8.0, low=0.0), None),
+        (HALF, WIDE, None),
+        (HALF, FIVE, "As the burst came on, CH1's levels changed to 3.5 V to 4.5 V."),
+        (HALF, FIVE | of(amplitude=6.0), None),
+    ],
+)
+async def test_levels_that_change_as_a_sweep_or_burst_comes_on_are_told(
+    tmp_path, monkeypatch, panel, change, said
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.sim.panel_set("CH1", **panel)
+        r.tap.after = lambda sent: (
+            sent == "C1:BTWV STATE,ON" and r.sim.panel_set("CH1", amplitude=1.0)
+        )
+        found = await r.call("gen_configure", channel="CH1", **change)
+        assert not found.error and (said or "") in found.text, found.text
+        assert ("levels changed" in found.text) is bool(said)
+
+
 CLOCK = of(shape="pulse", frequency=1e4, high=3.3, low=0.0) | FIVE | ASKED
 CLOCK |= of(pulse_duty=50.0)
 WORDS = "sine, sweep 100 Hz to 10 kHz in 0.5 s on request, logarithmic, 4 Vpp, offset"

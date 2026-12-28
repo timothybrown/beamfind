@@ -285,6 +285,8 @@ class SiglentSDG(TwoChannelGenerator):
     # The last one that didn't answer the question for harmonics.
     _silent = None
     _answers = None  # the last one that did answer it, whose later silence is a fault
+    # The channel and what it read right before its last sweep or burst came on
+    _came_on = "", {}
     locks_panel = False  # PG p. 59 has the only such command for another series
     # untested: sdg-off-gap
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
@@ -577,6 +579,8 @@ class SiglentSDG(TwoChannelGenerator):
         if other and current[other] and not value:
             return set()
         moved = super().write_setting(ctx, channel, name, value, current)
+        if other and value:
+            self._came_on = channel, current
         if name == "sweep" and value:
             if not self._sweep(ctx, channel).get("sweep_mode"):
                 ctx.send("sweep.source", {"n": n, "source": "INT"})
@@ -592,6 +596,21 @@ class SiglentSDG(TwoChannelGenerator):
         elif name == "shape" and (ended := [m for m in _MODES if current[m]]):
             ctx.note(f"The new waveform ended {channel}'s {ended[0]}.")
         return moved
+
+    def moved_since(self, sent: dict[str, Setting], settings: Settings) -> list[str]:
+        """Also the levels from before a sweep or a burst that came on. An old stop, for
+        example, can cut them before Beamfind has set the new one."""
+        said = super().moved_since(sent, settings)
+        for mode in filter(sent.get, _MODES):
+            channel, before = self._came_on
+            swing, center = self.swing(sent, before, before["shape"])
+            kept = {"amplitude": swing, "offset": center}.items()
+            if not all(self.setting_matches(*level, settings) for level in kept):
+                said.append(
+                    f"As the {mode} came on, {channel}'s levels changed to"
+                    f" {settings['low']:.6g} V to {settings['high']:.6g} V. Set them again."
+                )
+        return said
 
     def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
         """What a sweep or a burst had last can only be read once it's on. The other one goes
