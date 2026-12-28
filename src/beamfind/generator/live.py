@@ -269,7 +269,14 @@ def _burst(settings: Settings) -> str:
     if settings["trigger_source"] == "timer":
         timer = settings["trigger_timer"]
         how = f"every {seconds_text(timer)}" if timer else "at an unknown interval"
-    return f"{cycles} cycle{'s' * (cycles != 1)} {how}"
+    words = [f"{cycles} cycle{'s' * (cycles != 1)} {how}"]
+    count, delay = settings.get("burst_count", 1), settings.get("burst_delay", 0.0)
+    if count != 1:
+        words.append(f"{count or 'an unknown number of'} bursts for one trigger")
+    if delay != 0:
+        late = "an unknown time" if delay is None else seconds_text(delay)
+        words.append(f"delayed by {late}")
+    return ", ".join(words)
 
 
 def describe(

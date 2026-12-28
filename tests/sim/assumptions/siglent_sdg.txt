@@ -103,7 +103,10 @@ INT only, and does nothing otherwise (A). With INT it's at least as long as the 
 0.99 us, or gets that long without a word and stays so (UM p. 79). A read two periods and
 0.99 us with a gate. Guess: more cycles and a lower frequency lengthen it too. STPS is the
 waveform's phase (A). A pulse has none. MTRIG starts one if its source is MAN (PG p. 47). With
-newer = True a COUNTER is there with MAN, as B read. Not yet settled on the bench.
+newer = True a COUNTER is there with MAN, as B read. A's took COUNT and showed none. Guess: one
+trigger gives as many bursts, by the notes in github.com/JaredCabot/sdg2000x-firmware. DLAY,0
+gives the shortest delay, which A read as 0.54 to 0.68 us, and the longest is 100 s (A). Not
+yet settled on the bench.
 
 FM: a modulation comes on as the kind that was on last, at first as AM, and naming FM or
 setting a part of it chooses it (A). What's sent while it's off is thrown away (A). The

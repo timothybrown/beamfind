@@ -107,6 +107,8 @@ class Channel:
     burst_source: str = "INT"
     burst_cycles: int | None = 1
     burst_period: float = 0.01
+    burst_count: int = 1  # for one trigger, and only shown above 1 or with ``newer``
+    burst_delay: float = 6.04035e-07
     bursts: int = 0  # as ``sweeps``
     modulation: tuple[str, str] = AM  # the one that comes on
     fm_source: str = "INT"
@@ -298,9 +300,10 @@ class SimSiglentSDG:
         if channel.burst_gated:
             return f"{said},GATE_NCYC,GATE,PLRT,NEG"
         said += ",TRMD,OFF" * (source != "EXT")
-        said += ",COUNTER,1" * (self.newer and source == "MAN")
+        counts = source == "MAN" and (self.newer or channel.burst_count > 1)
+        said += f",COUNTER,{channel.burst_count}" * counts
         said += f",TIME,{channel.burst_cycles or 'INF'}"
-        return f"{said},DLAY,6.04035e-07S,GATE_NCYC,NCYC"
+        return f"{said},DLAY,{_shown(channel.burst_delay, 'S')},GATE_NCYC,NCYC"
 
     def _coupling(self) -> str:
         if self.tracking:
@@ -466,11 +469,16 @@ class SimSiglentSDG:
         elif key == "PRD" and number is not None:
             if channel.burst_source == "INT":
                 channel.burst_period = _clip(number, 1e-6, 1000)
+        elif key == "COUNT" and number is not None:
+            channel.burst_count = int(number)
+        elif key == "DLAY" and number is not None:
+            if not gated:
+                channel.burst_delay = _clip(number, 6.78035e-07, 100)
         elif key == "STPS" and number is not None:
             if channel.shape != "PULSE":
                 channel.phase = number
         elif key == "MTRIG" and value is None:
-            channel.bursts += channel.burst_source == "MAN"
+            channel.bursts += channel.burst_count * (channel.burst_source == "MAN")
         else:
             return None
         self._fit(channel)

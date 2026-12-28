@@ -49,6 +49,8 @@
   {"header": "<channel>:BursTWaVe STPS", "group": "Burst Wave Command", "page": "47"},
   {"header": "<channel>:BursTWaVe GATE_NCYC", "group": "Burst Wave Command", "page": "47"},
   {"header": "<channel>:BursTWaVe TRSR", "group": "Burst Wave Command", "page": "47"},
+  {"header": "<channel>:BursTWaVe COUNT", "group": "Burst Wave Command", "page": "47"},
+  {"header": "<channel>:BursTWaVe DLAY", "group": "Burst Wave Command", "page": "47"},
   {"header": "<channel>:BursTWaVe TIME", "group": "Burst Wave Command", "page": "47"},
   {"header": "ParaCoPy", "group": "Parameter Copy Command", "page": "49"},
   {"header": "<channel>:ArbWaVe", "group": "Arbitrary Wave Command", "page": "50"},

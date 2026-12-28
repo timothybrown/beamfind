@@ -57,6 +57,8 @@ SETS = {
     "C{}:MDWV FM,DEVI,": (22, "0 60000000", "-1 60000001 5,FRQ,5"),
     "C{}:BTWV STATE,": (47, "ON OFF", "AUTO ON,TIME,1"),
     "C{}:BTWV TIME,": (47, "1 50000", "0 50001 INF 1.5"),
+    "C{}:BTWV COUNT,": (47, "1", "0 2"),
+    "C{}:BTWV DLAY,": (47, "0", "1 0.000001"),
     "C{}:BTWV PRD,": (47, "0.000001 1000", "0 0.0000009 1000.1 1e-03"),
     "C{}:BTWV TRSR,": (47, "INT MAN", "EXT"),
     "C{}:BTWV GATE_NCYC,": (47, "NCYC", "GATE"),

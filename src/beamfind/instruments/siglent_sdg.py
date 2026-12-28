@@ -143,9 +143,11 @@ _SWEEP: Final = {
 # What a burst can have from its last use, and what goes out against it. In this order, since a
 # gate lets no number of cycles be set. It waits for a trigger, unless the call says more.
 _NOT_AGAIN: Final = (
-    ("burst_mode", ("gated",), "burst.mode", {"mode": "NCYC"}),
-    ("burst_cycles", ("infinite",), "burst.cycles", {"cycles": 1}),
-    ("trigger_source", ("external", "timer"), "burst.source", {"source": "MAN"}),
+    ("burst_mode", lambda now: now == "gated", "burst.mode", {"mode": "NCYC"}),
+    ("burst_cycles", lambda now: now == "infinite", "burst.cycles", {"cycles": 1}),
+    ("trigger_source", lambda now: now != "manual", "burst.source", {"source": "MAN"}),
+    ("burst_count", lambda now: (now or 1) > 1, "burst.count", {"count": 1}),
+    ("burst_delay", bool, "burst.delay", {"delay": 0}),
 )
 _FITS: Final = {"burst", "burst_cycles", "trigger_timer", "frequency"}  # one another
 # Each setting's catalog entry, and its argument's name there.
@@ -516,7 +518,13 @@ class SiglentSDG(TwoChannelGenerator):
         if source == "timer":
             number = re.fullmatch(f"{_NUMBER}S", said.get("PRD", ""))
             settings["trigger_timer"] = number and float(number[1])
-        return settings
+        if count := said.get("COUNTER"):  # newer firmware's
+            settings["burst_count"] = int(count) if count.isdecimal() else None
+        number = re.fullmatch(f"{_NUMBER}S", said.get("DLAY", "0S"))
+        delay = number and float(number[1])
+        # The shortest differed from 0.54 to 0.68 us on an owner's, and counts as none.
+        none = delay is not None and delay <= 2e-6
+        return settings | {"burst_delay": 0.0 if none else delay}
 
     def external_inputs(self, settings: Settings) -> dict[str, bool | None]:
         """Another channel's signal counts as external."""
@@ -543,7 +551,7 @@ class SiglentSDG(TwoChannelGenerator):
         return super().peaks_unknown(known)
 
     def rests(self, channel: str, settings: Settings) -> str | None:
-        """Neither the guide nor an owner says which level it is."""
+        """An owner's waited at a sine's offset. Nobody says which level it is otherwise."""
         said = f"Between bursts {channel} stands still at one level of its signal,"
         return f"{said} which can be its highest." if settings.get("burst") else None
 
@@ -614,8 +622,8 @@ class SiglentSDG(TwoChannelGenerator):
             if self._sweep(ctx, channel).get("sweep_direction") != "up":
                 ctx.send("sweep.direction", {"n": n, "direction": "UP"})
         elif name == "burst" and value and not current["burst"]:
-            for part, last, entry, args in _NOT_AGAIN:
-                if self._burst(ctx, channel).get(part) in last:
+            for part, wrong, entry, args in _NOT_AGAIN:
+                if wrong(self._burst(ctx, channel).get(part)):
                     ctx.send(entry, {"n": n, **args})
             if current["shape"] != "pulse":
                 self._burst(ctx, channel)

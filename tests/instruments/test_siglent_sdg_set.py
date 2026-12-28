@@ -60,7 +60,9 @@ UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
 EACH, FIVE = of(mode=BURST), of(burst=True, burst_cycles=5)
 TEN, MANUAL = EACH | of(burst_cycles=10, burst_period=0.02), of(burst_source="MAN")
 AGAIN = of(burst_gated=True, burst_source="EXT", burst_cycles=None, phase=90.0)
-AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,MAN STPS,0 TRSR,INT PRD,0.1"
+LATE = of(burst_count=50, burst_delay=100.0)
+AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,MAN COUNT,1 DLAY,0 STPS,0"
+AGAINS += " TRSR,INT"
 WAITS, TIMED = of(sweep_source="MAN"), of(trigger_source="timer")
 ASKED, PLAIN = of(trigger_source="manual"), of(burst_mode="triggered")
 FASTER = of(frequency=1e4, burst_cycles=100, trigger_timer=0.0101)
@@ -110,7 +112,8 @@ SETTINGS = [
     ("CH1", SWEPT | WAITS, WIDE, "STATE,ON STOP,9000", WAITS),
     ("CH1", {}, FIVE, "STATE,ON TRSR,MAN STPS,0 TIME,5", MANUAL),
     ("CH1", TEN, FIVE, "STATE,ON TIME,5", of(burst_source="INT")),
-    ("CH2", AGAIN, TIMED | of(burst=True, trigger_timer=0.1), AGAINS, of(phase=0.0)),
+    ("CH2", AGAIN | LATE, TIMED | of(burst=True), AGAINS, of(phase=0.0, burst_count=1)),
+    ("CH1", TEN | MANUAL | LATE, of(burst_cycles=2), "TIME,2", LATE),
     ("CH1", SLOW | MANUAL, of(burst=True) | PLAIN, "STATE,ON GATE_NCYC,NCYC", EACH),
     # The timer fits the cycles at every step, or the generator would lengthen it for good.
     ("CH1", TEN, FASTER, "FRQ,10000 TIME,100 PRD,0.0101", {}),
@@ -457,6 +460,8 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         assert not r.sim.channels["CH1"].on
 
 
+FOR_ONE = "bursts for one trigger, delayed by "
+UNSURE = f"an unknown number of {FOR_ONE}an unknown time, 4 Vpp"
 STRANGE = "sine 10 kHz, FM 5 kHz at an unknown frequency (unknown shape), 4 Vpp"
 ODD = "sine, sweep 500 Hz to 1.5 kHz in an unknown time, unknown spacing, unknown direction, "
 
@@ -467,6 +472,8 @@ ODD = "sine, sweep 500 Hz to 1.5 kHz in an unknown time, unknown spacing, unknow
         (SWEPT, "TIME,1S TIME,1 LINE LINEAR UP Up", ODD, of(sweep_time=1.0)),
         (TEN, "02S 02", "10 cycles at an unknown interval, ", of(trigger_timer=0.02)),
         (RADIO, "1000HZ 1KHZ MDSP,SINE MDSP,SIN", STRANGE, of(fm_frequency=1e3)),
+        (TEN | MANUAL | LATE, "", f"request, 50 {FOR_ONE}100 s, 4 Vpp", None),
+        (TEN | MANUAL | LATE, ",50 ,? 100S 100", UNSURE, None),
     ],
 )
 async def test_what_the_levels_dont_hang_on_can_be_unknown(
@@ -486,8 +493,9 @@ async def test_what_the_levels_dont_hang_on_can_be_unknown(
         assert words in given["expect"]["CH1"]
         await turned_on(r, "CH1")
         assert not (await r.call("gen_configure", channel="CH1", amplitude=3.0)).error
-        found = await r.call("gen_configure", channel="CH1", **change)
-        assert found.error and "did not read back" in found.text, found.text
+        if change:
+            found = await r.call("gen_configure", channel="CH1", **change)
+            assert found.error and "did not read back" in found.text, found.text
 
 
 HALF = of(amplitude=8.0, offset=4.0)

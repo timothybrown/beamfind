@@ -718,6 +718,38 @@
       }
     },
     {
+      "id": "burst.count",
+      "header": "<channel>:BursTWaVe COUNT",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "How many bursts one trigger gives. Beamfind only sends 1, and only if the answer has a COUNTER above that. An owner's older one ignored it and showed none.",
+      "pattern": "C<n>:BTWV COUNT",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV COUNT,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "count", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV COUNT,", "C2:BTWV COUNT,"]}
+      }
+    },
+    {
+      "id": "burst.delay",
+      "header": "<channel>:BursTWaVe DLAY",
+      "page": "47",
+      "group": "Burst Wave Command",
+      "description": "How long a burst waits after its trigger, in seconds, up to 100 s (data sheets p. 11). Beamfind only sends 0, which gives the shortest, 0.68 us on an owner's.",
+      "pattern": "C<n>:BTWV DLAY",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": "C{n}:BTWV DLAY,",
+        "effect": "CONFIGURE",
+        "args": [{"name": "delay", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"sdg2000x, sdg1000x": ["C1:BTWV DLAY,", "C2:BTWV DLAY,"]}
+      }
+    },
+    {
       "id": "burst.phase",
       "header": "<channel>:BursTWaVe STPS",
       "page": "47",

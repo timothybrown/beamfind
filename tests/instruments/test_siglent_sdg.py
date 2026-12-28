@@ -206,6 +206,8 @@ SWEPT = "C1:SWWV STATE,ON,TIME,1S,STOP,4e+07HZ,START,1e-06HZ,TRSR,MAN,SWMD,LOG,D
         (SWEPT, {"sweep": None}),
         (f"{GIVEN},CARR,W", {"burst_cycles": 5, "trigger_timer": 0.02}),
         (f"{GIVEN},CARR,W".replace("02S,", "02,"), {"burst_cycles": 5}),
+        (f"{GIVEN},COUNTER,50,DLAY,9S,CARR,W", {"burst_count": 50, "burst_delay": 9.0}),
+        (f"{GIVEN},DLAY,6.78035e-07S,CARR,W", {"burst_delay": 0.0}),
         (f"{GIVEN},CARR,W".replace("INT", "BUS"), {"burst": None}),
         (f"{GIVEN},CARR,W".replace("C,NCYC", "C,N"), {"burst": None}),
         (f"{GIVEN},CARR,W".replace("TIME,5", "TIME,5e3"), {"burst": None}),
