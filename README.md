@@ -52,7 +52,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
 | | [Keysight 34461A](guide/meter.md#the-keysight-34461a), without current | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a), without current | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
-| | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts |
+| | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
 | | [Siglent SDM3045X, SDM3055 and SDM3065X](guide/siglent-sdm.md), without current | Its network port or USB | [Not yet](bench-sheets/meter-sdm.md) |
 | | [Keithley 2000](guide/keithley-2000.md), without current | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
 | | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md). Beamfind reads current there, but never switches to it | GPIB | 197A |

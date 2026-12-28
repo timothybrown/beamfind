@@ -43,7 +43,7 @@ Please reproduce it on the simulator rather than on a bench, if you can. If you 
 
 ## Supported versions
 
-Only the latest commit on `main`. Fixes go there; there are no maintained release branches.
+The latest release, and the latest commit on `main`. Fixes go to `main` and into the next release. Older releases don't get fixes.
 
 ## Response
 
