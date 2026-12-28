@@ -37,8 +37,8 @@ _NUMBER = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]\d+)?)"
 # PG pp. 15 and 16. Newer firmware adds what the output does at power-on, which has nothing
 # to do with what it does now.
 _OUTPUT = r"(ON|OFF),LOAD,(HZ|\d+)(?:,POWERON_STATE,\w+)?,PLRT,(NOR|INVT)"
-# Nor do words behind an OFF turn anything on, unless they name a second state.
-_MORE = r"(?!.*\bSTATE)(?:,.*)?"
+# Nor does it matter what stands behind an OFF, unless something there is ON.
+_MORE = r"(?!.*,ON\b)(?:,.*)?"
 # What the answer to BSWV? has for each waveform (PG pp. 17 to 19).
 _LEVELS = "FRQ AMP OFST HLEV LLEV"
 _WAVES: Final = {
@@ -315,7 +315,7 @@ class SiglentSDG(TwoChannelGenerator):
         settings = {"load": load, "unit": "Vpp", "polarity": polarity}
         found = self._ask(ctx, "wave", "(.+)", channel)
         pairs, left = self._pairs(found, _VALUES.keys() | _BESIDE)
-        wave = self._wave(pairs)
+        wave = self._wave(pairs, left)
         settings |= wave
         if found and wave["shape"] is None:
             self._odd(ctx, f"C{channel[2:]}:BSWV?", found.string)
@@ -365,14 +365,14 @@ class SiglentSDG(TwoChannelGenerator):
         )
 
     @staticmethod
-    def _wave(pairs: Mapping[str, str]) -> Settings:
+    def _wave(pairs: Mapping[str, str], left: list[str]) -> Settings:
         """A waveform's values, or none if one that the levels hang on is missing or hasn't
-        its unit. Any other one is None by itself then."""
+        its unit, or if something new is on. Any other one is None by itself then."""
         nothing = dict.fromkeys(("shape", "frequency", "amplitude", "offset"))
         shape = pairs.get("WVTP", "")
         if shape.lower() in _NO_PEAKS:
             return nothing | {"shape": shape.lower()}
-        if shape not in _WAVES:
+        if shape not in _WAVES or "ON" in left:
             return nothing
         settings: Settings = {"shape": shape.lower()}
         for key in _WAVES[shape].split():
@@ -422,12 +422,16 @@ class SiglentSDG(TwoChannelGenerator):
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 60, 84, 85 and 131. With tracking on, some firmware says no more. A phase
-        moves no level, so that one counts only if it's coupled for certain."""
-        pairs, _ = self._pairs(self._ask(ctx, "coupling", "(.+)"), _COUPLED.keys())
+        moves no level, so that one counts only if it's coupled for certain. TRDUCH is for
+        the trigger key (PG p. 60), and any other name that's on may be a coupling."""
+        found = self._ask(ctx, "coupling", "(.+)")
+        pairs, left = self._pairs(found, _COUPLED.keys() | {"TRDUCH"})
         asked = ["TRACE"] if pairs.get("TRACE") == "ON" else list(_COUPLED)
         if "PCOUP" in asked and pairs.get("PCOUP") != "ON":
             asked.remove("PCOUP")
         states = {_COUPLED[key]: pairs.get(key) for key in asked}
+        if "ON" in left:
+            states["something new"] = None
         for channel in self.unit.limits:
             found = self._ask(ctx, "combine", f"(ON|OFF){_MORE}", channel)
             states[f"{channel}'s Wave Combine"] = found and found[1]
