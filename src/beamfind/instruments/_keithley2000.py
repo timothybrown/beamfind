@@ -54,7 +54,13 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter.readings import ConfigurationChanged
-from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
+from beamfind.meter.types import (
+    MeterModelRow,
+    ReadArgs,
+    Reading,
+    ReadResult,
+    StatusArgs,
+)
 from beamfind.sim.keithley2000 import SimLine2000, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.line import LineTransport
@@ -425,6 +431,18 @@ class Keithley2000(NoCurrentMeter):
                 f"The meter gave a reading in {unit}, and its function has {now.unit}."
             )
         return match[1]
+
+    def read_sample(
+        self, ctx: SequenceContext, *args: Any
+    ) -> tuple[list[Reading], Any]:
+        """It goes on measuring, so an automatic range may have moved behind the reading.
+        Then nobody knows the reading's own."""
+        before = self._seen
+        [reading], kept = super().read_sample(ctx, *args)
+        if before and self._seen and before.range != self._seen.range:
+            unknown = dict.fromkeys(("range", "range_code", "resolution"))
+            reading = reading.model_copy(update=unknown)
+        return [reading], kept
 
     # The scanner card
 

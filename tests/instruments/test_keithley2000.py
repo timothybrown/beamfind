@@ -247,6 +247,7 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
         ),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
         ("DIOD", {}, 3.1, "overload", None, "V DC", "some blue LEDs"),
+        ("VOLT:DC", {"then": 0.05}, 5, "ok", 5, "V DC", ""),  # its range moves at once
         ("VOLT:DC", {}, 1100, "overload", None, "V DC", "beyond the range"),
         ("RES", {"REF_STAT": True, "REF": 0.5}, 9.5, "ok", 9, "ohm", "takes 0.5 off"),
         ("VOLT:DC", {DB: "DB", f"{DB}_DB_REF": 0.1}, 1, "ok", 20, "dB", "0.1 volts"),
@@ -264,16 +265,23 @@ async def test_what_a_number_means(
     async with rig_for(tmp_path) as rig:
         sim, own = rig.sim, ("REF", "AVER")
         sim.signal[function] = signal
-        prefix = function.replace(":", "_")
+        prefix, then = function.replace(":", "_"), values.get("then")
+        if then:  # the 12th is the one that's given
+            rig.after_reply(
+                "fresh", lambda n: n == 12 and sim.signal.__setitem__(function, then)
+            )
         values = {
             f"{prefix}_{k}" if k[:4].strip("_") in own else k: v
             for k, v in values.items()
+            if k != "then"
         }
         sim.panel(function=function, **values)
         result = await rig.read()
         [reading] = result.readings
         assert (reading.validity, reading.unit) == (validity, unit), result
         assert reading.value == pytest.approx(value, abs=1e-4)
+        if then:
+            assert reading.range is reading.range_code is reading.resolution is None
         assert said in notes(result) and "LOCAL key" in notes(result)
         plain = not any(k.endswith(("STAT", "DC", "AC")) for k in values)
         assert (reading.modifiers == 0) is (plain or "CALC_STAT" in values)
