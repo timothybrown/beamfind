@@ -277,7 +277,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 - A meter has no output limits, output timer or output-off tool. `bench_safe` skips it. Resistance, continuity and diode tests inject current. A current measurement can close a circuit and leaving it can open one. Never wire both current jacks.
 - The unmarked 10 A exceptions apply only on the `dmm4020` profile. A primary entry can switch the path before the jack probe runs. On `fluke45`, even a range or rate change with current on either display needs approval. Autorange can switch inputs (Fluke 45 *Users Manual*, p. 2-5).
-- With current on either display on `fluke45`, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`, `MAXSET`, `DB` or `DBPOWER`. Use the meter's panel or leave current measurement with `meter_current_path` first. The marked tool can clear REL, MIN MAX or dB. `SET` appears only as a suffix in these commands. `MNMX` and `MNMXSET` are unavailable on this profile even after leaving current. Use the panel for MIN MAX or use supported commands when out of current (pp. 5-23 to 5-25).
+- With current on either display on `fluke45`, no tool sets REL, MIN, MAX, dB or a fixed range ([how to go on](guide/meter.md#review-a-current-path-change)).
 - Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. <!-- untested: fluke45-two-queries --> `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
 
@@ -324,7 +324,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. <!-- untested: hp34401a-no-current -->
 - **Over GPIB its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back. Over RS-232 Beamfind does after each call, but not in current or while a session holds the meter.
 - **Never use its RS-232 port if the meter was changed to give pass/fail signals there:** [it can be damaged](guide/meter.md#its-rs-232-port).
-- **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
+- **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and add it with [its own driver](#keysight-34461a-keysight34461a-driver).
 - **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
 ### Keithley 2000 (`keithley2000` driver)
