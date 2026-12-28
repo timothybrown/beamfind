@@ -184,6 +184,7 @@ SETTINGS = [
     (of(says=("POL", "INVERT")), of(offset=1.0), "since the polarity couldn't be read"),
     (of(says=("POL", "INVERT")), of(shape="dc"), "since the polarity couldn't be read"),
     (of(says=("POL", "INVERT")), of(amplitude=3.0), "VOLTage 3"),
+    (of(shape="PULSE", says=("DCYC", "HALF")), of(frequency=1e4), "read pulse_duty, so"),
 ]  # fmt: skip
 
 

@@ -397,16 +397,24 @@ class TwoChannelGenerator(GeneratorDriver):
             )
         edges = [after.get(name) for name in ("pulse_leading", "pulse_trailing")]
         hz, width = after.get("frequency"), after.get("pulse_width")
-        if not asked - SWING - {"shape", "polarity"} or None in (*edges, hz, width):
+        kept = after.get("pulse_hold") == "duty" and "pulse_width" not in asked
+        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
+        needs = ["pulse_duty" if by_duty else "pulse_width"]
+        needs += ["pulse_leading", "pulse_trailing"]
+        unread = [name for name in needs if after.get(name) is None]
+        moves = asked & {"frequency", "pulse_duty", *needs}
+        if unread and moves and settings["shape"] == "pulse":
+            return (
+                f"Beamfind couldn't read {listed(unread)}, so it can't tell whether the pulse"
+                " would still fit. Make this change at the generator."
+            )
+        if not asked - SWING - {"shape", "polarity"} or unread or hz is None:
             return None
         if min(edges) < row.min_edge_s * (1 - 1e-6):
             return f"An edge takes at least {row.min_edge_s:g} s, not {min(edges):g} s."
         period = 1 / hz
-        duty, kept = after.get("pulse_duty"), after.get("pulse_hold") == "duty"
-        kept = kept and duty is not None and "pulse_width" not in asked
-        by_duty = "pulse_duty" in asked or ("frequency" in asked and kept)
         if by_duty:
-            width = period * duty / 100
+            width = period * after["pulse_duty"] / 100
         least = row.shortest_pulse(edges) * (1 - 1e-6)
         gap = row.shortest_gap(edges, period) * (1 - 1e-6)
         if not least <= width <= period - gap:
