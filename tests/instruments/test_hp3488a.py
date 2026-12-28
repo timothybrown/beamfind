@@ -233,7 +233,8 @@ async def test_status_reads_every_position_again(tmp_path):
         ('common = "x"\npositions = { a = [] }', "number of a relay"),
         ('common = "x"', "a part is a selector"),
         ('relay = "209"\njoins = "x"\ncommon = "y"', "a part is a selector"),
-        ('relay = "209"\njoins = "x\\ny"', "joins"),
+        ('relay = "209"\njoins = "x\\ny"', "printable"),
+        ('common = "x"\npositions = { "a\\u202E" = "300" }', "printable"),
         (f'relay = "209"\njoins = "x"\n{ON_A_METER}', "only a relay switch"),
     ],
 )

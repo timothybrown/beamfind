@@ -213,9 +213,16 @@ class ChannelLimit(_Model):
 LimitValue = StrictBool | StrictInt | StrictFloat | StrictStr
 
 
+def _shows_whole(words: str) -> str:
+    """Nothing in it that a prompt wouldn't show, or that turns its text around."""
+    if not words.isprintable():
+        raise ValueError("use one line of printable characters")
+    return words
+
+
 # The user's words for a part of a relay switch and for what's wired to it.
 Words = Annotated[
-    StrictStr, Field(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$")
+    StrictStr, Field(min_length=1, max_length=60), AfterValidator(_shows_whole)
 ]
 RelayNumber = Annotated[StrictStr, Field(pattern=r"^[0-9]{1,4}$")]
 
