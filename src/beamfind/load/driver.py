@@ -1715,6 +1715,7 @@ class LoadDriver(LoadHooks, Driver):
             if self._checked == "on":
                 return self._change_live(ctx, args, arming)
             self._require_off(self._checked)
+            # untested: bk-after-a-trip
             # One that shut itself off may come on again by itself, with this setting.
             if self._beside and (why := shutoff_problem(self._beside.trip_flags)):
                 raise ToolError(f"{why} No setting was sent.", unit=self.unit.name)

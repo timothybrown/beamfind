@@ -203,6 +203,7 @@ class FramedLoad(LoadDriver):
         end is left out."""
         data = bytes.fromhex(reply)
         name, serial = (
+            # untested: bk-names
             part.split(b"\0")[0].rstrip(b" \xff").decode("ascii")
             for part in (data[:5], data[7:17])
         )
@@ -285,6 +286,7 @@ class FramedLoad(LoadDriver):
     def _still_a(self) -> float:
         return STILL_A if self.row is None else max(STILL_A, self.row.amps / 500)
 
+    # untested: bk-holds
     def off_by(self, quantity: str, reads: float) -> float:
         """M pp. 16 and 17: up to 0.2 % of the amps and of the rating, and 1 % of the watts
         with 0.1 % of the rating."""
@@ -317,6 +319,7 @@ class FramedLoad(LoadDriver):
     def found_local(self, reply: str) -> bool:
         return not state_in(reply).remote
 
+    # untested: bk-holds
     def holds_now(self, said: State) -> frozenset[str]:
         """The quantities whose warning means that it holds, and hasn't tripped. Beside an
         input that's off it's a shutoff: a BK's manual says both (M pp. 13, 43 and 44)."""
@@ -336,6 +339,7 @@ class FramedLoad(LoadDriver):
             if said.warnings & bit
         ]
         flags: dict[str, bool | None] = {
+            # untested: bk-volts-flag-while-off
             "ovp": bool(said.warnings & OVER_VOLTS),
             "ocp": "amps" in at and "amps" not in holds,
             "opp": "watts" in at and "watts" not in holds,

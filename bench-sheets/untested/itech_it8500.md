@@ -26,7 +26,7 @@
 ## itech-shutoff-order
 
 - **What we do:** The limit for amps that a BK has (0x24) is set to the same value as the shutoff. The prompt says that the load shuts off above it.
-- **What isn't known:** Whether the load holds at that limit first. Its current would then stay just at the value, and the shutoff acts only above it (U p. 41), so it might never act. U p. 41 has a limit only at 110 % of the range.
+- **What isn't known:** Whether the load holds at that limit first. Its current would then stay just at the value, and the shutoff acts only above it (U p. 41), so it might never act. U p. 41 has a limit only at 110 % of the range. And at which of the two its warning for amps comes on.
 - **What settles it:** The sheet, step 8.
 - **If it turns out fine:** If it shuts off, only the simulator's entry changes. If it holds, either set that limit a little higher than the shutoff, or let the prompt say that it holds.
 

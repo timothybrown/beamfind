@@ -86,6 +86,7 @@ ANSWER = ReplyContract(ReplyKind.COUNT, FRAME_BYTES, deadline_s=1.0)
 WHO = "X6A?"
 # How long a stop waits for a late answer before it asks who it is once more. A guess. The
 # load answers one thing after the other, so what's late holds up all that follows.
+# untested: bk-link-times
 LATE_S = 2.0
 
 _COMMAND = re.compile(r"X([0-9A-F]{2})(?:\?| (0|[1-9][0-9]{0,9}))")
@@ -140,6 +141,7 @@ class BK8500Transport(LineTransport):
         an OFF that went out too soon could take the "done" of a lost command for its own.
         After a whole reply the pause is short anyway."""
 
+    # untested: bk-link-times
     def clear_for_stop(self, deadline: float) -> None:
         """For a stop whose question who it is got no answer that counts. That can be a
         late one, so this waits for it first. The worker then asks once more. It sends
