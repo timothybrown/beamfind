@@ -1325,12 +1325,15 @@ def _record_note(
 def _settings(status: ScopeStatus) -> dict[str, object]:
     """Flatten the settings, leaving out the moving acquisition counter.
     A known non-edge type rules out all edge fields. A known non-channel
-    edge source rules out only the level. Unread values stay unknown."""
+    edge source rules out only the level, and so does a channel in amps, which
+    has no volts either. Unread values stay unknown."""
     flat: dict[str, object] = {}
     inputs = status.inputs()
+    amps = {ch for ch, s in inputs.items() if getattr(s, "unit", None) == "A"}
     for ch, settings in inputs.items():
         for name, value in shown(settings).items():
-            flat[f"{ch}.{name}"] = value
+            volts = ch in amps and name in ("volts_per_div", "probe_ratio")
+            flat[f"{ch}.{name}"] = DOESNT_APPLY if volts else value
     for name, part in (
         ("timebase", status.timebase),
         ("trigger", status.trigger),
@@ -1346,7 +1349,7 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
         source = status.trigger.source
         if (
             source is not None
-            and source not in inputs
+            and source not in inputs.keys() - amps
             and status.trigger.level_v is None
         ):
             flat["trigger.level_v"] = DOESNT_APPLY

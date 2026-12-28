@@ -203,6 +203,10 @@ TRIGGER_STATE_NOTICE = (
     "trigger_state is what the scope says at that moment, and its manual says that it can be"
     " late. scan means that it draws the signal as it comes, with no trigger."
 )
+CURRENT_PROBE = (
+    "{ch} is set for a current probe, so its scale, probe ratio and trigger level are left"
+    " out."
+)
 OUTPUTS = [
     "PROBE COMP on the front: a 1 kHz square wave of about 5 V, always on.",
 ]
@@ -281,20 +285,31 @@ class TekTDS2000(TekTDSScope):
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> PlainChannel:
         n = self._channel(ctx, ch)
-        scale, bounds = _read_setting(self._q(ctx, "channel.scale", n))
+        unit = self._unit(ctx, n)
+        scale = bounds = ratio = None
+        if unit != "A":
+            scale, bounds = _read_setting(self._q(ctx, "channel.scale", n))
+            ratio = _positive(_setting_number(self._q(ctx, "channel.probe", n)))
         limit = _on_off(self._q(ctx, "channel.bandwidth", n))
-        unit = _unquoted(self._q(ctx, "channel.unit", n))
         return PlainChannel(
             enabled=_switch(self._q(ctx, "select", n)),
             volts_per_div=_positive(scale),
             scale_bounds=bounds if _positive(scale) else None,
             position_div=_setting_number(self._q(ctx, "channel.position", n)),
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
-            probe_ratio=_positive(_setting_number(self._q(ctx, "channel.probe", n))),
+            probe_ratio=ratio,
             bandwidth_limit=None if limit is None else ("full", "20mhz")[limit],
             inverted=_on_off(self._q(ctx, "channel.invert", n)),
-            unit=unit if unit in ("V", "A") else None,
+            unit=unit,
         )
+
+    def _unit(self, ctx: SequenceContext, n: int) -> str | None:
+        """With "A" the channel shows amps (PM p. 2-57). Its scale and trigger level would
+        pass for volts, and the probe's ratio is a voltage probe's, so they're left out."""
+        unit = _unquoted(self._q(ctx, "channel.unit", n))
+        if unit == "A":
+            ctx.note(CURRENT_PROBE.format(ch=f"CH{n}"), once=True)
+        return unit if unit in ("V", "A") else None
 
     def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
         raise AssertionError("channel_get reads them all")
@@ -309,7 +324,8 @@ class TekTDS2000(TekTDSScope):
         self, ctx: SequenceContext, ch: str, change: ChannelChange
     ) -> ChannelSettings:
         read = super().channel_set(ctx, ch, change)
-        if change.probe_ratio is not None and change.volts_per_div is None:
+        alone = change.probe_ratio is not None and change.volts_per_div is None
+        if alone and getattr(read, "unit", None) != "A":
             scale = read.volts_per_div
             shown = (
                 "couldn't be read" if scale is None else f"is {scale:g} V a division"
@@ -372,7 +388,9 @@ class TekTDS2000(TekTDSScope):
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
-            if source is not None and source != "line":
+            n = self._row(ctx).source_number(source or "")
+            amps = n is not None and self._unit(ctx, n) == "A"
+            if source not in (None, "line") and not amps:
                 level, bounds = _read_setting(ctx.query("trigger.level"))
         seconds = _setting_number(ctx.query("trigger.holdoff"))
         low, high = self.capabilities.holdoff_s
