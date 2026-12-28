@@ -180,10 +180,13 @@ class FramedLoad(LoadDriver):
     @classmethod
     def identity_fields(cls, reply: str) -> list[str]:
         """M p. 69: 5 characters for the model, the firmware with its low byte first, and
-        10 characters for the serial number. It names no maker, so that's the family's."""
+        10 characters for the serial number. It names no maker, so that's the family's.
+        Nobody says what fills the rest, so what's behind a NUL, a blank or an 0xFF at the
+        end is left out."""
         data = bytes.fromhex(reply)
         name, serial = (
-            part.rstrip(b"\0 ").decode("ascii") for part in (data[:5], data[7:17])
+            part.split(b"\0")[0].rstrip(b" \xff").decode("ascii")
+            for part in (data[:5], data[7:17])
         )
         if not (name + serial).isprintable():
             return []

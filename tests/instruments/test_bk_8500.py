@@ -57,6 +57,8 @@ NAMES = [
     "family,name,serial,why",
     [
         *((family, name, "1234567", row) for family, name, row in NAMES),
+        (BK8500, "8500\xff", "1234567\xff\xff\xff", BK8500.models[0]),
+        (BK8500, "8500 ", "1234567\0\x01", BK8500.models[0]),
         *(
             (BK8500, name, "1234567", "isn't one this")
             for name in ("8500B", "8512+", "850", "")
@@ -76,7 +78,7 @@ def test_who_it_is_and_who_is_refused_by_name(family, name, serial, why):
     reply = (said + serial.encode("latin-1").ljust(10, b"\0")).ljust(22, b"\0").hex(" ")
     if not isinstance(why, str):
         found = family.found_identity(reply)
-        assert (found.row, found.serial) == (why, serial)
+        assert (found.row, found.serial) == (why, "1234567")
         assert found.firmware == "2.03" and found.unconfirmed
     else:
         with pytest.raises(ToolError, match=why):
