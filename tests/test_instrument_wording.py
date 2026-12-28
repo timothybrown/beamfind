@@ -59,8 +59,13 @@ async def test_instrument_wording(tmp_path):
         "korad_ka",
         "siglent_sds",
         "siglent_sdg",
+        "rigol_dg1000z",
+        "siglent_spd",
         "siglent_sdm",
         "rigol_dho800",
+        "keithley197",
+        "keithley195",
+        "keithley2000",
         "bk_8500",
         "itech_it8500",
     }

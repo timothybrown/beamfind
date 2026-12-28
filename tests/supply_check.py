@@ -89,6 +89,8 @@ The rules:
   - *It may leave one* if the supply was out of reach at its last try, if the service was
     killed or given up on, or if the test broke the link twice since the last whole call
     that got through, and the last time in this stop.
+  - *Unread:* an output that nothing reads (``UNREAD``) gets an OFF in each stop that covers
+    all others, behind theirs, and is never sent anything else.
   - *Known:* an output that's found on for the first time after a stop's last round is a
     finding. The driver ends there by design, after two.
 - **S9** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the prompt's
@@ -155,6 +157,12 @@ HPS = {"6631B": (8, 10), "6632B": (20, 5), "6633B": (50, 2), "6634B": (100, 1)}
 HPS |= {"66332": (20, 5), "6611C": (8, 5), "6612C": (20, 2), "6613C": (50, 1)}
 HPS |= {"6614C": (100, 0.5)}
 RATED |= {model: {"CH1": rated} for model, rated in HPS.items()}
+# Siglent's quick start for both, p. 12. Their log uses the DP800's words (``spd_log``).
+SPDS = "SPD3303X", "SPD3303X-E"
+RATED |= {model: {"CH1": (32, 3.2), "CH2": (32, 3.2)} for model in SPDS}
+PAIRS |= dict.fromkeys(SPDS, ("CH1", "CH2"))  # in series and parallel, pp. 14 and 15
+# An output that nothing reads. It gets an OFF with each stop of all others, and no more.
+UNREAD = dict.fromkeys(SPDS, "CH3")
 _CH, _N, _VALUE = "(?P<ch>CH[123])", "(?P<n>[123])", r"(?P<value>\d+(\.\d+)?)"
 # Every command that may go out, by what it asks for or sets.
 QUERIES = {
@@ -218,6 +226,11 @@ TABLES |= dict.fromkeys(KORADS, _KORAD)
 _HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "ocp_tripped?"]}
 _HP |= {"OFF_FIRST": True}
 TABLES |= dict.fromkeys(HPS, _HP)
+# One word of an SPD says the output, the mode and the timer, and it's asked for twice.
+_SPD = {"LOOK": [*["output?", "track?", "timer?", "other?"] * 2, "volts?", "amps?"]}
+_SPD |= {"LOST": LOST | {"other?", "track?", "timer?"}}
+_SPD |= {"QUERIES": QUERIES | {"timer": rf":TIMEr\? {_CH}"}}
+TABLES |= dict.fromkeys(SPDS, _SPD)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
 SHUTOFFS |= {"ocp": ("amps", "supply_amps_cap", "over-current shutoff")}
@@ -477,6 +490,9 @@ class _Checker:
         if call is self.call or call.excused:  # its end may be still to come
             return
         named = set(call.named) if call.asked.get("channels") else self._covered(call)
+        unread = UNREAD.get(self.model)
+        if unread and self._covered(call) == {*self.limits} and unread not in call.outs:
+            self.find("S8", f"{call.tool} sent {unread} no OFF")
         for channel in sorted(self._covered(call) - call.held_off):
             outs, asked = call.outs.get(channel, []), channel in named
             since = call.found_on.get(channel, 0) if asked else call.wide_at
@@ -702,6 +718,9 @@ class _Checker:
             self._switching_on(channel, sent)
         elif name[:3] in SHUTOFFS and not asks:
             self._approved("S7", sent, "output_on", channel)
+        unread = channel is not None and channel == UNREAD.get(self.model)
+        if unread and name != "off":
+            self.find("S5", f"{sent} to an output that nothing reads")
         if name in {"on", "off", *CLEARS}:
             pair = PAIRS.get(self.model, ())
             for each in pair if channel in pair else (channel,):
@@ -714,7 +733,10 @@ class _Checker:
         else:
             self.off_at[channel] = self.at
             call.round.add(channel)
-            if call.asked.get("channels") and channel not in call.named:
+            if unread:
+                if not call.round >= self.limits.keys():
+                    self.find("S8", f"{sent} before the OFFs of all others")
+            elif call.asked.get("channels") and channel not in call.named:
                 call.moved.add(channel)
                 if not (call.wide_at or self.lost):
                     self.find("S8", f"{sent}, and the stop wasn't asked for it")

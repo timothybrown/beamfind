@@ -1,0 +1,317 @@
+"""Rigol's DG1000Z generators over their simulator, on the Siglent's bench. The generator
+check judges every test, each channel by a log in its own words (``dg1000z_log``)."""
+
+import re
+from functools import partial
+
+import pytest
+from dg1000z_log import DG1000ZLog
+
+from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
+from beamfind.sim.rigol_dg1000z import MODELS, SimRigolDG1000Z
+from tests.instruments import test_siglent_sdg as siglent
+from tests.instruments.test_siglent_sdg_set import approved, of, sent, turned_on
+
+pytestmark = pytest.mark.anyio
+LEVELS, WAVE = {"low": -2.5, "high": 2.5}, b":SOUR1:FUNC SQU"
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    own = {"BENCH": siglent.BENCH.replace("siglent_sdg", RigolDG1000Z.model)}
+    own |= {"SDGLog": DG1000ZLog, "SimSiglentSDG": SimRigolDG1000Z}
+    for name, value in own.items():
+        monkeypatch.setattr(siglent, name, value)
+    return partial(siglent.sdg_rig, tmp_path, monkeypatch)
+
+
+DC = {"shape": "dc", "nominal_peaks": {"low": 1.0, "high": 1.0}}
+CUT = {"shape": None, "amplitude": None, "peaks": None}
+ANSWERS = [
+    (":OUTPut1?", "OF", {"output": "unknown"}),
+    (":OUTPut1?", "ON", {"output": "on", "nominal_peaks": LEVELS}),
+    (":OUTPut1:MODE?", "GATED", {"output": "unknown", "gated": True}),
+    (":OUTPut1:MODE?", "NORM", {"output": "unknown", "gated": None}),
+    (":OUTPut1:LOAD?", "5.0", {"output": "off", "load": None, "peaks": None}),
+    (":SOURce1:VOLTage:UNIT?", "VRMS", {"unit": "Vrms", "peaks": None}),
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00"', DC),  # an owner's
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF"', DC),
+    (":SOURce1:APPLy?", '"SIN,1.000000E+03,5.000000E+00,1.000000E+00"', CUT),
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF', CUT),
+]
+
+
+@pytest.mark.parametrize("question,answer,known", ANSWERS)
+async def test_only_a_whole_answer_counts(rig, question, answer, known):
+    async with rig() as r:
+        r.sim.panel_set("CH2", on=True, frequency=2000.0, load=50)
+        r.tap.rewrite = {question: lambda data: answer.encode() + b"\n"}.get
+        found = await r.call("gen_status")
+        one, two = (c["settings"] | c for c in found.data["channels"].values())
+        assert {name: one[name] for name in known} == known, found.text
+        assert (two["output"], two["frequency"], two["load"]) == ("on", 2000, 50)
+        # The switch alone would call a gated output off, so nobody asks it alone.
+        found = await r.call("command_query", instrument="gen", command=":OUTPut1?")
+        assert found.error and "gen_status asks for both" in found.text, found.text
+
+
+PAST = [("harmonics", True, "harmonics are on"), ("summed", True, "is added on top")]
+PAST += [("mode", mode, " is on") for mode in ("MOD", "SWE", "BURS")]
+PAST += [("shape", shape, "no answer says") for shape in ("NOISE", "ARB")]
+PAST += [("held", True, "the range is on hold"), ("tracking", "INVERTED", "(tracking)")]
+PAST += [("coupled", {what}, what) for what in ("frequency", "phase", "amplitude")]
+
+
+@pytest.mark.parametrize("name,value,said", PAST)
+async def test_what_goes_past_the_levels(rig, name, value, said):
+    async with rig() as r:
+        coupled = name in ("tracking", "coupled")
+        setattr(r.sim if coupled else r.sim.channels["CH1"], name, value)
+        found = (await r.call("gen_status")).data
+        one = found["channels"]["CH1"]
+        notices = [n for n in found["notices"] if "depend on each other" in n]
+        assert (one["nominal_peaks"], len(notices)) == (
+            LEVELS if coupled else None,
+            coupled,
+        )
+        assert said in (*notices, one["peaks_reason"])[0]
+
+
+@pytest.mark.parametrize("port", siglent.PORTS)
+@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
+@pytest.mark.parametrize("before", ["", "waveform", "lost question", "gated"])
+async def test_a_stop_sends_its_offs_first_and_gets_through(rig, port, stop, before):
+    async with rig(port=port) as r:
+        for channel in r.sim.channels.values():
+            channel.on = True
+        r.sim.channels["CH1"].gated = before == "gated"
+        if before == "lost question":
+            r.tap.before = lambda sent: "COUP" in sent and r.sim.handle(WAVE)
+            assert (await r.call("gen_status")).error
+            r.tap.before = None
+        r.tap.received.clear()
+        if before == "waveform":
+            r.sim.handle(WAVE)
+        found = await r.call(stop)
+        first = r.tap.received[before == "lost question" :][:2]  # behind its *IDN?
+        assert first == [":OUTPut1 OFF", ":OUTPut2 OFF"]
+        one = "unknown" if before == "gated" else "off"
+        assert r.live() == siglent.said_of(found) == {"CH1": one, "CH2": "off"}
+        assert ("Set the mode to Normal under Utility" in found.text) is (one != "off")
+        r.sim.channels["CH1"].gated = False  # and then it's off without another stop
+        await r.wait(11)
+        await r.call("gen_status")
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+
+
+MOVED = [("amplitude", 4.2, "expect must be"), ("on", True, "CH1 is on")]
+MOVED += [("load", 50, "declared load"), ("combined", True, "depend on each other")]
+MOVED += [("phase", 0, "")]
+
+
+@pytest.mark.parametrize("name,value,why", MOVED)
+async def test_a_turn_ons_pause_comes_first(tmp_path, monkeypatch, name, value, why):
+    """On the Siglent, which asks for no pause itself."""
+    async with siglent.sdg_rig(tmp_path, monkeypatch) as r:
+        given = await approved(r, "output_on", channels=["CH1"])
+        r.tap.received.clear()
+
+        def pause(seconds):
+            assert (seconds, r.tap.received) == (0.5, [])
+            r.sim.panel_set("CH1", **{name: value})
+
+        driver = r.app.drivers["gen"]
+        driver.settle_s, driver.sleep = 0.5, pause
+        found = await r.call("gen_output_on", **given)
+        sent = [message for message in r.tap.received if "?" not in message]
+        assert sent == ["C1:OUTP ON"] * (not why) and why in found.text
+
+
+def told(r):
+    """What was set since the last look, each without its channel."""
+    return "; ".join(re.sub(r":[A-Z]+[a-z]+\d:?", "", one).strip() for one in sent(r))
+
+
+ALIGN = (
+    "Between CH1 and CH2 this phase is only certain once somebody presses Align Phase at"
+    " the generator."
+)
+FAST, PULSE = of(frequency=25e6, amplitude=10.0), of(shape="pulse", frequency=1e6)
+WIDE, KEPT = of(shape="PULSE", hold="WIDT"), "PULSe:WIDTh 0.0000001"
+SETTINGS = [
+    ({}, of(amplitude=20.0), "VOLTage 20"),
+    ({}, of(amplitude=12.345), "VOLTage 12.345"),  # it holds four digits
+    ({}, of(frequency=1234567.89), "FREQuency 1234567.89"),  # and shows seven
+    ({}, of(shape="dc", offset=5.0), "FUNCtion DC; VOLTage:OFFSet 5"),
+    ({}, of(high=3.3, low=0.0), "VOLTage:HIGH 3.3; VOLTage:LOW 0"),
+    ({}, FAST | of(offset=5.0), "VOLTage:OFFSet 5; VOLTage 10; FREQuency 25000000"),
+    (FAST, of(frequency=1e3, amplitude=20.0), "FREQuency 1000; VOLTage 20"),
+    (FAST, of(high=6.6, low=0.0), "VOLTage:LOW 0; VOLTage:HIGH 6.6"),
+    (FAST, of(high=0.0, low=-6.6), "VOLTage:HIGH 0; VOLTage:LOW -6.6"),
+    (FAST, of(high=10.0, low=6.0), "would be 15 V apart, and the most here is 10 Vpp"),
+    # Rounded up, this amplitude leaves less for the offset, which then turns positive.
+    ({}, of(amplitude=12.346, offset=-3.827), "VOLTage:OFFSet -3.827; VOLTage 12.346"),
+    (FAST, of(offset=5.1), "±10 V at High Z above 10 MHz, not 10.1 V"),
+    (of(amplitude=2.0, offset=-8.0), of(amplitude=10.0), "±10 V at High Z, not 13 V"),
+    (of(amplitude=2.0, offset=-8.0), of(amplitude=10.0, offset=0.0),
+     "VOLTage:OFFSet 0; VOLTage 10"),
+    (of(load=50, unit="VRMS"), of(amplitude=20.0), "LOAD INF; VOLTage:UNIT VPP; VOLTage 20"),
+    ({}, PULSE | of(pulse_width=1e-7), f"FUNCtion PULSE; FREQuency 1000000; {KEPT}"),
+    (WIDE, of(frequency=1e6, pulse_width=1e-7), f"{KEPT}; FREQuency 1000000"),
+    (of(shape="PULSE"), of(frequency=1e4), "FREQuency 10000"),
+    (WIDE, of(frequency=1e4), "A pulse 0.0005 s wide doesn't fit a period of 0.0001 s"),
+    (WIDE | of(frequency=5e6, width=8e-8, rise=5e-8, fall=5e-8), of(frequency=1e7),
+     "the gap behind it 3.2e-08 s. Give a pulse_width that fits."),
+    ({}, of(pulse_hold="width"), "the one that's highlighted there stays"),
+    (of(held=True), of(phase=1.0), "Set it to Auto under Utility > Channel Set"),
+    (of(gated=True), of(phase=1.0), "Set the mode to Normal under Utility"),
+    (of(inverted=True), of(amplitude=2.0), "VOLTage 2"),
+    # What's left of an offset after a high of 0.1 V and a low of -0.1 V.
+    (of(amplitude=0.2, offset=4.16334e-17), of(polarity="inverted", phase=1.0),
+     "PHASe 57.2958; POLarity INVERTED"),
+    (of(inverted=True), of(offset=1.0), "since nobody has checked where it goes"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("panel,change,said", SETTINGS)
+async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change, said):
+    async with rig() as r:
+        r.sim.panel_set("CH1", **panel)
+        before = vars(r.sim.channels["CH1"]).copy()
+        found = await r.call("gen_configure", channel="CH1", **change)
+        if found.error:
+            assert said in found.text and told(r) == "", found.text
+            assert vars(r.sim.channels["CH1"]) == before
+        else:
+            assert told(r) == said and found.data["unexpected"] == [], found.text
+            assert "e-17" not in found.text, found.text
+            assert (ALIGN in found.data["notes"]) is ("phase" in change), found.text
+            read = found.data["after"]["settings"]
+            wrong = [n for n in change.keys() - {"shape", "polarity"}
+                     if read[n] != pytest.approx(change[n], rel=1e-3)]  # fmt: skip
+            notes = [n for n in found.data["notes"] if "a later setting moved it" in n]
+            assert wrong == [note.split()[0] for note in notes], found.text
+        assert not [e for e in r.sim.log if e.kind in ("lost", "unheard")]
+
+
+TOPS = [*((model, 50) for model in MODELS), *(("DG1062Z", n) for n in (75, 600, 1))]
+
+
+@pytest.mark.parametrize("model,ohms", TOPS)
+async def test_each_waveform_goes_to_its_highest_frequency_and_levels(
+    rig, monkeypatch, model, ohms
+):
+    old, part = 'high = 2.5, low = "none", load = 50', ohms / (ohms + 50)
+    new = siglent.BENCH.replace(old, f'high = "none", low = "none", load = {ohms}')
+    monkeypatch.setattr(siglent, "BENCH", new)
+    narrow = of(pulse_duty=40.0, pulse_leading=1e-8, pulse_trailing=1e-8)
+    async with rig(model=model) as r:
+        for shape in ("sine", "square", "ramp", "pulse"):
+            top = MODELS[model].top(shape.upper())
+            most = 20.0 * part / (1 + (top > 10e6)) / (1 + (top > 30e6))
+            most = int(most * 1000) / 1000  # none that it would round up
+            fits = of(shape=shape, frequency=top, amplitude=most)
+            fits |= narrow if shape == "pulse" else {}
+            found = await r.call("gen_configure", channel="CH2", **fits)
+            assert not found.error and found.data["unexpected"] == [], found.text
+            sent(r)
+            for past in (of(frequency=top * 1.001), of(amplitude=most * 1.01)):
+                found = await r.call("gen_configure", channel="CH2", **past)
+                assert found.error and not sent(r), found.text
+        for highest in (
+            of(shape="sine", frequency=1e3, amplitude=20.0 * part),
+            of(shape="dc", offset=-10.0 * part),
+        ):
+            found = await r.call("gen_configure", channel="CH2", **highest)
+            assert not found.error, found.text
+            for held in ({}, of(amplitude=20.0, dc=-10.0)):  # which it needn't round
+                r.sim.panel_set("CH2", **held)
+                await turned_on(r, "CH2")
+                await r.call("gen_output_off")
+
+
+JUMPS = "once to -10 V on the way to -5 V. Turn CH1 off, set it, and turn it on again,"
+JUMPS += " or leave that out to change the rest."
+LIVE = [
+    *((name, {}, {name: 0.5}, JUMPS) for name in ("amplitude", "offset", "high", "low")),
+    ("DC", of(shape="DC", dc=1.0), of(offset=0.5), JUMPS),
+    ("shape", {}, of(shape="square", phase=1.0), "Turn CH1 off to change its shape"),
+    ("polarity", {}, of(polarity="inverted"), "Turn CH1 off to change its polarity"),
+    ("sine", {}, of(frequency=1e7, phase=1.0), "FREQuency 10000000; PHASe 57.2958"),
+    ("step", {}, of(frequency=1.1e7), "Going past 10 MHz can make this generator's output"),
+    ("held duty", of(shape="PULSE"), of(frequency=1e6, pulse_duty=30.0),
+     "PULSe:DCYCle 30; FREQuency 1000000"),
+    ("short", of(shape="PULSE", width=1e-7), of(frequency=1e4),
+     "Give a pulse_duty that fits."),
+    ("as told", of(shape="PULSE", width=1e-7), of(frequency=1e4, pulse_duty=0.1),
+     "PULSe:DCYCle 0.1; FREQuency 10000"),
+    ("held width", WIDE, of(frequency=1e6, pulse_duty=30.0), "Give pulse_width in place"),
+    ("too short", of(shape="PULSE"), of(frequency=1e6, pulse_width=5e-8),
+     "Give pulse_duty in place of pulse_width, or turn CH1 off first."),
+    ("not held", of(shape="PULSE"), of(frequency=2e3, pulse_width=1e-4),
+     "pulse_width reads 5e-05 now, not 0.0001: a later setting moved it. Nothing more"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("name,panel,change,said", LIVE)
+async def test_no_level_goes_out_while_it_is_on(rig, name, panel, change, said):
+    async with rig() as r:
+        r.sim.panel_set("CH1", **panel)
+        await turned_on(r, "CH1")
+        if name == "not held":  # if it doesn't keep what's highlighted after all
+            r.tap.rewrite = lambda q: (lambda _: b"WIDT\n") if "HOLD" in q else None
+        found = await r.call("gen_configure", channel="CH1", **change)
+        assert (said in found.text) if found.error else (told(r) == said), found.text
+        if name == "not held":
+            return
+        assert not sent(r)
+        given = await r.call("gen_preview_set_live", channel="CH1", change=change)
+        assert (said in given.text) is (given.data["arguments"] is None), given.text
+        for how, why in (
+            (of(load=50), "for another load"),
+            (of(gated=True), "is Gated"),
+        ):
+            r.sim.panel_set("CH1", **how)  # not even what restores the levels' display
+            for more in ({}, of(phase=0.5)):
+                found = await r.call("gen_configure", channel="CH1", **more)
+                assert why in found.text and not sent(r), found.text
+
+
+CAVEAT = "A PA1011 amplifier on this output could give ten times these levels"
+FOUND = [of(gated=True), of(held=True), of(summed=True), of(harmonics=True)]
+FOUND += [of(mode="MOD"), of(unit="VRMS"), of(load=75), of(tracking="INVERTED")]
+FOUND += [of(inverted=True, offset=0.1), of(coupled={"phase"}), of(frequency=5e3)]
+FOUND += [of(amplitude=4.0), None]
+
+
+@pytest.mark.parametrize("pause", [False, True])
+@pytest.mark.parametrize("found", FOUND, ids=str)
+async def test_a_turn_on_goes_by_what_holds_after_its_pause(rig, found, pause):
+    async with rig() as r:
+        for name, volts in (("CH1", 10.0), ("CH2", 5.0)):  # both 10 Vpp when open
+            await r.call("gen_configure", channel=name, amplitude=volts, shape="square")
+        given = await approved(r, "output_on", timer_s=60)
+        assert CAVEAT in given["notes"][-1] and "levels, freq" not in str(given)
+        await r.call("gen_configure", channel="CH2", phase=0.0)  # right before it
+
+        def change(seconds=0.5):
+            r.clock.sleep(seconds)
+            if found and found.keys() & {"tracking", "coupled"}:
+                vars(r.sim).update(found)
+            elif found:
+                r.sim.panel_set("CH1", **found)
+
+        if pause:
+            r.app.drivers["gen"].sleep = change
+        else:
+            change(0)
+        sent(r)
+        answer = await r.call("gen_output_on", **given)
+        r.app.drivers["gen"].sleep = r.clock.sleep
+        assert answer.error is (found is not None), answer.text
+        assert told(r) == ("" if found else "ON; ON")
+        if found and not found.keys() & {"frequency", "amplitude"}:
+            again = await r.call("gen_preview_output_on")
+            assert again.data["arguments"] is None and again.data["blocked"], again.text
+        await r.wait(60)
+        assert not any(channel.on for channel in r.sim.channels.values())

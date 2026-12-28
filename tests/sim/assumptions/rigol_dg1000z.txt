@@ -1,0 +1,146 @@
+# What the simulator in src/beamfind/sim/rigol_dg1000z.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: PG is Rigol's DG1000Z
+# Programming Guide, PGB09106-1110, and UG the DG1000Z User's Guide. These owners measured
+# their own DG1022Z:
+# A, github.com/jonn26/ai-electronics-lab: firmware 03.01.12 over VXI-11.
+# B, github.com/Moore-Lab/xsphere-rigol-dg1022z: firmware 03.01.12 over USB.
+# C, github.com/Codeman-64/Rigol-DG1022Z-Control: firmware 00.01.12 over its network port.
+# None of them has a DG1032Z or a DG1062Z, so what isn't in the guides is a guess there.
+# What the simulator takes over from the Siglent's is in siglent_sdg.txt.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (PG p. 2-30),
+with the maker as Rigol Technologies, as B read it. Guess: all three models have A's and B's
+firmware. Not yet settled on the bench.
+
+Spelling: any case will do, and a shortened word needs all its capitals (PG p. 1-6). Without
+a channel's number a command is for CH1 (PG pp. 2-58 and 2-97). Not yet settled on the bench.
+
+Numbers: seven digits with an exponent, and 9.900000E+37 for High Z (PG p. 2-56). Not yet
+settled on the bench.
+
+A new waveform: B's gave no answer to a question 0.08 s after a new waveform, and did after
+0.35 s, also if the waveform was the same as before. A got its 1 for *OPC? at once. Guess: no
+question at all is answered for the whole 0.35 s, the harder of the two. Not yet settled on
+the bench.
+
+An ON or OFF behind a new waveform: A's ON right behind one acted. Guess: an OFF acts then
+too, and at once. Nobody has tried it. Not yet settled on the bench.
+
+The old signal: A's output, turned on right behind a new waveform and frequency, gave the old
+ones, while the answers and the panel had the new ones. With 0.5 s in between it was right.
+Guess: that goes for every setting, for 0.5 s from the last one, and then the new signal
+comes. A doesn't say whether it ever came by itself. The log has an "old" for it, with the
+signal from before. Not yet settled on the bench.
+untested: dg1000z-pause-before-on
+
+A setting in a hurry: nobody says that a DG1000Z loses one. Guess: it does, as an SDG2042X did
+(B in siglent_sdg.txt). What comes while another setting runs is lost without an error, an ON
+or OFF too, except behind a new waveform. The other side: each waits for its turn (loses =
+False). Not yet settled on the bench.
+untested: dg1000z-off-gap
+
+How long a setting runs: 80 ms, which is what B leaves behind each, and 0.35 s for a new
+waveform. B could send a new offset every 25 ms, so 80 ms is the harder side. *OPC? gives 1
+after that (PG p. 2-31). Not yet settled on the bench.
+
+A stuck USB port: guess: a read without an answer blocks it until it's opened again, as on the
+Siglent. A USBTMC clear helps too, as it did when an upload had blocked B's. Not yet settled
+on the bench.
+
+Errors: a command that isn't known puts -113 on the list, and a question takes one off (PG p.
+2-199). Guess: a value that isn't one gets the same error, an empty list gives 0,"No error",
+and the list has no end. A power cycle empties it (PG p. 2-199). What was clipped isn't there
+(B and C). Not yet settled on the bench.
+
+Unknown here: what Beamfind never sends, such as :APPLy as a setting, *RST and *CLS (PG
+pp. 2-78, 2-34 and 2-29). It does nothing and gets the error. Not yet settled on the bench.
+
+The waveform in one answer: :APPLy? has the name, frequency, amplitude, offset and phase in
+quotes, with DEF for what the waveform hasn't got (PG p. 2-72). Guess: DC has only the
+offset, and noise the two levels. :FUNCtion? has SQU for a square (PG p. 2-109). Guess: a
+pulse is PULS there, though :APPLy? has PULSE. Not yet settled on the bench.
+
+Levels: it keeps them for the open output and shows them at the load, so a new load changes
+every one that's shown (UG p. 2-88). The load goes from 1 ohm to 10 kohm in whole ohms, or is
+High Z (PG p. 2-56). It starts with High Z (PG p. 5-10). Not yet settled on the bench.
+
+The three steps: at 50 ohms the amplitude goes to 10 Vpp up to 10 MHz, 5 Vpp up to 30 MHz and
+2.5 Vpp above, and the peak to 5 V at any frequency (UG p. 5-3). Open, that's twice as much,
+as B's 20 Vpp and UG p. 2-19 have it. The least is 2 mVpp open (PG p. 2-182) and 1 mVpp at 50
+ohms (UG p. 5-3). Its steps are 0.1 mVpp or four digits (UG p. 5-3). Guess: an amplitude is
+rounded to them, whichever is more, and no other level is. Not yet settled on the bench.
+untested: dg1000z-level-steps
+
+What's too high: it takes the nearest that it can do (PG pp. 2-97, 2-182 and 2-185) without an
+error (B and C). The amplitude is limited by the load and the frequency, and the offset by
+what the amplitude leaves, so a higher amplitude moves the offset. An offset that no longer
+fits then goes to the upper limit (PG p. 2-185), so one below zero changes its sign. An offset
+that's asked for and too low goes to the lower one. A level or a frequency that was clipped
+stays so. Guess: the high and the low level keep each other, 2 mV apart at least.
+Not yet settled on the bench.
+
+The other limits: the frequency of each waveform (PG p. 2-67), a pulse's width from 16 ns to
+the period less 32 ns (PG p. 2-159), its edges from 10 ns to 0.625 of the width (PG p. 2-157)
+and a square's duty cycle from 0.01 to 99.99 % (UG p. 5-2). Guess: a square's high and low part
+are 16 ns at least, and a stored waveform's frequency isn't limited by the model here. A pulse
+can have 25 MHz (UG p. 5-1), where 32 ns less leave nothing. Guess: 16 ns go there all the
+same. Not yet settled on the bench.
+untested: dg1000z-fast-pulse
+
+A pulse's width and duty cycle: one is highlighted, by the factory the duty cycle, and
+:PULSe:HOLD? says which (PG p. 2-157). Guess, by that name: the highlighted one stays as the
+frequency changes. The guide only says that the other one changes with the period (PG p.
+2-156). Not yet settled on the bench.
+
+DC: from -10 to 10 V open (UG p. 2-19). Guess: it has an offset of its own, as the Siglent, and
+an amplitude, high or low level for it does nothing. Not yet settled on the bench.
+
+Units: the amplitude is read and set in Vpp or Vrms (PG p. 2-187), also in :APPLy?. dBm isn't
+modelled: a setting gets the error. Not yet settled on the bench.
+
+Polarity: the answers are NORMAL and INVERTED, and the offset stays (PG p. 2-58, UG p. 2-87).
+Not yet settled on the bench.
+untested: dg1000z-inverted-offset
+
+A new range: B's output fell to 0 V for 23 to 43 ms whenever the offset passed about 2 V, or
+the amplitude something between 0.01 and 0.6 Vpp. Once it went to -10 V in between, which
+isn't modelled. Guess: it takes 40 ms, at 2 V and 0.1 Vpp of the open output. Not yet settled
+on the bench.
+
+Range hold: set at the panel only, and :VOLTage:RANGe:AUTO? says OFF (PG p. 2-186). The signal
+doesn't drop then. B's clipped its levels to the range it was in, and went to -13.3 V for a
+quarter of a second at a new waveform. Neither is modelled. Not yet settled on the bench.
+
+Gated output: set at the panel only. A signal at the back then controls the output (PG p.
+2-57). With a negative gate it's there while that signal is low (PG p. 2-55), so with nothing
+connected too. Guess: the gate alone decides, so the signal can be there while the switch
+reads OFF. The guide doesn't say which of the two wins. Not yet settled on the bench.
+untested: dg1000z-gated-unknown
+
+The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
+What it makes of the signal isn't modelled. Not yet settled on the bench.
+
+Modes, harmonics and SUM: a modulation, a sweep, a burst, harmonics and SUM are set at the
+panel only, and the question for each gives ON or OFF (PG pp. 2-86, 2-113, 2-152, 2-162 and
+2-167). Guess: a new waveform doesn't end them, and nothing else shows them. What they make of
+the signal isn't modelled, but at_socket has them too. Not yet settled on the bench.
+
+Tracking: CH2 takes over CH1's settings, and then what changes there, all but the switch (PG p.
+2-180). The answer is ON, OFF or INVERTED, for both channels. That CH2's signal is turned over
+with INVERTED isn't modelled. Not yet settled on the bench.
+
+Coupling: a new frequency, phase or amplitude on either channel goes to the other one, and
+:COUPling? has a word for each (PG p. 2-22). Guess: with a ratio of 1, and for a pulse and DC
+too, where the guide has no coupling (PG p. 2-9). Not yet settled on the bench.
+
+Overload: too high a voltage from outside turns the output off (UG p. 1-6), and no answer says
+so. Not yet settled on the bench.
+
+The keys: an Output key turns its output on or off (UG p. 1-6). Guess: also while a program
+talks to it, which is the easier side: C's keys were locked then until Help was pressed. Not
+yet settled on the bench.
+
+Mains: after a power cycle the outputs are off. With LAST the settings are back, else they're
+the factory's: a sine of 1 kHz, 5 Vpp and High Z (PG pp. 2-201 and 5-10). It answers at once,
+which is the easier side. Not yet settled on the bench.

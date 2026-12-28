@@ -153,7 +153,7 @@ def find_usbtmc(
     dev_root: Path = Path("/dev"),
 ) -> DeviceNode | None:
     """The usbtmc node of the one device with this VID, any of these PIDs, and this
-    serial number.
+    serial number. A PID can have a VID of its own in front (``f4ec:1430``).
 
     IDs compare case-insensitively, the serial as ``serial_matches`` does;
     ``usb_serial=None`` matches any serial. Returns None if nothing matches; raises
@@ -161,16 +161,15 @@ def find_usbtmc(
     them is ambiguous too).
     """
     pids = _pid_tuple(pids)
-    wanted_vid = vid.strip().lower()
-    wanted_pids = {pid.strip().lower() for pid in pids}
+    wanted = {_with_vid(vid, pid) for pid in pids}
     matches = []
     for entry in _usbtmc_entries(sysfs_root):
         usb_device = (entry / "device").resolve().parent
         found_vid = _read_attribute(usb_device / "idVendor")
         found_pid = _read_attribute(usb_device / "idProduct")
-        if found_vid is None or found_vid.lower() != wanted_vid:
+        if found_vid is None or found_pid is None:
             continue
-        if found_pid is None or found_pid.lower() not in wanted_pids:
+        if _with_vid(found_vid, found_pid) not in wanted:
             continue
         found_serial = _read_attribute(usb_device / "serial")
         if usb_serial is not None and not serial_matches(found_serial, usb_serial):
@@ -200,6 +199,12 @@ def _pid_tuple(pids: Iterable[str]) -> tuple[str, ...]:
             f"pids is a collection of product IDs, not one string: {pids!r}"
         )
     return tuple(pids)
+
+
+def _with_vid(vid: str, pid: str) -> str:
+    """Both IDs as ``f4ec:1430``. A ``pid`` like that already has its own."""
+    ids = pid if ":" in pid else f"{vid.strip()}:{pid.strip()}"
+    return ids.strip().lower()
 
 
 def _ids(vid: str, pids: tuple[str, ...]) -> str:

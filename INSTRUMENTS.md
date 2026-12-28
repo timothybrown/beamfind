@@ -81,6 +81,20 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
 
+### Siglent SPD3303X (`siglent_spd` driver)
+
+**We haven't tested this driver on a real supply yet.** Its commands are from Siglent's quick start. It connects over USB, not by its network port. [Its page](guide/siglent-spd3303x.md) says how to use it, why to look at its lights or a meter after a turn-off, and what to watch with a battery.
+
+| Model | CH1 and CH2 (each) | CH3 | USB ID | Bench-checked firmware |
+|---|---|---|---|---|
+| `SPD3303X`, `SPD3303X-E` | 32 V, 3.2 A | 2.5, 3.3 or 5 V, 3.2 A | `f4ec:1430` or `0483:7540` <!-- untested: spd-usb-ids --> | — |
+
+The ratings come from Siglent's quick start (EN_02A, pp. 12 and 13). **Not supported:** series and parallel, the supply's own timer, and the SPD3303C, SPD1168X, SPD1305X and the RS PRO and Teledyne LeCroy supplies that look the same.
+
+- **CH3 can't be read.** Beamfind never turns it on. A stop of CH1 and CH2 turns it off too.
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/siglent-spd3303x.md) with Claude.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
@@ -308,6 +322,22 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
 - **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
+### Keithley 2000 (`keithley2000` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| Keithley 2000 | A USB-serial cable and a straight cable to its RS-232 port | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| The same over GPIB | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | The same | — |
+
+**We haven't tested this driver on a real meter yet.** Its commands come from Keithley's manual. We aren't sure yet whether a real one knows the command that asks for a new reading. If it doesn't, a reading ends with an error and gives no number. <!-- untested: k2000-fresh --> Claude adds it with you, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/keithley-2000.md) says what to look out for, and the [bench sheet](bench-sheets/meter-2000.md) would confirm it.
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting goes out and no reading is taken.
+- **A lead in the AMPS jack probably conducts to the front LO in every function.** Take it out before you measure voltage. <!-- untested: k2000-amps-jack -->
+- **A fresh reading takes a second or more,** since Beamfind first throws away what's older than the call, also in the meter's filter. <!-- untested: k2000-filter-count -->
+- **Over GPIB only the LOCAL key gives the panel back.** Over RS-232 it stays in use.
+- **A scanner card's relays are the user's.** During a scan Beamfind gives only the meter's status, and while a channel is closed it doesn't change the function. <!-- untested: k2000-card-partner -->
+- **Not supported:** the 2010 and the 2015, and also the 2001, 2002 and 2700.
+
 ### HP 3456A (`hp3456a` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |
@@ -315,6 +345,26 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 | HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts and ohms, from its manual | — |
 
 **Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. Nobody has checked ohms, AC, overload or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
+
+### Keithley 197 and 175 (`keithley197` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| 197, 197A with the Model 1973 or 1972 interface | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in every function, and range, REL and dB in volts and ohms, from its manual | Tried on one 197A. It can't report its firmware |
+| 175, 175A with the Model 1753 interface | The same | The same | — |
+
+### Keithley 195 and 195A (`keithley195` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| 195, 195A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO in volts and ohms, from its manual | — |
+
+**Tried on one real 197A so far** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC amps Beamfind only listened, as it should. So a 197 and a 197A are confirmed. Nobody has tried a 175, 195 or 195A. We aren't sure yet whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> Claude adds one with you, and for those three asks whether you accept that (`unconfirmed = true`). [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
+
+- **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
+- **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.
+- **These meters give no serial number and no firmware,** so one report confirms a model on all of them.
+- **Not supported:** the 197's data logger, the 195A's buffer and temperature, and the 192, 193, 196 and 199.
 
 ## Counters
 
@@ -368,6 +418,20 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 - **Aux In/Out and 10 MHz In/Out on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
 - **Its USB IDs are from owners.** Nobody has told us which model has which, so Beamfind goes by the name that the generator gives.
 - **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
+
+### Rigol DG1000Z (`rigol_dg1000z` driver)
+
+| Model | Switchable outputs | Sine up to | USB ID | Bench-checked firmware |
+|---|---|---:|---|---|
+| `DG1022Z`, `DG1032Z`, `DG1062Z` | CH1, CH2 | 25, 30 and 60 MHz | `1ab1:0642` | — |
+
+**We haven't tested this driver on a real generator yet.** Its commands come from Rigol's programming guide, its turn-off included. We aren't sure yet whether it takes a turn-off right behind a new waveform, and whether one stops an output that's gated. Claude adds it with you by its own network port or over USB, and asks whether you accept that (`unconfirmed = true`). You approve every turn-on. [Its page](guide/rigol-dg1000z.md) says what it can do and how to stop it, and the [bench sheet](bench-sheets/rigol-dg1000z.md) would confirm it.
+
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC. The waveform and the levels change only while the channel is off.
+- **While tracking or a coupling is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
+- **The three sockets on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
+- **What we know from owners** is all from the DG1022Z.
+- **Not supported:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG800 and the DG900.
 
 ## Electronic loads
 

@@ -1,0 +1,209 @@
+{
+  "model": "keithley197",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "1973-901-01",
+  "notes": "<unit>_measure sends these codes together, in one message that ends in X. None goes out by itself as a direct command. The function is a button on the panel, and no code changes it. <unit>_read takes a reading and sends no setting.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "U0X",
+      "page": "4-7",
+      "group": "Status word",
+      "description": "Asks for the status word, which the meter's next message is, once. It begins with the model number and has the function, the range, REL and the trigger. It changes no setting, but the meter goes to remote.",
+      "pattern": "U0X",
+      "query": {
+        "wire": "U0X",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"keithley197": ["U0X"], "keithley175": {"U0X": "1753-901-01 p. 3-11"}},
+        "verified_by_profile": {"keithley197": {"U0X": "2026-12-27 bench, a 197A, whose firmware is not reported"}}
+      }
+    },
+    {
+      "id": "code.r0",
+      "header": "R0",
+      "page": "4-5",
+      "group": "Range",
+      "description": "Autorange in volts or ohms.",
+      "pattern": "R0",
+      "set": {
+        "wire": "R0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R0"], "keithley175": {"R0": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.r1",
+      "header": "R1",
+      "page": "4-5",
+      "group": "Range",
+      "description": "The 200 mV or 200 ohm range.",
+      "pattern": "R1",
+      "set": {
+        "wire": "R1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R1"], "keithley175": {"R1": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.r2",
+      "header": "R2",
+      "page": "4-5",
+      "group": "Range",
+      "description": "The 2 V or 2 kilohm range.",
+      "pattern": "R2",
+      "set": {
+        "wire": "R2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R2"], "keithley175": {"R2": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.r3",
+      "header": "R3",
+      "page": "4-5",
+      "group": "Range",
+      "description": "The 20 V or 20 kilohm range.",
+      "pattern": "R3",
+      "set": {
+        "wire": "R3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R3"], "keithley175": {"R3": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.r4",
+      "header": "R4",
+      "page": "4-5",
+      "group": "Range",
+      "description": "The 200 V or 200 kilohm range.",
+      "pattern": "R4",
+      "set": {
+        "wire": "R4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R4"], "keithley175": {"R4": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.r5",
+      "header": "R5",
+      "page": "4-5",
+      "group": "Range",
+      "description": "The 1000 V range (750 V in AC), or the megohm ranges, among which the meter chooses.",
+      "pattern": "R5",
+      "set": {
+        "wire": "R5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["R5"], "keithley175": {"R5": "1753-901-01 p. 3-9"}}
+      }
+    },
+    {
+      "id": "code.z0",
+      "header": "Z0",
+      "page": "4-6",
+      "group": "Relative",
+      "description": "REL off.",
+      "pattern": "Z0",
+      "set": {
+        "wire": "Z0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["Z0"], "keithley175": {"Z0": "1753-901-01 p. 3-10"}}
+      }
+    },
+    {
+      "id": "code.z1",
+      "header": "Z1",
+      "page": "4-6",
+      "group": "Relative",
+      "description": "REL on: later readings are the difference from a stored baseline.",
+      "pattern": "Z1",
+      "set": {
+        "wire": "Z1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["Z1"], "keithley175": {"Z1": "1753-901-01 p. 3-10"}}
+      }
+    },
+    {
+      "id": "code.d0",
+      "header": "D0",
+      "page": "4-4",
+      "group": "dB",
+      "description": "dB off.",
+      "pattern": "D0",
+      "set": {
+        "wire": "D0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["D0"], "keithley175": {"D0": "1753-901-01 p. 3-10"}}
+      }
+    },
+    {
+      "id": "code.d1",
+      "header": "D1",
+      "page": "4-4",
+      "group": "dB",
+      "description": "dB on. Only in DC or AC volts.",
+      "pattern": "D1",
+      "set": {
+        "wire": "D1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["D1"], "keithley175": {"D1": "1753-901-01 p. 3-10"}}
+      }
+    },
+    {
+      "id": "code.g0",
+      "header": "G0",
+      "page": "4-10",
+      "group": "Data format",
+      "description": "Readings and the status word with their prefix.",
+      "pattern": "G0",
+      "set": {
+        "wire": "G0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["G0"], "keithley175": {"G0": "1753-901-01 p. 3-14"}}
+      }
+    },
+    {
+      "id": "code.t0",
+      "header": "T0",
+      "page": "4-6",
+      "group": "Trigger",
+      "description": "Continuous on talk: being asked to talk starts one reading after the other. The meter wakes up in it.",
+      "pattern": "T0",
+      "set": {
+        "wire": "T0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["T0"], "keithley175": {"T0": "1753-901-01 p. 3-11"}}
+      }
+    },
+    {
+      "id": "code.x",
+      "header": "X",
+      "page": "4-4",
+      "group": "Execute",
+      "description": "Carries out the commands before it.",
+      "pattern": "X",
+      "set": {
+        "wire": "X",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley197": ["X"], "keithley175": {"X": "1753-901-01 p. 3-10"}}
+      }
+    }
+  ]
+}

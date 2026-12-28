@@ -23,12 +23,14 @@ import pytest
 from beamfind import cli, daemon, doctor, setup_tools
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.keysight34461a import Keysight34461A
+from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
 from beamfind.instruments.rigol_dho800 import RigolDHO800
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.instruments.siglent_sdg import SiglentSDG
 from beamfind.instruments.siglent_sdm import SiglentSDM
 from beamfind.instruments.siglent_sds import SiglentSDS
+from beamfind.instruments.siglent_spd import SiglentSPD
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
@@ -254,25 +256,28 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         Keysight34461A,
         RigolDP800,
         RigolDS1000Z,
+        RigolDG1000Z,
         RigolDHO800,
         SiglentSDG,
         SiglentSDM,
         SiglentSDS,
+        SiglentSPD,
         TekAFGFamily,
         TekAFG3000,
         TekMSO2000Family,
         TekTDS2000,
     )
-    known = [(cls.vid, cls) for cls in families]
-    for vid, cls in [*known, ("1ab1", Keithley2230)]:
-        for pid in cls.pids():
-            ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'
-            start = 'ACTION=="add|change", SUBSYSTEM=="usb'
-            line = f'{start}misc", KERNEL=="usbtmc*", {ids}, {node}'
-            expected += [line] * (line not in expected)  # two drivers can share an ID
-            if cls is TekMSO2000Family:
-                device = f'{start}", ENV{{DEVTYPE}}=="usb_device", '
-                expected.append(f"{device}{ids.replace('ATTRS', 'ATTR')}, {reset}")
+    known = [(cls.vid, pid, cls) for cls in families for pid in cls.pids()]
+    known += [("1ab1", pid, Keithley2230) for pid in Keithley2230.pids()]
+    known += [("0483", "7540", SiglentSPD)]  # its second pair
+    for vid, pid, cls in known:
+        ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'
+        start = 'ACTION=="add|change", SUBSYSTEM=="usb'
+        line = f'{start}misc", KERNEL=="usbtmc*", {ids}, {node}'
+        expected += [line] * (line not in expected)  # two drivers can share an ID
+        if cls is TekMSO2000Family:
+            device = f'{start}", ENV{{DEVTYPE}}=="usb_device", '
+            expected.append(f"{device}{ids.replace('ATTRS', 'ATTR')}, {reset}")
     lines = [line for line in out.splitlines() if not line.startswith("#")]
     assert sorted(lines) == sorted(expected)
     if match and "serial" in match:  # it still finds the cable

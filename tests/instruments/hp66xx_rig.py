@@ -1,22 +1,17 @@
 """The service with one simulated HP 66xx behind an adapter, and a person at the bench."""
 
-import contextlib
 from collections import Counter
 from contextlib import asynccontextmanager
 
-import supply_check
 from hp66xx_log import HPLog
 
 from beamfind import app as app_module
-from beamfind import daemon
 from beamfind.instruments.hp66xx import HP66xx
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.hp66xx import SimHP66xx
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from tests.conftest import FakeClock
-from tests.instruments.korad_rig import Rig
-from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle
+from tests.instruments.korad_rig import Rig, supply_served
 
 LINK, ADAPTER = "gpib0,5", "0123456789ABCDEF"
 BENCH = f"""
@@ -67,6 +62,7 @@ class HPRig(Rig):
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.sent, self.lose, self.odd = [], [], []
         self.behind, self.act, self.place = [], None, "at once"
+        self.in_pause = self.in_silence = None
         run = sim._command
 
         def command(text):
@@ -85,10 +81,6 @@ class HPRig(Rig):
 
         sim._command = command
 
-    @property
-    def texts(self):
-        return [text for _, text in self.sent]
-
 
 @asynccontextmanager
 async def hp66xx_rig(tmp_path, monkeypatch, *, bench=BENCH, **how):
@@ -96,38 +88,20 @@ async def hp66xx_rig(tmp_path, monkeypatch, *, bench=BENCH, **how):
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimHP66xx(clock=clock.monotonic, **how)
-    # The supply check judges what was done as this ends, with its tables for this model.
-    tables = supply_check.TABLES[sim.model.removesuffix("A")]
-    for table, its_own in tables.items():
-        monkeypatch.setattr(supply_check, table, its_own)
     says = SimAnswerer({b"*IDN?\n": f"ACME,GPIB adapter,{ADAPTER},1.0\n".encode()})
     server = SimGateway(
         {"inst0": says, LINK: sim}, clock=clock.monotonic, sleep=clock.sleep
     )
     log = HPLog(sim, "psu", server=server, link=LINK, wall=clock.wall)
-    app = daemon.build_app(
-        write_bench(tmp_path, bench),
-        drivers_dir=tmp_path / "drivers",
-        simulate=True,
-        sims={"psu": server},
-        monotonic=clock.monotonic,
-        boot=clock.monotonic,
-        sleep=clock.sleep,
-        wall=clock.wall,
-        hand_back_poll_s=None,
-    )
-    attach = app._attach_drivers
-    monkeypatch.setattr(app, "_attach_drivers", lambda: (attach(), log.watch(app)))
-    sessions = new_session(), new_session("session B")
-    async with contextlib.AsyncExitStack() as stack:
-        await stack.enter_async_context(running(app, *sessions))
-        clients = [
-            await stack.enter_async_context(connected(app, "legacy", one))
-            for one in sessions
-        ]
-        await settle(app)
-        people = [*zip(sessions, clients, strict=True)]
-        yield HPRig(app, sim, clock, people, log, server)
+    model = sim.model.removesuffix("A")
+
+    def rig(app, people):
+        return HPRig(app, sim, clock, people, log, server)
+
+    async with supply_served(
+        tmp_path, monkeypatch, bench, server, log, clock, model=model, rig=rig
+    ) as r:
+        yield r
     findings = [*log.check(), *astray(log)]
     if sim.harmed:
         findings.append("a battery was shorted by the over-voltage shutoff")

@@ -11,6 +11,7 @@ import pytest
 from sdg_log import SDGLog
 
 from beamfind import daemon
+from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
 from beamfind.transports.base import NotSent
@@ -509,18 +510,25 @@ async def test_an_old_off_is_never_shown_as_a_new_one(
         await r.call("bench_status")
 
 
+FAMILIES = [
+    ("siglent_sdg", SimSiglentSDG, "SDG1032X", "f4ec", "ee38"),
+    ("rigol_dg1000z", SimRigolDG1000Z, "DG1032Z", "1ab1", "0642"),
+]
+
+
 @pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize("driver,simulator,model,vid,pid", FAMILIES)
 async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
-    tmp_path, monkeypatch, port
+    tmp_path, monkeypatch, port, driver, simulator, model, vid, pid
 ):
-    """By USB, any model can have any of the three IDs."""
-    behind = on_a_port(FakeClock(), "1234567", partial(SimSiglentSDG, "SDG1032X"))
+    """By USB, any Siglent can have any of its three IDs."""
+    behind = on_a_port(FakeClock(), "1234567", partial(simulator, model))
     bus, sim = Bus(tmp_path, monkeypatch), behind.meter.sim
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = bus.root
         if port == "usb":
-            sim = SimSiglentSDG("SDG1032X", clock=count().__next__)
-            bus.plug(0, "2-1", sim, vid="f4ec", pid="ee38", serial="A1")
+            sim = simulator(model, clock=count().__next__)
+            bus.plug(0, "2-1", sim, vid=vid, pid=pid, serial="A1")
             [asked] = await identify(client, "2-1")
         else:
             reachable(monkeypatch, behind, app)
@@ -528,12 +536,12 @@ async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
             [way] = [
                 row
                 for row in rows
-                if row["driver"] == "siglent_sdg" and row["connects_by"] == "network"
+                if row["driver"] == driver and row["connects_by"] == "network"
             ]
-            call = {"address": ADDRESS, "driver": "siglent_sdg"}
+            call = {"address": ADDRESS, "driver": driver}
             call |= {name: way[name] for name in ("sends", "note")}
             asked = edited(await client.call_tool("bench_identify_network", call))
-        assert asked["outcome"] == "identified" and "SDG1032X" in asked["model"], asked
+        assert asked["outcome"] == "identified" and model in asked["model"], asked
         assert "nobody has confirmed" in str(asked["notes"])
         range_ = {"high": 1, "low": -1, "load": "high_z"}
         entry = asked["add"] | {"wiring_date": "2026-12-27"}

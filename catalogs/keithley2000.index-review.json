@@ -1,0 +1,17 @@
+{
+  "alphabetical": 220,
+  "group_tables": 220,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from the text of Keithley's Model 2000 Multimeter User's Manual, 2000-900-01 Rev. F (April 1999): the common commands on p. 4-39, the signal oriented ones on pp. 5-3 to 5-6 and tables 5-2 to 5-11, each with the page where its own description stands. A script wrote the files.",
+    "headers": "As the tables print them, without the number 1 that SENSe, CALCulate, LIMit, WINDow, RJUNction and SEQuence can have, and without the colon in front. TRACe can be written DATA too. CONFigure and MEASure stand once for each function.",
+    "fresh": "DATA:FRESh? is in no table of this manual. P. 5-4 names it, and the page given is that one. The 2010's manual (2010-900-01 Rev. E, p. 5-38) and the 2015's (p. 2-56) describe it.",
+    "discrepancies": "Table 5-6 gives 0 to 101e6 ohms for 4-wire ohms and p. 5-41 120e6, and table 5-11 mixes up the limits of the two dB and dBm references. The units of DC volts' references stand only in table 5-11 (p. 5-19).",
+    "models": "The 2010 and the 2015 have commands of their own, and aren't in this catalog."
+  }
+}

@@ -1,5 +1,5 @@
-"""What the drivers of the 34461A, the 34401A and Siglent's SDM share: the guard that keeps
-them out of current, the readings, the settings and what frames each call.
+"""What the drivers of the 34461A, the 34401A, Siglent's SDM and the Keithley 2000 share: the
+guard that keeps them out of current, the readings, the settings and what frames each call.
 
 **Beamfind has no command that puts such a meter into a current function. It sends no
 setting and starts no measurement when the meter's last answer is current.** Either may
@@ -228,7 +228,7 @@ def _differences(old: Settings, new: Settings) -> list[str]:
     if differs("function"):
         names = ["function"]
     else:
-        names = [name for name in Settings.model_fields if differs(name)]
+        names = [name for name in type(new).model_fields if differs(name)]
         if old.autorange or new.autorange:
             names = [name for name in names if name != "range"]
         if old.auto_delay and new.auto_delay:  # it follows the range
@@ -247,8 +247,11 @@ class NoCurrentMeter(MeterDriver):
     # Each speed it takes, in power line cycles, and its steps there as a part of the range.
     # None is for one whose steps aren't known.
     resolution: Mapping[float, float | None] = _RESOLUTION
-    gates: Sequence[float] = (0.01, 0.1, 1)  # p. 333. It would round another one.
+    # p. 333. It would round another one. Empty for one that takes any.
+    gates: Sequence[float] = (0.01, 0.1, 1)
     rear: ClassVar[bool] = True  # whether it has a Front/Rear switch
+    # What it answers for each position.
+    sides: ClassVar[Mapping[str, str]] = {"FRON": "front", "REAR": "rear"}
     error_list: ClassVar[bool] = True  # whether it has one that can be read
     continuity_open: ClassVar[str] = "1 kohm"  # the fixed range of continuity (p. 242)
     # A name of ``functions`` as it's sent, if it's another. It may read back either way.
@@ -262,7 +265,20 @@ class NoCurrentMeter(MeterDriver):
     )
     diode_open: ClassVar[str]  # the voltage that the diode test shows as an overload
     pulse: ClassVar[str]  # what the VM Comp connector gives
+    pulse_from: ClassVar[str] = "VM Comp connector"
     jack_conducts: ClassVar[str]  # what a lead in the amps jack may do
+
+    # What ``trigger`` "immediate" sets, in order.
+    immediate: ClassVar[Sequence[tuple[str, str | float]]] = (
+        ("trigger.source", "IMM"),
+        ("trigger.count", 1),
+        ("sample.count", 1),
+        ("trigger.delay.auto", "ON"),
+    )
+    # A family with more settings has its own.
+    settings_type: ClassVar[type[Settings]] = Settings
+    status_type: ClassVar[type[StatusResult]] = StatusResult
+    configured_type: ClassVar[type[ConfigureResult]] = ConfigureResult
 
     @abstractmethod
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
@@ -343,7 +359,7 @@ class NoCurrentMeter(MeterDriver):
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         timed = form.wire in ("FREQuency:APERture", "PERiod:APERture")
-        if timed and args.get("value") not in self.gates:
+        if timed and self.gates and args.get("value") not in self.gates:
             gates = listed((f"{gate:g}" for gate in self.gates), "or")
             raise ToolError(f"The gate time can be {gates} second", unit=self.unit.name)
         if form.wire == "FUNCtion" and args.get("value") not in {
@@ -364,7 +380,7 @@ class NoCurrentMeter(MeterDriver):
         side = ctx.query("terminals").strip() if self.rear else ""
         now: dict[str, Any] = {
             "function": function,
-            "terminals": {"FRON": "front", "REAR": "rear"}.get(side),
+            "terminals": self.sides.get(side),
             "trigger_source": ctx.query("trigger.source").strip() or None,
             "trigger_count": number("trigger.count"),
             "samples": number("sample.count"),
@@ -374,7 +390,7 @@ class NoCurrentMeter(MeterDriver):
         now |= self._scaling(ctx)
         kind = (self.functions | CURRENT).get(function or "")
         if kind is None:
-            return Settings(**now)
+            return self.settings_type(**now)
         if kind.ranges is not None:
             now["range"] = number(f"{kind.ranges}.range")
             now["autorange"] = _switch(ctx.query(f"{kind.ranges}.range.auto"))
@@ -389,7 +405,7 @@ class NoCurrentMeter(MeterDriver):
             now["unit"] = {"C": "°C", "F": "°F", "K": "K"}.get(unit)
         if now["scaling"] != "off":
             now["unit"] = now["scaling"]
-        return Settings(**now)
+        return self.settings_type(**now)
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         self._seen = self._settings(ctx)
@@ -498,10 +514,8 @@ class NoCurrentMeter(MeterDriver):
 
     # Measuring
 
-    def _check_ready(self, now: Settings) -> None:
-        """Refuse a fresh reading that might never come (pp. 302 and 425 to 431), or that
-        would change what the meter subtracts (pp. 222 and 373)."""
-        unit = self.unit.name
+    def _waits(self, now: Settings) -> list[str]:
+        """Why a fresh reading might never come (pp. 302 and 425 to 431)."""
 
         def shown(value: float | None) -> str:
             if value == _TOO_FAR:
@@ -518,7 +532,13 @@ class NoCurrentMeter(MeterDriver):
         slow = now.delay_s is None or now.delay_s > _LONGEST_DELAY_S
         if not now.auto_delay and slow:
             waits.append(f"trigger delay in seconds is {shown(now.delay_s)}")
-        if waits:
+        return waits
+
+    def _check_ready(self, now: Settings) -> None:
+        """Refuse a fresh reading that might never come, or that would change what the
+        meter subtracts (pp. 222 and 373)."""
+        unit = self.unit.name
+        if waits := self._waits(now):
             raise ToolError(
                 "Beamfind started no measurement, since the meter isn't set for one"
                 f" immediate reading: its {listed(waits)}.",
@@ -541,12 +561,17 @@ class NoCurrentMeter(MeterDriver):
                 )
 
     def _measure(self, ctx: SequenceContext, now: Settings, index: int) -> str:
-        """The one place that sends ``READ?``."""
+        """The one place that asks for a fresh reading."""
         if now.function in self.functions:  # or else the guard says why not
             self._check_ready(now)
         ctx.check_cancelled()
         if self._guard(ctx, begun=index > 1) != now.function:
             raise ConfigurationChanged("The meter's function changed.")
+        return self._fresh(ctx, now, index)
+
+    def _fresh(self, ctx: SequenceContext, now: Settings, index: int) -> str:
+        """A reading that began after this call did, or for a later sample after the one
+        before it."""
         return ctx.query("read")
 
     def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
@@ -692,7 +717,7 @@ class NoCurrentMeter(MeterDriver):
         for note in self._state_notes(now):
             ctx.note(note)
         ctx.note(
-            f"The rear VM Comp connector ({self.unit.wiring['vm_comp']}) gives a"
+            f"The rear {self.pulse_from} ({self.unit.wiring['vm_comp']}) gives a"
             f" {self.pulse} pulse after each measurement, the panel's own ones too."
         )
         if self.last_sample and self.last_sample[0].modifiers != 0:
@@ -707,7 +732,7 @@ class NoCurrentMeter(MeterDriver):
             )
         model, firmware = status_identity(unit.identity)
         hold = ctx.remote_hold()
-        result = StatusResult(
+        result = self.status_type(
             model=model,
             firmware=firmware,
             serial=unit.identity.serial if unit.identity else None,
@@ -751,18 +776,13 @@ class NoCurrentMeter(MeterDriver):
                 raise refuse(f"nplc can be {known}.")
             steps.append((f"{kind.ranges}.nplc", args.nplc))
         if args.trigger is not None:
-            steps += [
-                ("trigger.source", "IMM"),
-                ("trigger.count", 1),
-                ("sample.count", 1),
-                ("trigger.delay.auto", "ON"),
-            ]
+            steps += self.immediate
         return steps
 
     def _reads_as(self, reply: str, sent: str | float) -> bool:
         if isinstance(sent, str):
             said = self._own_name(reply.strip().strip('"'))
-            return said == {"ON": "1"}.get(sent, self._own_name(sent))
+            return said == {"ON": "1", "OFF": "0"}.get(sent, self._own_name(sent))
         value = _number(reply)
         return value is not None and math.isclose(value, sent, rel_tol=1e-6)
 
@@ -792,7 +812,7 @@ class NoCurrentMeter(MeterDriver):
                     f"{stopped or ''} The meter's function is now {where}. The last"
                     " setting may have reached it in current."
                 )
-        return ConfigureResult(
+        return self.configured_type(
             before=before,
             after=after,
             sent=sent,

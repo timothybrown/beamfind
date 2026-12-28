@@ -13,6 +13,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
 | [hp66xx.md](hp66xx.md) | HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C, behind a network adapter | 15 min | 35 min | A 10 Ω resistor that takes 5 W |
 | [korad-ka3005p.md](korad-ka3005p.md) | Korad KA3003P, KA3005P and KA6003P, RND 320-KA3005P, Tenma 72-2535 and 72-2540 | 15 min | 35 min | A multimeter |
+| [siglent-spd3303x.md](siglent-spd3303x.md) | Siglent SPD3303X and SPD3303X-E | 15 min | 45 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus scopes | 15 min | 40 min | A probe |
@@ -23,16 +24,19 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [meter34461a.md](meter34461a.md) | Keysight 34461A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter-sdm.md](meter-sdm.md) | Siglent SDM3045X, SDM3055 and SDM3065X, also with a scanner card | 15 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter34401a.md](meter34401a.md) | HP 34401A, behind a network adapter or on a serial cable | 20 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor, an LED; for part 4 a second meter |
+| [meter-2000.md](meter-2000.md) | Keithley 2000, on a serial cable or behind a network adapter | 15 min | 40 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor; for step 15 a second meter |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A supply or a battery, clip leads, a 1 kΩ resistor |
+| [meter-keithley.md](meter-keithley.md) | Keithley 197, 197A, 175, 175A, 195 and 195A, behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor |
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [siglent-sdg.md](siglent-sdg.md) | Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X generators | 15 min | 40 min | A scope, two BNC cables |
+| [rigol-dg1000z.md](rigol-dg1000z.md) | Rigol DG1022Z, DG1032Z and DG1062Z generators | 15 min | 65 min | A scope, two BNC cables; for step 18 a signal of 3.3 to 5 V, if you have one |
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 | [bk-8500.md](bk-8500.md) | BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+ loads | 15 min | 40 min | A bench supply with a current limit, a multimeter |
 
 The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
 
-**Most sheets haven't been run on a real instrument yet.** On our own bench we've run the [TDS 784C's](scope-tds.md) (2026-12-25), all but Force Trig at the panel, and the [2465B's](scope-2465b.md) (2026-12-26). Of the [supply's](supply.md) we've run parts 1 to 3 on a Keithley 2230-30-1: every step matched, though nobody looked at the display at two of them.
+**Most sheets haven't been run on a real instrument yet.** On our own bench we've run the [TDS 784C's](scope-tds.md) (2026-12-25), all but Force Trig at the panel, the [2465B's](scope-2465b.md) (2026-12-26), and the [Keithley meters'](meter-keithley.md) on a 197A (2026-12-27), all but step 8 and AC amps. Of the [supply's](supply.md) we've run parts 1 to 3 on a Keithley 2230-30-1: every step matched, though nobody looked at the display at two of them.
 
 **For a driver that we wrote from a manual, the sheet is its first test.** We still have some questions about how some of these instruments work, and most of their pages name the biggest. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its sheet, so that we can improve the driver. A sheet itself can be wrong too: one step of the 2465B's was. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
 

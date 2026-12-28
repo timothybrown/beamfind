@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import fmod
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 ANSWER_S = 0.005
 WAVE_S, MODE_S, SWITCH_S, LOAD_S = 0.045, 0.110, 0.260, 0.005
@@ -128,6 +128,8 @@ class SimSiglentSDG:
     the front, and ``overload`` is somebody's voltage on an output.
     """
 
+    models: ClassVar = MODELS
+
     def __init__(
         self,
         model: str = "SDG2042X",
@@ -205,7 +207,7 @@ class SimSiglentSDG:
     def _reply(self, text: str) -> str | None:
         header = text.removesuffix("?")
         if header == "*IDN":
-            firmware = MODELS[self.model].firmware
+            firmware = self.models[self.model].firmware
             return f"Siglent Technologies,{self.model},{self.serial},{firmware}"
         whole = {
             "*OPC": "1",
@@ -333,12 +335,12 @@ class SimSiglentSDG:
         return WAVE_S
 
     def _peak(self, channel: Channel) -> float:
-        return 5.0 if channel.frequency > MODELS[self.model].halves else 10.0
+        return 5.0 if channel.frequency > self.models[self.model].halves else 10.0
 
     def _level(self, channel: Channel, key: str, volts: float) -> None:
         peak, half = self._peak(channel), channel.amplitude / 2
         least = 0.002
-        if MODELS[self.model].least_stays:
+        if self.models[self.model].least_stays:
             least /= self._part(channel)
         low, high = channel.offset - half, channel.offset + half
         if channel.shape == "DC":
@@ -356,7 +358,7 @@ class SimSiglentSDG:
 
     def _fit(self, channel: Channel) -> None:
         """Clip what it can't do, or no longer can with a new waveform or frequency."""
-        model = MODELS[self.model]
+        model = self.models[self.model]
         channel.frequency = _clip(channel.frequency, 1e-6, model.top(channel.shape))
         period, peak = 1 / channel.frequency, self._peak(channel)
         channel.offset = _clip(channel.offset, -peak, peak)
@@ -389,9 +391,13 @@ class SimSiglentSDG:
             if key in self.coupled or (key == "load" and both):
                 follows[key] = value
         if self.tracking and name == "CH1":
-            follows = dict(vars(channel))
+            follows = self._tracked()
         if follows:
             self._change("generator", other, **follows)
+
+    def _tracked(self) -> dict[str, Any]:
+        """What tracking copies from CH1 to CH2."""
+        return dict(vars(self.channels["CH1"]))
 
     # A person at the front, and what else happens to it
 
@@ -409,7 +415,7 @@ class SimSiglentSDG:
     def panel_track(self, on: bool = True) -> None:
         with self._lock:
             self.tracking = on
-            self._change("panel", "CH2", **vars(self.channels["CH1"]) if on else {})
+            self._change("panel", "CH2", **self._tracked() if on else {})
 
     def overload(self, name: str) -> None:
         """A voltage from outside, too high for its protection."""

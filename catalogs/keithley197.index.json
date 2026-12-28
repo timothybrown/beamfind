@@ -1,0 +1,72 @@
+[
+  {
+    "header": "U0X",
+    "group": "Status word",
+    "page": "4-7"
+  },
+  {
+    "header": "R0",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "R1",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "R2",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "R3",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "R4",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "R5",
+    "group": "Range",
+    "page": "4-5"
+  },
+  {
+    "header": "Z0",
+    "group": "Relative",
+    "page": "4-6"
+  },
+  {
+    "header": "Z1",
+    "group": "Relative",
+    "page": "4-6"
+  },
+  {
+    "header": "D0",
+    "group": "dB",
+    "page": "4-4"
+  },
+  {
+    "header": "D1",
+    "group": "dB",
+    "page": "4-4"
+  },
+  {
+    "header": "G0",
+    "group": "Data format",
+    "page": "4-10"
+  },
+  {
+    "header": "T0",
+    "group": "Trigger",
+    "page": "4-6"
+  },
+  {
+    "header": "X",
+    "group": "Execute",
+    "page": "4-4"
+  }
+]

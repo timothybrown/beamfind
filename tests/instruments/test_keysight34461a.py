@@ -77,10 +77,11 @@ async def test_conformance(check, tmp_path):
     [
         ("CURR", {}, "in DC current, 3 A terminals, front"),
         ("CURR:AC", {"CURR:AC:TERM": 10}, "in AC current, 10 A terminals, front"),
+        ("CURR", {"garbled": {"ROUT:TERM": "1"}}, "in DC current, 3 A terminals."),
         ("VOLT", {"garbled": {"FUNC": '"CAP"'}}, "couldn't read which function"),
         ("VOLT", {"garbled": {"FUNC": "VOLT"}}, "couldn't read which function"),
     ],
-    ids=["dc", "ac on 10 A", "another name", "no quotes"],
+    ids=["dc", "ac on 10 A", "no word for a side", "another name", "no quotes"],
 )
 async def test_in_current_nothing_is_set_and_nothing_measured(
     tmp_path, function, setup, said

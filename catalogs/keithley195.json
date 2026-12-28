@@ -1,0 +1,446 @@
+{
+  "model": "keithley195",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "195A-901-01",
+  "notes": "<unit>_measure sends these codes together, in one message that ends in X, and only while the meter is in volts or ohms. None goes out by itself as a direct command. None selects current. <unit>_read takes a reading and sends no setting.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "U0X",
+      "page": "4-20",
+      "group": "Status word",
+      "description": "Asks for the status word, which the meter's next message is, once. It begins with the model number and has the trigger, the function, the range, the rate, zero and the filter. It changes no setting, but the meter goes to remote.",
+      "pattern": "U0X",
+      "query": {
+        "wire": "U0X",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"keithley195a": ["U0X"], "keithley195": {"U0X": "195-901-01 p. 4-19"}}
+      }
+    },
+    {
+      "id": "code.f0",
+      "header": "F0",
+      "page": "4-16",
+      "group": "Function",
+      "description": "DC volts.",
+      "pattern": "F0",
+      "set": {
+        "wire": "F0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["F0"], "keithley195": {"F0": "195-901-01 p. 4-14"}}
+      }
+    },
+    {
+      "id": "code.f1",
+      "header": "F1",
+      "page": "4-16",
+      "group": "Function",
+      "description": "AC volts, which need the Model 1950 option.",
+      "pattern": "F1",
+      "set": {
+        "wire": "F1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["F1"], "keithley195": {"F1": "195-901-01 p. 4-14"}}
+      }
+    },
+    {
+      "id": "code.f2",
+      "header": "F2",
+      "page": "4-16",
+      "group": "Function",
+      "description": "Resistance.",
+      "pattern": "F2",
+      "set": {
+        "wire": "F2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["F2"], "keithley195": {"F2": "195-901-01 p. 4-14"}}
+      }
+    },
+    {
+      "id": "code.r0",
+      "header": "R0",
+      "page": "4-17",
+      "group": "Range",
+      "description": "Autorange.",
+      "pattern": "R0",
+      "set": {
+        "wire": "R0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R0"], "keithley195": {"R0": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r1",
+      "header": "R1",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 20 mV or 20 ohm range (200 mV in AC).",
+      "pattern": "R1",
+      "set": {
+        "wire": "R1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R1"], "keithley195": {"R1": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r2",
+      "header": "R2",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 200 mV or 200 ohm range.",
+      "pattern": "R2",
+      "set": {
+        "wire": "R2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R2"], "keithley195": {"R2": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r3",
+      "header": "R3",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 2 V or 2 kilohm range.",
+      "pattern": "R3",
+      "set": {
+        "wire": "R3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R3"], "keithley195": {"R3": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r4",
+      "header": "R4",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 20 V or 20 kilohm range.",
+      "pattern": "R4",
+      "set": {
+        "wire": "R4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R4"], "keithley195": {"R4": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r5",
+      "header": "R5",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 200 V or 200 kilohm range.",
+      "pattern": "R5",
+      "set": {
+        "wire": "R5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R5"], "keithley195": {"R5": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r6",
+      "header": "R6",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 1000 V range (700 V in AC) or 2 megohms.",
+      "pattern": "R6",
+      "set": {
+        "wire": "R6",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R6"], "keithley195": {"R6": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.r7",
+      "header": "R7",
+      "page": "4-17",
+      "group": "Range",
+      "description": "The 1000 V range (700 V in AC) or 20 megohms.",
+      "pattern": "R7",
+      "set": {
+        "wire": "R7",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["R7"], "keithley195": {"R7": "195-901-01 p. 4-16"}}
+      }
+    },
+    {
+      "id": "code.s0",
+      "header": "S0",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for 3.33 ms, one sample for each reading. 3 1/2 digits are worth reading.",
+      "pattern": "S0",
+      "set": {
+        "wire": "S0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S0"], "keithley195": {"S0": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s1",
+      "header": "S1",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for one line cycle, one sample for each reading. 4 1/2 digits are worth reading.",
+      "pattern": "S1",
+      "set": {
+        "wire": "S1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S1"], "keithley195": {"S1": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s2",
+      "header": "S2",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for one line cycle, the average of 2 samples for each reading. 4 1/2 digits are worth reading.",
+      "pattern": "S2",
+      "set": {
+        "wire": "S2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S2"], "keithley195": {"S2": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s3",
+      "header": "S3",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for one line cycle, the average of 4 samples for each reading. 4 1/2 digits are worth reading.",
+      "pattern": "S3",
+      "set": {
+        "wire": "S3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S3"], "keithley195": {"S3": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s4",
+      "header": "S4",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for one line cycle, the average of 8 samples for each reading. 4 1/2 digits are worth reading.",
+      "pattern": "S4",
+      "set": {
+        "wire": "S4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S4"], "keithley195": {"S4": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s5",
+      "header": "S5",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for one line cycle, the average of 16 samples for each reading. 4 1/2 digits are worth reading.",
+      "pattern": "S5",
+      "set": {
+        "wire": "S5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S5"], "keithley195": {"S5": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s6",
+      "header": "S6",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for 100 ms, one sample for each reading. 5 1/2 digits are worth reading.",
+      "pattern": "S6",
+      "set": {
+        "wire": "S6",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S6"], "keithley195": {"S6": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s7",
+      "header": "S7",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for 100 ms, the average of 2 samples for each reading. 5 1/2 digits are worth reading.",
+      "pattern": "S7",
+      "set": {
+        "wire": "S7",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S7"], "keithley195": {"S7": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s8",
+      "header": "S8",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for 100 ms, the average of 4 samples for each reading. 5 1/2 digits are worth reading.",
+      "pattern": "S8",
+      "set": {
+        "wire": "S8",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S8"], "keithley195": {"S8": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.s9",
+      "header": "S9",
+      "page": "4-17",
+      "group": "Rate",
+      "description": "Integrates for 100 ms, the average of 8 samples for each reading. 5 1/2 digits are worth reading.",
+      "pattern": "S9",
+      "set": {
+        "wire": "S9",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["S9"], "keithley195": {"S9": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.p0",
+      "header": "P0",
+      "page": "4-18",
+      "group": "Filter",
+      "description": "No filter, which the panel can't choose.",
+      "pattern": "P0",
+      "set": {
+        "wire": "P0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["P0"], "keithley195": {"P0": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.p1",
+      "header": "P1",
+      "page": "4-18",
+      "group": "Filter",
+      "description": "The filter of the FILTER button: averages 64 readings.",
+      "pattern": "P1",
+      "set": {
+        "wire": "P1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["P1"], "keithley195": {"P1": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.z0",
+      "header": "Z0",
+      "page": "4-18",
+      "group": "Zero",
+      "description": "Zero off.",
+      "pattern": "Z0",
+      "set": {
+        "wire": "Z0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["Z0"], "keithley195": {"Z0": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.z1",
+      "header": "Z1",
+      "page": "4-18",
+      "group": "Zero",
+      "description": "Zero on: the next measurement is stored as the baseline of this function, and later readings are the difference from it.",
+      "pattern": "Z1",
+      "set": {
+        "wire": "Z1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["Z1"], "keithley195": {"Z1": "195-901-01 p. 4-17"}}
+      }
+    },
+    {
+      "id": "code.b0",
+      "header": "B0",
+      "page": "4-23",
+      "group": "Reading source",
+      "description": "Readings from the converter, not from the buffer of stored ones.",
+      "pattern": "B0",
+      "set": {
+        "wire": "B0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["B0"], "keithley195": {"B0": "195-901-01 p. 4-22"}}
+      }
+    },
+    {
+      "id": "code.g4",
+      "header": "G4",
+      "page": "4-24",
+      "group": "Data format",
+      "description": "Each reading with its prefix, and without a buffer number. The meter wakes up in it.",
+      "pattern": "G4",
+      "set": {
+        "wire": "G4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["G4"], "keithley195": {"G4": "195-901-01 p. 4-22"}}
+      }
+    },
+    {
+      "id": "code.t0",
+      "header": "T0",
+      "page": "4-19",
+      "group": "Trigger",
+      "description": "Continuous on talk: being asked to talk starts one reading after the other.",
+      "pattern": "T0",
+      "set": {
+        "wire": "T0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["T0"], "keithley195": {"T0": "195-901-01 p. 4-18"}}
+      }
+    },
+    {
+      "id": "code.t1",
+      "header": "T1",
+      "page": "4-19",
+      "group": "Trigger",
+      "description": "One-shot on talk: one measurement each time that the meter is asked to talk.",
+      "pattern": "T1",
+      "set": {
+        "wire": "T1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["T1"], "keithley195": {"T1": "195-901-01 p. 4-18"}}
+      }
+    },
+    {
+      "id": "code.x",
+      "header": "X",
+      "page": "4-16",
+      "group": "Execute",
+      "description": "Carries out the commands before it.",
+      "pattern": "X",
+      "set": {
+        "wire": "X",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["X"], "keithley195": {"X": "195-901-01 p. 4-14"}}
+      }
+    }
+  ]
+}

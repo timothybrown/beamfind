@@ -125,9 +125,9 @@ _PATTERN = re.compile(
 )
 _NODE = re.compile(rf"(\[)?[: ]?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
-# A program code from before SCPI, spelled out: F1, GA.01, or W10STI, which stores a number.
-# Or a frame's command byte in hex, as X and two digits: X5F.
-_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}")
+# A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
+# U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.
+_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
 # then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
 # keep; or they are digits alone ("100000") or with one capital after them ("20M").
@@ -502,6 +502,11 @@ class Entry(_Model):
         pattern_nodes(pattern)
         return pattern
 
+    @property
+    def unmarked_question(self) -> bool:
+        """Whether its query has no '?', as from before SCPI (Keithley's ``U0X``)."""
+        return self.query is not None and "?" not in self.query.wire
+
     @model_validator(mode="after")
     def _check_forms(self) -> Self:
         in_pattern = {node.infix for node in pattern_nodes(self.pattern) if node.infix}
@@ -518,6 +523,14 @@ class Entry(_Model):
                 raise ValueError(
                     f"<{name}>'s range, {low} to {high}, must be ascending and not negative"
                 )
+        if self.unmarked_question and (
+            self.set or self.query.internal is None or not _CODE.fullmatch(self.pattern)
+        ):
+            raise ValueError(
+                f"the query wire {self.query.wire!r} has no '?', so nothing tells it from"
+                " a setting: it must be internal, and a program code in an entry without"
+                " a set form"
+            )
         for kind, form in _forms(self):
             _check_wire(kind, form)
             _check_answer(kind, form)
@@ -562,7 +575,7 @@ def _check_wire(kind: str, form: Form) -> None:
             f"the {kind} wire {wire!r} ends in {form.glued!r}, so it takes one value"
         )
     if kind == "query":
-        if not wire.endswith("?") or wire.count("?") != 1:
+        if "?" in wire[:-1]:
             raise ValueError(f"the query wire {wire!r} must end in its only '?'")
         if form.reply is ReplyKind.NONE:
             raise ValueError("the query needs a reply kind, not none")

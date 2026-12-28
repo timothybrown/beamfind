@@ -1,0 +1,127 @@
+# What the simulator in src/beamfind/sim/siglent_spd.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: QS is Siglent's quick
+# start for the SPD3303X and SPD3303X-E, EN_02A, by its printed pages. The tips are
+# Siglent's own page "SPD programming tips". A is an owner of an SPD3303X-E who wrote in a
+# forum in 2019 and 2020. B is github.com/wannessels/siglent-spd-mcp/issues/2, an SPD3303X-E
+# on 1.01.01.02.05 over the network. Where an open question has two sides, the default is
+# the harder one, and Sides has the others.
+
+Identity: *IDN? gives the maker, the model, the serial number, the software and the
+hardware, five fields, with a space behind all but the last comma (QS p. 27). The default
+software is B's. Not yet settled on the bench.
+
+An OUTPut too soon: A sent two OFFs in quick succession. CH2 stayed on, with its key lit,
+and the status word said that it was off. Guess: every OUTPut that comes too soon does that,
+an ON and one for CH3 too: only what the supply takes the output for changes. The other
+side: it obeys at any speed. Not yet settled on the bench.
+untested: spd-off-caveat
+
+How soon is too soon: the tips ask for 10 to 100 ms behind each command, and wait 2 s behind
+an OUTPut. For A 100 ms failed at times and 300 ms seemed fine. Guess: 0.3 s behind anything
+that gets no answer, and 0.1 s behind an answer. What came before in that time counts too,
+also with a question in between. A setting or a question can come at any time, which is the
+easier guess. Not yet settled on the bench.
+untested: spd-pauses
+
+The same again: guess: an OUTPut for what the supply already takes the output for does
+nothing. So one OFF that came too soon can't be mended by another OFF, only by an ON first
+or by the key. The other side: it acts. Not yet settled on the bench.
+untested: spd-pauses
+
+A line feed: the tips end each command with one, in an example over USB. B's supply ignored
+an OUTPut with a line feed behind it, and took one without. Guess: over USB it's taken, the
+easier guess, since nothing would work at all else. The other side: it's ignored. Not yet
+settled on the bench.
+
+Status: bits 0 and 1 are the current limit of CH1 and CH2, bits 4 and 5 their outputs, bits
+6 and 7 their timers, and bits 2 and 3 the mode, 01 for independent and 10 for parallel (QS
+p. 31). QS prints 0x0224 as an example (p. 30), so bit 2 is the 1 of 01. Guess: an output
+that's off shows no current limit, though A read 0x5 once with CH1 off. Bits 8 and 9, the
+waveform display, are always 0. Not yet settled on the bench.
+
+Digits of the status: A read 0x5. Guess: it has no more digits than it needs, and small
+letters. The other side: always four, as QS prints it (p. 30). Not yet settled on the bench.
+
+Series in the status: QS has no word for it (p. 31). Guess: both mode bits are set, as
+another owner read, and as the guide of RS PRO's RSPD3303X has it. The other side: neither is.
+Not yet settled on the bench.
+untested: spd-independent-only
+
+CH3: it's switched as the others are (QS p. 29), it gives 2.5, 3.3 or 5 V by a switch at the
+front and 3.2 A (QS p. 13), and no answer is about it: neither the status (QS p. 31) nor the
+measuring commands name it (QS p. 28). Guess: the switch acts at once, also while the output
+is on. Not yet settled on the bench.
+untested: spd-ch3-off
+
+A trip: with the over-current shutoff on, the output is closed once its current reaches the
+set level, and only the panel can set that (QS p. 12). Guess: each of CH1 and CH2 has its own
+level, and it trips at once. Not yet settled on the bench.
+
+After a trip: guess: the status still says on, and nothing else tells. An OUTPut ON then does
+nothing until an OFF, by The same again. The other side: the status says off. Not yet settled
+on the bench.
+untested: spd-trip-unknown
+
+Falling volts: with nothing connected an output that was at 32 V is down to 0.5 V after a
+second, by a guess. A load empties it faster in proportion. A rise is at once, and it takes in
+no current of its own, so a battery holds it up. Not yet settled on the bench.
+untested: spd-volts-fall
+untested: spd-volts-witness
+
+Measuring CH1: QS gives MEASure:VOLTage? CH1 as its example (p. 28). Guess: it's answered.
+The other side: MEASure with CH1 gets no answer, as B found over the network. Not yet settled
+on the bench.
+
+Numbers: three decimals in each answer (QS pp. 28 and 29). The steps are 1 mV and 1 mA on the
+X and 10 mV and 10 mA on the X-E, by Siglent's data sheet, which wasn't at hand for its page.
+Guess: a setting between two steps is rounded, and what's measured has the same steps. Not yet
+settled on the bench.
+untested: spd-steps
+
+Too high: CH1 and CH2 go up to 32 V and 3.2 A (QS p. 12). Guess: a setting above that is
+ignored without a sign. Not yet settled on the bench.
+
+Errors: SYSTem:ERRor? gives a number and a text, 0 No Error if there's none (QS p. 30). A
+wrong spelling leaves an error (QS p. 25). Guess: a question takes it out, there's only one,
+and its number and text are made up here. Not yet settled on the bench.
+
+Spelling: long and short forms, in small and capital letters (QS p. 25). Every other command
+of QS is an unknown one here, also a setting or a question without a channel, which would go
+to the one that's selected (QS p. 25). Beamfind sends none of them. Not yet settled on the
+bench.
+
+Answers: guess: each comes 20 ms after its question, and a new question drops an answer that
+nobody has read. Not yet settled on the bench.
+
+A stuck USB port: guess: a read without an answer blocks it until it's opened again, and a
+USBTMC clear does nothing. Not yet settled on the bench.
+
+Series and parallel: CH1 controls both (QS pp. 14 and 15). Guess: CH2 takes over CH1's
+settings and its switch as the mode begins, with the outputs on too, and its own commands and
+its own key do nothing until the mode ends. Then all stays as it is. Its volts and amps are those of each
+half, so the 60 V aren't seen here. Not yet settled on the bench.
+
+The timer: up to five steps of volts, amps and seconds for CH1 and for CH2. An output that's
+switched off stops the countdown, and it goes on when the output comes on again. It ends by
+itself after the last step, and it doesn't run in series or parallel (QS pp. 18 and 19).
+Guess: a step changes the settings, starting it switches nothing on, and at its end the output
+stays on as the last step left it. Not yet settled on the bench.
+
+The keys: each output has its own key, and one key switches all (QS p. 5). Guess: they work
+while a program talks to it, an output's key goes by its light, which shows what the output
+does, and the one for all turns them off if any is on. Not yet settled on the bench.
+untested: spd-keys
+
+Locked keys: a long press makes all keys invalid, and another one ends that (QS p. 21). Guess:
+commands still work, and so do CH3's switch and the power switch. Not yet settled on the
+bench.
+untested: spd-keys
+
+Power switch: the supply starts with its default settings (QS p. 3). Guess: every output is
+off, at 0 V and 3.2 A, and it answers at once, which are the easier guesses. Whether outputs
+come back on is said nowhere. Not yet settled on the bench.
+untested: spd-power-on
+
+The cable: guess: without it the outputs stay as they are, and an answer that nobody has read
+is lost. Not yet settled on the bench.
