@@ -1,6 +1,6 @@
 # Using the scope
 
-**This page is about the Tektronix MSO/DPO2000 and 2000B.** A [TDS 540C, 754C or 784C](tek-tds.md) has the same tools without the digital lines, and [some differences](tek-tds.md#if-you-know-the-mso2000). So has a small [TDS1000B, TDS2000B, TDS2000C, TBS1000 or TBS1000B](tek-tds2000.md), which nobody has tried yet. The analog [2445B, 2455B, 2465B and 2467B](tek-2465b.md), [Rigol's DS1000Z](rigol-ds1000z.md) and [DHO800](rigol-dho800.md), and [Siglent's SDS800X HD](siglent-sds800x-hd.md) have tools of their own.
+**This page is about the Tektronix MSO/DPO2000 and 2000B.** A [TDS 540C, 754C or 784C](tek-tds.md) has the same tools without the digital lines, and [some differences](tek-tds.md#if-you-know-the-mso2000). So has a small [TDS1000B, TDS2000B, TDS2000C, TBS1000 or TBS1000B](tek-tds2000.md), which nobody has tried yet. The analog [2445B, 2455B, 2465B and 2467B](tek-2465b.md), [Rigol's DS1000Z](rigol-ds1000z.md) and [DHO800](rigol-dho800.md), and [Siglent's SDS800X HD](siglent-sds800x-hd.md) have pages of their own.
 
 For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID and voltage statistics. Use `capture_window` for the saved samples, or `capture_info` with `preview=true` for the outline of the whole record.
 
@@ -18,7 +18,7 @@ For a steady signal, start it and confirm it's running before calling `scope_cap
 
 For a transient, call `scope_arm` first, then cause the event, then call `scope_fetch`. [Leave the scope's panel alone](#while-the-scope-is-armed) until the fetch finishes, because Beamfind doesn't notice every change made there. You can switch the stimulus off before the fetch. If the session sent other instruments anything since the arm, turn-offs included, and the trigger came before all of it, Beamfind refuses the fetch, but the record is still on the scope to read with `record="on_screen"`. Otherwise a note names the last thing sent before the trigger, and anything sent too close to it to tell which came first. With no trigger, a new capture or fetch fails by default. Request `if_no_trigger="force"` to allow a forced trigger, labelled `forced`. To inspect an existing trace, use `scope_capture(channels=["CH1"], record="on_screen")` with the scope stopped and CH1 already enabled. That record is labelled `reused`.
 
-**A warning can outlast its cause.** After Beamfind stops a Single that hadn't finished, reading the screen warns that the data may be partial. After a setup restore turns a channel on, or stops a running scope, Beamfind refuses to read what the restore may have touched. A new capture ends both. So does reading the screen when the scope's acquisition count shows a later whole record. The count can't show one if it comes back to the number it had: a Single after a Single reads 1 again, and most changes of settings make it 0. After a stop whose count Beamfind doesn't know, the first read can also take a good record's count for the old one. So the warning or refusal can stay after you've taken a good record at the panel, and even after a power cycle. Take a new capture to clear it. Restarting Beamfind makes it forget both, so take a new capture after a restart too.
+**A warning can outlast its cause.** After Beamfind stops a Single that hadn't finished, reading the screen warns that the data may be partial. After a setup restore turns a channel on, or stops a running scope, Beamfind refuses to read what the restore may have touched. Both can stay after you've taken a good record at the panel, and even after a power cycle, since the scope's acquisition count doesn't always show that a record is new. **Take a new capture to clear them.** Restarting Beamfind makes it forget both, so take a new capture after a restart too.
 
 Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divides both by `probe_ratio` (10 for a 10× probe) to check the scope input (Tektronix programmer manual, p. 2-105). Even after applying a new ratio or scale, `scope_configure` refuses a vertical offset if it can't read either setting or if the requested or rounded offset exceeds the input limit of ±1 V at 2–200 mV/div or ±25 V above 200 mV/div through 5 V/div (pp. 2-102, 2-109). `position_div` moves a trace up or down, from -4 to 4 divisions, so that several channels don't draw on top of each other. It doesn't change the volts of a new recording, but it takes room from the side it moves towards: a recording reaches about 5 divisions either way of the screen's center, and what goes past that is cut off, with a warning. The voltage at the center is `offset_v` minus `position_div` × `volts_per_div`. A move can also shift an analog trigger level that would leave the screen, and the result says so. Move the trace back, and the scope returns to the level you asked for (pp. 2-102 and 2-103, and the bench).
 
@@ -61,7 +61,7 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 **In a capture of digital lines:**
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
-- **You can turn a line on after the record was taken.** The scope records all sixteen lines with every acquisition, on or off, so reading the record on screen gives that record's own data for the line. Its times are the record's, even if the time/div has changed since.
+- **You can turn a line on after the record was taken.** The scope records all sixteen lines with every acquisition, on or off (bench, 2026-12-22), so reading the record on screen gives that record's own data for the line. Its times are the record's, even if the time/div has changed since.
 
 ## Saved captures
 
@@ -122,9 +122,9 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 
 **Lining up with an analog channel.** Match samples by time, never by sample number: the two records can differ in length and sample interval. In the same manifest, `channels.CH1.preamble` has that channel's start time (`XZERO`) and sample interval (`XINCR`), as text in seconds. Its sample *i* is at `XZERO + i × XINCR`.
 
-**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. On the bench (2026-12-23), at 1 ms/div, the edge that triggered sat 8 ns before time 0 with no delay, and 32 ns after and 44 ns before it with two delays of about 1.2 ms. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
+**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off, and the bench has seen 44 ns (2026-12-23). It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
 
-The probes add a little more. On the bench, D0 trailed the same signal on a channel by a steady 8 ns, put down to the logic probe's lead against a BNC cable. Beside that rounding and one sample interval of each record, allow about 10 ns between a line and a channel.
+The probes add a little more: on the bench, D0 trailed the same signal on a channel by a steady 8 ns. Beside that rounding and one sample interval of each record, allow about 10 ns between a line and a channel.
 
 **In `capture_window`:**
 
@@ -135,7 +135,7 @@ The probes add a little more. On the bench, D0 trailed the same signal on a chan
 
 ## Decoding GPIB from a digital record
 
-On our bench, a GPIB conversation [has been decoded](#what-the-bench-has-shown), and the state trigger below caught the right bytes, but with the lines wired in another order. These steps with exactly this wiring haven't been run.
+On our bench, a GPIB conversation has been decoded from all sixteen lines (2026-12-22), and the state trigger below caught the right bytes (2026-12-23), but with the lines wired in another order. These steps with exactly this wiring haven't been run.
 
 **Wire** the probe like this, with its grounds on the bus ground:
 
@@ -162,7 +162,7 @@ scope_configure(
     trigger={"type": "state", "pattern": {"D11": "low"}, "clock": {"line": "D8", "edge": "falling"}})
 ```
 
-**Turn the lines on in an earlier call,** with `digital={"lines": {"D0": {"enabled": true}, …}}` for D0 to D15, and wait a few seconds before you arm. The scope [hung once](#what-the-bench-has-shown) when a Single started right after all sixteen were turned on. Three later tries of the same went well, so the cause isn't known. <!-- untested: mso2000-lines-wait -->
+**Turn the lines on in an earlier call,** with `digital={"lines": {"D0": {"enabled": true}, …}}` for D0 to D15, and wait a few seconds before you arm. The scope [hung once](#what-the-bench-has-shown) when a Single started right after all sixteen were turned on. <!-- untested: mso2000-lines-wait -->
 
 **Arm first, then start the transfer on the bus, then fetch.** Ask for all sixteen lines. GPIB signals are true when low, so a line you didn't ask for would look true.
 
@@ -173,7 +173,8 @@ scope_arm(channels=["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
 scope_fetch()
 ```
 
-- **No trigger?** On the bench (2026-12-23) this state trigger caught the first command byte of a GPIB transfer. With ATN `"high"` it caught the first data byte. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
+- **For the first data byte** in place of the first command byte, set ATN to `"high"` in the pattern.
+- **No trigger?** If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
 - **Transfer cut short?** The record ends 5 ms after the trigger. If the last byte printed below isn't marked `last byte`, the transfer may have run past it. Use a longer `seconds_per_div`. The samples are then further apart.
 
 **Copy the capture's folder** from the machine running Beamfind. It is the folder that holds `digital.bin` in the result's paths. Copy it soon: Beamfind deletes captures after 7 days, or sooner when they pass 2 GiB in total.
@@ -223,23 +224,17 @@ The script prints:
 0.000220000 0x0a data, last byte
 ```
 
-Check your first decode against bytes you know were sent, such as the instrument's own address command. On our bench, the bytes decoded from all sixteen lines were those sent (2026-12-22), so this mostly checks your own wiring. If DAV was already low when the record began, that byte is missed.
+Check your first decode against bytes you know were sent, such as the instrument's own address command. That mostly checks your own wiring. If DAV was already low when the record began, that byte is missed.
 
 ## What the bench has shown
 
-These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and Beamfind itself on 2026-12-22. Later results are with the subjects above.
+These come from an MSO2024B with firmware v1.56, on 2026-12-21 and 2026-12-22. [What worked](../INSTRUMENTS.md#what-the-bench-has-shown) is in the list of instruments, and these are the surprises.
 
-- **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took 7.5 to 9 s to transfer.
-- **Pattern and state triggers fire.** `"true"` triggered 4 ns after the edge that started the pattern, and a state trigger 2 ns after its clock's edge. `"longer_than_s"` with 200 µs triggered 2 ns after the edge that ended the pattern, and didn't trigger with 1 ms, longer than the pattern lasted. `"shorter_than_s"` with 0.7 ms triggered 16 ns after the end of a pattern that lasted 0.51 ms, and didn't trigger with 0.3 ms.
-- **A setup with a state trigger restores exactly,** its clock included. The result warns if the clock line reads back different.
-- **A restore can cut an offset short at first** (2026-12-19 and 2026-12-22). The saved setup sends a channel's offset before its volts per division, so 1.5 V on CH2 at 1 V/div came back as 1 V, the limit at the reset scale. If the scope reads stopped and time allows, `scope_setup_restore` then sends that offset once more. The result says so, and warns if the offset still differs. Tried once on a stopped scope (2026-12-22): the offset came back as 1.5 V, the record on screen stayed, and the acquisition count read 0.
-- **A digital record can be half as long as the analog one.** 500,000 samples came beside a channel's 1,000,000. With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
-- **D0 and D8 were told apart one at a time.** The others follow the programmer manual (p. 2-131).
-- **One GPIB conversation has been decoded** (2026-12-22): all sixteen lines, triggered by an edge on ATN, with the bytes worked out from `digital-changes.csv`. They were exactly those sent and received. Its lines were wired in another order than in the [steps above](#decoding-gpib-from-a-digital-record), and those exact steps haven't been run.
-- **Every acquisition records all sixteen lines, on or off** (2026-12-22). A Single was taken with every line off, and D0 was turned on at the panel after it. The record on screen held D0's real signal, and those of D7, D8 and D15, which were still off. With the time/div changed from 1 ms to 0.2 ms after another record, a line turned on then still had the record's 80 ns between samples.
-- **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
-- **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). Limits round to the nearest nanosecond: 2.5 ns read back as 3, and 123.4 as 123. `holdoff_s` has 4 ns steps: 25 ns read back as 24, and 125 as 124.
-- **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
-- **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample it can't be read either: for one cut at 3 of 16, the scope then offered only `SINGULAR_YT`, and Beamfind refused it.
-- **A Single that ends before one acquisition is complete can leave no recording** (2026-12-22), whether the panel's Run/Stop or a cancelled `scope_arm` ended it. The screen is empty and the count reads 0, but the scope still sends samples: lines all high and 0.4 ns apart, faster than it can sample, or a channel off the scale throughout. Beamfind refuses the lines. For a channel it can't be sure, since a real record at 10 µs/div or faster can look the same, so it refuses and says both. If the lines show that there is a recording, it says so, and to read them without that channel. A continuous run cut short keeps the older recording.
+- **A long digital record takes a while.** One of 1,250,000 samples took 7.5 to 9 s to transfer.
+- **A digital record can be half as long as the analog one.** 500,000 samples came beside a channel's 1,000,000. With all sixteen lines on that happened at 10 ns/div and 1 µs/div, and with `record_length` `"1m"` also at 100 µs/div, but not at 1 ms/div.
+- **Pattern and state triggers came 2 to 16 ns after their edge,** and a pattern outside its time limit didn't trigger.
+- **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). `holdoff_s` goes in steps of 4 ns: 25 ns read back as 24.
+- **A restore can cut an offset short at first.** The saved setup sends a channel's offset before its volts per division, so 1.5 V at 1 V/div came back as 1 V, the limit at the reset scale. If the scope reads stopped and time allows, `scope_setup_restore` then sends that offset once more. The result says so, and warns if the offset still differs. It also warns if a state trigger's clock line reads back different.
+- **An Average cut short keeps real data in its lines,** and Beamfind warns if the count reads 0. Beamfind refuses to read a channel of it, even after a change to Sample.
+- **A Single that ends before one acquisition is complete can leave no recording,** whether the panel's Run/Stop or a cancelled `scope_arm` ended it. The screen is empty, but the scope still sends samples: lines all high, or a channel off the scale throughout. Beamfind refuses the lines. For a channel it can't be sure, since a real record at 10 µs/div or faster can look the same, so it refuses and says both. If the lines show that there is a recording, it says so, and to read them without that channel. A continuous run cut short keeps the older recording.
 - **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
