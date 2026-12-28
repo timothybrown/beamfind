@@ -1,6 +1,6 @@
 # Using the supply
 
-**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md). There are pages for a [Korad KA3005P](korad-ka3005p.md), an [OWON SPE](owon-spe.md) and a [Siglent SPD3303X](siglent-spd3303x.md), too.
+**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md). There are pages for the [HP and Agilent 66xx](hp66xx.md), the [Korad KA3005P](korad-ka3005p.md), the [OWON SPE](owon-spe.md) and the [Siglent SPD3303X](siglent-spd3303x.md), too.
 
 ## Read this first
 
@@ -37,7 +37,7 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `bench_report` | PASSIVE | Put together the report of a [bench sheet](../bench-sheets/README.md), with the serial numbers and names it knows blanked, and a link to the form on GitHub. Sends nothing |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |
-| `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips the meter |
+| `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips meters and relay switches |
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed an instrument's local key |
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
@@ -81,9 +81,8 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 - **A disabled channel stays off.** The preview and the result name it. Stopping a channel by name while another is enabled, as in `supply_output_off(channels=["CH2"])`, disables it. If no other is enabled, or you name none, the main switch goes off, as with the supply's Output button, and the channels stay enabled. To enable one again, turn the whole supply off with `supply_output_off()`, then use `supply_configure`.
 - **Output-on works only with the master off.** To bring a channel in later without turning anything off, have it on at 0 V from the start and raise it with `supply_set_live`, which asks you. Each channel keeps its own timer, and the result says if another ends sooner. A channel at 0 V is still on, so it can take current from a battery, a charged capacitor or another supply connected to it: use this only with nothing on it that holds a voltage.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change.
-  - **Setting the timer.** On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values.
-  - **How long the channel has been live.** For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. <!-- untested: keithley-timer-was-off -->
-  - **When it's refused.** If the delay Beamfind would set could already have elapsed given the master command time or an earlier sighting, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit.
+  - **The timer counts from when the channel went live,** and a change doesn't restart it. So Beamfind adds the time that it knows the channel has been live to `timer_s`, and reads the timer back before it writes new values. If it can't be sure of that time, the channel may go off sooner than `due_by`, and the notes say so. <!-- untested: keithley-timer-was-off -->
+  - **When it's refused.** If that sum could already be over, or would pass the supply's 60,000 s, nothing is written, and the refusal says what would fit.
   - **When it turns off.** The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off.
   - **To keep the count between calls,** reserve the supply before turning the channel on. It then stays in remote, where nothing can restart the count unseen.
   - **No timer.** `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.

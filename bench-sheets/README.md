@@ -36,21 +36,21 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 | [bk-8500.md](bk-8500.md) | BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+ loads | 15 min | 40 min | A bench supply with a current limit, a multimeter |
 
-The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
+The times are estimates. **The short version is worth sending by itself.** You can do the rest another day.
 
-**Most sheets haven't been run on a real instrument yet.** On our own bench we've run the [TDS 784C's](scope-tds.md) (2026-12-25), all but Force Trig at the panel, the [2465B's](scope-2465b.md) (2026-12-26), and the [Keithley meters'](meter-keithley.md) on a 197A (2026-12-27), all but step 8 and AC amps. Of the [supply's](supply.md) we've run parts 1 to 3 on a Keithley 2230-30-1: every step matched, though nobody looked at the display at two of them.
+**Most sheets haven't been run on a real instrument yet.** On our own bench we've run nearly all of the [TDS 784C's](scope-tds.md), the [2465B's](scope-2465b.md), the [Keithley meters'](meter-keithley.md) on a 197A and the [HP 3488A's](hp3488a.md), and parts 1 to 3 of the [supply's](supply.md) on a Keithley 2230-30-1. The first four say themselves which steps are still open.
 
 **For a driver that we wrote from a manual, the sheet is its first test.** We still have some questions about how some of these instruments work, and most of their pages name the biggest. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its sheet, so that we can improve the driver. A sheet itself can be wrong too: one step of the 2465B's was. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
 
-Every sheet goes in the same order: read the instrument with nothing connected, change settings with the outputs off, turn on at low values and off again, then live changes, timers and the panel, and last a pulled cable and a power cycle. The meter and scope have no output to turn on, so they take readings there instead.
+Every sheet goes in the same order: read the instrument with nothing connected, change settings with the outputs off, turn on at low values and off again, then live changes, timers and the panel, and last a pulled cable and a power cycle. Those without an output take readings there instead.
 
 ## Before you start
 
 - **Beamfind is installed, and your instrument is in its bench file.** If not, follow the [install guide](../guide/install.md), then type `/mcp__beamfind__setup` in Claude Code.
 - **You use Claude Code.** Beamfind's approval prompts are only safe there.
 - **You're at the bench, and can reach the instrument's power switch.** Read the sheet's "How to stop" before the first call.
-- **Nobody else needs the bench.** The supply, Rigol, generator and load sheets use `bench_safe`, which turns off every supply, generator and load in your bench file. They ask you first, and you can say no.
-- **The lab machine stays awake.** Beamfind's timers for generators, loads and Rigol supplies don't work while it sleeps.
+- **Nobody else needs the bench.** Several sheets use `bench_safe`, which turns off every supply, generator and load in your bench file. They ask you first, and you can say no.
+- **The lab machine stays awake.** Beamfind's timers don't work while it sleeps. Only a Keithley supply has one of its own.
 - **Your bench limits fit the sheet.** Each sheet lists what it needs, and checks.
 
 ## Run one
@@ -79,7 +79,7 @@ If Beamfind's tools go missing after a restart, type `/mcp`, reconnect `beamfind
 2. If that doesn't work, `bench_safe` stops every supply, generator and load on the bench.
 3. If you still aren't sure, use the power switch.
 
-**Two things that no tool here turns off:** `bench_safe` skips a meter, so take its leads off instead. And a generator's Trigger Out stays live until you switch the generator off.
+**`bench_safe` leaves three things as they are:** a meter, so take its leads off, a relay switch's relays, and a generator's Trigger Out, which stays live until you switch the generator off.
 
 Then end the sheet, and send what you have.
 
