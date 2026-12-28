@@ -1,6 +1,6 @@
 # Keithley 195A and 195 (`keithley195`)
 
-[How to use this list](README.md). The pages are those of the 195A's instruction manual, 195A-901-01 Rev F. "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 197 too. Nobody has tried the driver on a real meter. **A 197A has settled some of what they share, but only for itself** (2026-12-27). Those entries are here now, with what it showed. Three more, the first reading after `T1`, an overload in autorange and the keys in remote, are in [keithley197.md](keithley197.md).
+[How to use this list](README.md). The pages are those of the 195A's instruction manual, 195A-901-01 Rev F. "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 197 too. Nobody has tried the driver on a real meter. **A 197A has settled some of what they share, but only for itself** (2026-12-27). Those entries are here now, with what it showed. Two more, the first reading after `T1` and an overload in autorange, are in [keithley197.md](keithley197.md).
 
 ## keithley195-word
 
@@ -43,6 +43,13 @@
 - **What isn't known:** What a 195A sends there. A 197A sends `ODCV+9.99999E+9`.
 - **What settles it:** The sheet, step 7.
 - **If it turns out fine:** Give `_OVERFLOW` that form.
+
+## keithley-remote-keys
+
+- **What we do:** The 195A's tool and the page say that nobody has checked whether its keys work with REMOTE on.
+- **What isn't known:** Whether they do, on a 195A and on a 175. On a 197A the buttons for V, ohms and A, AC/DC and the ranges work, and REL and dB don't.
+- **What settles it:** The sheet, step 3.
+- **If it turns out fine:** Say so in `dmm_measure` and on the page, and take the half sentence out of `unsure`.
 
 ## keithley-lf-after-x
 

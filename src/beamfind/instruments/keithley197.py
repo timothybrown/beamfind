@@ -173,8 +173,8 @@ class Keithley197(KeithleyX):
     family_label = "Keithley 197/175"
     bench_sheet = "meter-keithley"
     untested_sentence = (
-        "We've tried one 197A, in DC and AC volts, but not yet in ohms or in current, and no"
-        " 175. Compare its first readings with the meter's display."
+        "We've tried one 197A, in DC and AC volts, ohms and DC amps, and no 175. Compare its"
+        " first readings with the meter's display."
     )
     identity_sequence = IdentitySequence(question="U0X")
     absent_next_step = (
@@ -307,7 +307,6 @@ class Keithley197(KeithleyX):
 
     # The tools
 
-    # untested: keithley-remote-keys
     @tool(name="measure", title="Take a measurement", effect=Effect.CONFIGURE)
     async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
         """Take one or more readings, with their unit, each measured after this call began.
@@ -322,8 +321,9 @@ class Keithley197(KeithleyX):
         show it. Leave REL out unless the user asks: they may have set a baseline by hand, and
         both true and false lose it.
         Nobody should use the panel during the call. If a setting changed meanwhile, no
-        reading is given. The meter's RMT sign stays on afterwards. The range buttons and
-        AC/DC still work then, but the REL key does nothing: use rel in its place.
+        reading is given. The meter's RMT sign stays on afterwards. The buttons for the
+        function, AC/DC and the ranges still work then, but the REL and dB keys do nothing:
+        use rel and db in their place.
         A call takes about 3 s, and 1 s more for each further reading. No new reading begins
         after 45 s. Check validity, partial, reason and notes before using a value."""
         return await self._submit(

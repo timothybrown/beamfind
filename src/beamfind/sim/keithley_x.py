@@ -95,8 +95,8 @@ class SimKeithley197:
 
     def _takes_s(self) -> float:
         slow = self.function == OHM
-        if self.model == "197":  # ohms by the specifications
-            return 0.65 if slow else 0.52 if self.function in (ACV, AC_DB) else 0.4
+        if self.model == "197":
+            return 0.45 if slow else 0.52 if self.function in (ACV, AC_DB) else 0.4
         return 1.0 if slow else 0.7  # 1753, the specifications
 
     def _tops(self, function: int) -> tuple[float, ...]:

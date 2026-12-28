@@ -33,7 +33,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 
 The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
 
-**Most sheets haven't been run on a real instrument yet.** On our own bench we've run the [TDS 784C's](scope-tds.md) (2026-12-25), all but Force Trig at the panel, and the [2465B's](scope-2465b.md) (2026-12-26). Of the [supply's](supply.md) we've run parts 1 to 3 on a Keithley 2230-30-1: every step matched, though nobody looked at the display at two of them.
+**Most sheets haven't been run on a real instrument yet.** On our own bench we've run the [TDS 784C's](scope-tds.md) (2026-12-25), all but Force Trig at the panel, the [2465B's](scope-2465b.md) (2026-12-26), and the [Keithley meters'](meter-keithley.md) on a 197A (2026-12-27), all but step 8 and AC amps. Of the [supply's](supply.md) we've run parts 1 to 3 on a Keithley 2230-30-1: every step matched, though nobody looked at the display at two of them.
 
 **For a driver that we wrote from a manual, the sheet is its first test.** We still have some questions about how some of these instruments work, and most of their pages name the biggest. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its sheet, so that we can improve the driver. A sheet itself can be wrong too: one step of the 2465B's was. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
 

@@ -68,5 +68,8 @@ untested: keithley195-no-option
 Any setting that comes while it's in current counts as one that touched the circuit. By pp. 7-12
 to 7-14 only the function and the range move relays there. Not yet settled on the bench.
 
+The panel works while the meter is in remote. Not yet settled on the bench.
+untested: keithley-remote-keys
+
 A key that's pressed over the bus, the buffer, temperature, the formats without a prefix and the
 values of a calibration aren't played. A calibration is only noted. Not yet settled on the bench.

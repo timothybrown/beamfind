@@ -7,8 +7,9 @@
 
 A reading: N, O or Z, the function in three letters, a sign, a digit, a point and five
 digits, E, a sign and a digit, then CR and LF with the end of the message (pp. 4-3 and 4-10).
-The exponent goes with the range: E-1 on 200 mV, E+0 on 2 V, E+1 on 20 V and E+2 on 200 V.
-Settled on the bench (2026-12-27) for one 197A, in DC and AC volts and in dB.
+The exponent goes with the range: E-1 on 200 mV, E+0 on 2 V, E+1 on 20 V and E+2 on 200 V, E+2 on
+200 ohms and E+3 on 2 kilohms, and E-4 on 200 uA. Settled on the bench (2026-12-27) for one 197A,
+in DC and AC volts, ohms, DC amps and dB.
 
 A 175's reading has four digits after the point (1753 p. 3-14), and its other ways are the 197A's
 here. Not yet settled on the bench.
@@ -20,7 +21,8 @@ A range takes 220,000 counts (UM p. 2-7). Not yet settled on the bench.
 The status word: 197, the function, the range, REL, the end signal, the trigger, the data
 logger, two digits for each of two masks and one character for how a reply ends, a colon for CR
 and LF (p. 4-7). A 197A says 197 too. It comes once after U0X, in place of the next reading, some
-40 times out of 40. Settled on the bench (2026-12-27) for one 197A.
+40 times out of 40, also in amps, where the function is 4. Settled on the bench (2026-12-27) for one
+197A.
 
 In autorange the word has the range in use, and never the 0 that the manual has for it (p. 4-7).
 Settled on the bench (2026-12-27) for one 197A, on four ranges.
@@ -34,11 +36,10 @@ ignored whole (pp. 4-3 and 4-4). Not yet settled on the bench.
 A line feed after the X does no harm, nor in front of the next string: no string was ignored.
 Settled on the bench (2026-12-27) for one 197A.
 
-In T1 a reading takes 0.4 s in DC volts and 0.52 s in AC, from being asked to talk. Settled on
-the bench (2026-12-27) for one 197A.
+In T1 a reading takes 0.4 s in DC volts, 0.52 s in AC and 0.45 s in ohms, from being asked to talk.
+Settled on the bench (2026-12-27) for one 197A, on the 200 ohm and 2 kilohm ranges.
 
-In ohms it takes 0.65 s (specifications). On a 175 it's 0.7 s, and 1 s in ohms (1753,
-specifications). Not yet settled on the bench.
+On a 175 it's 0.7 s, and 1 s in ohms (1753, specifications). Not yet settled on the bench.
 
 Being asked to talk is the trigger in T0 and T1: T0 then goes on by itself, and T1 measures once
 (p. 4-6), each time anew. Settled on the bench (2026-12-27) for one 197A.
@@ -62,7 +63,8 @@ Guess, the stricter one: T0 alone doesn't start it. Not yet settled on the bench
 untested: keithley-display-runs
 
 REL stores the next reading as its baseline (UM p. 2-6), and that one comes with a Z and is 0
-already. It came 0.5 s after Z1. Settled on the bench (2026-12-27) for one 197A, in DC volts.
+already. It came 0.5 to 0.7 s after Z1. Settled on the bench (2026-12-27) for one 197A, in DC volts
+and in ohms.
 
 The baseline belongs to one function (UM p. 2-7). Guesses, the stricter ones: a measurement that
 was under way can become the baseline, and Z1 while REL is on changes nothing. Not yet settled on
@@ -80,10 +82,11 @@ to find it: the first after a change from 1.5 to 9 V was 0.1 % low, and the next
 yet settled on the bench.
 untested: keithley-auto-overload
 
-With RMT on, the range buttons and AC/DC work, and the word shows them. The REL key does nothing,
-and what the dB key and the buttons for V, ohms and A do isn't known. The pretend panel does all of them. Not
-yet settled on the bench.
-untested: keithley-remote-keys
+With RMT on, the buttons for V, ohms and A, AC/DC and the ranges work, and the word shows them. The
+REL and dB keys do nothing. Settled on the bench (2026-12-27) for one 197A.
+
+Switched off and on, it answers the first U0X, in T0 and in the function and range of its buttons
+(p. 4-3). Settled on the bench (2026-12-27) for one 197A.
 
 T2 and T3 wait for a trigger on the bus, which nobody gives here. The masks for service requests,
 another end of a reply, the logger's readings and the values of a calibration aren't played. A

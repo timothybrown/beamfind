@@ -3,7 +3,7 @@
 This page is for the Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and for the 195 and 195A. They connect through a GPIB adapter that speaks VXI-11.
 
 > [!WARNING]
-> **We've tried this on one real meter so far, a 197A** (2026-12-27): DC and AC volts, ranges, REL and dB, through an adapter of our own. Nobody has tried ohms, current or a power cycle there, or a 175, 195 or 195A at all. Beamfind's commands for those come from Keithley's manuals alone, and we still have some questions, above all whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> **So compare the first readings with the display. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter-keithley.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+> **We've tried this on one real meter so far, a 197A** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC amps Beamfind only listened, as it should. Nobody has tried a 175, 195 or 195A. Beamfind's commands for those come from Keithley's manuals alone, and we still have some questions, above all whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> **So compare the first readings with the display. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter-keithley.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 On this page, "197" is the 197's interface manual (1973-901-01 Rev C), "197A" the 197A's users manual (197A-901-01 Rev C) and "195A" its instruction manual (195A-901-01 Rev F). The steps call the meter `dmm`.
 
@@ -35,7 +35,7 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 
 **Beamfind's question who it is puts the meter in remote,** also each time Beamfind's service starts: a 197 shows RMT, and a 195A lights REMOTE. That stays on.
 
-- **On a 197 the range buttons and AC/DC work then, and the REL key does nothing.** Ask Claude for a baseline in its place: `dmm_measure` with `{"rel":true}`, or `{"rel":false}` to switch it off. Whether the dB key works isn't known yet: `db` does the same. <!-- untested: keithley-remote-keys -->
+- **On a 197 the buttons for the function, AC/DC and the ranges work then. The REL and dB keys do nothing.** Ask Claude for those in their place: `dmm_measure` with `rel` or `db`, true or false.
 - **On a 195A nobody has tried the keys.** If they don't work, switch the meter off and on. **It then goes to DC volts,** so take care with a circuit on its amps jack. <!-- untested: keithley-remote-keys -->
 
 ## Take a reading
