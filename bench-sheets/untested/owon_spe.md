@@ -6,15 +6,15 @@
 
 - **What we do:** An output is off only if `OUTPut?` says so twice and it measures less than 0.5 V and 0.02 A in between. That's asked again while the volts still fall, up to 3 s. A battery on it keeps it from ever reading off. The prompt and each turn-off say that nobody has compared its "off" with a meter.
 - **What isn't known:** Whether "off" is off at the terminals, and what it measures while something else holds them up.
-- **What settles it:** The sheet, steps 4 and 9.
+- **What settles it:** The sheet, steps 4 and 8.
 - **If it turns out fine:** Take out `OFF_CAVEAT` and the first half of `unsure`. The three answers stay.
 
 ## spe-answers
 
-- **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip.
-- **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms.
+- **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip. A setting or a shutoff's level counts only with three decimals, as an SPE6103 and one of Kiprim's twins gave them.
+- **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms. Another model could say `5.00`, and then every turn-on is refused.
 - **What settles it:** The sheet, step 2.
-- **If it turns out fine:** Keep the forms that were seen, and take the way around `ERR` out if every model knows the question.
+- **If it turns out fine:** Keep the forms that were seen, and take the way around `ERR` out if every model knows the question. If one gives two decimals, take those as well in `_HELD`.
 
 ## spe-trip-state
 
@@ -48,7 +48,7 @@
 
 - **What we do:** The prompt says that a list of volts and times may run in place of the settings, if its display shows List at the top. Setup asks for that and for the output at power-on to be switched off.
 - **What isn't known:** Whether an "on" by command starts the list, as its key does (UM p. 13), and whether anything tells it.
-- **What settles it:** The sheet, step 11.
+- **What settles it:** The sheet, step 10.
 - **If it turns out fine:** If a command never starts it, take the sentence out of the prompt.
 
 ## spe-other-models

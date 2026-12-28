@@ -361,6 +361,12 @@ class OwonSPE(SeparateSwitchSupply):
         if hot := self._hot(output):
             ctx.note(hot)
         said = self._said and self._said.trips
+        if self._said and said is None:
+            # untested: spe-answers
+            ctx.note(
+                "This supply doesn't tell Beamfind whether a shutoff has tripped, so Beamfind"
+                f" can turn {output} off and not on."
+            )
         tripped = {"volts": said and said[0], "amps": said and said[1]}
         return {
             quantity: Trip(self._number(ctx, entry), "on", tripped[quantity])

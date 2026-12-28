@@ -105,6 +105,9 @@ async def test_a_stop_reads_off_what_it_turned_off(
         said = f"{found.text} {found.data}"
         assert "'CH1': 'off'" in said and not r.sim.on, said
         assert "light of its On/Off key or a meter" in said and "charging port" in said
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        assert ("off and not on" in found.text) is not sides.info, found.text
+        assert (found.data["arguments"] is None) is not sides.info
 
 
 async def test_a_stop_waits_for_no_volts(tmp_path, monkeypatch):

@@ -30,7 +30,7 @@ On this page, UM is OWON's *SPE Series User Manual*, V1.0.6.
 **With a battery on it the output never reads off,** since the battery holds its terminals up. <!-- untested: spe-off-witness -->
 
 - **Connect it only after the turn-on.** Beamfind doesn't turn on an output that reads `unknown`.
-- **Take it off before the turn-off,** or look at the light of the On/Off key: if that's dark, the supply is off.
+- **Take it off before the turn-off,** and before the timer runs out. An owner quotes the manual of a supply much like it: it doesn't block current from outside. So an output that's off may not disconnect the battery.
 
 ## What it does and refuses
 
@@ -47,7 +47,7 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 - **To have Beamfind set them to your limits,** ask for `supply_volts_cap` and `supply_amps_cap` in the [bench file](bench-file.md#limits-for-a-rigol-dp800). It does that as part of a turn-on, never while the output is on, and never loosens one. The prompt says from what to what. Two owners report that writing the level for the amps while current flows can trip it. <!-- untested: spe-level-trips -->
 - **To raise one,** press **OVP** or **OCP** at the front.
 
-**After a trip** `psu_status` says which one it was. The output may still read on, at 0 V. <!-- untested: spe-trip-state -->
+**After a trip,** ask for `psu_status` before you turn it off. It says which one it was, and a turn-off may take that away. The output may still read on, at 0 V. <!-- untested: spe-trip-state -->
 
 **Turn it off, take the cause away, and turn it on again. If Beamfind says that it still shows the trip, switch the supply off and on at its power button first.**
 
@@ -55,6 +55,6 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 
 - **Whether its "off" is always true,** and what it says after a trip. That's what the bench sheet finds out first. <!-- untested: spe-off-witness --> <!-- untested: spe-trip-state -->
 - **How long a pause it needs between two commands.** Beamfind leaves 0.1 to 0.3 seconds. <!-- untested: spe-pauses -->
-- **Which of the ways to answer yours has.** Owners' supplies differ from the manual. <!-- untested: spe-answers -->
+- **Which of the ways to answer yours has.** Owners' supplies differ from the manual. If yours doesn't know the question that tells a trip, Beamfind can turn it off and not on, and says so. <!-- untested: spe-answers -->
 - **Kiprim's DC305S, DC310S, DC605S and their kin** look the same, and owners say that they answer alike. Beamfind refuses them for now, since Kiprim doesn't publish their commands. OWON's SP and SPS and the SPE with 80 V or 500 W aren't in it either. <!-- untested: spe-other-models -->
 - **One with a LAN port in place of USB** (UM p. 6). Beamfind doesn't connect to it.
