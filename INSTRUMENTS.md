@@ -418,11 +418,11 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 **Not tested yet.** [Its page](guide/siglent-sdg.md) says how to stop it, too. [Bench sheet](bench-sheets/siglent-sdg.md). It connects by its own network port or over USB. We aren't sure yet whether its USB connection holds up, and whether it takes every command that comes close behind another.
 
-- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC, with a sweep, bursts or FM. The waveform changes only while the channel is off, and so does whether one of the three is on.
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC, with a sweep, bursts or FM. The waveform and the polarity change only while the channel is off, and so does whether one of the three is on.
 - **While tracking, a coupling or Wave Combine is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
 - **Aux In/Out and 10 MHz In/Out on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
 - **Its USB IDs are from owners.** Nobody has told us which model has which, so Beamfind goes by the name that the generator gives.
-- **Not supported:** modulation other than FM, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
+- **Not supported:** modulation other than FM, one of the three that a signal at the back starts or moves, gated and endless bursts, harmonics, noise, stored and your own waveforms, a square's duty cycle, GPIB, and other SDG models such as the SDG800, SDG1000X Plus, SDG6000X and SDG7000A.
 
 ### Rigol DG1000Z (`rigol_dg1000z` driver)
 
@@ -432,11 +432,11 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 **Not tested yet.** [Its page](guide/rigol-dg1000z.md) says how to stop it, too. [Bench sheet](bench-sheets/rigol-dg1000z.md). It connects by its own network port or over USB. We aren't sure yet whether it takes a turn-off right behind a new waveform, and whether one stops an output that's gated.
 
-- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC, with a sweep, bursts or FM. The waveform and the levels change only while the channel is off, and so does whether one of the three is on.
+- **Both channels,** each with its own limits, approval and [timer](guide/generator.md#the-generator-timer): sine, square, ramp, pulse and DC, with a sweep, bursts or FM. The waveform, the polarity and the levels change only while the channel is off, and so does whether one of the three is on. So does a frequency that passes 10 or 30 MHz.
 - **While tracking or a coupling is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
 - **The three sockets on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
 - **What we know from owners** is all from the DG1022Z.
-- **Not supported:** modulation other than FM, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG800 and the DG900.
+- **Not supported:** modulation other than FM, one of the three that a signal at the back starts or moves, gated and endless bursts, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG800 and the DG900.
 
 ## Electronic loads
 

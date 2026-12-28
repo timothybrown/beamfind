@@ -158,7 +158,7 @@ It can serve many instruments and models. Of the parts for each class below, you
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
-  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators, loads and relay switches. Supplies split by how they switch their outputs, digital oscilloscopes by how they show that a record is new, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators, loads and relay switches. Supplies split by how they switch their outputs, digital oscilloscopes by how they show that a record is new, and meters by whether Beamfind can switch them to current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
 </picture>
 
 A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
@@ -915,8 +915,9 @@ sequence would be refused too, with the first already done.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
    `identify(ctx)` reads `*IDN?`. Until that reply is accepted, the worker refuses every other
-   command, queries included. The only exception is one audited Ctrl-C before `*IDN?` on a
-   Fluke 45-family meter, to get a fresh prompt (Fluke 45 *Users Manual*, p. 5-20).
+   command, queries included. The exceptions are those in [CLAUDE.md](CLAUDE.md#safety-rules-for-code)
+   under "Identity before writes", such as the question that an old instrument has in its place, or a stop
+   that sends its OFF first.
    `check_identity(reply)` checks the row, the configured
    `instrument_serial` and the firmware without I/O. The `parse_firmware(field)` classmethod
    accepts any nonempty fourth field by default. Tek extracts the version after `FV:`. Return a

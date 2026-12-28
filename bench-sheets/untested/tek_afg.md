@@ -14,7 +14,7 @@
 - **What we do:** The page says that nobody knows whether the panel locks while Beamfind uses the network or GPIB, or whether CH1 changes as a connection comes or goes.
 - **What isn't known:** Just that. The manuals don't say. Over USB our AFG2021's panel stays free.
 - **What settles it:** The sheet, steps 18, 21 and 22 for the network, and step 24 for GPIB.
-- **If it turns out fine:** Take both sentences off the page. If the panel does lock, the driver can't go on recording it as free, and `panel_stop` has to say how to unlock it.
+- **If it turns out fine:** Take the sentence off the page. If the panel does lock, the driver can't go on recording it as free, and `panel_stop` has to say how to unlock it.
 
 ## afg-cut-upload
 
