@@ -213,7 +213,7 @@ class ChannelLimit(_Model):
 LimitValue = StrictBool | StrictInt | StrictFloat | StrictStr
 
 
-# The user's words for a part of a switch unit and for what's wired to it.
+# The user's words for a part of a relay switch and for what's wired to it.
 Words = Annotated[
     StrictStr, Field(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$")
 ]
@@ -221,7 +221,7 @@ RelayNumber = Annotated[StrictStr, Field(pattern=r"^[0-9]{1,4}$")]
 
 
 class Part(_Model):
-    """A part of a switch unit, in the user's words. A selector joins its ``common`` to one
+    """A part of a relay switch, in the user's words. A selector joins its ``common`` to one
     of its ``positions``, each with the relays that it closes, or to none. A ``relay``
     ``joins`` two things while it's closed. The driver checks the numbers."""
 
@@ -234,15 +234,14 @@ class Part(_Model):
 
     @model_validator(mode="after")
     def _one_kind(self) -> Self:
-        selector = self.common is not None and self.positions
-        given = self.model_fields_set
-        if selector and given == {"common", "positions"}:
+        given = {name for name, value in self if value}
+        if given == {"common", "positions"}:
             if NOWHERE in self.positions:
                 raise ValueError(f"a selector has {NOWHERE!r} by itself: name another")
             if any(not self.channels(name) for name in self.positions):
                 raise ValueError("each position needs the number of a relay")
             return self
-        if None not in (self.relay, self.joins) and given == {"relay", "joins"}:
+        if given == {"relay", "joins"}:
             return self
         raise ValueError(
             "a part is a selector, with common and positions, or one relay, with relay"
@@ -281,7 +280,7 @@ class UnitConfig(_Model):
     # (``Driver.validate_unit``) and resolves them (``Driver.policy``, ``ceilings``).
     limits: dict[str, dict[str, LimitValue]] = {}
     wiring: dict[str, str] = {}
-    # What a switch unit's relays are for, by the user's names. No other driver takes it.
+    # What a relay switch's relays are for, by the user's names. No other driver takes it.
     parts: dict[Words, Part] = Field({}, exclude_if=lambda parts: not parts)
     # When the wiring was declared (Design 6: declared wiring is dated); TOML's date
     # literal, such as 2026-12-09, loads as a date.

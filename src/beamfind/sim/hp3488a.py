@@ -31,7 +31,7 @@ class _Failed(Exception):
 
 @dataclass
 class Sim3488A:
-    """The unit at the end of its link. ``ordered`` are the channels that it was told to
+    """The switch at the end of its link. ``ordered`` are the channels that it was told to
     close, and ``contacts`` those whose contacts really are closed. ``sticks`` never open
     again once they're closed, and ``dead`` never close. ``joined`` is every pair of channels
     on one common that were closed at the same time. ``says`` has another answer for a
@@ -221,7 +221,7 @@ def sim_adapter(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> SimGateway:
-    """An adapter with this serial number, and the unit at ``link``."""
+    """An adapter with this serial number, and the switch at ``link``."""
     says = SimAnswerer({b"*IDN?\n": f"ACME,GPIB adapter,{serial},1.0\n".encode()})
     devices = {"inst0": says, link: Sim3488A(clock)}
     return SimGateway(devices, clock=clock, sleep=sleep)

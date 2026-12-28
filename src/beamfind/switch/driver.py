@@ -1,11 +1,11 @@
-"""What every switch unit is held to and what they share: a unit whose relays connect other
+"""What every relay switch is held to and what they share: a switch whose relays connect other
 instruments and boards.
 
 **The bench file names its parts** (``config.Part``). A selector joins one common to one of
 several positions, or to none. A relay is open or closed. Only a part's relays are ever
 closed, and only by its name.
 
-**Closing is an ordinary setting here,** whatever is wired. A unit can't know what a relay
+**Closing is an ordinary setting here,** whatever is wired. A switch can't know what a relay
 carries, and one that asked each time would make a scan of ten points ten questions. So a
 source is turned off before its relay moves, and turning it on asks as always.
 
@@ -13,10 +13,10 @@ source is turned off before its relay moves, and turning it on asks as always.
 ``select`` reads every relay on that common, named or not, opens what's closed, reads that it's
 open, and closes the new one only then. If an answer is missing or unclear, it closes nothing.
 
-**What a unit says of a relay is mostly what it was told.** A family says where a unit looks at
+**What a switch says of a relay is mostly what it was told.** A family says where a switch looks at
 the contact itself, and a result says which of the two it is.
 
-A switch unit has no outputs, so no stop reaches it: ``bench_safe`` moves no relay. An open
+A relay switch has no outputs, so no stop reaches it: ``bench_safe`` moves no relay. An open
 relay isn't always the safe state either.
 """
 
@@ -48,7 +48,11 @@ from beamfind.workers import Refused, SequenceContext
 
 Contact = Literal["open", "closed", "unknown"]
 Opened = Literal[
-    "open, checked", "open, as the unit says", "not all open", "unknown", "not touched"
+    "open, checked",
+    "open, as the switch says",
+    "not all open",
+    "unknown",
+    "not touched",
 ]
 # Builder's numbers: how long after the last answer a call returns, for the contacts to stop
 # bouncing, and the longest that a caller can ask for.
@@ -61,14 +65,14 @@ MESSAGE_MAX = 125
 
 @dataclass(frozen=True)
 class SwitchModelRow(ModelRow):
-    """A switch unit and the profile by which its catalog cites the manual."""
+    """A relay switch and the profile by which its catalog cites the manual."""
 
     profile: str
 
 
 class Fit(NamedTuple):
     """A part on the card that's in its slot now: every relay on its common, and whether the
-    unit looks at a contact after it closes one."""
+    switch looks at a contact after it closes one."""
 
     relays: list[str]
     checks: bool
@@ -76,7 +80,7 @@ class Fit(NamedTuple):
 
 @dataclass
 class Survey:
-    """What the unit says of itself: the card in each slot in words, what each relay on the
+    """What the switch says of itself: the card in each slot in words, what each relay on the
     cards in use is, and why a part doesn't fit its card."""
 
     firmware: str | None = None
@@ -105,7 +109,7 @@ class SelectArgs(ToolInput):
     )
     show: StrictBool = Field(
         default=True,
-        description="Show the position's name on the unit's display, or give the display"
+        description="Show the position's name on the switch's display, or give the display"
         " back if nothing is closed. False leaves the display alone",
     )
 
@@ -135,7 +139,7 @@ class PartState(BaseModel):
     part: str
     wired: str = Field(description="A selector's common, or what a relay joins")
     position: str | None = Field(
-        description="By what the unit says. Null if it's at none of its positions, or if"
+        description="By what the switch says. Null if it's at none of its positions, or if"
         " that isn't known: why says which"
     )
     closed: list[str] = Field(description="Each closed relay on the part's common")
@@ -144,7 +148,7 @@ class PartState(BaseModel):
 
 class SwitchStatus(ToolResult):
     model: str | None
-    firmware: str | None = Field(description="Its date, as the unit gives it")
+    firmware: str | None = Field(description="Its date, as the switch gives it")
     cards: dict[str, str] = Field(description="By slot")
     parts: list[PartState]
     also_closed: list[str] = Field(
@@ -168,7 +172,7 @@ class SelectResult(ToolResult):
     opened: list[str] = Field(description="The relays that this call opened first")
     closed: list[str] = Field(description="The relays that are closed now")
     checked: bool = Field(
-        description="Whether the unit looked at the contact of each relay that it closed."
+        description="Whether the switch looked at the contact of each relay that it closed."
         " If not, this is what it was told to do. It never looks after opening one"
     )
     waited_s: float
@@ -176,7 +180,7 @@ class SelectResult(ToolResult):
     def summary(self) -> str:
         parts = [f"{self.part} is at {self.position}."]
         if self.closed:
-            how = "checked by the contact" if self.checked else "as the unit says"
+            how = "checked by the contact" if self.checked else "as the switch says"
             parts.append(f"Closed: {', '.join(self.closed)}, {how}.")
         if self.opened:
             parts.append(f"Opened first: {', '.join(self.opened)}.")
@@ -221,7 +225,7 @@ def _state(name: str, part: Part, fit: Fit, contacts: Mapping[str, Contact]):
     )
     why = None
     if unread:
-        why = f"what the unit says of {', '.join(unread)} isn't clear"
+        why = f"what the switch says of {', '.join(unread)} isn't clear"
     elif place is None:
         why = "closed together or not a position: " + ", ".join(_named(part, closed))
     return PartState(
@@ -235,14 +239,14 @@ def _state(name: str, part: Part, fit: Fit, contacts: Mapping[str, Contact]):
 
 @equipment_class
 class SwitchDriver(Driver, metaclass=ABCMeta):
-    """The base of every switch unit. See the module docstring."""
+    """The base of every relay switch. See the module docstring."""
 
     models: tuple[SwitchModelRow, ...]
 
-    instrument_label = "switch unit"
+    instrument_label = "relay switch"
     output_bearing = False
     takes_parts = True
-    # Nobody would notice another unit in its place, and it might move that one's relays.
+    # Nobody would notice another switch in its place, and it might move that one's relays.
     asked_each_call = True
 
     def __init__(
@@ -254,10 +258,10 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     def check_class(cls) -> None:
         name = cls.__qualname__
         if cls.output_bearing or cls.limits_model is not None:
-            raise TypeError(f"{name}: a switch unit has no outputs and no limits")
+            raise TypeError(f"{name}: a relay switch has no outputs and no limits")
         if not (cls.takes_parts and cls.asked_each_call):
             raise TypeError(
-                f"{name}: a switch unit takes parts, and is asked each time"
+                f"{name}: a relay switch takes parts, and is asked each time"
             )
         check_hooks(cls, SwitchDriver, SwitchDriver.__abstractmethods__)
 
@@ -275,14 +279,14 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def contact(self, ctx: SequenceContext, relay: str) -> Contact:
-        """What the unit says of a relay on a card that was looked at in this call."""
+        """What the switch says of a relay on a card that was looked at in this call."""
 
     @abstractmethod
     def move(self, ctx: SequenceContext, relay: str, *, closed: bool) -> None: ...
 
     @abstractmethod
     def trouble(self, ctx: SequenceContext) -> str | None:
-        """What the unit has to complain of since this was last asked, in words."""
+        """What the switch has to complain of since this was last asked, in words."""
 
     @abstractmethod
     def survey(self, ctx: SequenceContext) -> Survey: ...
@@ -295,7 +299,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     @classmethod
     @abstractmethod
     def message_problem(cls, text: str) -> str | None:
-        """Why the unit's display can't have this text. Whatever could end the text and
+        """Why the switch's display can't have this text. Whatever could end the text and
         begin a command is one, since that could move a relay."""
 
     @abstractmethod
@@ -306,7 +310,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     def validate_unit(self, unit: UnitConfig) -> None:
         where = f"{self.instrument_label} {unit.name}"
         if unit.limits:
-            raise ConfigError(f"{where}: a switch unit has no outputs, so no limits")
+            raise ConfigError(f"{where}: a relay switch has no outputs, so no limits")
         owner: dict[str, str] = {}
         for name, part in unit.parts.items():
             if problem := self.part_problem(part):
@@ -321,11 +325,11 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
 
     # The tools
 
-    @tool(name="status", title="Switch unit status", effect=Effect.PASSIVE)
+    @tool(name="status", title="Relay switch status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> SwitchStatus:
-        """Read where each part of the switch unit is, by its name in the bench file, and
+        """Read where each part of the relay switch is, by its name in the bench file, and
         which card each slot has. No relay moves.
-        The unit says what it told each relay to do. It doesn't look at the contact for this,
+        The switch says what it told each relay to do. It doesn't look at the contact for this,
         so a relay that sticks closed reads open. It opens every relay when it's switched on
         or cleared, and says nothing about that, so read this again when in doubt. If it
         doesn't answer, its relays aren't open: without power they stay as they were."""
@@ -361,7 +365,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         return await self._submit(call, "status", look, writes=False)
 
     @tool(
-        name="select", title="Move a part of the switch unit", effect=Effect.CONFIGURE
+        name="select", title="Move a part of the relay switch", effect=Effect.CONFIGURE
     )
     async def select(self, call: CallContext, args: SelectArgs) -> SelectResult:
         """Set one part that the bench file names: a selector to one of its positions or to
@@ -376,7 +380,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         is known. A relay that sticks closed isn't noticed by this: the open_all tool finds
         one on most cards.
         settle_s is waited at the end, before you measure. Then read the meter, then select
-        the next position. The unit's display shows the name of the position."""
+        the next position. The switch's display shows the name of the position."""
         part = self._part(args)
 
         def move(ctx: SequenceContext) -> SelectResult:
@@ -401,7 +405,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     async def open_all(self, call: CallContext, args: OpenAllArgs) -> OpenAllResult:
         """Open every relay on each relay card, also those that the bench file doesn't name.
         Cards of another kind aren't touched, such as digital ones. Where a card has a
-        contact for it the unit checks that every relay did open, and says "open, checked".
+        contact for it the switch checks that every relay did open, and says "open, checked".
         This also finds a relay that sticks closed.
         Open isn't always the safe state: an open sense lead makes a supply raise its output.
         So turn sources off first. The bench_safe tool moves no relay."""
@@ -416,7 +420,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
 
     @tool(name="message", title="Show a message", effect=Effect.CONFIGURE)
     async def message(self, call: CallContext, args: MessageArgs) -> MessageResult:
-        """Put a short text on the unit's front panel, or give the display back with an empty
+        """Put a short text on the switch's front panel, or give the display back with an empty
         one. It moves no relay. About a dozen characters show at once, and the arrow keys
         show the rest. The select tool shows its position by itself, over this text."""
         if problem := self.message_problem(args.text):
@@ -427,7 +431,9 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
             self.show(ctx, args.text)
             if said := self.trouble(ctx):
                 raise ToolError(
-                    "The unit didn't take the text.", unit=self.unit.name, errors=[said]
+                    "The switch didn't take the text.",
+                    unit=self.unit.name,
+                    errors=[said],
                 )
             return MessageResult(text=args.text)
 
@@ -452,7 +458,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     # The display, which is only a courtesy: the relays count, whatever it shows
 
     def _display(self, ctx: SequenceContext, text: str) -> None:
-        said: str | None = "the unit didn't take the command for it"
+        said: str | None = "the switch didn't take the command for it"
         try:
             with ctx.cleanup():  # which ends quietly on a connection that's lost
                 self.show(ctx, text)
@@ -460,7 +466,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         except TransportError, Refused, ToolError:
             pass
         if said:
-            ctx.note(f"The unit's display may show an old text: {said}.")
+            ctx.note(f"The switch's display may show an old text: {said}.")
 
     def _label(self, args: SelectArgs, part: Part) -> str:
         """What the display shows of a position: its name, or its relays' numbers if the
@@ -550,7 +556,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         if bad:
             what = f"{', '.join(bad)} doesn't clearly read open"
         elif said:
-            what = "the unit reported an error"
+            what = "the switch reported an error"
         else:
             return
         raise self._stuck(args, part, now, f"{what}. {NOTHING_CLOSED}", said)
@@ -569,7 +575,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
             if (rs := [r for r, contact in now.items() if contact == state])
         ]
         return ToolError(
-            f"{args.part} isn't at {args.position}: {what}. By what the unit says now,"
+            f"{args.part} isn't at {args.position}: {what}. By what the switch says now,"
             f" {'; '.join(known) or 'every relay on this common is open'}.",
             unit=self.unit.name,
             errors=[said] if said else [],

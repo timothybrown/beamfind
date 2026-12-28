@@ -511,9 +511,15 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         limits[channel] = row
     if rows:
         added["limits"] = limits
-    wiring = tomlkit.table()
-    wiring.update(connections)
-    added["wiring"] = wiring
+    parts = tomlkit.table()
+    for name, part in table.get("parts", {}).items():
+        parts[name] = _part(part)
+    if parts:
+        added["parts"] = parts
+    if connections or not parts:
+        wiring = tomlkit.table()
+        wiring.update(connections)
+        added["wiring"] = wiring
 
     # An inline units table is closed to further headers. Keep its entries
     # under an explicit header before appending the new unit.
@@ -651,6 +657,46 @@ def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) ->
     else:
         scope, rest = _scope(doc, ("units", unit))
         scope.append(tomlkit.key([*rest, "wiring", channel]), text)
+
+
+def _part(values: Mapping[str, object]) -> InlineTable:
+    """A relay switch's part on one line, its positions in braces of their own."""
+    row = tomlkit.inline_table()
+    for key, value in values.items():
+        if isinstance(value, Mapping):
+            positions = tomlkit.inline_table()
+            positions.update(value)
+            value = positions
+        row[key] = value
+    return row
+
+
+def set_part(
+    doc: tomlkit.TOMLDocument,
+    unit: str,
+    name: str,
+    values: Mapping[str, object] | None,
+) -> None:
+    """Set one part of a relay switch, or take it out (None), and leave the others as they
+    are. A new one gets a line under the unit's parts, or a header of its own where the
+    others have theirs."""
+    table = _table(doc, ("units", unit), f"instrument named {unit}")
+    if "parts" not in table:
+        if values is not None:
+            set_unit_field(doc, unit, "parts", {name: _part(values)})
+        return
+    parts = _table(doc, ("units", unit, "parts"), f"parts for {unit}")
+    if values is None:
+        if name in parts:
+            del parts[name]
+        return
+    others = [parts[name]] if name in parts else list(parts.values())
+    if not any(isinstance(other, Table) for other in others):
+        _set(parts, name, _part(values))
+        return
+    headed = tomlkit.table()
+    headed.update(_part(values))
+    parts[name] = headed
 
 
 def _table(

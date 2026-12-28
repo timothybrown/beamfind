@@ -1,10 +1,10 @@
-# What the pretend switch unit in src/beamfind/sim/hp3488a.py assumes. Each paragraph after
+# What the pretend relay switch in src/beamfind/sim/hp3488a.py assumes. Each paragraph after
 # this one is an entry, and says once whether the bench has settled it. A line break reads as
 # a space. It's an HP 3488A by its operating manual (03488-90003, pages as printed), and by its
 # service manual (03488-90012, SM p.). What they don't say is marked as a guess.
 
 ID? is answered HP3488A (p. 79), then CR and LF with the end signal on the LF. Settled on the
-bench (2026-12-23) for one unit.
+bench (2026-12-23) for one switch.
 
 A number comes as a sign and five digits. The bench saw that for ERROR alone (2026-12-09).
 Guess: REV looks the same, and CPAIR sends its four numbers with commas and no signs (p. 64).
@@ -22,7 +22,7 @@ Guess, the stricter one: VIEW says what the relay was told to be, also where its
 Not yet settled on the bench.
 untested: hp3488a-view
 
-After a CLOSE the unit looks at the contact on a 44470A and a 44471A, and after a reset it looks
+After a CLOSE the switch looks at the contact on a 44470A and a 44471A, and after a reset it looks
 for closed ones. After an OPEN it doesn't look (SM p. 8-18). A 44472A has no such contacts
 (p. 42). Not yet settled on the bench.
 untested: hp3488a-checked
@@ -50,7 +50,7 @@ bench.
 A pair of cards moves together (p. 64). Not yet settled on the bench.
 
 A CTYPE isn't exact: a 44477A says GP RELAY 44471 and a 44478A says VHF SW 44472 (p. 312).
-The pretend unit has neither. Not yet settled on the bench.
+The pretend switch has neither. Not yet settled on the bench.
 
 A text on the display shows in capitals and stays until another text, DON, LOCAL or a reset
 (p. 44). Quotation marks are ignored (p. 83). Not yet settled on the bench.

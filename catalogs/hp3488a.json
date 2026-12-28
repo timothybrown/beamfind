@@ -133,7 +133,7 @@
       "header": "OPEN",
       "page": "69",
       "group": "Standard",
-      "description": "Opens a relay. The unit doesn't check that it did.",
+      "description": "Opens a relay. The switch doesn't check that it did.",
       "pattern": "OPEN",
       "set": {
         "wire": "OPEN",

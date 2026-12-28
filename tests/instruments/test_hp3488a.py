@@ -6,15 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beamfind import app as app_module
 from beamfind import daemon
-from beamfind.config import ConfigError
-from beamfind.instruments._hp3488a import HP3488A
-from beamfind.instruments.loader import load_drivers
+from beamfind.config import ConfigError, load_bench
 from beamfind.sim.hp3488a import sim_adapter
+from tests import test_adapter_asks as asks
 from tests.conftest import INTERNAL, FakeClock, sim_assumptions
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
+from tests.test_setup_tools import edit, edited, served, table
 
 pytestmark = pytest.mark.anyio
 
@@ -56,9 +55,7 @@ ASKED = ("VIEW", "ERROR", "CTYPE", "CPAIR", "REV", "ID?", "DISP", "DON")
 
 @asynccontextmanager
 async def bench(tmp_path, monkeypatch, parts=PARTS):
-    """The service with the switch unit alone in its bench file, and a client."""
-    drivers = load_drivers(None) | {HP3488A.model: HP3488A}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+    """The service with the relay switch alone in its bench file, and a client."""
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
     app = daemon.build_app(
@@ -178,7 +175,7 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
 
     async with bench(tmp_path, monkeypatch, parts="") as b:
         b.unit.panel(103, 205, 300)
-        told, checked, none = "open, as the unit says", "open, checked", "not touched"
+        told, checked, none = "open, as the switch says", "open, checked", "not touched"
         first = await b.call("open_all")
         assert relays(first) == [told, checked, checked, none, none]
         assert not b.unit.contacts
@@ -230,7 +227,7 @@ async def test_status_reads_every_position_again(tmp_path, monkeypatch):
         ('common = "x"', "a part is a selector"),
         ('relay = "209"\njoins = "x"\ncommon = "y"', "a part is a selector"),
         ('relay = "209"\njoins = "x\\ny"', "joins"),
-        (f'relay = "209"\njoins = "x"\n{ON_A_METER}', "only a switch unit"),
+        (f'relay = "209"\njoins = "x"\n{ON_A_METER}', "only a relay switch"),
     ],
 )
 async def test_a_part_that_cannot_be_right_stops_the_start(
@@ -324,6 +321,53 @@ async def test_settling_leaves_the_unit_and_its_bus_alone(tmp_path, monkeypatch)
         assert "Waited 2 s" in text(result)
         too_long = await b.call("select", part="meter", position="none", settle_s=11)
         assert too_long.is_error and b.unit.contacts == {306}
+
+
+async def test_setup_adds_the_unit_and_then_names_its_parts(tmp_path, monkeypatch):
+    clock = FakeClock()
+    server = sim_adapter(
+        asks.LINK, asks.SERIAL, clock=clock.monotonic, sleep=clock.sleep
+    )
+    b, unit = SimpleNamespace(clock=clock, server=server), server.devices[asks.LINK]
+    path = write_bench(tmp_path)
+    async with served(path) as (app, client):
+        ways = asks.reachable(monkeypatch, b, app, "hp3488a")
+        call = await ways(client.call_tool)
+        assert "ID? goes once to the instrument at link. Nothing else" in call["sends"]
+        asked = edited(await client.call_tool("bench_identify_network", call))
+        assert unit.received == ["ID?"] and asked["model"] == "HP 3488A"
+        assert asked["add_also_needs"] == ["parts", "wiring_date", "unconfirmed"]
+        entry = asked["add"] | {"wiring_date": "2026-12-28", "unconfirmed": True}
+        edited(await edit(client, "switch", after=entry))
+        pairs = {"+6 V": "306", "+18 V": "307", "-18 V": "308"}
+        meter = {"common": "the 3456A", "positions": pairs}
+        moved = meter | {"positions": pairs | {"-18 V": "309"}}
+        reset = {"relay": "205", "joins": "the reset pin to ground"}
+        steps = [
+            ({"meter": None}, {"meter": meter}),
+            ({"meter": meter}, {"meter": moved}),
+            ({"meter": moved, "reset": None}, {"meter": meter, "reset": reset}),
+            ({"reset": reset}, {"reset": None}),
+        ]
+        for before, after in steps:
+            result = await edit(
+                client, "switch", before={"parts": before}, after={"parts": after}
+            )
+            changes = " ".join(edited(result)["changes"])
+            assert "parts." in changes
+            assert ('"-18 V": "309"' in changes) is (
+                moved in after.values() or moved in before.values()
+            )
+        stale = await edit(
+            client,
+            "switch",
+            before={"parts": {"meter": moved}},
+            after={"parts": {"meter": meter}},
+        )
+        assert stale.is_error and "in the bench file, not" in text(stale)
+        assert (await table(client, "switch"))["parts"] == {"meter": meter}
+    assert load_bench(path).units["switch"].parts["meter"].channels("-18 V") == ["308"]
+    print(path.read_text())
 
 
 def test_the_assumptions_are_for_everybody():

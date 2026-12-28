@@ -16,7 +16,7 @@ that (p. 42). ``VIEW`` probably says what the relay was told to be.
 of it was done.
 
 **The commands are carried out in their order,** so the answer to a question comes after what was
-sent before it. The manual wants CR LF at a message's end (p. 86), without which the unit may let
+sent before it. The manual wants CR LF at a message's end (p. 86), without which the switch may let
 go of the bus sooner. The question right after makes that harmless.
 
 **A digital card is never touched.** ``VIEW`` can turn one of its outputs into an input (p. 220), so
@@ -96,13 +96,14 @@ class HP3488A(SwitchDriver):
     catalog_file = "hp3488a.json"
     family_label = "HP 3488A"
     suggested_name = "switch"
+    bench_sheet = "hp3488a"
     checked_text = None
     untested_sentence = (
         "Try each part once with nothing but a meter on it before you rely on it."
     )
     unsure = "what it says of a relay whose contact sticks"
     absent_next_step = (
-        "check that the unit is on and its bus address is the one in the bench file's link."
+        "check that the switch is on and its bus address is the one in the bench file's link."
         " Its relays stay as they were while it has no power. If Beamfind says that it"
         " doesn't ask the address again by itself, ask it again with"
         " bench_identify_network, which the user approves"
@@ -232,10 +233,10 @@ class HP3488A(SwitchDriver):
         pairs = re.fullmatch(r"\+?\d+(?: ?, ?\+?\d+){3}", said)
         if pairs is None or int(slot) in map(int, re.findall(r"\d+", said)):
             raise ToolError(
-                f"{name} can't move: the unit says that cards are paired: {said[:40]!r}. A"
+                f"{name} can't move: the switch says that cards are paired: {said[:40]!r}. A"
                 " relay on one would move on the other too. No relay was moved.",
                 unit=self.unit.name,
-                next_step="turn off what's wired to the unit, then have the user press its"
+                next_step="turn off what's wired to the switch, then have the user press its"
                 " RESET key, which opens every relay and ends each pair",
             )
         return fit
@@ -268,7 +269,7 @@ class HP3488A(SwitchDriver):
                 why = self.trouble(ctx)
                 # untested: hp3488a-checked
                 relays = (
-                    "open, checked" if card in _CHECKED else "open, as the unit says"
+                    "open, checked" if card in _CHECKED else "open, as the switch says"
                 )
                 if why:
                     relays = "not all open" if STUCK in why else "unknown"

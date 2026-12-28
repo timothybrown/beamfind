@@ -1,1 +1,1 @@
-"""Switch units: relays that connect other instruments and boards."""
+"""Relay switches: relays that connect other instruments and boards."""

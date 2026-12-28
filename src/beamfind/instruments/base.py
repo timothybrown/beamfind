@@ -2389,7 +2389,7 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
     elif picked == "usbtmc" and not unit.usb_serial.strip():
         raise ConfigError(f"{where}: usb_serial can't be blank")
     if unit.parts and not cls.takes_parts:
-        raise ConfigError(f"{where}: only a switch unit's entry has parts")
+        raise ConfigError(f"{where}: only a relay switch's entry has parts")
     if cls.wiring_keys is not None and unit.wiring.keys() != cls.wiring_keys:
         wanted = ", ".join(sorted(cls.wiring_keys))
         extra = sorted(unit.wiring.keys() - cls.wiring_keys)

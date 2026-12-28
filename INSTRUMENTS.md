@@ -518,6 +518,22 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 - **To help confirm yours,** run its [bench sheet](bench-sheets/bk-8500.md) with Claude.
 - **Not supported:** its other protocol (SCPI), and what's missing for the BK.
 
+## Relay switches
+
+### HP 3488A (`hp3488a` driver)
+
+| Card | What it is | Driven | Bench-checked |
+|---|---|---|---|
+| 44470A | 10 channels onto one common, 2 wires | One selector | Not yet |
+| 44471A | 10 single relays | Single relays, or selectors of your own | Not yet |
+| 44472A | Two 1-of-4 switches, 50 Ω, BNC | Two selectors | Not yet |
+| 44473A, 44474A and all others | Matrix, digital lines and more | Never touched | – |
+
+**This driver is written from HP's manual, and nobody has tried it on a real unit yet.** It connects through a GPIB adapter that speaks VXI-11 and answers `*IDN?` itself. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and you [name what's wired](guide/bench-file.md#the-parts-of-a-relay-switch). **Closing a relay never asks you.** [Its page](guide/hp3488a.md) has the ratings and what to do with a source, and the [bench sheet](bench-sheets/hp3488a.md) is its first test.
+
+- **It gives no serial number and no firmware version,** so one report confirms it on all of them.
+- **Not supported:** scan lists, stored setups, paired cards and the external trigger.
+
 ## Roadmap
 
 There are no dates.
