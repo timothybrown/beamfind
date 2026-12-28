@@ -59,6 +59,7 @@ def _spelled[T](words: Mapping[str, T]) -> dict[str, T]:
 
 
 _SWITCH = _spelled({"ON": True, "OFF": False})
+_REMOTE = _SWITCH | {"1": True, "0": False}  # p. 681 has only the words
 _COUPLINGS = _spelled({"AC": "ac", "DC": "dc", "GND": "gnd"})
 _BANDWIDTHS = _spelled({"20M": "20mhz", "FULL": "full", "200M": 200e6})
 _UNITS = _spelled({"V": "V", "A": "A"})
@@ -309,7 +310,7 @@ class SiglentSDS(UncountedScope):
         return []
 
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
-        locked = self._word(ctx, "system.remote", _SWITCH)
+        locked = self._word(ctx, "system.remote", _REMOTE)
         return {None: "unknown", True: "locked", False: "unlocked"}[locked]
 
     def panel_release(self, ctx: SequenceContext) -> None:

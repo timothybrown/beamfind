@@ -125,6 +125,7 @@ def stop(sim):
         ({}, {"never": True, "signal": STEP}, None, "force"),
         ({"length_in": "bytes", "line_feeds": 1}, {}, None, "trigger"),
         ({"locks": False, "switches_on": False}, {"locked": True}, None, "trigger"),
+        ({"lock_reads": "numbers"}, {}, None, "trigger"),
         ({"numbers_follow": "record", "cut_off": "screen"}, {}, None, "trigger"),
         ({}, {"cache": "ON", "order": "MSB", "points": 7}, None, "trigger"),
         ({}, {"older": True}, None, "trigger"),
