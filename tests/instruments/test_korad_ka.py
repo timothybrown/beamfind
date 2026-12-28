@@ -357,3 +357,30 @@ async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
         player = Player(r, rnd, line)
         await player.play()
         await player.end()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_one_that_is_off_as_beamfind_starts_works_once_it_is_on(
+    tmp_path, monkeypatch, stopped
+):
+    """Its cable stays silent then, as it does with nobody at its end. After a stop, whose
+    OFF went out first, only a stop that reads it off ends that."""
+    begins = SimKoradKA.__init__
+    off = lambda sim, **how: (begins(sim, **how), sim.switch_off())[0]
+    monkeypatch.setattr(SimKoradKA, "__init__", off)
+
+    async def health():
+        [unit] = (await r.call("bench_status")).data["units"]
+        return unit["health"], "probably switched off" in unit["health_reason"]
+
+    async with korad_rig(tmp_path, monkeypatch) as r:
+        assert (await r.call("psu_status")).error
+        assert await health() == ("absent", True)
+        if stopped:
+            await r.call("psu_output_off")
+            assert await health() == ("quarantined", False)
+        r.sim.switch_on()
+        if stopped:
+            await r.call("psu_output_off")
+        again = await r.call("psu_status")
+        assert not again.error, again.text

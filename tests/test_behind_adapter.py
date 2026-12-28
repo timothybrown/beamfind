@@ -540,6 +540,49 @@ async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
         assert "-410" in text(again) or not hasattr(rig, "model"), text(again)
 
 
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("how", ["off", "taken", "was on"])
+async def test_one_that_is_off_as_beamfind_starts_works_once_it_is_on(bench, rig, how):
+    """People switch on only what they use. Nothing but the question who it is went out, so
+    no turn-off has to come first. One that did take the question may be on, though the
+    adapter's word for that got lost, and so may one that Beamfind turned on before."""
+    bus = Bus(rig)
+    hears = bus.device.hear
+
+    def hear(data, end):
+        if how != "taken":
+            return 17  # nobody took it
+        bus.server.spoil = lambda answer: None
+        error = hears(data, end)
+        bus.sim._replies.clear()
+        return error
+
+    def lose():
+        bus.device.hear = hear
+        bus.server.reachable = how == "taken" or rig.link == LINK
+
+    if how != "was on":
+        lose()
+    async with bench(bus) as call:
+        if how == "was on":
+            tool, args = await turned_on(call, bus)
+            assert not (await call(tool, **args)).is_error and bus.live
+            lose()
+            call.disconnect()
+        assert (await call("status")).is_error
+        [unit] = (await call("bench_status")).structured_content["units"]
+        kept = how == "taken" or (how == "was on" and rig.link == LINK)
+        assert unit["health"] == ("quarantined" if kept else "absent"), unit
+        assert ("probably switched off" in unit["health_reason"]) is (how == "off"), (
+            unit
+        )
+        bus.device.hear, bus.server.reachable = hears, True
+        again = await call("status")
+        assert again.is_error is kept, text(again)
+        await call(rig.stop)
+        assert not bus.live
+
+
 @pytest.mark.parametrize("rig", BUS_RIGS)
 @pytest.mark.parametrize(
     ("replies", "counts"),

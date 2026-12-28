@@ -94,6 +94,9 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   quarantine, no call passes the quarantine, and the texts give the driver's
   ``quarantine_next_step``. One that nobody has confirmed is absent after a lost reply
   instead, and its next call opens it again (``_set_aside``).
+- **Switched off.** People switch on only what they use. Where a new connection found
+  nobody to take its first question (``_nobody_there``), the unit is absent, with outputs
+  or without, and the next call asks again.
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
   the kernel's lines about the device and its hub, and the next step.
@@ -4307,8 +4310,17 @@ class InstrumentWorker:
         transport = self._transport
         tried: str | None = None
         command = ctx._in_flight
+        off = self._nobody_there(ctx, error, stage)
+        why = None if error is None else _describe(error)
+        if off:
+            why = (
+                f"it didn't answer during {item.label}, so it's probably switched off or"
+                f" not connected ({why})"
+            )
         if gone is not None:
             tried = self._lost(item, ctx, gone)
+            if off:
+                self._unreachable(why)
         elif transport is not None and transport.poisoned:
             ambiguous = (
                 ctx._ambiguous
@@ -4321,10 +4333,12 @@ class InstrumentWorker:
                     "read", command or "", f"the transport needs recovery: {detail}"
                 )
             command = ambiguous.command or command
-            tried = self._recover(item, ctx, ambiguous)
+            tried = self._recover(item, ctx, ambiguous, off=off)
         elif error is not None and stage == "open":
             tried = f"opened it afresh, which failed: {_describe(error)}"
-            self._unreachable(f"couldn't open it for {item.label}: {_describe(error)}")
+            self._unreachable(
+                why if off else f"couldn't open it for {item.label}: {why}"
+            )
         # A wrong name in a call that isn't a stop, or a bus too busy to ask: nothing that
         # was read or approved counts any more, but the connection stays while it's whole,
         # so that a stop's OFF still goes first.
@@ -4349,7 +4363,9 @@ class InstrumentWorker:
                 else:
                     reason = _describe(error)
                 self._unreachable(
-                    f"its identity check failed during {item.label}: {reason}"
+                    why
+                    if off
+                    else f"its identity check failed during {item.label}: {reason}"
                 )
                 if tried is None and isinstance(error, TransportError):
                     tried = "closed the transport; the next call opens it again"
@@ -4440,14 +4456,33 @@ class InstrumentWorker:
         )
         return "closed the transport; the next call opens it again"
 
-    def _recover(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> str:
+    def _nobody_there(
+        self, ctx: SequenceContext, error: BaseException | None, stage: str
+    ) -> bool:
+        """Whether opening it, or its first question on a new connection, failed as with
+        an instrument that's switched off: there's no such device, a GPIB adapter found
+        nobody to take the question, or a serial cable stayed silent, which can't say
+        whether anybody is at its end. One that took the question and kept silent is on,
+        and one whose output was on may still be."""
+        if self.state.maybe_on or self.standing_timers():
+            return False
+        if stage == "open":
+            return isinstance(error, DeviceGone) or getattr(error, "nobody", False)
+        if stage != "identify" or not isinstance(error, AmbiguousIO) or ctx._proven:
+            return False
+        behind = getattr(self._transport, "asks_behind", False)
+        return error.nobody and (behind or error.phase == "read")
+
+    def _recover(
+        self, item: _Item, ctx: SequenceContext, error: AmbiguousIO, *, off: bool
+    ) -> str:
         """Run the driver's recover, the only I/O after ambiguous I/O, with a deadline
         of its own; its answer sets the health. Returns what was tried. Nothing goes to
         an instrument that has to be opened again first (``_reopens``)."""
         if self._reopens:
             if ctx.out_of_step is not None:  # and no second try put that right
                 ctx.note(f"Take every output as unknown. {self._by_hand()}")
-            return self._set_aside(item, error)
+            return self._set_aside(item, error, off=off)
         ctx._stage = "recover"
         ctx.deadline = self._clock() + RECOVER_S
         ctx._window = None
@@ -4508,19 +4543,22 @@ class InstrumentWorker:
             self._set_health(health, reason)
         return tried
 
-    def _set_aside(self, item: _Item, error: AmbiguousIO) -> str:
+    def _set_aside(self, item: _Item, error: AmbiguousIO, *, off: bool) -> str:
         """After a lost reply on an instrument that ``_reopens``: close the link with
         nothing more sent, and forget what was read. Only a stop opens it again. One
-        without outputs has no stop, so it's absent and its next call does. Returns what
-        was done."""
+        without outputs has no stop, so it's absent and its next call does, and so is one
+        that's probably switched ``off``. Returns what was done."""
         self._close()
         state = self.state
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
-        health = Health.QUARANTINED if self._output_bearing else Health.ABSENT
-        self._set_health(health, f"{_describe(error)} during {item.label}")
+        if off:
+            self._unreachable(_describe(error))  # in plain words soon (``_after``)
+        else:
+            health = Health.QUARANTINED if self._output_bearing else Health.ABSENT
+            self._set_health(health, f"{_describe(error)} during {item.label}")
         return (
             "closed the transport with nothing more sent, since its link isn't cleared but"
             " opened again"

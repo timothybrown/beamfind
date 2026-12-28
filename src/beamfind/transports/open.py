@@ -120,9 +120,10 @@ class Serial:
             which = f"with serial {unit.usb_serial!r} is plugged in"
             if unit.usb_port is not None:
                 which = f"is plugged in at USB port {unit.usb_port}"
-            raise TransportError(
-                f"no {self.called} {unit.usb_vid}:{unit.usb_pid} {which}"
-            )
+            missing = f"no {self.called} {unit.usb_vid}:{unit.usb_pid} {which}"
+            gone = TransportError(missing)
+            gone.nobody = True
+            raise gone
         return self._at(node, cls.line_settings_for(unit), None)
 
     def to_node(

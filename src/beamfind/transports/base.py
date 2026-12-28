@@ -33,7 +33,11 @@ class ReplyContract:
 
 
 class TransportError(Exception):
-    """The instrument couldn't be reached, or the transport refused the call."""
+    """The instrument couldn't be reached, or the transport refused the call. ``nobody``
+    is True where it's certain that nothing was there to answer: nothing connects, an
+    adapter said that not one byte was taken, or not one came over a cable since it opened."""
+
+    nobody = False
 
 
 class NoAccess(TransportError):
