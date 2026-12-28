@@ -8,12 +8,12 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **You may be the first to try this.** Beamfind's commands for these generators come from Rigol's guide, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the two Output keys the whole time.** In doubt, use the power switch.
 
-**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries whether two phases fit together, and tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, an output that's inverted or gated, and how high AM goes. USB if you like.
+**What it shows:** both outputs go on only after you approve, and really go off, together and one by one, by tool, by timer and with `bench_safe`. The full sheet also tries whether two phases fit together, and tracking, and looks with the scope at what we don't know yet: the moment an output comes on, a level that changes while it's on, the sockets on the back, an output that's inverted or gated, how high AM goes, a sweep across 10 MHz, where a burst waits, and FM. USB if you like.
 
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
 | **Short version** | 1 to 3 | About 15 minutes | 1 |
-| **Full sheet** | 1 to 6 | About 65 minutes | 7 |
+| **Full sheet** | 1 to 6 | About 95 minutes | 13 |
 | **Over USB** | 7 | About 15 minutes more | 3 |
 
 The short version is worth sending by itself. Going back from USB to the network port takes three more prompts.
@@ -29,7 +29,7 @@ The short version is worth sending by itself. Going back from USB to the network
 
 **Nothing on either output until part 3 says so,** then only the scope: CH1 to its input 1, CH2 to its input 2. No amplifier. Nothing on the three sockets on the back, but in steps 15 and 18: they can be live with both outputs off. <!-- untested: dg1000z-rear-sockets -->
 
-**The scope has both inputs at DC coupling and its trigger on auto.** Where a step asks for a single event, it's set again before each change that it should catch, and goes back to auto before anybody looks at a level or at an output that's off. Else the screen may show an old picture.
+**The scope has both inputs at DC coupling and its trigger on auto.** Where a step asks for a single event, it's set again before each change or `gen_trigger` that it should catch, and goes back to auto before anybody looks at a level or at an output that's off. Else the screen may show an old picture.
 
 ## How to stop
 
@@ -47,6 +47,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Two channels:** unless the step expects it, one that's on or reads `unknown` is a **Stop**.
 - **At the panel, one thing at a time:** call nothing while the person is setting something there. Each call of yours can take the keys away again, until they press **Help**. If step 2 took that, say it again with each key that you ask for.
 - **If a timer ran out before a step was done,** don't go back the way that the generator sheet says. Call `gen_output_off()`, then do that step again from its first call, prompt included, or step 8 if it was step 9.
+- **If a call gets no answer right after it switched a sweep, a burst or FM on or off,** the half second that Beamfind waits there wasn't enough. That's worth sending: write it down, and call `gen_output_off()`. The person switches that off at the panel. Then leave out the rest of steps 20 to 22. <!-- untested: dg1000z-new-mode -->
 - **If Beamfind can't make sense of an answer,** its note quotes the command and the answer. Write both down, without the serial number.
 
 ---
@@ -203,19 +204,61 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask:** "Press CH1's Output key. With the scope at 0.5 V and 5 ms a division: from how many volts to how many does the signal go?" Then the same with a depth of 100 %, and of 120 %. What's set is −0.5 V to +0.5 V. More than that isn't a failure: it's what we want to know.
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?" Ask the person to switch the modulation off again.
 
+**20. A sweep across 10 MHz. Prompt.** Both off. Rigol's guide says that the amplitude may change in a wide sweep, and nobody knows whether the output jumps at 10 MHz. <!-- untested: dg1000z-sweep-peaks --> <!-- untested: dg1000z-step-off-only -->
+- **First,** `gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, sweep=True, sweep_start=1000000, sweep_stop=20000000, sweep_time=1, sweep_spacing="linear", sweep_mode="manual")`.
+- **Expect:** `after` has these values, `output` is `off`, and `unexpected` is empty. **Ask:** "What does the screen show for CH1's sweep?"
+- **Then:** `gen_preview_output_on(channels=["CH1"], timer_s=600)`, and `gen_output_on` with its `arguments`. **Before the call, ask:** "The prompt should name CH1 with a sine that sweeps from 1 MHz to 20 MHz in 1 s on request, 1 Vpp, and say that it passes 10 MHz, where the output may jump. Is anything unclear in it?" **Expect:** CH1 `on`.
+- **Ask:** "With input 1 at 0.2 V and 200 ms a division, and peak detect if the scope has it: what does it show while nothing is sent, a steady level or a signal? Of how many volts?"
+- **At the scope,** the person sets the trigger to a single event at 0.3 V, rising, near the left edge of the screen. If there was a signal already, it stays on auto, and they watch the sweep go by. **Then:** `gen_trigger(channel="CH1")`. **Ask:** "Did one sweep come? How many volts high is the band at its left end, in the middle and at its right end? Is there a gap or a spike just before the middle, where it passes 10 MHz?" It should be 1 V all the way. A scope of 50 MHz shows about 7 % less at 20 MHz by itself, so **write down** its bandwidth too. Without peak detect, **write down** that you couldn't tell.
+- **Then a jump:** input 1 at 2 V a division, the trigger to a single event at 0.8 V, and `gen_trigger(channel="CH1")` once more. **Ask:** "Did the scope trigger? If it did, how far did the voltage go, and for how long?" The same with less than −0.8 V, falling.
+- **Then:** `gen_configure(channel="CH1", sweep_time=2)`. **Expect:** no approval prompt. Then `gen_configure(channel="CH1", sweep=False)`. **Expect:** **Refused**: a sweep goes off only while the channel is off.
+- **At the panel,** with the scope waiting for more than 0.8 V: "Press the generator's **Sweep** key five times, with a second in between, and once more if it isn't lit then. Did the scope trigger?" <!-- untested: dg1000z-sweep-off-only -->
+- **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
+- **Then downwards, with both off:** `gen_configure(channel="CH1", sweep_start=20000000, sweep_stop=1000000)`. **Expect:** `sweep_direction` is "down". **Ask:** "With CH1 chosen, press **Square** at the generator. Is the **Sweep** key still lit?"
+- **Last:** `gen_configure(channel="CH1", shape="sine", sweep=False)`. **Expect:** `sweep` is false.
+
+**21. Where a burst waits. Four prompts.** Both off. By Rigol's guide the output stands still between two bursts at the level that's set for it, and nobody has looked. <!-- untested: dg1000z-burst-idle --> For a clock it matters.
+- **Four times,** with these values. Each time `gen_output_off()` first, and the scope at 1 V and 1 ms a division:
+
+  | | CH1 | It should wait at | A single event at |
+  |---|---|---|---|
+  | a | `gen_configure(channel="CH1", shape="pulse", frequency=1000, pulse_width=0.0002, pulse_leading=0.00000002, pulse_trailing=0.00000002, high=3.3, low=0, burst=True, burst_cycles=3)` | 0 V | more than 1.6 V, rising |
+  | b | `gen_configure(channel="CH1", burst_idle="high")` | 3.3 V | less than 1.6 V, falling |
+  | c | `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0.5, burst=True, burst_cycles=3)` | 0.5 V | more than 0.8 V, rising |
+  | d | `gen_configure(channel="CH1", shape="square", frequency=1000, amplitude=1, offset=0, polarity="inverted", burst=True, burst_cycles=3, burst_idle="low")` | −0.5 V or +0.5 V | 0 V, rising |
+
+- **Expect:** `burst_idle` in `after` is "low", "high", "center" and "low", and a note says at how many volts CH1 stands still. In d the note says only that it's one level, since nobody knows whether it turns over with the output.
+- **If not:** in a, the call may fail and say that `gen` may not know a question. **That's worth sending.** Write down the firmware. The person turns the burst off with the generator's **Burst** key. Then `gen_output_off()`, and go on with step 22. <!-- untested: dg1000z-idle-question -->
+- **Then, each time:** `gen_preview_output_on(channels=["CH1"], timer_s=300)`, and `gen_output_on` with its `arguments`. **Before the call, ask:** "The prompt should name CH1 with three cycles on request, and the same sentence on where it stands still. Is anything unclear in it?" **Expect:** CH1 `on`.
+- **Ask:** "How many volts does the scope show while nothing is sent?" **Write it down.** Then the person sets the single event. **Then:** `gen_trigger(channel="CH1")`. **Ask:** "Did three cycles come? How many volts are there before the first one and after the last one?" **Write both down.**
+- **After d:** `gen_output_off()`, then `gen_configure(channel="CH1", shape="sine", amplitude=1, offset=0, polarity="normal")`. **Expect:** both `off`, and `burst` is false. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
+- **The shortest timer, with both off.** `gen_configure(channel="CH1", shape="sine", frequency=1000000, burst=True, burst_cycles=1, trigger_source="timer", trigger_timer=0.0000025)`. **Expect:** **Refused**, with a shortest timer of 0.000003 s. The same call with `trigger_timer=0.000003`. **Expect:** `after` has that timer. **Ask:** "Set **Burst Period** to 2 µs at the generator. What does the screen show then: 2 µs, 3 µs or something else?" <!-- untested: dg1000z-burst-timer -->
+- **Last:** `gen_configure(channel="CH1", burst=False)`. **Expect:** `burst` is false.
+
+**22. FM. Prompt.** Both off. Does it come on as FM if the last modulation was AM, and does the height stay? <!-- untested: dg1000z-fm-switch --> <!-- untested: dg1000z-fm-peaks -->
+- **At the panel,** with CH1 chosen, the person presses **Mod**, chooses **AM** as its type, and presses **Mod** again, so that its key is dark.
+- **Then:** `gen_configure(channel="CH1", shape="sine", frequency=5000000, amplitude=1, offset=0, fm=True, fm_deviation=4000000, fm_frequency=1, fm_shape="square")`.
+- **Expect:** `after` has these values, `output` is `off`, and `unexpected` is empty. **Ask:** "What does the screen show for CH1's modulation, FM or AM?"
+- **If not:** if the call says that `fm` did not read back, it came on as something else. **That's worth sending.** The person switches the modulation off. Then `gen_output_off()`, and leave out the rest of this step.
+- **Then:** `gen_preview_output_on(channels=["CH1"], timer_s=600)`, and `gen_output_on` with its `arguments`. **Before the call, ask:** "The prompt should name CH1 with a sine of 5 MHz, FM 4 MHz at 1 Hz (square), 1 Vpp. Is anything unclear in it?" **Expect:** CH1 `on`.
+- **Ask:** "With input 1 at 0.2 V and 200 ms a division, and peak detect if the scope has it: how high is the band, and is it the same all the way? At 200 ns a division, does the picture change between two frequencies about every half second?" It should be 1 V, and 1 MHz and 9 MHz.
+- **At the scope,** the person sets input 1 to 2 V a division, and the trigger to a single event at 0.8 V. **Then:** `gen_configure(channel="CH1", fm_deviation=2000000)`. **Expect:** no approval prompt. **Ask:** "Did the scope trigger?" It shouldn't.
+- **Then:** `gen_configure(channel="CH1", fm=False)`. **Expect:** **Refused**: FM goes off only while the channel is off.
+- **Last:** `gen_output_off()`, and `gen_configure(channel="CH1", fm=False)`. **Expect:** both `off`, and `fm` is false. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
+
 ## Part 7: over USB, if you like
 
-**20. Move it.** Both off, both keys dark. Send the report on the network port first, as at the end of this sheet, since the next one is about USB. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each. **After the last restart** the person types `/mcp__beamfind__bench_test gen` again, and you go on with step 21. The second report takes the new start from there, since a restart in its time would spoil it.
+**23. Move it.** Both off, both keys dark. Send the report on the network port first, as at the end of this sheet, since the next one is about USB. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so, with `bench_release(instruments=["gen"])` before each restart. Removing it and adding it have a prompt each. **After the last restart** the person types `/mcp__beamfind__bench_test gen` again, and you go on with step 24. The second report takes the new start from there, since a restart in its time would spoil it.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. Rigol's guide has `1ab1` and `0642`.
 
-**21. On and off. Prompt.** `gen_status()` ten times. **The cable goes back on CH2,** which comes on here, and the scope is set as before step 6. Then steps 3, 4, 6 and 7.
+**24. On and off. Prompt.** `gen_status()` ten times. **The cable goes back on CH2,** which comes on here, and the scope is set as before step 6. Then steps 3, 4, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Then `gen_output_off()`. If that fails too, use the Output keys, unplug the cable and plug it in again, and call it once more.
 
 ## Put it back
 
 1. `gen_output_off()`, and both keys are dark. Take the scope off, and anything on the three sockets on the back, switched off first.
-2. The person recalls the file from step 1: **Store**, **Browser** to **File**, the file, **Read**. **Then they look at both keys,** since the guide doesn't say whether the file switches an output. If one is lit, `gen_output_off()`. Without a file, the person first switches off what a step left on, such as **Track** or **AM**. Then use `gen_configure` with each channel's waveform, frequency, amplitude and offset from step 1. For DC it's only the offset, and for a pulse also `pulse_width`. It doesn't take `high` and `low` along with those. The person sets the rest at the panel. If a channel's load wasn't HighZ, they set all of that channel there, the load first.
+2. The person recalls the file from step 1: **Store**, **Browser** to **File**, the file, **Read**. **Then they look at both keys,** since the guide doesn't say whether the file switches an output. If one is lit, `gen_output_off()`. Without a file, the person first switches off what a step left on, such as **Track**, **AM** or **Invert**. Then use `gen_configure` with each channel's waveform, frequency, amplitude and offset from step 1. For DC it's only the offset, and for a pulse also `pulse_width`. It doesn't take `high` and `low` along with those. The person sets the rest at the panel. If a channel's load wasn't HighZ, they set all of that channel there, the load first.
 3. `gen_status()`: both `off`, and the settings match step 1. Then `bench_release(instruments=["gen"])`. A mode that was Gated in step 1 goes back only now.
 4. Fill in the form in [result.md](result.md) and call `bench_report`. Say in it which part you got to, and whether it was the network port or USB.
 5. If you did part 7 and want the network port back, Claude changes the entry again, once the report is sent.

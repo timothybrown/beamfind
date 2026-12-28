@@ -30,7 +30,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [siglent-sdg.md](siglent-sdg.md) | Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X generators | 15 min | 60 min | A scope, two BNC cables |
-| [rigol-dg1000z.md](rigol-dg1000z.md) | Rigol DG1022Z, DG1032Z and DG1062Z generators | 15 min | 65 min | A scope, two BNC cables; for step 18 a signal of 3.3 to 5 V, if you have one |
+| [rigol-dg1000z.md](rigol-dg1000z.md) | Rigol DG1022Z, DG1032Z and DG1062Z generators | 15 min | 95 min | A scope, two BNC cables; for step 18 a signal of 3.3 to 5 V, if you have one |
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 | [bk-8500.md](bk-8500.md) | BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+ loads | 15 min | 40 min | A bench supply with a current limit, a multimeter |
 

@@ -34,7 +34,7 @@
 
 - **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz, and so has a sweep. Beamfind refuses one that goes past either, and says to turn the channel off. A sweep that passes one from the start is allowed. Each approval and the turn-on's result say that the output may jump there.
 - **What isn't known:** Whether the generator changes its range there. The most that it gives halves at both (UG p. 5-3), and a range change made one owner's output drop out, and once go to −10 V. Nobody has said that a new frequency does that.
-- **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp from 9 to 11 MHz and back. No step yet for 30 MHz, which takes a DG1062Z.
+- **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp from 9 to 11 MHz and back, and step 20, for a sweep of 1 Vpp from 1 to 20 MHz. No step yet for 30 MHz, which takes a DG1062Z.
 - **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`, the sentence out of `rests`, and the half sentence off the page.
 
 ## dg1000z-am-refused
@@ -55,56 +55,56 @@
 
 - **What we do:** After a sweep, a burst or FM is switched on or off, Beamfind waits half a second before it asks anything.
 - **What isn't known:** Whether the generator stays silent then, as one owner's DG1022Z did for 0.35 s after a new waveform. A question in that time costs the connection.
-- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, `:SOUR1:BURS ON` and `OFF`, and `:SOUR1:FM:STAT ON` and `:SOUR1:MOD OFF`, in place of the waveforms.
+- **What settles it:** Steps 20 to 22 of the sheet only show whether half a second is enough: a call that gets no answer right after a switch says that it isn't. How long it really takes needs the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, `:SOUR1:BURS ON` and `OFF`, and `:SOUR1:FM:STAT ON` and `:SOUR1:MOD OFF`, in place of the waveforms.
 - **If it turns out fine:** Shorten the wait for a mode in `write_setting`, or take it out.
 
 ## dg1000z-sweep-peaks
 
 - **What we do:** With a sweep on, the peaks count as those of the plain signal.
 - **What isn't known:** How much they change in a wide sweep. By Rigol's guide the amplitude may change then, and it doesn't say how much (PG p. 2-99). The user's guide only has a flatness for the generator as a whole: ±0.1 dB up to 10 MHz and ±0.2 dB up to 60 MHz, about 1 and 2 % (UG p. 5-3). Nor do we know what the output gives while a sweep waits for its trigger.
-- **What settles it:** No step yet. It takes a scope on CH1, and a sweep from 100 Hz to 20 MHz with 1 Vpp: how high does it go at the start, in the middle and at the end, and how much while it waits?
+- **What settles it:** The sheet, step 20, for 1 Vpp from 1 to 20 MHz: how high the signal is at both ends and in the middle, and what comes out while a sweep waits.
 - **If it turns out fine:** Take the point off the page. If the signal goes further past its levels than the flatness, let `peaks_unknown` name the sweep again.
 
 ## dg1000z-sweep-off-only
 
 - **What we do:** The switch of a sweep, a burst or FM, what starts it, and FM's shape change only while the channel is off. One that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
 - **What isn't known:** What comes out as they change. Each comes on with the settings that it had last, which nobody has approved. No level is among them.
-- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times, then the Burst key, and the Mod key with FM. Then a new waveform while one is on: does its key stay lit?
+- **What settles it:** The sheet, step 20: the Sweep key off and on while the scope waits for more than the level that's set, and whether a new waveform puts the key out. No step yet for the Burst key and the Mod key.
 - **If it turns out fine:** Take `sweep_mode`, `trigger_source` and `fm_shape` out of `off_only`. The switches stay there. If a new waveform ends a mode, take the OFF out of `write_setting`.
 
 ## dg1000z-fm-switch
 
 - **What we do:** Beamfind turns FM on with `:FM:STATe ON`, which names it, and off with `:MOD OFF`. It never sends `:MOD ON`, since that brings back the kind of modulation that was last, which can be AM.
 - **What isn't known:** Whether `:FM:STATe ON` makes it FM in one go if the last kind was AM. The guide only says that it turns FM on (PG p. 2-131). The kind is read right after it, and with any other one Beamfind sets nothing more.
-- **What settles it:** No step yet. With the output off: AM at the panel, then off, then `fm=True`. Does the screen show FM?
+- **What settles it:** The sheet, step 22: FM comes on after somebody chose AM at the panel and switched it off. What does the screen show then?
 - **If it turns out fine:** Nothing to do. If it doesn't, send `:MOD:TYPe FM` first and read it back.
 
 ## dg1000z-fm-peaks
 
 - **What we do:** With FM on, the peaks count as those of the plain signal, at its frequency plus the deviation. Beamfind keeps that sum at the waveform's highest frequency.
 - **What isn't known:** Whether the levels stay the same as the frequency moves. The guide only has them cut to 2 Vpp for a sine that goes above its highest frequency (PG p. 2-127).
-- **What settles it:** No step yet. It takes a scope on CH1, and a sine of 1 Vpp at 5 MHz with a deviation of 4 MHz, 10 times a second by a square: how high does it go at 1 MHz and at 9 MHz?
+- **What settles it:** The sheet, step 22, for 1 Vpp at 5 MHz with a deviation of 4 MHz: is it as high at 1 MHz as at 9 MHz?
 - **If it turns out fine:** Take the entry out. If the signal goes past its levels, let `peaks_unknown` name FM again.
 
 ## dg1000z-burst-idle
 
 - **What we do:** As a burst comes on, Beamfind sets where the output waits between two of them, unless the call says it: a square or a pulse at the end that's nearer to 0 V, and a sine or a ramp in its middle. The approval says how many volts that is, by Rigol's guide. If somebody chose another point at the panel, or the output is inverted, it only says that the output stands still at one level, which can be the signal's highest.
 - **What isn't known:** Whether the output really waits there (PG p. 2-91, UG p. 2-69), also before the first burst, and whether that level turns over with an inverted output.
-- **What settles it:** No step yet. It takes a scope on CH1 and a square of 0 to 1 V, with 3 cycles on request: how many volts are there before the first burst and after it, with `burst_idle` at "low" and at "high"? Then the same with the output inverted and an offset of 0.
+- **What settles it:** The sheet, step 21: how many volts are there before a burst and after it, with a pulse of 0 to 3.3 V at "low" and at "high", a sine in its middle, and an inverted square at "low"?
 - **If it turns out fine:** Take "By Rigol's guide" out of the sentence in `rests`. If it turns over with the output, work it out for that too.
 
 ## dg1000z-idle-question
 
 - **What we do:** While a burst is on, Beamfind asks where it waits. If no answer comes, the call fails and says that the generator may not know that question, and how to get out of that.
 - **What isn't known:** Whether older firmware knows it. The question is in the guide from October 2016. An unknown one costs the connection.
-- **What settles it:** No step yet. Any burst on firmware older than 03.01.12 will do.
+- **What settles it:** The sheet, step 21: whether its first call gets through, and on which firmware.
 - **If it turns out fine:** Nothing to do. If a firmware doesn't know it, leave the question out for that one, and say as on the Siglent that the output can wait at the signal's highest level.
 
 ## dg1000z-burst-timer
 
 - **What we do:** A burst's timer takes at least the time of its cycles and 2 µs more, and at least 2.0166 µs.
 - **What isn't known:** Which guide is right. That's from the programming guide (PG p. 2-83). The user's guide has 1 µs for both (UG p. 2-67). One that's too short gets longer without an error.
-- **What settles it:** No step yet. At the panel, with the output off: a burst of 1 cycle at 1 MHz, by the inner timer, and a period of 2 µs. What does the screen show then?
+- **What settles it:** The sheet, step 21: at the panel, a burst of 1 cycle at 1 MHz by the inner timer gets a period of 2 µs. If the screen keeps the 2 µs, 1 µs beside the cycles is enough.
 - **If it turns out fine:** Correct `burst_gap_s` in the row, and the shortest period in the catalog.
 
 ## dg1000z-level-steps
