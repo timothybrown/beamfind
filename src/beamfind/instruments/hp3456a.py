@@ -173,10 +173,13 @@ OHMS_NOT_CHECKED = (
     "By its manual the meter sends ohms, not kilohms, but no one has checked that on a"
     " real 3456A yet. Compare the value with the display."
 )
+# On the two highest ranges the meter puts its 10 megohm divider across the input and calculates
+# (p. 8-18). One whose divider had a fault gave about -92 to -100 megohms with open leads.
+# untested: hp3456a-open-ohms
 NEGATIVE_OHMS = (
-    "A negative value in ohms is no resistance. A large one, such as -100 megohms, means that"
-    " nothing is connected or that it's beyond the range. One close to 0 is the meter's own"
-    " error. With any other, check that the circuit is off and discharged, and in 4-wire ohms"
+    "A negative value in ohms is no resistance. A large one means that nothing is connected,"
+    " that it's beyond the range, or that the meter's high ranges have a fault: measure a"
+    " known voltage on its 100V range. One close to 0 is the meter's own error. With any other, check that the circuit is off and discharged, and in 4-wire ohms"
     " that the sense leads aren't swapped."
 )
 # untested: hp3456a-refused-code
@@ -518,7 +521,9 @@ class HP3456A(MeterDriver):
             # untested: hp3456a-refused-code
             early = args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60
             # But an overload can: with open leads in ohms one came after 9 ms (bench
-            # 2026-12-28). So that's ordered once more, and believed if it comes again.
+            # 2026-12-28, a meter that needed a repair). So that's ordered once more, and
+            # believed if it comes again.
+            # untested: hp3456a-open-ohms
             if value is not None or again or not early:
                 break
         if early and value is not None:

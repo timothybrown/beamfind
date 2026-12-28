@@ -11,11 +11,15 @@ Settled on the bench (2026-12-25) for one meter, in DC volts.
 An overload: 1999999.E9 with either sign (p. 3-25). One came as +1999999.E+9, in ohms. Settled on
 the bench (2026-12-28) for one meter.
 
-On a fixed range of ohms with open leads the overload came 9 ms after the trigger, at 10 power
-line cycles. Settled on the bench (2026-12-28) for one meter. The pretend one takes its usual time.
+An overload takes as long as a reading here. On the 10 kilohm range with open leads one came 9 ms
+after the trigger, at 10 power line cycles, from a meter that needed a repair (2026-12-28). Not
+yet settled on the bench.
+untested: hp3456a-open-ohms
 
-In autorange with open leads in ohms it gave about -92 to -100 megohms, and no overload. Settled on
-the bench (2026-12-28) for one meter.
+Guess: with open leads in ohms and autorange it's an overload. The same meter gave about -92 to
+-100 megohms, which fits its fault: the two highest ranges calculate with a 10 megohm divider
+across the input (p. 8-18), and that one was too large. Not yet settled on the bench.
+untested: hp3456a-open-ohms
 
 Several readings for one trigger come as one message, with commas between them (p. 3-25).
 Not yet settled on the bench.
