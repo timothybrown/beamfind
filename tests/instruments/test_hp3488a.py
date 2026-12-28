@@ -54,10 +54,11 @@ ASKED = ("VIEW", "ERROR", "CTYPE", "CPAIR", "REV", "ID?", "DISP", "DON")
 
 
 @asynccontextmanager
-async def bench(tmp_path, monkeypatch, parts=PARTS):
+async def bench(tmp_path, parts=PARTS, off=False):
     """The service with the relay switch alone in its bench file, and a client."""
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
+    server.devices[LINK].off = off
     app = daemon.build_app(
         write_bench(tmp_path, ENTRY + parts),
         drivers_dir=tmp_path / "drivers",
@@ -106,9 +107,9 @@ async def bench(tmp_path, monkeypatch, parts=PARTS):
     ],
 )
 async def test_select_opens_what_shares_the_common_before_it_closes(
-    tmp_path, monkeypatch, closed, part, position, moves, shown
+    tmp_path, closed, part, position, moves, shown
 ):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         b.unit.panel(*closed)
         b.unit.joined.clear()
         b.unit.display = "AN OLD TEXT"
@@ -139,9 +140,9 @@ async def test_select_opens_what_shares_the_common_before_it_closes(
     ],
 )
 async def test_nothing_closes_if_the_old_position_may_still_be_closed(
-    tmp_path, monkeypatch, after, command, answer
+    tmp_path, after, command, answer
 ):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         await b.call("select", part="meter", position="+6 V")
         b.unit.before = lambda sent: (
             sent == after and b.unit.says.update({command: answer})
@@ -158,7 +159,7 @@ async def test_nothing_closes_if_the_old_position_may_still_be_closed(
 async def test_a_relay_that_does_not_close_is_not_reported_as_closed(
     tmp_path, monkeypatch
 ):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         b.unit.dead |= {204, 307}
         for part, position, relay in (("meter", "+18 V", 307), ("load", "minus", 204)):
             result = await b.call("select", part=part, position=position)
@@ -173,7 +174,7 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
     def relays(result):
         return [c["relays"] for c in result.structured_content["cards"]]
 
-    async with bench(tmp_path, monkeypatch, parts="") as b:
+    async with bench(tmp_path, parts="") as b:
         b.unit.panel(103, 205, 300)
         told, checked, none = "open, as the switch says", "open, checked", "not touched"
         first = await b.call("open_all")
@@ -188,8 +189,11 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         assert "slot 2 (unclear: 'garbled')" in text(second)
 
 
-async def test_status_reads_every_position_again(tmp_path, monkeypatch):
-    async with bench(tmp_path, monkeypatch) as b:
+async def test_status_reads_every_position_again(tmp_path):
+    async with bench(tmp_path, off=True) as b:
+        assert (await b.call("status")).is_error
+        assert "switched off" in b.app.workers["switch"].state.health_reason
+        b.unit.off = False  # and the next call works
 
         async def positions():
             got = (await b.call("status")).structured_content
@@ -203,7 +207,10 @@ async def test_status_reads_every_position_again(tmp_path, monkeypatch):
         want = {"meter": "+6 V", "scope": "none", "load": "plus", "reset": "closed"}
         assert at == want and got["also_closed"] == ["113", "209"]
         assert got["firmware"] == "+02334" and got["cards"]["3"] == "44470 RELAY MUX"
-        b.unit.reset()  # by another program, which nothing tells
+        b.unit.off = True
+        assert (await b.call("status")).is_error and b.unit.contacts
+        b.unit.off = False
+        b.unit.reset()  # as it's switched on, or by another program
         at, _ = await positions()
         assert at == dict.fromkeys(at, "none") | {"reset": "open"}
         b.unit.panel(306, 307, 100)
@@ -230,13 +237,9 @@ async def test_status_reads_every_position_again(tmp_path, monkeypatch):
         (f'relay = "209"\njoins = "x"\n{ON_A_METER}', "only a relay switch"),
     ],
 )
-async def test_a_part_that_cannot_be_right_stops_the_start(
-    tmp_path, monkeypatch, part, problem
-):
+async def test_a_part_that_cannot_be_right_stops_the_start(tmp_path, part, problem):
     with pytest.raises(ConfigError, match=problem):
-        async with bench(
-            tmp_path, monkeypatch, f"{PARTS}\n[units.switch.parts.more]\n{part}"
-        ):
+        async with bench(tmp_path, f"{PARTS}\n[units.switch.parts.more]\n{part}"):
             pass
 
 
@@ -255,10 +258,10 @@ async def test_a_part_that_cannot_be_right_stops_the_start(
     ],
 )
 async def test_a_part_that_does_not_fit_its_card_moves_nothing(
-    tmp_path, monkeypatch, part, cards, pairs, problem
+    tmp_path, part, cards, pairs, problem
 ):
     more = f"{PARTS}\n[units.switch.parts.more]\n{part}"
-    async with bench(tmp_path, monkeypatch, more) as b:
+    async with bench(tmp_path, more) as b:
         b.unit.cards |= cards
         b.unit.pairs = pairs
         position = "closed" if "relay" in part else "a"
@@ -269,7 +272,7 @@ async def test_a_part_that_does_not_fit_its_card_moves_nothing(
 async def test_another_instrument_at_the_address_gets_the_question_alone(
     tmp_path, monkeypatch
 ):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         await b.call("select", part="meter", position="+6 V")
         b.unit.received.clear()
         b.unit.says["ID?"] = b"HP3456A\r\n"
@@ -281,8 +284,8 @@ async def test_another_instrument_at_the_address_gets_the_question_alone(
         assert {*b.unit.received} == {"ID?"}
 
 
-async def test_a_message_can_carry_no_command(tmp_path, monkeypatch):
-    async with bench(tmp_path, monkeypatch) as b:
+async def test_a_message_can_carry_no_command(tmp_path):
+    async with bench(tmp_path) as b:
         await b.call("message", text="now -18 V (1/2), 0.5=x")
         assert b.unit.display == "NOW -18 V (1/2), 0.5=X" and not b.moves()
         await b.call("message", text="")
@@ -299,7 +302,7 @@ async def test_a_message_can_carry_no_command(tmp_path, monkeypatch):
 async def test_a_display_that_fails_changes_nothing_about_a_select(
     tmp_path, monkeypatch
 ):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         b.unit.display = "+6 V"
         await b.call("select", part="meter", position="+18 V", show=False)
         assert b.unit.display == "+6 V"
@@ -313,7 +316,7 @@ async def test_a_display_that_fails_changes_nothing_about_a_select(
 
 
 async def test_settling_leaves_the_unit_and_its_bus_alone(tmp_path, monkeypatch):
-    async with bench(tmp_path, monkeypatch) as b:
+    async with bench(tmp_path) as b:
         state, waited = b.app.workers["switch"].state, []
         monkeypatch.setattr(b.app, "sleep", lambda s: waited.append((s, state.busy)))
         result = await b.call("select", part="meter", position="+6 V", settle_s=2)
@@ -367,7 +370,6 @@ async def test_setup_adds_the_unit_and_then_names_its_parts(tmp_path, monkeypatc
         assert stale.is_error and "in the bench file, not" in text(stale)
         assert (await table(client, "switch"))["parts"] == {"meter": meter}
     assert load_bench(path).units["switch"].parts["meter"].channels("-18 V") == ["308"]
-    print(path.read_text())
 
 
 def test_the_assumptions_are_for_everybody():
