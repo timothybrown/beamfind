@@ -9,14 +9,18 @@ It has what a BK doesn't: a shutoff of its own for amps, with a level, a delay a
 same amps. If that limit holds the current there, the load stays on. So the warning for amps
 means that it holds while the input is on, and that it has shut off once it's off.
 
-At its watts it only holds (U p. 42). It has a shutoff for watts too, but F has no command
-that switches it on."""
+At its watts it only holds, and what holds is the hardware's protection, Max-P in its menu
+(U pp. 25 and 42; 0x02, F pp. 21 and 22). The most input power (0x26, F p. 14) caps the power
+setting. A turn-on sets both. It has a shutoff for watts too, but F has no command that
+switches it on."""
 
 from collections.abc import Mapping
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Final
 
 from beamfind.instruments.bk_8500 import WHO, FramedLoad, State, load_row, simulated
+from beamfind.load.approval import Levels, step_of
 from beamfind.load.limits import (
     LoadModelRow,
     held_to,
@@ -68,7 +72,7 @@ class ITECHIT8500(FramedLoad):
     identity_sequence = WHO
     # untested: itech-watts-hold
     holds = frozenset({"watts"})
-    amps_setting = "shutoff"
+    level_settings = MappingProxyType({"amps": "shutoff", "watts": "max_power"})
     # untested: itech-amps-delay
     trip_time = (
         "a second for the amps, if its delay counts in seconds as at its panel, and a time"
@@ -86,8 +90,10 @@ class ITECHIT8500(FramedLoad):
         " show OFF. If unsure, disconnect the source."
     )
 
-    # Its limit, and its shutoff's delay and switch, as last read. None is unread.
-    _shutoff = None, None, None
+    # What caps its settings, and its shutoff's delay and switch, as last read. None is
+    # unread.
+    _caps = MappingProxyType({"amps": None, "watts": None})
+    _shutoff = None, None
 
     @classmethod
     def identity_fields(cls, reply: str) -> list[str]:
@@ -117,49 +123,74 @@ class ITECHIT8500(FramedLoad):
         return None if reply is None else bytes.fromhex(reply)[0]
 
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
-        """The amps are those of its shutoff, and unknown while that's off."""
+        """The amps are those of its shutoff, and unknown while that's off. The watts are
+        those of Max-P."""
         levels = super().read_levels(ctx)
-        limit = self._number(ctx, "amps")
+        self._caps = {quantity: self._number(ctx, quantity) for quantity in self._caps}
         delay = self._byte(ctx, "current.shutoff.delay.read")
         on = self._byte(ctx, "current.shutoff.state.read")
-        self._shutoff = limit, delay, on
+        self._shutoff = delay, on
         if on == 0:  # what it had while it was on says nothing any more
             self._last_levels = {**self._last_levels, "amps": None}
             self._notice(ctx, shutoff_last_read(self.unit.name, "amps"), None)
-        if self._purpose == "read" and on in (0, 1):
-            amps, wait = (
-                "unknown" if each is None else f"{each:g}"
-                for each in (levels["amps"], delay)
-            )
-            ctx.note(
-                f"The load's shutoff for amps (A-LIMIT) is {'on' if on else 'off'}:"
-                f" {amps} A, {wait} s."
-                + ("" if on else " A turn-on sets it and switches it on.")
-            )
+        if self._purpose == "read":
+            self._note_panel(ctx, levels)
         return levels if on == 1 else levels | {"amps": None}
+
+    def _note_panel(
+        self, ctx: SequenceContext, levels: Mapping[str, float | None]
+    ) -> None:
+        """What its panel shows for its shutoff and for Max-P, to compare."""
+        delay, on = self._shutoff
+        amps, wait = (
+            "unknown" if each is None else f"{each:g}"
+            for each in (levels["amps"], delay)
+        )
+        says = "The load's shutoff for amps (A-LIMIT) couldn't be read."
+        if on in (0, 1):
+            switch = "on" if on else "off"
+            says = f"The load's shutoff for amps (A-LIMIT) is {switch}: {amps} A, {wait} s."
+        if on == 0:
+            says += " A turn-on sets it and switches it on."
+        watts = levels["watts"]
+        holds = "Its limit for watts (Max-P) couldn't be read."
+        if watts is not None:
+            holds = f"The load holds the power at {watts:g} W (Max-P)."
+        ctx.note(f"{says} {holds}")
 
     def own_limit(
         self, quantity: str, levels: Mapping[str, float | None]
     ) -> float | None:
-        """For the amps it's 0x24, and not the shutoff's level."""
-        return self._shutoff[0] if quantity == "amps" else levels.get(quantity)
+        """For the amps it's 0x24, and not the shutoff's level. For the watts it's 0x26 or
+        Max-P, whichever is lower."""
+        cap, level = self._caps.get(quantity), levels.get(quantity)
+        if quantity != "watts":
+            return cap if quantity == "amps" else level
+        return min((each for each in (cap, level) if each is not None), default=None)
 
     # untested: itech-shutoff-order
-    def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:
-        """It's switched on last, so that it never runs with what the panel left."""
-        self._set_number(ctx, "shutoff", amps)
+    # untested: itech-watts-hold
+    def set_shutoff(self, ctx: SequenceContext, levels: Levels) -> None:
+        """The shutoff is switched on last, so that it never runs with what the panel left."""
+        self._set_number(ctx, "max_power", levels.watts)
+        self._set_number(ctx, "shutoff", levels.amps)
         self._set(ctx, "current.shutoff.delay", "delay", DELAY_S)
         self._set(ctx, "current.shutoff.state", "state", 1)
 
-    def shutoff_problem(self, amps: float) -> str | None:
-        limit, delay, on = self._shutoff
+    def shutoff_problem(self, levels: Levels) -> str | None:
+        delay, on = self._shutoff
         if on != 1:
             return f"Its shutoff for amps reads {'off' if on == 0 else 'unknown'}"
         if delay != DELAY_S:
             reads = "unknown" if delay is None else f"{delay} s"
             return f"The delay of its shutoff for amps reads {reads}, not {DELAY_S} s"
-        if limit is None or not held_to(amps, limit, self._rated().amps_step):
-            reads = "unknown" if limit is None else with_symbol("amps", limit)
-            wanted = with_symbol("amps", amps)
-            return f"Its limit for amps reads {reads}, not the approved {wanted}"
+        for quantity, cap in self._caps.items():
+            approved = getattr(levels, quantity)
+            step = step_of(self._rated(), quantity)
+            if cap is None or not held_to(approved, cap, step):
+                reads = "unknown" if cap is None else with_symbol(quantity, cap)
+                return (
+                    f"Its limit for {quantity} reads {reads}, not the approved"
+                    f" {with_symbol(quantity, approved)}"
+                )
         return None

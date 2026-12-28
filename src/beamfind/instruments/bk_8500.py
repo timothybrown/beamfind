@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from functools import partial
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 from beamfind.catalog.model import Form
@@ -66,9 +67,11 @@ _SETTINGS: Final = {
     "volts": ("voltage.protection", "volts", 1000),
     "amps": ("current.protection", "amps", 10_000),
     "watts": ("power.protection", "watts", 1000),
-    "shutoff": ("current.shutoff", "amps", 10_000),  # an ITECH's
+    # An ITECH's.
+    "shutoff": ("current.shutoff", "amps", 10_000),
+    "max_power": ("power.hardware", "watts", 1000),
 }
-_LEVEL_WIRES: Final = ("X22", "X24", "X26", "X80", "X82", "X84")
+_LEVEL_WIRES: Final = ("X02", "X22", "X24", "X26", "X80", "X82", "X84")
 # The function that 0x5E gives (M p. 68). SHORT is asked about on its own.
 _PROGRAMS: Final = ("normal", "normal", "transient", "list", "battery")
 # The question for who it is (M p. 69), also ITECH's.
@@ -167,7 +170,8 @@ class FramedLoad(LoadDriver):
     # untested: bk-link-times
     call_s = 20.0  # a status has 16 questions, and each may take 0.8 s and more
     panel_way = ""  # how to turn the input off at the panel
-    amps_setting = "amps"  # which of its settings is the level for amps
+    # The levels that are another setting than the one that caps a setpoint.
+    level_settings = MappingProxyType({})
 
     # The sequence whose last set the load refused, and how it said so.
     _refused = None
@@ -392,7 +396,7 @@ class FramedLoad(LoadDriver):
     def _level_settings(self) -> list[tuple[str, str]]:
         """Each shutoff level with the setting that it's read from."""
         settings = {quantity: quantity for quantity in QUANTITIES}
-        return list((settings | {"amps": self.amps_setting}).items())
+        return list((settings | self.level_settings).items())
 
     def read_short(self, ctx: SequenceContext) -> OutputState:
         number = self._choice(ctx, "mode.read")

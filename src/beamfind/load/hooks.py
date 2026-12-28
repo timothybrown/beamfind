@@ -7,6 +7,7 @@ from typing import ClassVar, Literal
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
 from beamfind.limits import ChannelPolicy
+from beamfind.load.approval import Levels
 from beamfind.load.limits import INPUT, limit_warnings
 from beamfind.load.types import MODES, Measurements, Mode
 from beamfind.transports.base import Transport
@@ -107,11 +108,11 @@ class LoadHooks(ABC):
     def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
         """Send one trip level in volts, amps or watts. The caller reads it back."""
 
-    def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:
-        """Send what the load needs besides its trip levels to shut off at them."""
+    def set_shutoff(self, ctx: SequenceContext, levels: Levels) -> None:
+        """Send what the load needs besides its trip levels to shut off or hold at them."""
         return
 
-    def shutoff_problem(self, amps: float) -> str | None:
+    def shutoff_problem(self, levels: Levels) -> str | None:
         """What of that isn't as a turn-on sets it, as last read with the trip levels
         (``read_levels``), or None. No I/O."""
         return None

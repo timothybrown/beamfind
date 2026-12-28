@@ -18,6 +18,10 @@ These play what no manual says, or what goes wrong, and can be changed at any ti
 - ``amps_limit_holds``: whether 0x24 holds. If not, only the hardware's own limit does.
 - ``shutoff_steps``: how many of an ITECH's steps in 0x80 make one amp, 10000 or 1000.
   Its panel shows amps (``panel_shutoff``).
+- ``max_power_steps``: how many of an ITECH's steps in 0x02 make one watt, 1000 or 100. Its
+  panel shows watts (``panel_max_power``).
+- ``one_power_limit``: whether an ITECH's 0x02 and 0x26 are one setting. If not, 0x26 only
+  caps the power setting, and 0x02 is what holds.
 - ``shorted``: a broken transistor. It draws all the source gives, whatever the input says.
 - ``input_recall``: after a power cut the settings come back, and the input if it was on.
 - ``spoil_next_reply``: the next answer is lost, damaged, late or an old one.
@@ -65,8 +69,9 @@ _SETTINGS = {
     0x2E: ("POW", 1000),
     0x30: ("RES", 1000),
 }
-# An ITECH's own shutoff for amps (F p. 22), and the next command reads each again.
-_SHUTOFF = {0x80: "amps", 0x82: "delay_s", 0x84: "on"}
+# An ITECH's hardware protection for power and its own shutoff for amps (F pp. 21 and 22).
+# The next command reads each again.
+_SHUTOFF = {0x02: "watts", 0x80: "amps", 0x82: "delay_s", 0x84: "on"}
 _QUESTIONS = {0x29, 0x57, 0x5E, 0x5F, 0x6A}
 _QUESTIONS |= {code + 1 for code in (*_SETTINGS, *_SHUTOFF)}
 
@@ -106,6 +111,9 @@ class SimBK8500:
         self.shutoff_steps = 10000
         # Its user manual, version 2.2, p. 25, shows these amps and seconds.
         self.shutoff: dict[str, float] = {"amps": 30.0, "delay_s": 3, "on": 0}
+        self.shutoff["watts"] = RATINGS.get(model, RATINGS["8500"])[2]
+        self.max_power_steps = 1000
+        self.one_power_limit = False
         self.input_recall = False
         self.sense = False
         self._log: list[SimEvent] = []
@@ -322,6 +330,18 @@ class SimBK8500:
             self.shutoff.update(amps=amps, delay_s=delay_s, on=on)
             self._changed(self.clock())
 
+    @_up_to_now
+    def panel_max_power(self, watts: float) -> None:
+        """The menu's Max-P, which only an ITECH has."""
+        if self._key("max_power", f"{watts}"):
+            self._hold_power(watts)
+
+    def _hold_power(self, watts: float) -> None:
+        self.shutoff["watts"] = watts
+        if self.one_power_limit:
+            self.settings["POW:PROT"] = watts
+        self._changed(self.clock())
+
     # --- What it draws ----------------------------------------------------------
 
     def _drawn(self) -> tuple[float, float, str | None]:
@@ -336,6 +356,8 @@ class SimBK8500:
         holds = None
         for name in ("CURR", "POW"):
             level = its[f"{name}:PROT"]
+            if name == "POW" and self.itech:
+                level = self.shutoff["watts"]
             if name == "CURR" and mode == "VOLT" and not self.holds_in_cv:
                 continue
             if name == "CURR" and not self.amps_limit_holds:
@@ -373,6 +395,8 @@ class SimBK8500:
     def _store(self, name: str, value: float) -> None:
         """A setpoint above the load's own limit becomes that limit (M p. 43)."""
         self.settings[name] = min(value, self.settings.get(f"{name}:PROT", value))
+        if name == "POW:PROT" and self.one_power_limit:
+            self.shutoff["watts"] = value
         self._changed(self.clock())
 
     def _advance(self, now: float) -> None:
@@ -474,15 +498,23 @@ class SimBK8500:
                 return BAD_VALUE
             self._store(name, value / scale)
         elif code in _SHUTOFF:
-            most = {0x80: self._most_amps * self.shutoff_steps, 0x82: 255}
-            if value > most.get(code, 1):
+            _, amps, watts, *_ = RATINGS.get(self.model, RATINGS["8500"])
+            scale = self._steps(code)
+            most = {0x02: watts, 0x80: amps, 0x82: 255}.get(code, 1)
+            if value > most * scale:
                 return BAD_VALUE
-            scale = self.shutoff_steps if code == 0x80 else 1
-            self.shutoff[_SHUTOFF[code]] = value / scale
-            self._changed(self.clock())
+            if code == 0x02:
+                self._hold_power(value / scale)
+            else:
+                self.shutoff[_SHUTOFF[code]] = value / scale
+                self._changed(self.clock())
         elif code != 0x21 or value > 1:
             return BAD_VALUE
         return DONE
+
+    def _steps(self, code: int) -> int:
+        """How many steps make one amp, watt or second, or its "on"."""
+        return {0x02: self.max_power_steps, 0x80: self.shutoff_steps}.get(code, 1)
 
     def _answer(self, code: int, now: float) -> bytes:
         if code == 0x6A:  # M p. 69
@@ -496,7 +528,7 @@ class SimBK8500:
             name, scale = _SETTINGS[code - 1]
             return round(self.settings[name] * scale).to_bytes(4, "little")
         if code - 1 in _SHUTOFF:
-            scale = self.shutoff_steps if code == 0x81 else 1
+            scale = self._steps(code - 1)
             return round(self.shutoff[_SHUTOFF[code - 1]] * scale).to_bytes(4, "little")
         states = {0x29: _MODES.index(self.mode), 0x57: self.sense}
         return bytes((states.get(code, 1 if self.short else self.program),))

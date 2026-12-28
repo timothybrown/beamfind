@@ -157,14 +157,16 @@ class ITECHLog(BKLog):
     level, its delay of 1 or its "on" counts as setting that. What the load holds there is
     the higher of both levels, or 0 unless the shutoff is on with that delay. The level is
     the one that was sent, whatever the load takes its unit for. Any other delay, or an
-    "off", has no words."""
+    "off", has no words. Its Max-P is a second ``POW:PROT`` in the same way."""
 
     def words(self, sent: str) -> str:
         if sent in ("X81?", "X83?", "X85?"):
             return "CURR:PROT?"
+        if sent.startswith("X03"):
+            return "POW:PROT?"
         if sent in ("X82 1", "X84 1"):
             sent = f"X24 {round(self.sim.settings['CURR:PROT'] * 10000)}"
-        return in_its_words(sent.replace("X80 ", "X24 "))
+        return in_its_words(sent.replace("X80 ", "X24 ").replace("X02 ", "X26 "))
 
     def state(self) -> dict[str, Any]:
         held, shutoff = super().state(), self.sim.shutoff
@@ -172,4 +174,6 @@ class ITECHLog(BKLog):
         works = shutoff["on"] == 1 and shutoff["delay_s"] == 1
         settings = held["settings"]
         settings["CURR:PROT"] = max(settings["CURR:PROT"], level) if works else 0
+        watts = round(shutoff["watts"] * self.sim.max_power_steps) / 1000
+        settings["POW:PROT"] = max(settings["POW:PROT"], watts)
         return held

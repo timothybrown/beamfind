@@ -207,10 +207,11 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         ):
             assert part in refused, refused
         assert all(sent.endswith("?") for sent in r.sent), r.sent
-        its = "Only load_input_on" if make is ITECH else "manual has no X8"
+        its = "Only load_input_on" if make is ITECH else "manual has no X"
         for entry, args, why in (
             ("input", {"state": 1}, "Only load_input_on"),
             ("current.protection", {"amps": 9}, "Only load_input_on"),
+            ("power.hardware", {"watts": 9}, its),
             ("current.shutoff", {"amps": 9}, its),
             ("current.shutoff.delay", {"delay": 9}, its),
             ("current.shutoff.state", {"state": 1}, its),
@@ -242,10 +243,13 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
         r.sim.set_source(5, 2)
         for on, more in ((True, ""), (False, " A turn-on sets it and switches it on.")):
             r.sim.panel_shutoff(on, 3, 3)
+            r.sim.panel_max_power(150)
             status = (await r.tool("load_status")).structured_content
             says = f"shutoff for amps (A-LIMIT) is {'on' if on else 'off'}: 3 A, 3 s.{more}"
+            says += " The load holds the power at 150 W (Max-P)."
             assert says in " ".join(status["notes"]), status["notes"]
             assert status["levels"]["amps"] == (3 if on else None)
+            assert r.driver.own_limit("watts", status["levels"]) == 150  # and not 300
             assert ("current shutoff last read" in str(status["notices"])) is on
         # A limit of its own caps a setting, and not its shutoff.
         for limit, on, level in ((0.1, False, 3), (0.1, True, 1), (1, True, 0.1)):
@@ -256,7 +260,10 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
             assert not found.is_error or "is 0.1 A now" in text(found), text(found)
             await r.tool("bench_release", instruments=["load"])
         r.sim.panel_shutoff(False, 3, 3)
-        assert r.log.state()["settings"]["CURR:PROT"] == 0  # which the load check sees
+        # The load check sees that, and the higher one of its two limits for watts.
+        r.sim.panel_set_level("POW", 1)
+        held = r.log.state()["settings"]
+        assert (held["CURR:PROT"], held["POW:PROT"]) == (0, 150)
         assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
         call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
         for question, answer, says in (
@@ -265,6 +272,18 @@ async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_bac
             ("X83?", b"<no>", "delay of its shutoff for amps reads unknown"),
             ("X85?", b"<off>", "shutoff for amps reads off"),
             ("X85?", b"<no>", "shutoff for amps reads unknown"),
+            ("X27?", b"<one>", "limit for watts reads 1 W, not the approved 0.6 W"),
+            (
+                "X03?",
+                b"<one>",
+                "power shutoff setting reads 1 W, not the approved 0.6 W",
+            ),
+            ("X03?", b"<no>", "power shutoff setting reads unknown"),
+            (
+                "X02 600",
+                b"<no>",
+                "error after the shutoff setting change: the load refused",
+            ),
         ):
             r.tap.answers = {question: [answer]}
             refused = text(await r.tool("load_input_on", **call))
@@ -330,16 +349,30 @@ async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, sto
         # From the moment that it goes on, nobody is told that it's off. And its readings
         # say more about the input than the answer before them.
         await r.tool("bench_reclaim", instruments=["load"])
-        call, told = await r.arguments(), []
-        its = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}
-        does = lambda sim: (told.append(r.live), r.tap.answers.update(its))
-        r.tap.after[ADAPTER.on] = does
-        found = (await r.tool("load_input_on", **call)).structured_content
-        assert told == ["unknown"] and found["outputs"] == {"INPUT": "off"}
-        assert r.live == "off"
-        r.tap.answers = {}
-        assert (await r.tool("load_status")).structured_content["cover"] is None
-        await r.tool(stop)
+        call = await r.arguments()
+        off, clear = [b"<off>"], [None]
+        for its, live, says in (
+            ({INPUT: [b"<on>"], MEASURE: off}, "off", "reads off after the turn-on"),
+            ({INPUT: [*off, None], MEASURE: [b"<trip>"]}, "on", "still reads on after"),
+            (
+                {INPUT: [b"<hot>", None], MEASURE: clear},
+                "on",
+                "high temperature at turn",
+            ),
+        ):
+            told = []
+
+            def does(sim, told=told, its=its):
+                told.append(r.live)
+                r.tap.answers.update(its)
+
+            r.tap.after[ADAPTER.on] = does
+            found = (await r.tool("load_input_on", **call)).structured_content
+            assert told == ["unknown"] and found["outputs"] == {"INPUT": live}, its
+            assert r.live == live and says in " ".join(found["notes"]), found["notes"]
+            r.tap.answers = {}
+            assert (await r.tool("load_status")).structured_content["cover"] is None
+            await r.tool(stop)
         # The load check sees such an answer too, and any frame that has no words there.
         (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
         assert (says, in_its_words("X55 0")) == ("OFF at 0.2 A", "X55 0")
@@ -520,6 +553,7 @@ class Player:
             *[self.sim.switch_on] * 3,
         ]
         if r.sim.itech:
+            self.acts.append(lambda: self.sim.panel_max_power(rnd.choice([1, 300])))
             left = lambda: (
                 rnd.random() < 0.5,
                 rnd.choice([0.05, 1]),
@@ -664,6 +698,7 @@ async def test_a_random_play_over_all_tools(
         r.sim.holds_in_cv = seed % 2 == 0
         r.sim.amps_limit_holds = seed % 4 < 2
         r.sim.shutoff_steps = 1000 if seed % 2 else 10000
+        r.sim.one_power_limit = seed % 3 == 0
         r.sim.set_source(5, 2)
         player = Player(r, rnd)
         await player.play()

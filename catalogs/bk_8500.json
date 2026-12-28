@@ -111,6 +111,27 @@
       }
     },
     {
+      "id": "power.hardware", "header": "0x02", "page": "8500-401 p. 21", "group": "ITECH only",
+      "description": "ITECH only: the hardware's protection for power, which is Max-P in its menu (IT8500+ manual 2.2 p. 25). The load holds there and stays on (p. 42 there). ITECH's guide gives no unit here (p. 21). This takes the 1 mW of its other powers (p. 14).",
+      "pattern": "X02",
+      "set": {
+        "wire": "X02", "effect": "ENERGIZE",
+        "args": [{"name": "watts", "type": "int", "unit": "x 1 mW", "min": 0, "max": 5000000, "safety": true}],
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on",
+        "manual_by_profile": {"itech": {"X02": "8500-401 p. 21"}}
+      }
+    },
+    {
+      "id": "power.hardware.read", "header": "0x03", "page": "8500-401 p. 21", "group": "ITECH only",
+      "description": "ITECH only: reads the hardware's protection for power, in the unit of 0x02, which ITECH's guide doesn't give (p. 21).",
+      "pattern": "X03",
+      "query": {
+        "wire": "X03?", "effect": "PASSIVE",
+        "reply": "count", "max_bytes": 26, "deadline_s": 1.0,
+        "manual_by_profile": {"itech": {"X03?": "8500-401 p. 21"}}
+      }
+    },
+    {
       "id": "current.shutoff", "header": "0x80", "page": "8500-401 p. 22", "group": "ITECH only",
       "description": "ITECH only: the amps of its own shutoff. Above them for longer than its delay, the load turns its input off (IT8500+ manual 2.2 p. 41). ITECH's guide gives no unit here (p. 22). This takes the 0.1 mA of its other currents (p. 13).",
       "pattern": "X80",

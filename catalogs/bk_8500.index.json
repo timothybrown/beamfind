@@ -75,6 +75,8 @@
   {"header": "0x69", "group": "Calibration", "page": "52"},
   {"header": "0x6A", "group": "Product information", "page": "69"},
   {"header": "0x6B", "group": "Product information", "page": "69"},
+  {"header": "0x02", "group": "ITECH only", "page": "8500-401 p. 21"},
+  {"header": "0x03", "group": "ITECH only", "page": "8500-401 p. 21"},
   {"header": "0x80", "group": "ITECH only", "page": "8500-401 p. 22"},
   {"header": "0x81", "group": "ITECH only", "page": "8500-401 p. 22"},
   {"header": "0x82", "group": "ITECH only", "page": "8500-401 p. 22"},

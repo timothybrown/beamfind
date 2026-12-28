@@ -61,7 +61,12 @@ untested: bk-amps-in-cv
 
 The most watts: the load goes into its over-power state and shows CW (M p. 44). Here too the
 menu's list says that it shuts off (M p. 13). UM p. 42 has ITECH's hold and stay on. Guess: BK's
-does the same. Not yet settled on the bench.
+does the same. An ITECH has two settings: the most input power (0x26, FG p. 14) and the
+hardware's protection (0x02, FG pp. 21 and 22), which is Max-P in its menu (UM p. 25). Guess:
+only the second one holds, and the first caps the power setting. The other side: both are one
+(one_power_limit). FG gives 0x02 no unit. Guess: 1 mW, as 0x26 has. The other side is 10 mW
+(max_power_steps). It starts at the rating, and a power cut leaves it as it is. The panel can
+set it (panel_max_power). Not yet settled on the bench.
 untested: bk-holds
 untested: itech-watts-hold
 

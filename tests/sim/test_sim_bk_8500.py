@@ -66,6 +66,12 @@ class Bench:
                     self.sim.amps_limit_holds = bool(int(more))
                 case "steps":
                     self.sim.shutoff_steps = int(more)
+                case "max_power":
+                    self.sim.panel_max_power(float(more))
+                case "watt_steps":
+                    self.sim.max_power_steps = int(more)
+                case "one_limit":
+                    self.sim.one_power_limit = bool(int(more))
                 case "shutoff":
                     self.sim.panel_shutoff(*map(float, more.split()))
                 case "model":
@@ -189,6 +195,26 @@ class Bench:
             0,
         ),
         ("X20 1, X84 1, X85?", "0xC0 0xC0", "remote", 5, 0),
+        ("X20 1, X02 9, X03?", "0xC0 0xC0", "remote", 5, 0),
+        # An ITECH holds the power at its Max-P, and 0x26 only caps the setting.
+        (f"model IT8512+, {ON}, X26 250", "", "remote on CC", 4.994, 0.1),
+        (f"model IT8512+, {ON}, X02 250", "", "remote on op CW", 4.997, 0.05),
+        (f"model IT8512+, max_power 0.25, {ON}", "", "remote on op CW", 4.997, 0.05),
+        (
+            f"model IT8512+, watt_steps 100, {ON}, X02 25",
+            "",
+            "remote on op CW",
+            4.997,
+            0.05,
+        ),
+        (
+            f"model IT8512+, one_limit 1, {ON}, X26 250",
+            "",
+            "remote on op CW",
+            4.997,
+            0.05,
+        ),
+        ("model IT8512+, X20 1, X02 300001", "0xA0", "remote", 5, 0),
         # Its amps limit may not hold, and then only the hardware's does.
         (f"holds 0, {ON}, X24 500", "", "remote on CC", 4.994, 0.1),
         ("model IT8512+, X6A?, X20 1, X30 99", NAME, "remote", 5, 0),

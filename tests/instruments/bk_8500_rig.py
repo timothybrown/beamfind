@@ -156,7 +156,7 @@ class Setting:
 
 SETTINGS = {
     code: Setting(code, 10000 if code in (0x24, 0x2A, 0x80) else 1000)
-    for code in (0x22, 0x24, 0x26, 0x2A, 0x2C, 0x2E, 0x30, 0x80)
+    for code in (0x22, 0x24, 0x26, 0x2A, 0x2C, 0x2E, 0x30, 0x80, 0x02)
 }
 _SET = dict(zip(("volts", "amps", "watts", "cc", "cv", "cp", "cr"), SETTINGS.values()))
 
@@ -288,8 +288,8 @@ ADAPTER = Adapter(
 
 # These come with the checks that know them, as in ``ITS_WAYS``.
 ITS_SHUTOFF = {
-    "more_sets": ("X80 1100", "X82 1", "X84 1"),
-    "more_asked": ("X25?", "X83?", "X85?"),
+    "more_sets": ("X02 600", "X80 1100", "X82 1", "X84 1"),
+    "more_asked": ("X25?", "X27?", "X83?", "X85?"),
 }
 ITS_WATTS = {"watts_step": 0.01}
 ITECH = replace(
@@ -297,7 +297,7 @@ ITECH = replace(
     family=ITECHIT8500,
     make_sim=_make_itech,
     bench=BENCH.replace('"bk_8500"', '"itech_it8500"'),
-    levels=ADAPTER.levels | {"amps": "X81?"},
+    levels=ADAPTER.levels | {"amps": "X81?", "watts": "X03?"},
     set_value=ADAPTER.set_value | {"cr": "X30 50"},
     panel_stop=ITECHIT8500.panel_way,
     other_model=lambda sim: setattr(sim, "model", "IT8511+"),

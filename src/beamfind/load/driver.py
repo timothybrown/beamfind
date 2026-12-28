@@ -580,6 +580,7 @@ class LoadDriver(LoadHooks, Driver):
         """Read the input afresh: its state, and whether the load answered as it
         does in local. ``observe_reply`` stores a reading that comes."""
         self._record(ctx, "unknown", asking=True)
+        self._beside = None
         try:
             reply = self.read_input(ctx)
         except BaseException:
@@ -1421,7 +1422,7 @@ class LoadDriver(LoadHooks, Driver):
                 level = getattr(levels, quantity)
                 self.set_level(ctx, quantity, level)
                 self._sent.append(f"shutoff {with_symbol(quantity, level)}")
-            self.set_shutoff(ctx, levels.amps)
+            self.set_shutoff(ctx, levels)
 
     def _write_levels(self, ctx: SequenceContext, levels: Levels) -> Levels:
         """Send the trip levels and read them back."""
@@ -1443,7 +1444,7 @@ class LoadDriver(LoadHooks, Driver):
         self, found: Mapping[str, float | None], approved: Levels
     ) -> str | None:
         """The first shutoff setting that doesn't read as approved, or None."""
-        if problem := self.shutoff_problem(approved.amps):
+        if problem := self.shutoff_problem(approved):
             return problem
         row = self._rated()
         for quantity in QUANTITIES:
@@ -1998,17 +1999,19 @@ class LoadDriver(LoadHooks, Driver):
     ) -> InputOnResult:
         """Read what the turn-on did, and say how it settles. Only a reading of on
         leaves a cover and is done, and not beside a trip flag: a change to a tripped
-        load has crashed one (the bench), and its earlier timers still stand."""
+        load has crashed one (the bench), and its earlier timers still stand. A flag in
+        either reply counts, and the latest reply that has the input says what it is."""
         # An off reading takes it away.
         ctx.unit.turned_on_by = {INPUT: change.op_id}
         self._on_for = ctx.authority.session
         try:
-            live, local = self._ask(ctx)
+            _, local = self._ask(ctx)
+            first = self._beside
             sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
-            if tripped := self._note_trips(ctx, sample, " at turn-on"):
+            live = self._last_read(ctx)
+            tripped = self._note_trips(ctx, sample, " at turn-on")
+            if tripped := tripped or self._note_trips(ctx, first, " at turn-on"):
                 live, local = self._wait_for_off(ctx, live, local)
-            else:
-                live = self._last_read(ctx)
         except TransportError as error:
             raise self._lost_after_on(error) from error
         if local:

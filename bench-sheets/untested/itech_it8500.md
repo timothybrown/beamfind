@@ -39,10 +39,10 @@
 
 ## itech-watts-hold
 
-- **What we do:** The prompt says that at its watts it holds and goes on drawing. Its shutoff for watts is left alone.
-- **What isn't known:** Whether the limit that Beamfind sets (0x26) is the one that holds (U p. 42), and whether the shutoff for watts is always on. F has no command that switches it.
-- **What settles it:** The sheet, step 13.
-- **If it turns out fine:** Drop the doubt from the simulator's entry. The prompt's sentence stays.
+- **What we do:** The prompt says that at its watts it holds and goes on drawing. A turn-on sets both of its settings for that: the hardware's protection (0x02), which is Max-P in its menu and what holds by its manual (U pp. 25 and 42), and the most input power (0x26). It reads both back, and one that differs or that the load refuses means no turn-on. 0x02 is set in steps of 1 mW, as 0x26 is. Its shutoff for watts is left alone.
+- **What isn't known:** The unit of 0x02, since F gives none (pp. 21 and 22), and whether every IT8500+ knows it. If one doesn't, it can't be turned on through Beamfind. Whether the two are one setting in the load. And whether the shutoff for watts is always on: F has no command that switches it.
+- **What settles it:** The sheet, step 3 for the unit, with nothing drawing, and step 13 for the holding.
+- **If it turns out fine:** Drop the doubt from the simulator's entry, and MAX POWER from the check in point 4 of the page, in setup and in the sheet's step 3. The prompt's sentence stays, and so does the step that sets Max-P back.
 
 ## itech-power-on
 
