@@ -311,6 +311,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         said = (self.unseen(ch, c.settings) for ch, c in currents.items())
         return [line for line in said if line]
 
+    def _rests(self, currents: Mapping[str, ChannelStatus]) -> list[str]:
+        said = (self.rests(ch, c.settings) for ch, c in currents.items())
+        return [line for line in said if line]
+
     # untested: sdg-harmonics-unread
     def _require_shown(
         self, ctx: SequenceContext, currents: Mapping[str, ChannelStatus], tool: str
@@ -328,7 +332,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         ``currents`` can't say."""
         link = listed(self.can_fail)
         lines = approval_notes(*terms, self.always_live(), change=change, link=link)
-        lines += self._unseen(currents)
+        lines += self._unseen(currents) + self._rests(currents)
         return [*lines, *([self.approval_caveat] if self.approval_caveat else [])]
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -2159,7 +2163,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 envelope=args.envelope,
                 timer_s=args.timer_s,
                 deadline=clock_text(plan.deadline_wall),
-                notes=list(found),
+                notes=[*found, *self._rests({ch: currents[ch] for ch in on})],
             )
 
     @tool(

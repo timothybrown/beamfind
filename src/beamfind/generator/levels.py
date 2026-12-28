@@ -30,8 +30,8 @@ class GeneratorModelRow(ModelRow):
     load_range: tuple[float, float]
     resolution_v: float
 
-    # Whether an approval's first line says from where to where a sweep goes.
-    names_sweep: ClassVar[bool] = False
+    # Whether an approval's first line says where a sweep goes and how bursts come.
+    names_modes: ClassVar[bool] = False
     # What an approved range lets change without asking.
     may_change: ClassVar[str] = "levels, frequency, shape and modulation"
 

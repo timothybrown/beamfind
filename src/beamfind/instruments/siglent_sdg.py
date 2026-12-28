@@ -143,7 +143,7 @@ _SETTINGS: Final = {
 @dataclass(frozen=True)
 class SDGRow(TwoChannelRow):
     profile: str
-    names_sweep: ClassVar[bool] = True
+    names_modes: ClassVar[bool] = True
     may_change: ClassVar[str] = (
         "levels, frequency, phase, symmetry, sweep and pulse settings"
     )

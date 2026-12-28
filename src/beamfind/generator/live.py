@@ -255,6 +255,13 @@ def _sweep(settings: Settings) -> str:
     return ", ".join(words)
 
 
+def _burst(settings: Settings) -> str:
+    cycles, how = settings["burst_cycles"], "on request"
+    if settings["trigger_source"] == "timer":
+        how = f"every {seconds_text(settings['trigger_timer'])}"
+    return f"{cycles} cycle{'s' * (cycles != 1)} {how}"
+
+
 def describe(
     row: GeneratorModelRow, settings: Settings, nominal: Levels, load: Load
 ) -> str:
@@ -264,10 +271,12 @@ def describe(
     shape = settings.get("shape")
     parts = [str(shape)]
     modes = {key: word for key, word in _MODES if settings.get(key) is True}
-    if row.names_sweep and modes.pop("sweep", None):
+    if row.names_modes and modes.pop("sweep", None):
         parts.append(_sweep(settings))
     elif shape != "dc" and isinstance(settings.get("frequency"), int | float):
         parts[0] += f" {_hertz(settings['frequency'])}"
+    if row.names_modes and modes.pop("burst", None):
+        parts.append(_burst(settings))
     modes = [*modes.values()]
     if settings.get("noise_add") is True:
         modes.append("noise added")
