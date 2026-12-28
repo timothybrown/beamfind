@@ -13,8 +13,8 @@ out, or changes a current range. In current ``measure`` is refused, and ``read``
 
 **In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
 (p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself. The one button
-for megohms has three ranges, and with open leads the digit was 7. So 5, 6 and 7 are taken for
-2, 20 and 200 megohms.
+for megohms has three ranges: in AUTO the digit was 5 with 1 megohm, 6 with 10 and 7 with open
+leads (bench 2026-12-27 and 2026-12-28).
 
 **A range that was set stays,** and the buttons still show the old one, by which the meter goes from
 power-on (p. 4-5). The manual doesn't say what a button does after that.
@@ -75,7 +75,10 @@ _FUNCTIONS = ("DCV", "ACV", "OHM", "unknown (3)", "DCA", "ACA", "DCD", "ACD")
 # buttons alone choose them, and the word has 1 to 6.
 _VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
 # untested: keithley197-megohms
-_OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm", "Mohm", "Mohm")
+_OHMS = (
+    *("auto", "200ohm", "2kohm", "20kohm", "200kohm"),
+    *("2Mohm", "20Mohm", "200Mohm"),
+)
 _AMPS = ("auto", "200uA", "2mA", "20mA", "200mA", "2A", "10A")
 
 RANGE_IN_USE = "The one in use. The meter doesn't tell whether AUTO is on"
@@ -98,6 +101,11 @@ Range = Literal[
 def _ranges(function: str) -> tuple[str, ...]:
     others = {"OHM": _OHMS, "DCA": _AMPS, "ACA": _AMPS}
     return others.get(function, _VOLTS if function in KINDS else ())
+
+
+def _choices(function: str) -> tuple[str, ...]:
+    """The ranges that can be set, in the order of their codes. R5 is all three for megohms."""
+    return (*_OHMS[:5], "Mohm") if function == "OHM" else _ranges(function)
 
 
 class MeasureArgs(ToolInput):
@@ -161,7 +169,7 @@ def _row(model: str, digits: int, waits_s: float | None = None) -> KeithleyRow:
         pid=None,
         name_seen=waits_s is not None,
         # The meter can't say which firmware it has, so this holds for each one, and for a 197
-        # as for a 197A, which give the same word. Tried was all but AC amps (2026-12-27).
+        # as for a 197A, which give the same word. Everything here was tried but R5 (2026-12-28).
         bench_checked=frozenset(() if waits_s is None else {NOT_REPORTED}),
         # Its own, so that one's bench report doesn't count for the other.
         profile=f"keithley{model}",
@@ -229,9 +237,10 @@ class Keithley197(KeithleyX):
         if args.db not in (None, now.endswith("D")):  # it can change the range as well
             settings.append(f"D{args.db:d}")
             wanted = now[:2] + ("D" if args.db else "V")
+        megohms = args.range == "Mohm"
         code = None  # any range fits but for a fixed one that was asked for
         if args.range is not None:
-            index = _ranges(now).index(args.range)
+            index = _choices(now).index(args.range)
             settings.append(f"R{index}")
             code = str(index) if index else None
         if args.rel is not None:
@@ -243,7 +252,7 @@ class Keithley197(KeithleyX):
             rel = flag(before["relative"])
 
         def chosen(word: re.Match[str]) -> bool:
-            fixed = code is None or args.range == named(_ranges(wanted), word["range"])
+            fixed = code is None or word["range"] in ("567" if megohms else code)
             return fixed and named(_FUNCTIONS, word["function"]) == wanted
 
         taken, after = self._order(
@@ -285,10 +294,10 @@ class Keithley197(KeithleyX):
                 f"use {self.unit.name}_read, or have the user choose volts or ohms at its panel",
             )
         kind = "ohms" if now == "OHM" else "volts"
-        if args.range not in (None, *_ranges(now)):
+        if args.range not in (None, *_choices(now)):
             refuse(
                 f"The meter is in {kind}, and {args.range} isn't a range of {kind}.",
-                f"use {', '.join(dict.fromkeys(_ranges(now)))}, or have the user choose the"
+                f"use {', '.join(_choices(now))}, or have the user choose the"
                 " function at the panel",
             )
         if args.db and now == "OHM":
