@@ -105,7 +105,7 @@ def _plain(text: str) -> str:
 
 def _error_number(reply: str | None) -> str:
     """The number that the first error in an instrument's list has, "0" for none."""
-    found = re.match(r"\s*(0x[0-9A-Fa-f]+|[+-]?\d+)\s*(?:,|$)", reply or "")
+    found = re.match(r"\s*(0x[0-9A-Fa-f]+|[+-]?\d+)(?:[\s,]|$)", reply or "")
     if found is None:
         return "unreadable"
     return str(int(found[1], 16 if "x" in found[1] else 10))
