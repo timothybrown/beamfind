@@ -54,12 +54,16 @@ Being asked to talk is the trigger in T0 and T1: T0 then goes on by itself, and 
 Guess: asking for the status word is a trigger too. It fits that the word took 0.5 to 0.7 s in T1.
 Not yet settled on the bench.
 
-A finished reading waits until somebody reads it or the next one replaces it, about three times a
-second in T0. So the first one after a change was new each time. Settled on the bench
-(2026-12-27) for one 197A.
+A finished reading waits until somebody reads it or the next one replaces it, 0.32 s apart in T0.
+Each goes out once: asked again, the meter waits for the next one. So the first one after a change
+was new each time. Settled on the bench (2026-12-27) for one 197A.
 
-Guess, the stricter one: while a measurement is under way a trigger does nothing, and T1 doesn't
-end it. It fits that one was there at once 1 s after T1. The first reading after T1 was new each
+After an overload in T1, T0 freezes it: one more reading comes, and then no answer to anything, until
+it's switched off and on. Settled on the bench (2026-12-27) for one 197A, 3 times out of 7. The
+pretend one does it each time. In T0 an overload does no harm.
+
+Guess, the stricter one: while a measurement is under way a trigger does nothing, and no code ends
+it. It fits that one was there at once 1 s after T1. The first reading after T1 was new each
 time. Not yet settled on the bench.
 untested: keithley-first-after-t1
 

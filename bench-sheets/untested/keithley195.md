@@ -26,9 +26,16 @@
 ## keithley-display-runs
 
 - **What we do:** At its end `dmm_measure` puts the trigger back and asks for one more reading, which it throws away. That takes about 0.5 s.
-- **What isn't known:** Whether the display goes on after that, and whether it would without that reading. On a 197A it goes on, and nobody has tried it without.
+- **What isn't known:** Whether the display goes on after that, and whether it would without that reading. On a 197A it went on, but for an overload, and nobody has tried it without. Its driver stays in `T0` now.
 - **What settles it:** The sheet, step 6. Whether `T0` alone is enough takes a driver without that last reading.
-- **If it turns out fine:** Take the `ctx.listen` out of `_run_again`, once that's known for each model.
+- **If it turns out fine:** Take the `ctx.listen` out of `_run_again`.
+
+## keithley195-overload-freeze
+
+- **What we do:** `dmm_measure` measures in `T1` and then goes back to `T0`, after an overload too. The tool and the page say what to do if the meter stands still.
+- **What isn't known:** Whether an overload may freeze it when `T0` follows `T1`, as on a 197A (2026-12-27, 3 times out of 7): one more reading, then no answer until it's switched off and on.
+- **What settles it:** The sheet, step 7, five times.
+- **If it turns out fine:** Take out the sentences in `dmm_measure` and on the page. If it freezes, do as the 197's driver does, and stay in `T0`.
 
 ## keithley-rel-baseline
 

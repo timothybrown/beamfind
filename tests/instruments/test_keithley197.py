@@ -134,33 +134,28 @@ DB = 5.7404  # 1.5 V against 0.7746 V
 @pytest.mark.parametrize(
     ("model", "panel", "asked", "sent", "expected"),
     [
-        ("197", {}, {}, "G0T1X", (NEW, "V", "2V")),
-        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0T1X", (NEW, "V", "2V")),
+        ("197", {}, {}, "G0X", (NEW, "V", "2V")),
+        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0X", (NEW, "V", "2V")),
         # In auto the word has the range in use, and that can change as the call runs.
-        ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V", "2V")),
-        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0T1X", (9, "V", "20V")),
-        ("197", {"DCV": 9.0}, {}, "G0T1X", (9, "V", "20V")),
-        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm", "Mohm")),
+        ("197", {"range": 3}, {"range": "auto"}, "R0G0X", (NEW, "V", "2V")),
+        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0X", (9, "V", "20V")),
+        ("197", {"DCV": 9.0}, {}, "G0X", (9, "V", "20V")),
+        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0X", (1e6, "ohm", "Mohm")),
         # The three ranges of that button are 5, 6 and 7 in the word.
-        (
-            "197",
-            {**OHMS, "OHM": 3e7},
-            {"range": "Mohm"},
-            "R5G0T1X",
-            (3e7, "ohm", "Mohm"),
-        ),
-        ("197", {**OHMS, "OHM": 1e9}, {}, "G0T1X", (None, "ohm", "Mohm")),  # open leads
-        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB", "200V")),
+        ("197", {**OHMS, "OHM": 3e7}, {"range": "Mohm"}, "R5G0X", (3e7, "ohm", "Mohm")),
+        ("197", {**OHMS, "OHM": 1e9}, {}, "G0X", (None, "ohm", "Mohm")),  # open leads
+        ("197", {}, {"db": True}, "D1G0T0X", (DB, "dB", "200V")),  # another's trigger
+        ("197", {"range": 3}, {"db": True}, "D1G0X", (DB, "dB", "200V")),
         (
             "197",
             {"range": 3},
             {"db": False},
-            "G0T1X",
+            "G0X",
             (NEW, "V", "20V"),
         ),  # it's off already
-        ("197", {}, {"rel": True}, "Z0G0T1X|U0X|Z1X", (0, "V", "2V")),
-        ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V", "2V")),
-        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V", "2V")),
+        ("197", {}, {"rel": True}, "Z0G0X|U0X|Z1X", (0, "V", "2V")),
+        ("197", {}, {"rel": False}, "Z0G0X", (NEW, "V", "2V")),
+        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0X", (None, "V", "2V")),
         ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
         ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
         ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
@@ -170,12 +165,14 @@ DB = 5.7404  # 1.5 V against 0.7746 V
 async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
     tmp_path, model, panel, asked, sent, expected
 ):
-    """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
+    """The pretend meter keeps an old reading, and has another under way that no code ends.
     Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
     read comes before all of them. On a slow adapter one more is done before Z1 comes."""
     async with bench(tmp_path, model) as b:
         if "rel" in asked or asked.get("db"):  # REL in volts, which dB doesn't share
             b.meter.hear(b"Z1X\n", True)
+        if other := "T0" in (sent or ""):
+            b.meter.hear(b"T1X\n", True)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
         written = len(b.meter.written)
@@ -187,12 +184,9 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             assert result.is_error and expected in text(result)
             assert "No setting was sent" in text(result) and set(messages) == {"U0X"}
             return
-        assert messages[-4 - sent.count("|") :] == [
-            "U0X",
-            *sent.split("|"),
-            "U0X",
-            "T0X",
-        ]
+        # T1 with an overload and then T0 would freeze it, so it stays in T0.
+        assert messages[-3 - sent.count("|") :] == ["U0X", *sent.split("|"), "U0X"]
+        assert ("one-shot on talk before" in text(result)) is other
         said = result.structured_content
         readings = said["readings"]
         assert len(readings) == asked.get("count", 1) and not said["partial"]
@@ -203,8 +197,7 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
             assert ("not_the_input" in reading) is asked.get("rel", False)
         assert said["range"] == expected[2]
-        # Its display goes on by itself.
-        assert b.meter.trigger == 0 and b.meter.running
+        assert b.meter.trigger == 0 and b.meter.running  # and its display with it
         # So a reading waits half a second there at most, which nobody has seen of a 175.
         assert ("0.5 s old" in text(await b.call("read"))) is (model == "197")
 
@@ -213,25 +206,31 @@ def panel(**buttons):
     return lambda b: b.meter.panel(**buttons)
 
 
+def later(**buttons):
+    """Once the reading that was under way before is done, and the next one too."""
+    return lambda b: (b.clock.sleep(0.7), b.meter.panel(**buttons))
+
+
 def rel(baseline):
     return lambda b: setattr(b.meter, "baseline", baseline)
 
 
-# What goes wrong as the meter is asked for a reading after T1: for the first, which is dropped,
-# for the second, or for the status word after them.
+# What goes wrong as the meter is asked for a reading after the settings: for the first, which is
+# dropped, for the second, or for the status word after them.
 WRONG = {
     "another function": {2: panel(function=ACV)},
-    "for a moment": {1: panel(function=ACV), 2: panel(function=DCV)},
+    "for a moment": {1: panel(function=ACV), 2: later(function=DCV)},
     "another range": {2: panel(range=4)},
     "REL": {2: rel((DCV, 0.5))},
     "REL for a moment": {2: rel((DCV, 0.5)), "word": rel(None)},
     "a refused code": {},
-    "silence": {2: lambda b: b.meter.sends.extend([None, None])},  # after T0 too
+    # On a 195A, which is in T1 then, after T0 too.
+    "silence": {2: lambda b: b.meter.sends.extend([None] * (1 + b.meter.trigger))},
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
     "another function before Z1": {1: panel(function=ACV)},
     "stored readings": {1: lambda b: setattr(b.meter, "source", 1)},
-    "a baseline over the range": {1: panel(DCV=1500.0)},
+    "a baseline over the range": {1: panel(DCV=1500.0), 2: later()},
     "a baseline that never came": {2: lambda b: b.meter.sends.append(None)},
     "a baseline and a lost reply": {
         2: lambda b: setattr(b.server, "spoil", lambda answer: None)
@@ -257,13 +256,15 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
 ):
     asked = {"function": "VDC"} if model == "195A" else {}
     asked |= {"range": "2V"} if what == "another range" else {}
+    if what == "a refused code" and model == "197":
+        asked["range"] = "20V"
     async with bench(tmp_path, model) as b:
-        b.meter.refuses = {"T1"} if what == "a refused code" else set()
+        b.meter.refuses = {"T1", "R3"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
         say, talks = b.meter.say, []
 
         def goes_wrong(size, wait_s):
-            if b.meter.trigger == 1:
+            if b.meter.trigger == (model == "195A"):
                 word = b.meter._word_due
                 talks.extend([] if word else [1])
                 now = len(talks) if not word else "word" if len(talks) == 2 else None
@@ -278,7 +279,7 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
         lost = "a lost reply" in what
-        still = lost or what == "silence"
+        still = model == "195A" and (lost or what == "silence")
         key = "ZERO" if model == "195A" else "REL"
         assert (f"{key} is off again" in text(failed)) is (baseline and not lost)
         assert (f"{key} may still be on" in text(failed)) is (baseline and lost)

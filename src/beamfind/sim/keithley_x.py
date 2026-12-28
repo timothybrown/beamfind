@@ -48,8 +48,11 @@ class SimKeithley197:
 
     # What a real 197A showed, and nobody has seen of a 195A: in autorange the word has the
     # range in use, a finished reading makes way for the next one, REL's own reading is 0
-    # already, an overload has nines, and one button has the three highest ranges of ohms.
-    range_in_use = newest_waits = stored_is_zero = nines = shared_button = True
+    # already, an overload has nines, one button has the three highest ranges of ohms, and T0
+    # after an overload in T1 stops it for good, but for one more reading.
+    range_in_use = newest_waits = stored_is_zero = nines = shared_button = freezes = (
+        True
+    )
 
     def __init__(self, model: str = "197", *, clock: Callable[[], float]) -> None:
         self._clock = clock
@@ -70,6 +73,7 @@ class SimKeithley197:
         self._waiting: str | None = None  # finished, and nobody has read it
         self._now: _Measurement | None = None
         self.running = True  # one after the other, as it does from power-on
+        self.frozen = self._last_one = False
         self._begin(clock())
 
     def panel(
@@ -95,6 +99,8 @@ class SimKeithley197:
 
     def _takes_s(self) -> float:
         slow = self.function == OHM
+        if self.model == "197" and self.running:
+            return 0.32
         if self.model == "197":
             return 0.45 if slow else 0.52 if self.function in (ACV, AC_DB) else 0.4
         return 1.0 if slow else 0.7  # 1753, the specifications
@@ -142,6 +148,8 @@ class SimKeithley197:
 
     def hear(self, data: bytes, end: bool) -> int:
         self.written.append(data)
+        if self.frozen:
+            return 0
         self._message += data
         if end:
             message, self._message = self._message, b""
@@ -181,6 +189,8 @@ class SimKeithley197:
         elif letter == "Z" and not self.relative:
             self.baseline = self.function, None
         elif letter == "T":
+            over = self.shown.startswith("O")
+            self._last_one = self.freezes and over and (self.trigger, digit) == (1, 0)
             self.trigger, self.running = digit, False
         elif letter == "G":
             self.prefix = not digit
@@ -208,6 +218,9 @@ class SimKeithley197:
         if self.sends:
             message = self.sends.pop(0)
             return None if message is None else (0.0, message + b"\r\n", True)
+        if self.frozen:
+            return None
+        self.frozen = self._last_one
         self._measure()
         waited = self._waiting
         if self.trigger in (
@@ -236,7 +249,9 @@ class SimKeithley195(SimKeithley197):
     """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
     it in current, where one can open or close the circuit."""
 
-    range_in_use = newest_waits = stored_is_zero = nines = shared_button = False
+    range_in_use = newest_waits = stored_is_zero = nines = shared_button = freezes = (
+        False
+    )
 
     commands = re.compile(  # Table 4-11, pp. 4-15 and 4-16
         rb"[ \r\n]|(?P<code>[FP][0-6]|[RT][0-7]|S\d|[ZKBA][01]|G[0-5]|U0|L1|H\d)"

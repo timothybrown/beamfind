@@ -6,15 +6,15 @@ This is what that left open. The first two are for the other old Keithley meters
 
 ## keithley-first-after-t1
 
-- **What we do:** `dmm_measure` waits 1 s after its settings and throws the first reading away. That takes about 1.5 s.
-- **What isn't known:** Whether either is needed. On the 197A the reading that's thrown away was a new one each time, and in `T1` each request starts a measurement of its own. But one was there at once 1 s after `T1`, so one that's under way may well go on.
+- **What we do:** `dmm_measure` waits 1 s after its settings and throws the first reading away. That takes about 1.3 s.
+- **What isn't known:** Whether both are needed. On the 197A the reading that's thrown away was a new one each time. But no code seems to end one that's under way, and on the other models an old one may wait for longer.
 - **What settles it:** The sheet, step 6, for the other models. Whether the 1 s is needed takes a driver without it.
 - **If it turns out fine:** Take the wait and the first `_hear` out of `_order`.
 
 ## keithley-auto-overload
 
 - **What we do:** An overload comes with a note that with AUTO on the meter may still have been looking for its range.
-- **What isn't known:** Whether one measurement on `T1` is enough to find the range. On the 197A it was, once, from 1.5 to 9 V, but the reading before it, which is thrown away, was 0.1 % low.
+- **What isn't known:** Whether one measurement is enough to find the range. On the 197A it was, once, from 1.5 to 9 V, but the reading before it, which is thrown away, was 0.1 % low.
 - **What settles it:** The sheet, step 8.
 - **If it turns out fine:** Take out `STILL_RANGING`.
 

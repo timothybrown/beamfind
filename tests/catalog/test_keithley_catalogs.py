@@ -19,8 +19,8 @@ CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 NEVER = "V1.9 V1.9X L0 L0X L1 L1X K0 K1 Y0 M1 M33 B1 G1 T2 T3 T4 T5"
 FAMILIES = {
     "keithley197": (
-        "R0 R1 R2 R3 R4 R5 Z0 Z1 D0 D1 G0 T0 T1 X",
-        "B0 R6 F3 F4 H1 J1 Q1",
+        "R0 R1 R2 R3 R4 R5 Z0 Z1 D0 D1 G0 T0 X",
+        "B0 R6 F3 F4 H1 J1 Q1 T1",  # T1 can freeze a 197A
         {"keithley197": "1973-901-01", "keithley175": "1753-901-01"},
     ),
     "keithley195": (

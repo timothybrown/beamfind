@@ -21,16 +21,16 @@ old at most. In another trigger mode it can wait for any time, and of the other 
 knows. So ``read`` goes by the last status word on the connection, and otherwise marks each as
 one that may be old. ``_order`` takes these steps:
 
-1. the settings, with one measurement for each time that the meter is asked to talk (``T1``);
-2. a wait until a measurement that was under way must be done, since T1 may not end it;
-3. a reading, which is thrown away: it may be from before. Asking for it orders the next one.
-   For a new baseline, REL goes on now, and the first reading with a ``Z`` is what was stored;
+1. the settings, and the family's trigger mode with them;
+2. a wait until a measurement that was under way must be done, since no code may end it;
+3. a reading, which is thrown away: it may be from before. The next one began after the
+   settings, whether the meter measures by itself or when it's asked to talk. For a new
+   baseline, REL goes on now, and the first reading with a ``Z`` is what was stored, or a
+   later one;
 4. the readings that count;
 5. the status word again: every reading has to fit it, and it has to fit what was sent. A
    string with one code that the meter doesn't know is ignored whole (p. 4-3), and only this
-   shows it;
-6. continuous measuring on talk (``T0``), and one more reading, thrown away: by p. 4-6 only
-   being asked to talk starts the measurements again, and with them the display.
+   shows it.
 
 ``look_first`` runs right before each string, so that a family whose settings could reach a
 circuit in the amps jack can ask for the function there.
@@ -116,10 +116,6 @@ MAY_BE_ON = (
     " may still be on, and the next reading would become its baseline: have the user look"
     " for its sign, and switch it off."
 )
-STANDS_STILL = (
-    "Beamfind couldn't make the meter measure by itself again, so its display may stand still at"
-    " an old value."
-)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -163,13 +159,12 @@ class KeithleyReadArgs(ToolInput):
 class KeithleyX(MeterDriver):
     """The base of these meters. A family sets ``word_form``, its status word, ``rel_key``,
     the name of the key for a baseline, ``wait_s``, how long to wait for one reading, and
-    what the user can do ``if_silent`` and ``if_it_stands_still``."""
+    what the user can do ``if_silent``."""
 
     word_form: ClassVar[re.Pattern[str]]
     rel_key: ClassVar[str]
     wait_s: ClassVar[float]
     if_silent: ClassVar[str]
-    if_it_stands_still: ClassVar[str]
 
     vid = None
     reached_by = (Vxi11(behind_adapter=True),)
@@ -177,8 +172,7 @@ class KeithleyX(MeterDriver):
     suggested_name = "dmm"
     wiring_keys = frozenset({"input"})
 
-    # The connection on which the meter is in T0, as its last status word said, or as we've
-    # put it back since.
+    # The connection on which the meter is in T0, as its last status word said.
     _in_t0: int | None = None
 
     # Who it is
@@ -374,8 +368,7 @@ class KeithleyX(MeterDriver):
             ], before
 
         try:
-            self._in_t0 = None
-            self._send(ctx, *settings, "T1")
+            self._send(ctx, *settings)
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
             self._hear(ctx)
@@ -390,8 +383,6 @@ class KeithleyX(MeterDriver):
         except BaseException:
             self.last_sample = []  # nobody may be shown what wasn't given
             raise
-        finally:
-            self._run_again(ctx)
 
     def _burst(self, ctx: SequenceContext, count: int) -> ReadArgs:
         left = max(0.1, ctx.remaining_s() - LAST_S)
@@ -427,22 +418,6 @@ class KeithleyX(MeterDriver):
                 unit=self.unit.name,
                 next_step="choose a range that fits what's connected, then call again",
             )
-
-    # untested: keithley-display-runs
-    def _run_again(self, ctx: SequenceContext) -> None:
-        """Let the meter measure by itself again, and its display with it."""
-        if not ctx.wrote:  # nothing reached it, so nothing changed
-            return
-        again = False
-        try:
-            with ctx.cleanup():
-                self._send(ctx, "T0")
-                ctx.listen(ReplyContract(ReplyKind.LINE, 256, self.wait_s))
-                again, self._in_t0 = True, ctx.unit.generation
-        except TransportError, Refused, ToolError:  # the worker reports a fault
-            pass
-        if not again:
-            ctx.note(f"{STANDS_STILL} {self.if_it_stands_still}")
 
     # The tool that all of them have alike
 

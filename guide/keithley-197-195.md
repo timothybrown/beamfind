@@ -49,7 +49,7 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 | **Speed** | Fixed | `digits` (3.5, 4.5 or 5.5), `average` (up to 16 samples), and `filter`, the meter's own, which averages 64 of those |
 | **dB** | `db` | None |
 | **Baseline** | `rel` | `rel` |
-| **One call takes** | About 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
+| **One call takes** | About 2 s, on a 175 up to 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
 
 - **In `auto` you see the range in use.** A 197 doesn't tell whether AUTO is on, so neither `dmm_status` nor a result can. <!-- untested: keithley195-auto-digit -->
 - **What you set stays after the call.** On a 197 or 175 the range buttons then don't show the range. Switching the meter off and on goes back to them (197 p. 4-5). On a 195A every call overwrites the function, range, speed and filter that you had, and the result says which function, range and digits those were.
@@ -58,7 +58,8 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 - **An overload is never given as a number.** In `auto` the meter may still have been looking for its range, so measure once more. <!-- untested: keithley-auto-overload -->
 - **dB is against 1 mW in 600 ohms,** unless somebody chose another impedance at a 197A's panel (197A p. 2-13). The meter doesn't tell.
 - **With a 195A's `filter` on,** nobody has checked yet that a reading has nothing in it from before the call. <!-- untested: keithley195-filter --> The filter also slows the next call, and so does the FILTER key: Beamfind first waits until a reading from before must be done.
-- **If the display stands still afterwards,** the result says so. On a 195A press **PRGM**, then **9**, and take a reading. Switch a 197 off and on.
+- **A 197A's diode test comes as DC volts on the 2V range,** with the drop in volts. The meter doesn't tell the two apart, so neither can Beamfind. You choose it with the ohms button, then the ones for 2k and 200k together.
+- **If a 195A's display stands still afterwards,** press **PRGM**, then **9**, and take a reading. An overload may even freeze it, as it did our 197A until Beamfind left that one's trigger alone. If it doesn't answer any more, switch it off and on, once nothing is on its amps jack. <!-- untested: keithley195-overload-freeze -->
 - **If no reading comes,** the meter is off, or it waits for a trigger that another program chose. The call ends within 10 s and says what to check.
 
 The 197's data logger, the 195A's buffer and its temperature ranges aren't supported.

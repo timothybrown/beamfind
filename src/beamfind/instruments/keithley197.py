@@ -9,6 +9,13 @@ word lacks one for the data logger (1753 pp. 3-12 and 3-14).
 REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into current or takes it
 out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
 
+**It stays in ``T0``,** in which it measures by itself, as from power-on. ``T1``, one measurement
+for each time that it's asked to talk, isn't in the catalog: after an overload in ``T1``, the
+``T0`` that ended it froze a real 197A 3 times out of 7 (bench 2026-12-27). It answered nothing any
+more until it was switched off and on. In ``T0`` it sends each reading once, and the next one
+0.32 s later, so what comes after the one that's thrown away is as new as in ``T1``. ``T0`` goes
+out only if another program had chosen another trigger.
+
 **In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
 (p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself. The one button
 for megohms has three ranges, and with open leads the digit was 7. So 5, 6 and 7 are taken for
@@ -194,9 +201,6 @@ class Keithley197(KeithleyX):
         " file's link. If another program left it waiting for a trigger, switching it off and"
         " on ends that"
     )
-    if_it_stands_still = (
-        "The next measure call tries again, or the user switches it off and on."
-    )
     # The function, the range, REL, how a reply ends, the trigger, the logger on a 197, two
     # masks for service requests and the last character of a reply (Figure 4-1, p. 4-7; 1753
     # p. 3-12).
@@ -236,7 +240,7 @@ class Keithley197(KeithleyX):
             code = str(index) if index else None
         if args.rel is not None:
             settings.append("Z0")
-        settings.append("G0")
+        settings += ["G0"] if before["trigger"] == "0" else ["G0", "T0"]
         # Another function has a baseline of its own, or none.
         rel = args.rel
         if rel is None and wanted == now:
@@ -245,7 +249,7 @@ class Keithley197(KeithleyX):
         def chosen(word: re.Match[str]) -> bool:
             return (
                 (code is None or args.range == _ranges(wanted)[int(word["range"])])
-                and word["trigger"] == "1"
+                and word["trigger"] == "0"
                 and _FUNCTIONS[word["function"]] == wanted
             )
 
@@ -327,8 +331,9 @@ class Keithley197(KeithleyX):
         reading is given. The meter's RMT sign stays on afterwards. The buttons for the
         function, AC/DC and the ranges still work then, but the REL and dB keys do nothing:
         use rel and db in their place.
-        A call takes about 3 s, and 1 s more for each further reading. No new reading begins
-        after 45 s. Check validity, partial, reason and notes before using a value."""
+        A call takes about 2 s, and 0.3 s more for each further reading. On a 175 that's up to
+        3 s and 1 s. No new reading begins after 45 s. Check validity, partial, reason and
+        notes before using a value."""
         return await self._submit(
             call, "measure", lambda ctx: self._measure(ctx, args, call.app.wall)
         )
