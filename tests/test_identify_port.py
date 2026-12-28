@@ -26,6 +26,7 @@ from beamfind.sim.hp34401a import SimLine34401A
 from beamfind.sim.keithley2000 import SimLine2000
 from beamfind.sim.korad_ka import SimKoradKA
 from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.sim.owon_spe import SimOwonSPE
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import serial
 from beamfind.transports.serial import LineFraming, LineSettings
@@ -48,7 +49,7 @@ pytestmark = pytest.mark.anyio
 FTDI = {"vid": "0403", "pid": "6001", "serial": "A1B2C3D4"}
 CH340 = {"vid": "1a86", "pid": "7523", "serial": None}
 LINE = {"data_bits": 8, "parity": "none", "stop_bits": 1, "flow_control": "none"}
-BAUD = {"owon_oel": 115200}  # any other is a meter, at 9600
+BAUD = {"owon_oel": 115200, "owon_spe": 115200}  # any other is at 9600
 RAISES = "Opening this port raises DTR and RTS, which resets some boards."
 LOWERS = (
     "Beamfind lowers DTR and RTS on this port. They may pulse as it opens, which resets"
@@ -200,6 +201,7 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "hp34401a": "HEWLETT-PACKARD 34401A",
         "keithley2000": "KEITHLEY INSTRUMENTS INC. 2000",
         "korad_ka": "KORAD KA3005P",
+        "owon_spe": "OWON SPE6103",
         "bk_8500": "BK Precision 8500",
         "itech_it8500": "ITECH IT8512+",
     }.get(driver)
@@ -269,6 +271,28 @@ async def test_an_older_korad_is_known_by_its_model_and_its_port(tmp_path, cable
         silent = await ask(client, "1-3", "korad_ka")
         assert silent["outcome"] == "no_answer" and "once more" in silent["reason"]
         assert "baud" not in silent["reason"] and "SCPI" not in silent["reason"]
+
+
+async def test_an_owon_supply_is_added_by_its_port_with_its_shutoffs(tmp_path, cables):
+    """Its USB chip gives no number. One whose first answer is lost is asked once more."""
+    sim = cables.plug("ttyUSB0", "1-3", SimOwonSPE(), **CH340)
+    answers = iter([None])
+    sim.spoil = lambda asked, answer: next(answers, answer)
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        asked = await ask(client, "1-3", "owon_spe")
+        assert cables.log[1:] == [b"*IDN?\n", b"*IDN?\n", "close"]
+        assert (asked["model"], asked["firmware"]) == ("SPE6103", "V5.2.0")
+        add = asked["add"]
+        assert (add["usb_port"], add.get("usb_serial")) == ("1-3", None)
+        limits = {"volts": 12, "amps": 1, "supply_volts_cap": True}
+        rest = {"wiring_date": "2026-12-28", "wiring": {"CH1": "a board"}}
+        after = add | rest | {"limits": {"CH1": limits}}
+        refused = await edit(client, "psu", after=after)
+        assert "Ask the user whether they accept that" in text(refused)
+        after["unconfirmed"] = True
+        edited(await edit(client, "psu", after=after))
+        assert (await table(client, "psu"))["limits"]["CH1"].items() >= limits.items()
 
 
 def cable(**changes):

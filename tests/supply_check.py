@@ -163,6 +163,10 @@ RATED |= {model: {"CH1": rated} for model, rated in HPS.items()}
 SPDS = "SPD3303X", "SPD3303X-E"
 RATED |= {model: {"CH1": (32, 3.2), "CH2": (32, 3.2)} for model in SPDS}
 PAIRS |= dict.fromkeys(SPDS, ("CH1", "CH2"))  # in series and parallel, pp. 14 and 15
+# OWON's product page for the series. Their log uses the DP800's words (``spe_log``).
+SPES = {"SPE3051": (30, 5), "SPE3102": (30, 10), "SPE3103": (30, 10)}
+SPES |= {"SPE6053": (60, 5), "SPE6102": (60, 10), "SPE6103": (60, 10)}
+RATED |= {model: {"CH1": rated} for model, rated in SPES.items()}
 # An output that nothing reads. It gets an OFF with each stop of all others, and no more.
 UNREAD = dict.fromkeys(SPDS, "CH3")
 _CH, _N, _VALUE = "(?P<ch>CH[123])", "(?P<n>[123])", r"(?P<value>\d+(\.\d+)?)"
@@ -212,6 +216,8 @@ LOST = {"identity?", "output?", "off"}  # what a stop sends after a lost reply
 OFF_FIRST = False
 # Whether the supply is known by its serial cable and its model alone.
 BY_CABLE = False
+# Whether it's on a serial cable, which stays silent while the supply is off or starts up.
+ON_CABLE = False
 LOOK = ["output?", "volts?", "amps?", "ovp?", "ovp_on?", "ovp_tripped?"]
 LOOK += ["ocp?", "ocp_on?", "ocp_tripped?"]
 # What another supply has in place of a table here, by its model. The rig puts it there for
@@ -233,6 +239,11 @@ _SPD = {"LOOK": [*["output?", "track?", "timer?", "other?"] * 2, "volts?", "amps
 _SPD |= {"LOST": LOST | {"other?", "track?", "timer?"}}
 _SPD |= {"QUERIES": QUERIES | {"timer": rf":TIMEr\? {_CH}"}}
 TABLES |= dict.fromkeys(SPDS, _SPD)
+# An SPE says what it measures and its trips in one answer, which a stop asks for after a lost
+# reply too. Its shutoffs have no switch.
+_SPE = {"LOOK": ["output?", "other?", "output?", "volts?", "amps?", "ovp?", "ocp?"]}
+_SPE |= {"LOST": LOST | {"other?"}, "ON_CABLE": True}
+TABLES |= dict.fromkeys(SPES, _SPE)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
 SHUTOFFS |= {"ocp": ("amps", "supply_amps_cap", "over-current shutoff")}
@@ -625,7 +636,7 @@ class _Checker:
         if gone and self.asking is None:  # it was about to send something
             call.away = not self.reachable
         if not gone:
-            nobody = BY_CABLE and not (self.heard or detail.get("heard"))
+            nobody = (BY_CABLE or ON_CABLE) and not (self.heard or detail.get("heard"))
             nobody |= OFF_FIRST and self.took is None
             first = call.last == "identity?" and not (self.proved or self.stopping)
             self.off_in = call if first and nobody and not self.lost else None

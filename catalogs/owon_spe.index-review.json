@@ -1,0 +1,15 @@
+{
+  "alphabetical": 14,
+  "group_tables": 14,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-28",
+  "notes": {
+    "method": "Written by hand from the text of OWON's Single Channel DC Power Supply Programming Manual, which its page offers for the SP, SPE and SPS series. It has no index, so the list is its table of contents (p. i), each heading checked on its own page.",
+    "scope": "All 14 commands of the manual, in its order. It has no command for the list of volts and times, for the output at power-on or for the panel's four memories.",
+    "discrepancies": "The page of MEASure:ALL? shows MEAS[:ALL]? as its example (p. 6). *RST is said to reset the oscilloscope (p. 4)."
+  }
+}

@@ -1,0 +1,75 @@
+# What the simulator in src/beamfind/sim/owon_spe.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the bench
+# has settled it. A line break reads as a space. The sources: PM is OWON's Single Channel DC
+# Power Supply Programming Manual, and UM its SPE Series user manual V1.0.6. X is
+# github.com/Xorlent/OWON-SPE6053, K github.com/kakuteki/owon-spe6103-mcp, D
+# github.com/dreuter/kiprim-dc310s and T github.com/TechBlueprints/ai-bench-psu, the last two
+# with Kiprim's twins. Where an open question has two sides, the default is the harder one, and
+# Sides has the others.
+
+The line: 115200 baud, 8 data bits, no parity, 1 stop bit (UM p. 16). A command ends in LF and
+an answer in CR and LF (K). Its USB chip is inside, so the port goes away with the power. Not
+yet settled on the bench.
+
+Words are taken long or short and in any case (PM pp. 1, 2). Owners sent the short ones, and
+one program the long ones. Not yet settled on the bench.
+untested: spe-answers
+
+*IDN? gives OWON, the model, the serial number and FV: with the firmware (PM p. 4; X, K). Not
+yet settled on the bench.
+
+A set gets no answer. One that it refuses, or a command that it doesn't know, is answered ERR (D,
+T). Not yet settled on the bench.
+
+OUTP? says ON or OFF (X, K, D, T). The other side: 1 or 0 (PM p. 7). Not yet settled on the
+bench.
+untested: spe-answers
+
+An answer with several values has commas between them (X, K, D, T). The other side: spaces (PM
+pp. 6, 7). Numbers have three places. MEAS:ALL? has volts and amps alone (X, K). Not yet settled
+on the bench.
+untested: spe-answers
+
+MEAS:ALL:INFO? has volts, amps, watts, a sign each for too many volts, too many amps and too much
+heat, and the state: 0 standby, 1 constant volts, 2 constant amps, 3 a failure (PM p. 7; X). The
+other side: ERR, which T's program is ready for. Not yet settled on the bench.
+untested: spe-answers
+
+A shutoff cuts the output when the volts or the amps reach its level, and it has to be switched
+on again (UM p. 10). Both are always on. Guess: from the factory they're 2 V and 0.2 A above the
+rating (X, K: 62 V and 5.2 A, 10.2 A). Guess: the volts trip above the level, the amps at it. Not
+yet settled on the bench.
+
+After a trip: nobody has seen what it says (X). Guess: OUTP? goes on saying ON until it's told
+OFF or its key is pressed. The other side: OFF. Not yet settled on the bench.
+untested: spe-trip-state
+
+The sign of a trip: guess: it stays until the output is switched on, or the power goes. The other
+side: an OFF ends it too. Not yet settled on the bench.
+untested: spe-trip-state
+
+A new level for the amps trips it while any current flows, which two owners of its twins report
+near the new level (T). The other side: only if the current reaches it. Not yet settled on the
+bench.
+untested: spe-level-trips
+
+A command that comes too soon: an owner of a twin got ERR when they came quickly one after the
+other. Guess: it's refused within 0.3 s behind a set and 0.1 s behind an answer. The other side:
+it's taken. Not yet settled on the bench.
+untested: spe-pauses
+
+It measures every 0.3 s, and its volts take 1.5 s to come up (K). X waited 5 s for the last 10 mV
+of 60 V. Guess: they rise evenly. Guess: with nothing connected they're down to 0.5 V within a
+second. Not yet settled on the bench.
+untested: spe-comes-on
+
+Guess: it needs 2 s after power-on before it answers. Not yet settled on the bench.
+
+An output that's off shows the volts that something else puts on it, and takes no current. Not yet
+settled on the bench.
+untested: spe-off-witness
+
+Not played: the list of volts and times, the output that comes on by itself at power-on, the four
+memories (UM pp. 11 to 14), and the watts that some models hold back at. Not yet settled on the
+bench.
+untested: spe-list

@@ -69,7 +69,13 @@ def answer_in_its_words(sent: str, answer: bytes) -> str:
 
 
 class KoradLog(SupplyLog):
-    """The log of one simulated Korad. ``serial`` is what the bench file has for it."""
+    """The log of one simulated Korad. ``serial`` is what the bench file has for it. Another
+    supply on a serial line has its own words (``spe_log``)."""
+
+    in_words, answer_words = (
+        staticmethod(in_its_words),
+        staticmethod(answer_in_its_words),
+    )
 
     def __init__(self, sim: Any, unit: str, *, serial: str, wall: Any) -> None:
         self.sim, self.unit, self.serial, self.wall = sim, unit, serial, wall
@@ -94,8 +100,8 @@ class KoradLog(SupplyLog):
             text, answer = data.decode("latin-1"), None
             self._told = told = sorted(byte for byte in sim._sent if byte[1] > sent)
             if told and told[-1][0] - at <= LATEST_S:
-                answer = answer_in_its_words(text, b"".join(byte[2] for byte in told))
-            found = {"command": _parsed(in_its_words(text)), "reply": answer}
+                answer = self.answer_words(text, b"".join(byte[2] for byte in told))
+            found = {"command": _parsed(self.in_words(text)), "reply": answer}
             found |= {"before": before, "after": self.state()}
             self.note("took", refused=bool(kinds & {"refused", "unknown"}), **found)
 
@@ -174,7 +180,7 @@ class KoradLog(SupplyLog):
                 return receive(*args, **how)
             finally:
                 if self._asked and not transport.poisoned:
-                    text = answer_in_its_words(self._asked, self._came)
+                    text = self.answer_words(self._asked, self._came)
                     self.note("read", data=f"{text}\n")
 
         def poisoned(reason: str) -> None:
@@ -190,13 +196,13 @@ class KoradLog(SupplyLog):
         write, read = port.write, port.read
 
         def write_(data: bytes) -> int:
-            sent = bytes(data).decode("latin-1")
+            sent = bytes(data).decode("latin-1").rstrip("\n")
             self._again = self._silent and sent == "*IDN?"
             if self._again:
                 self._silent = False
                 self.note("unclear", gone=False)
             self._asked, self._came = sent, b""
-            self.note("write", text=f"{in_its_words(sent)}\n")
+            self.note("write", text=f"{self.in_words(sent)}\n")
             size = write(data)
             self.note("wrote", late=False)
             return size

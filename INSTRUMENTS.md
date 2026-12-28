@@ -81,6 +81,25 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
 
+### OWON SPE (`owon_spe` driver)
+
+**We haven't tested this driver on a real supply yet.** Its commands are from OWON's programming manual. It connects by its USB port, which is a serial port at 115200 baud. [Its page](guide/owon-spe.md) says how to use it, why to look at its On/Off key or a meter after a turn-off, and which two things to switch off at its panel first.
+
+| Model | Output | Commands | Bench-checked firmware |
+|---|---|---|---|
+| `SPE3051` | 30 V, 5 A, 150 W | From its manual | — |
+| `SPE3102` | 30 V, 10 A, 200 W | From its manual | — |
+| `SPE3103` | 30 V, 10 A, 300 W | From its manual | — |
+| `SPE6053` | 60 V, 5 A, 300 W | From its manual | — |
+| `SPE6102` | 60 V, 10 A, 200 W | From its manual | — |
+| `SPE6103` | 60 V, 10 A, 300 W | From its manual | — |
+
+The ratings come from OWON's product page, since its manuals have none. **Not supported:** the SPE with a LAN port, those with 80 V or 500 W, OWON's SP and SPS, and Kiprim's supplies that look the same. <!-- untested: spe-other-models -->
+
+- **Beamfind can set its two shutoffs,** if the bench file asks for that.
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/owon-spe.md) with Claude.
+
 ### Siglent SPD3303X (`siglent_spd` driver)
 
 **We haven't tested this driver on a real supply yet.** Its commands are from Siglent's quick start. It connects over USB, not by its network port. [Its page](guide/siglent-spd3303x.md) says how to use it, why to look at its lights or a meter after a turn-off, and what to watch with a battery.

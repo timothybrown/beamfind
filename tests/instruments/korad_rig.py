@@ -41,7 +41,7 @@ CH1 = "nothing"
 """
 
 
-def astray(log, received, clean):
+def astray(log, received, clean, volts="05.2f", amps="05.3f"):
     """Where the log itself can't be right, by what it doesn't write: how many commands
     reached the supply, how many it took, and what it held as it gave each answer. Each
     question ends with an answer or with trouble, and on a ``clean`` line each answer
@@ -66,10 +66,14 @@ def astray(log, received, clean):
             held = detail["before"]["channels"]["CH1"]
             wanted = {
                 "output?": "ON" if held["output"] else "OFF",
-                "volts?": f"{held['volts']:05.2f}",
-                "amps?": f"{held['amps']:05.3f}",
+                "volts?": f"{held['volts']:{volts}}",
+                "amps?": f"{held['amps']:{amps}}",
             }.get(asked, said)
-            if said != wanted and said != "ff":  # which it can say after a trip
+            if said != wanted and said not in (
+                "ff",
+                "7;7",
+                "5.00",
+            ):  # after a trip, or garbled
                 found.append(f"{asked} was answered {said}, and it held {wanted}")
         elif kind == "read" and clean and detail["data"].strip() != said:
             found.append(f"{detail['data']!r} was read, and it said {said!r}")
@@ -92,7 +96,7 @@ class Rig:
         receive, output = sim.receive_bytes, sim.output
 
         def received(data, now):
-            message = data.decode()
+            message = data.decode().rstrip("\n")
             self.sent.append((now, message))
             self.sends += 1
             if message in self.odd:

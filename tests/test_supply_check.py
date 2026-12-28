@@ -726,8 +726,9 @@ def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps,
 @pytest.mark.parametrize(
     ("tool", "steps", "fine"),
     [
-        ("status", ["open", "*IDN?, dropped"], {"BY_CABLE", "OFF_FIRST"}),
-        ("status", ["open", "*IDN?, silent"], {"BY_CABLE"}),  # taken, so it's on
+        ("status", ["open", "*IDN?, dropped"], {"BY_CABLE", "ON_CABLE", "OFF_FIRST"}),
+        # Taken, so it's on.
+        ("status", ["open", "*IDN?, silent"], {"BY_CABLE", "ON_CABLE"}),
         ("status", ["open", "*IDN?", "*IDN?, dropped"], set()),  # not the first
         ("output_off", ["open", OFF, "*IDN?, dropped"], set()),
         ("status", ["open", "*IDN?, half read"], set()),  # so somebody is there
@@ -736,7 +737,7 @@ def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps,
         ("status", ["open", "*IDN?, dropped", "open", "*IDN?"], set()),
     ],
 )
-@pytest.mark.parametrize("known", ["BY_CABLE", "OFF_FIRST", None])
+@pytest.mark.parametrize("known", ["BY_CABLE", "ON_CABLE", "OFF_FIRST", None])
 def test_only_an_unanswered_first_question_is_no_lost_reply(
     monkeypatch, known, tool, steps, fine
 ):
