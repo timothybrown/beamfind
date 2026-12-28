@@ -1,6 +1,6 @@
 # Keithley 197, 197A, 175 and 175A (`keithley197`)
 
-[How to use this list](README.md). "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 195A too. The pages are those of the 197's interface manual, 1973-901-01 Rev C. **One 197A has been tried** (2026-12-27), in DC and AC volts, ohms and DC amps, with ranges, REL and dB, through our own adapter. Nobody has tried a 175.
+[How to use this list](README.md). "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 195A too. The pages are those of the 197's interface manual, 1973-901-01 Rev C. **One 197A has been tried** (2026-12-27), in DC and AC volts, ohms and DC amps, with ranges, REL and dB, through our own adapter. That confirmed a 197 and a 197A. Nobody has tried a 175.
 
 This is what that left open. The first two are for the other old Keithley meters too, and what the 197A settled for itself alone is in the [195A's list](keithley195.md).
 

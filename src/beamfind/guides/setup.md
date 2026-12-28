@@ -525,8 +525,8 @@ it:
 For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
 "Behind a network adapter" has found it:
 
-- **Say first that we've tried only one 197A so far, and none of the others.** Step 5's
-  `unconfirmed` question is about that.
+- A 197 and a 197A are confirmed. **Of a 175, 195 or 195A say first that nobody has tried
+  one yet.** Step 5's `unconfirmed` question is about that.
 - The meter gives its model number and no serial number or firmware. A 197A says 197, and a
   175A should say 175.
 - `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.

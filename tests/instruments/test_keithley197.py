@@ -34,7 +34,7 @@ driver = "{{driver}}"
 address = "192.0.2.10"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
-unconfirmed = true
+{{line}}
 wiring_date = 2026-12-27
 wiring = {{{{ input = "a 1.5 V cell" }}}}
 """
@@ -48,9 +48,10 @@ async def bench(tmp_path, model="197"):
         driver, sim = Keithley195, SimKeithley195
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
+    line = "" if model == "197" else "unconfirmed = true"  # which is confirmed
     meter = server.devices[LINK] = sim(model, clock=clock.monotonic)
     app = daemon.build_app(
-        write_bench(tmp_path, ENTRY.format(driver=driver.model)),
+        write_bench(tmp_path, ENTRY.format(driver=driver.model, line=line)),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
         sims={"dmm": server},
@@ -344,7 +345,7 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
 @pytest.mark.parametrize(
     ("driver", "sim"), [(Keithley197, SimKeithley197), (Keithley195, SimKeithley195)]
 )
-async def test_setup_asks_for_the_status_word_once_and_adds_it_only_with_a_yes(
+async def test_setup_asks_for_the_status_word_once_and_a_yes_if_nobody_confirmed_it(
     tmp_path, monkeypatch, driver, sim
 ):
     clock = FakeClock()
@@ -363,7 +364,9 @@ async def test_setup_asks_for_the_status_word_once_and_adds_it_only_with_a_yes(
         assert asked["suggested_name"] == "dmm"
         needs = {"wiring_date": "2026-12-27", "wiring": {"input": "a battery"}}
         entry = asked["add"] | needs
-        refused = await edit(client, "dmm", after=entry)
-        assert "Ask the user whether they accept that" in text(refused)
-        edited(await edit(client, "dmm", after=entry | {"unconfirmed": True}))
+        if driver is Keithley195:  # a 197A has been, and a 197 gives the same word
+            refused = await edit(client, "dmm", after=entry)
+            assert "Ask the user whether they accept that" in text(refused)
+            entry["unconfirmed"] = True
+        edited(await edit(client, "dmm", after=entry))
         assert meter.written == [b"U0X\n"]

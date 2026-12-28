@@ -53,6 +53,7 @@ from beamfind.instruments._keithley_x import (
     Trigger,
 )
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUMMARY_MAX,
     CallContext,
     IdentitySequence,
@@ -166,7 +167,9 @@ def _row(model: str, digits: int, waits_s: float | None = None) -> KeithleyRow:
         idn_model=model,
         pid=None,
         name_seen=waits_s is not None,
-        bench_checked=frozenset(),
+        # The meter can't say which firmware it has, so this holds for each one, and for a 197
+        # as for a 197A, which give the same word. Tried was all but AC amps (2026-12-27).
+        bench_checked=frozenset(() if waits_s is None else {NOT_REPORTED}),
         # Its own, so that one's bench report doesn't count for the other.
         profile=f"keithley{model}",
         from_manual=True,
@@ -182,9 +185,9 @@ class Keithley197(KeithleyX):
     catalog_file = "keithley197.json"
     family_label = "Keithley 197/175"
     bench_sheet = "meter-keithley"
+    checked_text = "one 197A, whose firmware is not reported"
     untested_sentence = (
-        "We've tried one 197A, in DC and AC volts, ohms and DC amps, and no 175. Compare its"
-        " first readings with the meter's display."
+        "Nobody has tried a 175. Compare its first readings with the meter's display."
     )
     identity_sequence = IdentitySequence(question="U0X")
     absent_next_step = (
