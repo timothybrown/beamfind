@@ -149,6 +149,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 |---|---|
 | **Anything on GPIB** | An adapter that speaks VXI-11 and answers `*IDN?` itself. We've tried only our own, so we can't name one to buy. Tell Claude its IPv4 address, such as `192.0.2.10`, and the GPIB address set on the instrument. The scan shows nothing of it. [More](bench-file.md#an-instrument-behind-a-network-adapter) |
 | **Anything on its own network port** | Tell Claude its IPv4 address, from its network menu. [More](bench-file.md#an-instrument-on-its-own-network-port) |
+| Rigol DS1000Z, DHO800 and DHO900, Siglent SDS800X HD | USB, or for a DHO its network port. Whether a recording is new is a best guess on these, and each result says so. Their pages: [DS1000Z](rigol-ds1000z.md), [DHO](rigol-dho800.md), [SDS800X HD](siglent-sds800x-hd.md) |
 | Tektronix AFG2021, AFG3021B | Trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them |
 | Siglent SDG2000X, SDG1000X | Its [network port](siglent-sdg.md#connect-it). USB works too, but owners have had trouble with it on Linux. <!-- untested: sdg-network-first --> Find its two Output keys |
 | Rigol DG1000Z | Its [network port or USB](rigol-dg1000z.md#connect-it). Find its two Output keys and its Help key |
@@ -163,7 +164,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 | Keithley 2000 | GPIB, or a USB-serial cable and a straight cable, not a null modem ([the steps](keithley-2000.md#connect-it)). <!-- untested: k2000-cable --> Take the leads out of its AMPS jack, and look what's on the rear TRIGGER LINK connector. Beamfind [doesn't measure current](keithley-2000.md#read-this-first) with it <!-- untested: k2000-amps-jack --> |
 | Keithley 197, 175, 195 and their A models | GPIB. A 197 or 175 has to run on line power, and a 197A's CALIBRATION switch belongs on DISABLED. In current Beamfind [only listens](keithley-197-195.md#read-this-first) |
 | OWON OEL load | A USB-C data cable from its **front** port to the USB port it will stay in. The rear port isn't supported, and nor is an OEL85: read the model on its front panel, and look for it [in the list](../INSTRUMENTS.md#owon-oel-owon_oel-driver). Check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source |
-| BK Precision 8500, ITECH IT8500+ | **An ordinary RS-232 cable can damage it:** it needs [the maker's own adapter](bk-8500.md#connect-it). Leave its input unconnected until it has been added, and set it so that it doesn't [come up with its input on](bk-8500.md#read-this-first) |
+| BK Precision 8500, ITECH IT8500+ | **An ordinary RS-232 cable can damage it:** it needs [the maker's own adapter](bk-8500.md#connect-it). Leave its input unconnected until it has been added, and set it so that it doesn't [come up with its input on](bk-8500.md#read-this-first). An ITECH also needs a check at its panel before the first turn-on |
 
 **For a generator, a load or any supply but a Keithley,** make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out. Their timer runs in it.
 

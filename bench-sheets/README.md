@@ -38,7 +38,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 
 The times are estimates. **The short version is worth sending by itself.** You can do the rest another day.
 
-**Most sheets haven't been run on a real instrument yet.** On our own bench we've run nearly all of the [TDS 784C's](scope-tds.md), the [2465B's](scope-2465b.md), the [Keithley meters'](meter-keithley.md) on a 197A and the [HP 3488A's](hp3488a.md), and parts 1 to 3 of the [supply's](supply.md) on a Keithley 2230-30-1. What was left out stands in the sheet.
+**Most sheets haven't been run on a real instrument yet.** On our own bench we've run nearly all of the [TDS 784C's](scope-tds.md), the [2465B's](scope-2465b.md), the [Keithley meters'](meter-keithley.md) on a 197A and the [HP 3488A's](hp3488a.md), and parts 1 to 3 of the [supply's](supply.md) on a Keithley 2230-30-1. The first four say themselves which steps are still open.
 
 **For a driver that we wrote from a manual, the sheet is its first test.** We still have some questions about how some of these instruments work, and most of their pages name the biggest. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). And if you have one, please run its sheet, so that we can improve the driver. A sheet itself can be wrong too: one step of the 2465B's was. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
 
