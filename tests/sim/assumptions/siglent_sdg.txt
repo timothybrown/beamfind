@@ -78,7 +78,7 @@ DC has an offset of its own (A). A pulse's delay changes the phase on a real one
 isn't modelled. Not yet settled on the bench.
 untested: sdg-shape-off-only
 
-Modes: a modulation is set at the panel only. While a mode is on, its answer has STATE,ON,
+Modes: but for FM, a modulation is set at the panel only. While a mode is on, its answer has STATE,ON,
 its settings and the carrier (PG pp. 24, 27 and 49), with a modulation's kind behind STATE, as
 A read. Else it's only STATE,OFF. Only one of the three is on at a time: one that comes on
 ends the others without a word, and STATE,OFF for any of them ends whichever is on (A). Not
@@ -104,6 +104,14 @@ INT only, and does nothing otherwise (A). With INT it's at least as long as the 
 0.99 us with a gate. Guess: more cycles and a lower frequency lengthen it too. STPS is the
 waveform's phase (A). A pulse has none. MTRIG starts one if its source is MAN (PG p. 47). With
 newer = True a COUNTER is there with MAN, as B read. Not yet settled on the bench.
+
+FM: a modulation comes on as the kind that was on last, at first as AM, and naming FM or
+setting a part of it chooses it (A). What's sent while it's off is thrown away (A). The
+deviation is never above the waveform's frequency, and both together never above its highest
+(UM p. 58). FM's own frequency isn't above the waveform's either (A). A lower frequency takes
+both down with it, and they stay there (A). With a new waveform it's off (A). Guess: the
+highest frequency that it reaches decides whether the levels halve. Not yet settled on the
+bench.
 
 One trigger for both: with TRDUCH on, a manual trigger for one channel starts the other one's
 too, if that waits for one (PG p. 60, for the SDG2000X only). The notes in

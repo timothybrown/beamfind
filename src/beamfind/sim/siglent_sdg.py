@@ -69,7 +69,8 @@ MODELS = {
 }
 # What the question for each kind of mode has behind STATE,ON.
 AM = ("MDWV", "AM,MDSP,SINE,SRC,INT,FRQ,100HZ,DEPTH,120")
-SWEEP, BURST = ("SWWV", ""), ("BTWV", "")  # whose settings are the channel's own
+# These have settings that are the channel's own.
+SWEEP, BURST, FM = ("SWWV", ""), ("BTWV", ""), ("MDWV", "FM")
 
 
 @dataclass
@@ -107,16 +108,22 @@ class Channel:
     burst_cycles: int | None = 1
     burst_period: float = 0.01
     bursts: int = 0  # as ``sweeps``
+    modulation: tuple[str, str] = AM  # the one that comes on
+    fm_source: str = "INT"
+    fm_shape: str = "SINE"
+    fm_frequency: float = 100.0
+    fm_deviation: float = 100.0
 
     @property
     def highest(self) -> float:
-        return self.sweep_stop if self.mode == SWEEP else self.frequency
+        up = self.fm_deviation if self.mode == FM else 0.0
+        return self.sweep_stop if self.mode == SWEEP else self.frequency + up
 
 
 @dataclass(frozen=True)
 class SimEvent:
     """One entry of the log. Kinds: ``set`` and ``ask`` (taken), ``lost`` (a setting that
-    came too soon), ``ignored`` (of a sweep or burst that's off), ``unknown`` (it does nothing
+    came too soon), ``ignored`` (of a mode that's off), ``unknown`` (it does nothing
     and gets no answer), ``stuck`` (it blocks the USB link), ``power`` and ``change``."""
 
     t: float
@@ -255,8 +262,9 @@ class SimSiglentSDG:
                 said += ",HARMDBC,-20dBc,HARMPHASE,0"
             said = "," * self.newer + said
         elif channel.mode and channel.mode[0] == what:
-            shows = {"SWWV": self._swept, "BTWV": self._bursts}.get(what)
-            own = shows(channel) if shows else channel.mode[1]
+            shows = {SWEEP: self._swept, BURST: self._bursts, FM: self._varies}
+            shown = shows.get(channel.mode)
+            own = shown(channel) if shown else channel.mode[1]
             said = f"STATE,ON,{own},CARR,{self._wave(channel)}"
         return f"{header} {said}"
 
@@ -272,6 +280,11 @@ class SimSiglentSDG:
         said += f",SWMD,{channel.sweep_spacing},DIR,{channel.sweep_direction}"
         said += ",EDGE,RISE" * (channel.sweep_source == "EXT")
         return said + ",SYM,8479648.0242402,IDLE_FREQ,START_FREQ" * self.newer
+
+    def _varies(self, channel: Channel) -> str:
+        said = f"FM,MDSP,{channel.fm_shape},SRC,{channel.fm_source}"
+        said += f",FRQ,{_shown(channel.fm_frequency, 'HZ', 10)}"
+        return f"{said},DEVI,{_shown(channel.fm_deviation, 'HZ')}"
 
     def _bursts(self, channel: Channel) -> str:
         if channel.shape == "NOISE":
@@ -337,7 +350,8 @@ class SimSiglentSDG:
 
     def _take(self, text: str) -> float:
         """Carry a setting out, and say how long it runs."""
-        found = re.fullmatch(r"C([12]):(OUTP|BSWV|SWWV|BTWV) (\w+)(?:,([^,]+))?", text)
+        form = r"C([12]):(OUTP|BSWV|SWWV|BTWV|MDWV) ((?:FM,)?\w+)(?:,([^,]+))?"
+        found = re.fullmatch(form, text)
         exponent = re.search(r",[+-]?[\d.]+[eE]", text)
         if exponent or (found is None and text.count(",") > 1):
             self._note("stuck", text)
@@ -345,8 +359,8 @@ class SimSiglentSDG:
             return 0.0
         name = f"CH{found[1]}" if found else ""
         after = replace(self.channels[name]) if found else None
-        of_a_mode = found and found[2] in ("SWWV", "BTWV") and found[3] != "STATE"
-        if of_a_mode and (after.mode is None or after.mode[0] != found[2]):
+        part = found and found[2] in ("SWWV", "BTWV", "MDWV") and found[3] != "STATE"
+        if part and (after.mode is None or after.mode[0] != found[2]):
             self._note("ignored", text)
             return WAVE_S
         runs = after and self._set(after, *found.group(2, 3, 4))
@@ -380,6 +394,8 @@ class SimSiglentSDG:
             return self._sweep(channel, key, value, number)
         if header == "BTWV":
             return self._burst(channel, key, value, number)
+        if header == "MDWV":
+            return self._modulate(channel, key, value, number)
         if key == "WVTP" and value in _SHAPES:
             ran, channel.mode, channel.shape = channel.mode, None, value
             self._fit(channel)
@@ -460,6 +476,30 @@ class SimSiglentSDG:
         self._fit(channel)
         return MODE_S if key == "STATE" else WAVE_S
 
+    def _modulate(
+        self, channel: Channel, key: str, value: str | None, number: float | None
+    ) -> float | None:
+        """As ``_sweep``. A part of FM chooses it too."""
+        shapes = ("SINE", "SQUARE", "TRIANGLE", "UPRAMP", "DNRAMP", "NOISE", "ARB")
+        if key == "STATE" and value in ("ON", "OFF"):
+            takes = value == "ON" and channel.shape not in ("DC", "NOISE")
+            channel.mode = channel.modulation if takes else None
+        elif key == "FM" and value is None:
+            channel.mode = channel.modulation = FM
+        elif key == "FM,SRC" and value in ("INT", "EXT"):
+            channel.mode, channel.fm_source = FM, value
+        elif key == "FM,MDSP" and value in shapes:
+            channel.mode, channel.fm_shape = FM, value
+        elif key in ("FM,FRQ", "FM,DEVI") and number is not None:
+            name = {"FM,FRQ": "fm_frequency", "FM,DEVI": "fm_deviation"}[key]
+            channel.mode = FM
+            setattr(channel, name, number)
+        else:
+            return None
+        channel.modulation = channel.mode or channel.modulation
+        self._fit(channel)
+        return MODE_S if key == "STATE" else WAVE_S
+
     def _peak(self, channel: Channel) -> float:
         return 5.0 if channel.highest > self.models[self.model].halves else 10.0
 
@@ -491,6 +531,10 @@ class SimSiglentSDG:
         if channel.mode == SWEEP:
             channel.frequency = (channel.sweep_start + channel.sweep_stop) / 2
         channel.frequency = _clip(channel.frequency, 1e-6, top)
+        if channel.mode == FM:
+            most = min(channel.frequency, top - channel.frequency)
+            channel.fm_deviation = _clip(channel.fm_deviation, 0, most)
+            channel.fm_frequency = _clip(channel.fm_frequency, 1e-3, channel.frequency)
         period, peak = 1 / channel.frequency, self._peak(channel)
         if channel.mode == BURST and channel.burst_source == "INT":
             least = (2 if channel.burst_gated else channel.burst_cycles or 1) * period
