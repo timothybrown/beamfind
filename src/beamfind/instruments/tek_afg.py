@@ -162,6 +162,8 @@ AFG2021 = _AFGRow(
 _SPACE = " \t\r\n"
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
 _SWITCH = {"0": False, "1": True}
+# The panel's lock has to read as unlocked at each connection, so any clear word counts.
+_LOCK = _SWITCH | {"+0": False, "+1": True, "OFF": False, "ON": True}
 _SOURCE = {"INT": "internal", "EXT": "external"}
 _MODULATION = ("am", "fm", "pm", "fsk", "pwm")
 _MODES = {*_MODULATION, "burst", "sweep"}
@@ -520,7 +522,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def panel_locked(self, ctx: SequenceContext) -> bool | None:
         # The panel stays local throughout USB control on the bench.
         ctx.record_remote("local")
-        return _SWITCH.get(ctx.query("system.lock").strip(_SPACE))
+        return _LOCK.get(ctx.query("system.lock").strip(_SPACE).upper())
 
     def release_panel(self, ctx: SequenceContext) -> None:
         ctx.send("system.lock", {"state": False})
