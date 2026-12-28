@@ -644,17 +644,19 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
   ITECH.
 - **Each turn-on leaves the load's own limits low.** Its panel then takes no higher setting until
   the user sets them again (M pp. 13, 43 and 72).
-- **An ITECH, before its first turn-on, with nothing connected:** have the user switch A-LIMIT on,
-  under Shift and 9, PROTECT, set A-LIM POIN to 3.000 A and A-LIM DELAY to 3 s, and tell you what
-  MAX POWER says under Max-P, such as 150.00 W (U p. 25). Then call `load_status`. With 150.00 W it
-  has to say "The load's shutoff for amps (A-LIMIT) is on: 3 A, 3 s. The load holds the power at
-  150 W (Max-P)." **If a number differs from the panel, turn nothing on,** and help the user send
-  that as a report. Nobody has checked the units of those two yet. Have them write MAX POWER down:
-  each turn-on leaves it at the approved watts, and they set it back at the panel.
+- **An ITECH, before its first turn-on, with nothing connected:** under Shift and 9, PROTECT, have
+  the user **first write down what A-LIMIT, A-LIM POIN, A-LIM DELAY and MAX POWER say now,** and
+  tell you (U p. 25). Then they switch A-LIMIT on, and set A-LIM POIN to 3.000 A and A-LIM DELAY to
+  3 s. Then call `load_status`. With 150.00 W it has to say "The load's shutoff for amps (A-LIMIT)
+  is on: 3 A, 3 s. The load holds the power at 150 W (Max-P)." **If a number differs from the panel,
+  turn nothing on,** and help the user send that as a report. Nobody has checked the units of those
+  two yet. Afterwards they set A-LIMIT back. Each turn-on leaves both at the approved amps and
+  watts, so they keep what they wrote down, to set them back at the panel.
 - **One adapter, one load.** Beamfind asks a load who it is when it opens the port, and not again
   while the adapter stays plugged into the computer. Before the user moves it to another load, turn
   the input off. Then they pull the adapter out of the computer, move its other end, and plug it in
-  again. Another load needs its own entry.
+  again. Another load needs its own entry, and two entries can't share an adapter: with `usb_port`,
+  have them take another USB port for it, and with `usb_serial`, remove the first entry before.
 - **Stopping it at the panel:** if unsure, disconnect the source. Otherwise, if it shows Rmt, press
   Shift and Local on a BK (M p. 50), or Local on an ITECH (U p. 19). Then press On/Off once, only if
   the display doesn't show OFF. It toggles.
