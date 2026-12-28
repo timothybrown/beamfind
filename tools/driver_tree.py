@@ -28,7 +28,7 @@ CLASSES = {
     "CountingScope": ("Counts its records", "settings, captures, setups"),
     "UncountedScope": ("Doesn't count them", "settings, new ones by guess"),
     "AnalogScope": ("Analog oscilloscope", "cursors, readings, setups"),
-    "MeterDriver": ("Meter", "readings"),
+    "MeterDriver": ("Meter or counter", "readings"),
     "CurrentPathMeter": ("Can switch to amps", "can open the circuit"),
     "GeneratorDriver": ("Generator", "signal limits, live changes"),
     "LoadDriver": ("Electronic load", "limits, timer, input"),
