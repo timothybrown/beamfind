@@ -247,6 +247,9 @@ class Part(_Model):
                 raise ValueError(f"a selector has {NOWHERE!r} by itself: name another")
             if any(not self.channels(name) for name in self.positions):
                 raise ValueError("each position needs the number of a relay")
+            relays = [{*self.channels(name)} for name in self.positions]
+            if any(relays.count(each) > 1 for each in relays):
+                raise ValueError("two positions have the same relays")
             return self
         if given == {"relay", "joins"}:
             return self

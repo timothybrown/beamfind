@@ -385,9 +385,10 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         """Set one part that the bench file names: a selector to one of its positions or to
         none, or a relay to closed or open.
         Closing never asks, whatever is wired to it. So first check in the bench file what
-        both sides are, and the card's ratings. If a supply, a generator or a battery goes
-        through the relay, turn the source off first, then select, then turn it on, which
-        asks as always. Never bring two sources together.
+        both sides are, and the card's ratings. A source can stay on if the relay only
+        brings its voltage to a meter's volts input or a scope. If it feeds a board or a load
+        through the relay, turn it off first, then select, then turn it on, which asks as
+        always. Never bring two sources together.
         A selector opens first: this opens every relay on its common, also those that the
         bench file doesn't name, reads that they're open, and only then closes the new one.
         If that isn't clear, nothing is closed, and the error says what is known. On a 44470A
@@ -587,14 +588,17 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
             for state in ("closed", "unknown")
             if (rs := [r for r, contact in now.items() if contact == state])
         ]
+        rest = "every relay on this common was open"
+        if said:  # as told, which a contact that sticks isn't
+            rest = "each relay on this common was open, but one may still be closed"
         return ToolError(
             f"{args.part} isn't at {args.position}: {what}. By what the switch said then,"
-            f" {'; '.join(known) or 'every relay on this common was open'}.",
+            f" {'; '.join(known) or rest}.",
             unit=self.unit.name,
             errors=[said] if said else [],
             next_step=f"turn off every source that's wired to {args.part}, then call"
-            f" {self.unit.name}_open_all, which checks the relays, and"
-            f" {self.unit.name}_status",
+            f" {self.unit.name}_open_all. It checks the relays where the card can, which"
+            f" {self.unit.name}_status doesn't",
         )
 
 

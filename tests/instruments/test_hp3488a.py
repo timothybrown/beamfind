@@ -174,6 +174,7 @@ async def test_a_closed_relay_that_reads_open_is_not_joined_to_another(
         assert b.unit.joined == set() and result.is_error is sticks
         assert b.unit.contacts == ({306} if sticks else {307})
         assert ("a relay didn't move" in text(result)) is sticks
+        assert ("one may still be closed" in text(result)) is sticks
 
 
 async def test_a_relay_that_does_not_close_is_not_reported_as_closed(
@@ -260,6 +261,7 @@ async def test_status_reads_every_position_again(tmp_path):
         ('common = "x"\npositions = { none = "300" }', "by itself"),
         ('common = "x"\npositions = { a = [] }', "number of a relay"),
         ('common = "x"', "a part is a selector"),
+        ('common = "x"\npositions = { a = "300", b = ["300"] }', "the same relays"),
         (
             'common = "The 3456A"\npositions = { a = "400" }',
             "two parts have the common",
