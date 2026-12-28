@@ -60,7 +60,8 @@ _SWEPT = ("sine", "square", "ramp")
 MODES = {"sweep": _SWEPT, "burst": (*_SWEPT, "pulse"), "fm": _SWEPT}
 PARTS = {
     "sweep": {f"sweep_{x}" for x in ("start", "stop", "time", "spacing", "mode")},
-    "burst": {"burst_mode", "burst_cycles", "trigger_source", "trigger_timer"},
+    "burst": {"burst_mode", "burst_cycles", "trigger_source", "trigger_timer"}
+    | {"burst_idle"},
     "fm": {"fm_source", "fm_shape", "fm_frequency", "fm_deviation"},
 }
 _CALLED = {"sweep": "the sweep", "burst": "the burst", "fm": "FM"}
@@ -81,6 +82,8 @@ _INSTEAD = {
     "pulse_hold": "A pulse keeps its width when the frequency changes.",
     **dict.fromkeys(("sweep_center", "sweep_span"), "Give sweep_start and sweep_stop."),
     **dict.fromkeys(("sweep_hold", "sweep_return"), "Leave it out."),
+    **dict.fromkeys(("burst_delay", "burst_idle"), "Leave it out."),
+    **dict.fromkeys(("trigger_slope", "trigger_output"), "Leave it out."),
 }
 
 
@@ -112,6 +115,7 @@ class TwoChannelRow(GeneratorModelRow):
     steps_halve_peak: ClassVar[bool]  # or else the highest peak stays
     levels_live: ClassVar[bool]  # whether they may change while the output is on
     burst_gap_s: ClassVar[float]  # what a burst's timer takes beside its cycles
+    timer_cycles: ClassVar[int]  # the most that a burst has with it
     sweeps_down: ClassVar[bool] = False  # with a start above the stop
     fm_rate_below: ClassVar[bool]  # whether it stays below the waveform's frequency
 
@@ -206,6 +210,13 @@ class TwoChannelGenerator(GeneratorDriver):
                 f" {self.inverted_offset[0]} Set the polarity to normal at the generator."
             )
         return None
+
+    # untested: sdg-burst-rests
+    def rests(self, channel: str, settings: Settings) -> str | None:
+        """An owner's Siglent waited at 0 V with a sine and no offset. Nobody knows it
+        otherwise."""
+        said = f"Between bursts {channel} stands still at one level of its signal,"
+        return f"{said} which can be its highest." if settings.get("burst") else None
 
     def depend(self, states: Mapping[str, str | None]) -> str | None:
         """``coupling``, by whether each thing that couples the channels reads ON or OFF."""
@@ -408,6 +419,8 @@ class TwoChannelGenerator(GeneratorDriver):
         held = "duty" if current.get("pulse_hold") == "duty" else "width"
 
         def place(name: str) -> int:
+            if name == "burst_idle":  # as a level of the signal that it is then
+                return 10
             if name in ("shape", "polarity"):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
             if name in _FIRST:
@@ -535,11 +548,17 @@ class TwoChannelGenerator(GeneratorDriver):
         waits, hz = after.get("trigger_source") == "manual", after.get("frequency")
         if waits and "trigger_timer" in changes:
             return 'The burst waits for a trigger. Give trigger_source="timer" too.'
+        cycles, timer = after.get("burst_cycles"), after.get("trigger_timer")
+        most = self._row.timer_cycles
+        if not waits and isinstance(cycles, int) and cycles > most:
+            return (
+                f"With the timer, a burst has at most {most} cycles, not {cycles}. Give fewer,"
+                ' or trigger_source="manual".'
+            )
         if not hz or changes.keys().isdisjoint(_FITS):
             return None
         if hz < 0.002:
             return f"A burst's signal has at least 0.002 Hz, not {hz:.10g} Hz."
-        cycles, timer = after.get("burst_cycles"), after.get("trigger_timer")
         if waits or not isinstance(cycles, int) or timer is None:
             return None
         least = (cycles / hz + self._row.burst_gap_s) * (1 - 1e-9)

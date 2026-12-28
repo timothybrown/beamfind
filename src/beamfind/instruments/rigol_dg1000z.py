@@ -15,7 +15,7 @@ It takes the nearest that it can do to what's asked, without an error, and then 
 can move with the amplitude (PG pp. 2-182 and 2-185). An owner's could jump while its output
 was on and its level changed. So no level goes out then.
 
-It sweeps, by itself or on request. Its other modes are only read."""
+It sweeps and gives bursts, by itself or on request. Its other modes are only read."""
 
 import re
 import time
@@ -41,6 +41,7 @@ from beamfind.instruments._two_channels import (
 )
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
+from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.words import listed
 from beamfind.workers import SequenceContext
@@ -81,7 +82,7 @@ _HAS: Final = {
     shape: _ALWAYS | ({*_OWN.get(shape, ())} - {"square_duty"})
     for shape in ("sine", "square", "ramp", "pulse")
 } | {"dc": {"offset"}}
-_MODES: Final = {"sweep": MODES["sweep"]}  # PG p. 2-167 for its waveforms
+_MODES: Final = {m: MODES[m] for m in ("sweep", "burst")}  # PG pp. 2-167 and 2-84
 _TAKES: Final = with_modes(_HAS, _MODES)
 # Each setting's catalog entry, and its argument's name there.
 _SETTINGS: Final = {
@@ -99,6 +100,12 @@ _SETTINGS: Final = {
         f"sweep_{x}": (f"source.sweep.{x}", x)
         for x in ("start", "stop", "time", "spacing")
     },
+    "burst": ("source.burst", "state"),
+    "burst_mode": ("source.burst.mode", "mode"),
+    "burst_cycles": ("source.burst.cycles", "cycles"),
+    "burst_idle": ("source.burst.idle", "idle"),
+    "trigger_source": ("source.burst.source", "source"),
+    "trigger_timer": ("source.burst.period", "period"),
 }
 _WORDS: Final = {
     "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
@@ -106,13 +113,21 @@ _WORDS: Final = {
     "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
     "sweep_spacing": {"linear": "LINEAR", "logarithmic": "LOGARITHMIC"},
     "sweep_mode": {"auto": "INTERNAL", "manual": "MANUAL"},
+    "burst_mode": {"triggered": "TRIGGERED"},
+    "burst_idle": {"low": "BOTTOM", "center": "CENTER", "high": "TOP"},
+    "trigger_source": {"timer": "INTERNAL", "manual": "MANUAL"},
 }
 _SPACINGS: Final = {"LIN": "linear", "LOG": "logarithmic", "STE": "step"}
 _SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
+_STARTS: Final = _SOURCES | {"INT": "timer"}  # of a burst
+_KINDS: Final = {"TRIG": "triggered", "INF": "infinite", "GAT": "gated"}
+_IDLES: Final = {"BOTTOM": "low", "CENTER": "center", "TOP": "high"}
+_IDLES |= {"FPT": "first_point"}
 # What a mode can have from its last use: its name, its entry, what goes out against it, and
 # what it reads then, by which words, or as a number. A sweep can stay at its start or its
 # stop for up to 500 s, and take as long from there back to the start (PG pp. 2-163 to 2-165).
 _BY_ITSELF: Final = "source.sweep.source", {"source": "INTERNAL"}, "internal", _SOURCES
+_ON_REQUEST: Final = "source.burst.source", {"source": "MANUAL"}, "manual", _STARTS
 _AS_NEW: Final = {
     "sweep": (
         ("sweep_source", *_BY_ITSELF),
@@ -120,7 +135,14 @@ _AS_NEW: Final = {
             (f"sweep_{x}", f"source.sweep.{x}", {x: 0}, 0.0, None)
             for x in ("start_hold", "hold", "return")
         ),
-    )
+    ),
+    # A delay goes up to 100 s, and a phase to 360 degrees (PG pp. 2-85 and 2-87).
+    "burst": (
+        ("burst_mode", "source.burst.mode", {"mode": "TRIGGERED"}, "triggered", _KINDS),
+        ("trigger_source", *_ON_REQUEST),
+        ("burst_delay", "source.burst.delay", {"delay": 0}, 0.0, None),
+        ("burst_phase", "source.burst.phase", {"phase": 0}, 0.0, None),
+    ),
 }
 # A new amplitude can move the offset too (PG p. 2-185), and a sweep's ends say which way it
 # goes.
@@ -134,14 +156,16 @@ _INSTEAD: Final = TwoChannelGenerator.instead | {
 }
 # With what on the levels that it shows aren't the signal's peaks.
 _OUTPUT_SET = "Utility > Channel Set > Output Set"
+_BURST_KEY = " Turn it off with the generator's Burst key."
 _NOT_PEAKS: Final = {
     # untested: dg1000z-am-refused
     "modulation": "modulation is on, and AM may go past the levels that are shown. Turn"
     " it off with the generator's Mod key.",
     "sweep": "a sweep is on that a signal at the rear panel starts. Turn it off with the"
     " generator's Sweep key.",
-    "burst": "a burst is on, which Beamfind doesn't work out yet. Turn it off with the"
-    " generator's Burst key.",
+    "gated_burst": f"a burst is on that lasts as long as a gate is open.{_BURST_KEY}",
+    "endless_burst": f"a burst is on that never ends.{_BURST_KEY}",
+    "burst": f"a burst is on that a signal at the rear panel starts.{_BURST_KEY}",
     "harmonics": "harmonics are on, and they come on top of the levels that are shown."
     " Turn them off under Sine > Harm at the generator.",
     "sum": "another waveform is added on top of this one. Turn that off under Utility >"
@@ -164,6 +188,9 @@ class DG1000ZRow(TwoChannelRow):
     names_modes: ClassVar[bool] = True
     levels_live: ClassVar[bool] = False
     sweeps_down: ClassVar[bool] = True  # PG p. 2-99
+    # untested: dg1000z-burst-timer
+    burst_gap_s: ClassVar[float] = 2e-6  # PG p. 2-83. UG p. 2-67 has 1 us.
+    timer_cycles: ClassVar[int] = 500_000  # PG p. 2-85
     digits: ClassVar[int] = 7
     hz_near: ClassVar[float] = 6e-7
     # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
@@ -241,9 +268,10 @@ class RigolDG1000Z(TwoChannelGenerator):
     instead = _INSTEAD
     moves = _MOVES
     modes = _MODES
-    leaves = "modulation, burst and noise"
+    leaves = "modulation and noise"
     # untested: dg1000z-sweep-off-only
     off_only = ("shape", "polarity", "sweep", "sweep_mode")
+    off_only += ("burst", "burst_mode", "burst_idle", "trigger_source")
     not_peaks = _NOT_PEAKS
     turn_off = ""  # each of them says how
     no_peaks = _NO_PEAKS
@@ -367,9 +395,9 @@ class RigolDG1000Z(TwoChannelGenerator):
         for name in SWING & settings.keys():  # without leftovers such as 4e-17
             if settings[name] is not None:
                 settings[name] = round(settings[name], 9) + 0.0
-        for name in ("modulation", "burst", "harmonics", "sum"):
+        for name in ("modulation", "harmonics", "sum"):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
-        settings |= self._sweep(ctx, channel)
+        settings |= self._sweep(ctx, channel) | self._burst(ctx, channel)
         held = {"ON": False, "OFF": True}
         settings["range_hold"] = self._word(ctx, "source.range", held, channel)
         return settings | {"gated": self._gate(ctx, channel)}
@@ -429,6 +457,39 @@ class RigolDG1000Z(TwoChannelGenerator):
             "sweep_source": source,
             "sweep_mode": {"internal": "auto", "manual": "manual"}.get(source),
         }
+
+    def _burst(self, ctx: SequenceContext, channel: str) -> Settings:
+        """As ``_sweep``. Its timer, its delay and where it waits can be None by themselves."""
+        if not (on := self._word(ctx, "source.burst", _SWITCH, channel)):
+            return {"burst": on}
+        kind = self._word(ctx, "source.burst.mode", _KINDS, channel)
+        source = self._word(ctx, "source.burst.source", _STARTS, channel)
+        if kind in ("infinite", "gated") and source:  # which counts as unknown peaks
+            endless = {"burst_mode": "triggered", "burst_cycles": "infinite"}
+            how = {"burst_mode": "gated"} if kind == "gated" else endless
+            return {"burst": True, "trigger_source": source} | how
+        cycles = self._number(ctx, "source.burst.cycles", channel)
+        if None in (kind, source, cycles):
+            return {"burst": None}
+        settings: Settings = {"burst": True, "burst_mode": kind}
+        settings |= {"burst_cycles": int(cycles), "trigger_source": source}
+        if source == "timer":
+            timer = self._number(ctx, "source.burst.period", channel)
+            settings["trigger_timer"] = timer
+        settings["burst_delay"] = self._number(ctx, "source.burst.delay", channel)
+        form = rf"{'|'.join(_IDLES)}|\d+"
+        # untested: dg1000z-idle-question
+        try:
+            found = self._ask(ctx, "source.burst.idle", form, channel)
+        except AmbiguousIO as error:
+            name = self.unit.name
+            error.add_note(
+                f"{name} may not know that question, which Beamfind asks only while a burst is"
+                f" on. Turn the burst off at the generator, then use {name}_output_off."
+            )
+            raise
+        idle = found and _IDLES.get(found[0], f"point {found[0]}")
+        return settings | {"burst_idle": idle}
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 2-22 and 2-180."""
@@ -516,6 +577,8 @@ class RigolDG1000Z(TwoChannelGenerator):
             if read(channel) != reads:
                 ctx.send(entry, {"n": n, **args})
                 self._came_back(what, reads, read(channel))
+        if name == "burst_idle":
+            ctx.note(self.rests(channel, current | {name: value}))
         # untested: dg1000z-align-phase
         if name == "phase":  # UG p. 2-9
             ctx.note(
@@ -584,8 +647,31 @@ class RigolDG1000Z(TwoChannelGenerator):
         known = [hz for hz in map(settings.get, ends) if hz is not None]
         return [{hz > step for hz in known} for step, _ in self._row.steps]
 
+    # untested: dg1000z-burst-idle
+    def goes_along(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> dict[str, Setting]:
+        """Where a burst that comes on waits, if the call doesn't say: a sine or a ramp in its
+        middle, and a square or a pulse at the end that's nearer to 0 V."""
+        shape = str(changes.get("shape", settings["shape"]))
+        stays = settings["burst"] and "shape" not in changes
+        if not changes.get("burst") or stays or "burst_idle" in changes:
+            return {}
+        middle = self.swing(changes, settings, shape)[1] or 0.0
+        end = "high" if middle < 0 else "low"
+        return {"burst_idle": end if shape in ("square", "pulse") else "center"}
+
     # untested: dg1000z-step-off-only
     def rests(self, channel: str, settings: Settings) -> str | None:
+        # untested: dg1000z-burst-idle
+        if settings["burst"]:
+            ends = {"low": "low", "center": "offset", "high": "high"}
+            volts = settings.get(ends.get(settings.get("burst_idle")))
+            # Nobody knows whether it turns over with the signal.
+            if volts is None or settings["polarity"] != "normal":
+                return super().rests(channel, settings)
+            at = f"{volts + 0.0:.6g} V".replace("-", "−")
+            return f"By Rigol's guide, {channel} stands still at {at} between bursts."
         sides = zip(self._row.steps, self._sides(settings))
         passed = [f"{step / 1e6:g} MHz" for (step, _), on in sides if len(on) > 1]
         if not passed:
@@ -596,9 +682,10 @@ class RigolDG1000Z(TwoChannelGenerator):
         )
 
     def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
-        """PG p. 2-169"""
-        self.waiting(channel, self._sweep(ctx, channel))
-        ctx.send("source.sweep.trigger", {"n": int(channel[2:])})
+        """PG pp. 2-88 and 2-169"""
+        settings = self._sweep(ctx, channel) | self._burst(ctx, channel)
+        mode = self.waiting(channel, settings)
+        ctx.send(f"source.{mode}.trigger", {"n": int(channel[2:])})
         if self.output_now(ctx, channel) == "off":
             ctx.note(
                 f"{channel} is off, and this generator does nothing with a trigger then."

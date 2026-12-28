@@ -82,7 +82,7 @@ _HAS: Final = {
 }
 _HAS["pulse"].add("pulse_duty")
 # UM pp. 70 and 75 and DS p. 10 have the modes for these waveforms, and for stored ones.
-_TAKES: Final = with_modes(_HAS, MODES)
+_TAKES: Final = {k: v - {"burst_idle"} for k, v in with_modes(_HAS, MODES).items()}
 _WORDS: Final = {
     "shape": {shape.lower(): shape for shape in _WAVES},
     "polarity": {"normal": "NOR", "inverted": "INVT"},
@@ -93,11 +93,6 @@ _WORDS: Final = {
     "fm_source": {"internal": "INT"},
     "fm_shape": {"sine": "SINE", "square": "SQUARE", "triangle": "TRIANGLE"}
     | {"ramp": "UPRAMP", "negative_ramp": "DNRAMP"},
-}
-_INSTEAD: Final = TwoChannelGenerator.instead | {
-    **dict.fromkeys(
-        ("burst_delay", "trigger_slope", "trigger_output"), "Leave it out."
-    ),
 }
 # What the answer may have beside them.
 _BESIDE: Final = {"WVTP", "PERI", "AMPVRMS", "AMPDBM", "MAX_OUTPUT_AMP"}
@@ -180,6 +175,7 @@ class SDGRow(TwoChannelRow):
     names_modes: ClassVar[bool] = True
     levels_live: ClassVar[bool] = True
     burst_gap_s: ClassVar[float] = 0.99e-6  # UM p. 79 and DS p. 11
+    timer_cycles: ClassVar[int] = 1_000_000  # as many as without it
     fm_rate_below: ClassVar[bool] = True  # an owner's kept it so
     # untested: sdg-load-rounding
     # An owner's SDG2042X showed six digits.
@@ -281,7 +277,6 @@ class SiglentSDG(TwoChannelGenerator):
     off_only = ("shape", "polarity", "sweep", "sweep_mode")
     off_only += ("burst", "burst_mode", "trigger_source", "fm", "fm_source", "fm_shape")
     modes = MODES
-    instead = _INSTEAD
     leaves = "other modulation and noise"
     not_peaks = _NOT_PEAKS
     no_peaks = _NO_PEAKS
@@ -575,12 +570,6 @@ class SiglentSDG(TwoChannelGenerator):
         unasked = self._silent and settings.get("harmonics", True) is None
         known = settings | ({"harmonics": False} if unasked else {})
         return super().peaks_unknown(known)
-
-    # untested: sdg-burst-rests
-    def rests(self, channel: str, settings: Settings) -> str | None:
-        """An owner's waited at 0 V with a sine and no offset. Nobody knows it otherwise."""
-        said = f"Between bursts {channel} stands still at one level of its signal,"
-        return f"{said} which can be its highest." if settings.get("burst") else None
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 60, 84, 85 and 131. With tracking on, some firmware says no more. A phase

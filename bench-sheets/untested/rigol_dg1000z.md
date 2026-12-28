@@ -53,9 +53,9 @@
 
 ## dg1000z-new-mode
 
-- **What we do:** After a sweep is switched on or off, Beamfind waits half a second before it asks anything.
+- **What we do:** After a sweep or a burst is switched on or off, Beamfind waits half a second before it asks anything.
 - **What isn't known:** Whether the generator stays silent then, as one owner's DG1022Z did for 0.35 s after a new waveform. A question in that time costs the connection.
-- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF` in place of the waveforms.
+- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF`, and `:SOUR1:BURS ON` and `OFF`, in place of the waveforms.
 - **If it turns out fine:** Shorten the wait for a mode in `write_setting`, or take it out.
 
 ## dg1000z-sweep-peaks
@@ -67,10 +67,31 @@
 
 ## dg1000z-sweep-off-only
 
-- **What we do:** The sweep's switch, and whether it waits for a trigger, change only while the channel is off. A sweep that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
-- **What isn't known:** What comes out as they change. The sweep comes on with the settings that it had last, which nobody has approved. No level is among them.
-- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times. Then a new waveform while it's on: does the key stay lit?
-- **If it turns out fine:** Take `sweep_mode` out of `off_only`. The switch stays there. If a new waveform ends the sweep, take the OFF out of `write_setting`.
+- **What we do:** The switch of a sweep or a burst, and what starts it, change only while the channel is off. One that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
+- **What isn't known:** What comes out as they change. A sweep or a burst comes on with the settings that it had last, which nobody has approved. No level is among them.
+- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times, and the Burst key. Then a new waveform while one is on: does its key stay lit?
+- **If it turns out fine:** Take `sweep_mode` and `trigger_source` out of `off_only`. The switches stay there. If a new waveform ends a mode, take the OFF out of `write_setting`.
+
+## dg1000z-burst-idle
+
+- **What we do:** As a burst comes on, Beamfind sets where the output waits between two of them, unless the call says it: a square or a pulse at the end that's nearer to 0 V, and a sine or a ramp in its middle. The approval says how many volts that is, by Rigol's guide. If somebody chose another point at the panel, or the output is inverted, it only says that the output stands still at one level, which can be the signal's highest.
+- **What isn't known:** Whether the output really waits there (PG p. 2-91, UG p. 2-69), also before the first burst, and whether that level turns over with an inverted output.
+- **What settles it:** No step yet. It takes a scope on CH1 and a square of 0 to 1 V, with 3 cycles on request: how many volts are there before the first burst and after it, with `burst_idle` at "low" and at "high"? Then the same with the output inverted and an offset of 0.
+- **If it turns out fine:** Take "By Rigol's guide" out of the sentence in `rests`. If it turns over with the output, work it out for that too.
+
+## dg1000z-idle-question
+
+- **What we do:** While a burst is on, Beamfind asks where it waits. If no answer comes, the call fails and says that the generator may not know that question, and how to get out of that.
+- **What isn't known:** Whether older firmware knows it. The question is in the guide from October 2016. An unknown one costs the connection.
+- **What settles it:** No step yet. Any burst on firmware older than 03.01.12 will do.
+- **If it turns out fine:** Nothing to do. If a firmware doesn't know it, leave the question out for that one, and say as on the Siglent that the output can wait at the signal's highest level.
+
+## dg1000z-burst-timer
+
+- **What we do:** A burst's timer takes at least the time of its cycles and 2 µs more, and at least 2.0166 µs.
+- **What isn't known:** Which guide is right. That's from the programming guide (PG p. 2-83). The user's guide has 1 µs for both (UG p. 2-67). One that's too short gets longer without an error.
+- **What settles it:** No step yet. At the panel, with the output off: a burst of 1 cycle at 1 MHz, by the inner timer, and a period of 2 µs. What does the screen show then?
+- **If it turns out fine:** Correct `burst_gap_s` in the row, and the shortest period in the catalog.
 
 ## dg1000z-level-steps
 

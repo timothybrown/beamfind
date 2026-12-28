@@ -113,6 +113,9 @@ class SignalChange(ToolInput):
     burst_mode: Literal["triggered", "gated"] | None = None
     burst_cycles: StrictInt | Literal["infinite"] | None = None
     burst_delay: Number | None = None
+    burst_idle: Literal["low", "center", "high"] | None = Field(
+        None, description="Where a burst waits for its next one, not on every generator"
+    )
     trigger_source: Literal["timer", "external", "manual"] | None = None
     trigger_timer: Number | None = None
     trigger_slope: Literal["positive", "negative"] | None = None

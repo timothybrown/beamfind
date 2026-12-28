@@ -4,7 +4,7 @@ measured on a DG1022Z. Nobody on the project has one.
 It's the Siglent's simulator (``sim/siglent_sdg.py``) with Rigol's commands and answers, and
 with what makes this one hard to drive:
 
-- **A new waveform keeps it busy for 0.35 s,** and so does a sweep that's switched on or off.
+- **A new waveform keeps it busy for 0.35 s,** and so does a mode that's switched on or off.
   A question gets no answer then, and a setting is lost, as behind any other setting. An ON
   or OFF acts.
 - **An ON within 0.5 s after a setting brings the old signal** until that time is over, while
@@ -57,11 +57,21 @@ _WAVES |= {"SQUARE": "SQUARE", "PULSE": "PULSE"}
 _LACKS = {"DC": ("frequency", "AMP", "phase"), "NOISE": ("frequency", "phase")}
 _COUPLED = {"FREQ": "frequency", "PHASE": "phase", "AMPL": "amplitude"}
 _NUMBERS = ("frequency", "phase", "duty", "symmetry", "width", "rise", "fall")
-_NUMBERS += ("sweep_start", "sweep_stop", "sweep_time")
+_NUMBERS += ("sweep_start", "sweep_stop", "sweep_time", "burst_cycles", "burst_period")
 _WAITS = ("sweep_hold", "sweep_start_hold", "sweep_return")
-# Its short word for each spacing and source of a sweep, however it's spelled.
-_SPACINGS = {w[:n]: w[:3] for w in ("LINEAR", "LOGARITHMIC", "STEP") for n in (3, 99)}
+_NUMBERS += (*_WAITS, "burst_delay", "burst_phase")
+# Its short word for each word that a mode's part takes, however it's spelled.
 _SOURCES = {w[:n]: w[:3] for w in ("INTERNAL", "EXTERNAL", "MANUAL") for n in (3, 99)}
+_WORDS = {
+    "sweep_spacing": {
+        w[:n]: w[:3] for w in ("LINEAR", "LOGARITHMIC", "STEP") for n in (3, 99)
+    },
+    "sweep_source": _SOURCES,
+    "burst_source": _SOURCES,
+    "burst_mode": {"TRIG": "TRIG", "TRIGGERED": "TRIG"}
+    | {w[:n]: w[:3] for w in ("INFINITY", "GATED") for n in (3, 99)},
+    "burst_idle": {w: w for w in ("FPT", "TOP", "CENTER", "BOTTOM")},
+}
 
 _OUT, _SOUR = ":OUTPut[<n>]", "[:SOURce[<n>]]"
 _VOLT = f"{_SOUR}:VOLTage[:LEVel][:IMMediate]"
@@ -106,6 +116,14 @@ _COMMANDS = {
     "sweep_start_hold": f"{_SOUR}:SWEep:HTIMe:STARt",
     "sweep_return": f"{_SOUR}:SWEep:RTIMe",
     "sweeps": f"{_SOUR}:SWEep:TRIGger[:IMMediate]",
+    "burst_mode": f"{_SOUR}:BURSt:MODE",
+    "burst_cycles": f"{_SOUR}:BURSt:NCYCles",
+    "burst_source": f"{_SOUR}:BURSt:TRIGger:SOURce",
+    "burst_period": f"{_SOUR}:BURSt:INTernal:PERiod",
+    "burst_delay": f"{_SOUR}:BURSt:TDELay",
+    "burst_phase": f"{_SOUR}:BURSt:PHASe",
+    "burst_idle": f"{_SOUR}:BURSt:IDLE",
+    "bursts": f"{_SOUR}:BURSt:TRIGger[:IMMediate]",
     "BURS": f"{_SOUR}:BURSt[:STATe]",
     "harmonics": f"{_SOUR}:HARMonic[:STATe]",
 }
@@ -136,6 +154,10 @@ class RigolChannel(Channel):
     sweep_hold: float = 0.0
     sweep_start_hold: float = 0.0
     sweep_return: float = 0.0
+    burst_mode: str = "TRIG"
+    burst_delay: float = 0.0
+    burst_phase: float = 0.0
+    burst_idle: str = "FPT"
 
     @property
     def highest(self) -> float:
@@ -156,7 +178,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
     """The ``panel_`` methods, ``coupled`` and ``loses`` are the Siglent's.
 
     ``panel_track("INVERTED")`` is the third way to track. ``amplifier`` is a PA1011 that's
-    connected, "ON" or "OFF". Without one ``:PA?`` gets no answer.
+    connected, "ON" or "OFF". Without one ``:PA?`` gets no answer. ``knows_idle`` is whether
+    its firmware knows where a burst waits.
     """
 
     models: ClassVar = MODELS
@@ -169,6 +192,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
         super()._defaults()
         self.channels = {name: RigolChannel() for name in self.channels}
         self.errors: list[str] = []
+        self.knows_idle = True
         self._busy_until = 0.0
         # For each channel, until when, and the signal from before.
         self._settling: dict[str, tuple[float, Channel]] = {}
@@ -217,7 +241,9 @@ class SimRigolDG1000Z(SimSiglentSDG):
 
     def _reply(self, text: str) -> str | None:
         key, name = self._spelt(text.removesuffix("?"))
-        if key in (None, "sweeps"):
+        if key == "burst_idle" and not self.knows_idle:
+            key = None
+        if key in (None, "sweeps", "bursts"):
             self.errors.append(UNDEFINED)
             return None
         if key == "error":
@@ -264,13 +290,15 @@ class SimRigolDG1000Z(SimSiglentSDG):
     def _take(self, text: str) -> float:
         header, _, value = text.partition(" ")
         key, name = self._spelt(header)
+        if key == "burst_idle" and not self.knows_idle:
+            key = None
         after = replace(self.channels[name])
         runs = self._put(after, key, value.strip().upper())
         self._note("set" if runs else "unknown", text)
         if not runs:
             self.errors.append(UNDEFINED)
             return 0.0
-        if key in ("shape", "SWE"):
+        if key in ("shape", "SWE", "BURS"):
             self._busy_until = self.clock() + runs
         self._change("remote", name, **vars(after))
         return runs
@@ -289,23 +317,24 @@ class SimRigolDG1000Z(SimSiglentSDG):
             channel.unit = value
         elif key == "shape" and value in _WAVES:
             channel.shape = _WAVES[value]
-        elif key == "SWE" and value in ("ON", "1", "OFF", "0"):
+        elif key in ("SWE", "BURS") and value in ("ON", "1", "OFF", "0"):
+            lacks = ("PULSE", "DC", "NOISE") if key == "SWE" else ("DC", "NOISE")
             if value in ("ON", "1"):
-                swept = channel.shape not in ("PULSE", "DC", "NOISE")
-                swept = swept and not channel.harmonics
-                channel.mode = "SWE" if swept else channel.mode
-            elif channel.mode == "SWE":
+                gives = channel.shape not in lacks and not channel.harmonics
+                channel.mode = key if gives else channel.mode
+            elif channel.mode == key:
                 channel.mode = None
-        elif key == "sweep_spacing" and value in _SPACINGS:
-            channel.sweep_spacing = _SPACINGS[value]
-        elif key == "sweep_source" and value in _SOURCES:
-            channel.sweep_source = _SOURCES[value]
+        elif value in _WORDS.get(key, ()):
+            setattr(channel, key, _WORDS[key][value])
         elif key == "sweeps" and not value:
             waits = channel.mode == "SWE" and channel.sweep_source == "MAN"
             channel.sweeps += channel.on and waits
+        elif key == "bursts" and not value:
+            waits = channel.mode == "BURS" and channel.burst_source == "MAN"
+            channel.bursts += channel.on and waits
         elif number is None:
             return None
-        elif key in (*_NUMBERS, *_WAITS):
+        elif key in _NUMBERS:
             if key == "frequency" and channel.hold == "DUTY":
                 top = self.models[self.model].top(channel.shape)
                 channel.width *= channel.frequency / _clip(number, 1e-6, top)
@@ -320,7 +349,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
         else:
             return None
         self._fit(channel)
-        return NEW_WAVE_S if key in ("shape", "SWE") else SETTING_S
+        return NEW_WAVE_S if key in ("shape", "SWE", "BURS") else SETTING_S
 
     def _fit(self, channel: Channel) -> None:
         amplitude, offset = channel.amplitude, channel.offset
@@ -333,6 +362,13 @@ class SimRigolDG1000Z(SimSiglentSDG):
         channel.sweep_time = _clip(channel.sweep_time, 0.001, 500)
         for name in _WAITS:
             setattr(channel, name, _clip(getattr(channel, name), 0, 500))
+        timed = channel.burst_source == "INT"
+        channel.burst_cycles = int(_clip(channel.burst_cycles, 1, 1e6 - 5e5 * timed))
+        channel.burst_delay = _clip(channel.burst_delay, 0, 100)
+        least = 2.0166e-6
+        if channel.mode == "BURS" and timed:  # one that's too short gets longer
+            least = max(least, channel.burst_cycles / channel.frequency + 2e-6)
+        channel.burst_period = _clip(channel.burst_period, least, max(500, least))
         # Here the amplitude goes first. An offset that no longer fits goes to the upper
         # limit, one below zero too.
         steps = 20.0, 10.0, 5.0

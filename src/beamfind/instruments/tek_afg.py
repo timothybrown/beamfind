@@ -714,7 +714,9 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     def _setting_command(self, name: str, value: Setting) -> tuple[str, dict]:
         if name not in _FIELDS or name in ("unit", "load"):
-            raise ToolError(f"Unknown signal setting {name!r}.")
+            raise ToolError(
+                f"Beamfind can't set {name} on this generator. Leave it out."
+            )
         field = _FIELDS[name]
         if (field.words is _SOURCE or name == "noise_add") and value == "external":
             raise ToolError(

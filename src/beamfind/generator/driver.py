@@ -755,6 +755,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
             if changes:
                 current = self.prepare_off(ctx, channel, before, changes)
+                changes = changes | self.goes_along(changes, current.settings)
                 self.require_range(changes, current)
             else:
                 current = self.display_basis(ctx, channel, before)

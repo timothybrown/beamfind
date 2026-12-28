@@ -766,7 +766,7 @@
       "set": {
         "wire": ":SOURce{n}:MOD",
         "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off"
+        "refused": "never sent because Beamfind doesn't set modulation here. Set it at the generator, with the outputs off"
       },
       "query": {
         "wire": ":SOURce{n}:MOD?",
@@ -1013,13 +1013,15 @@
       "header": "[:SOURce[<n>]]:BURSt[:STATe]",
       "page": "2-86",
       "group": ":SOURce:BURSt Commands",
-      "description": "Reads whether the channel gives bursts.",
+      "description": "Whether the channel gives bursts. It comes on with the settings that it had last, and ends a modulation or a sweep. Not for DC.",
       "pattern": "SOURce<n>:BURSt[:STATe]",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": ":SOURce{n}:BURSt",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt", ":SOURce2:BURSt"]}
       },
       "query": {
         "wire": ":SOURce{n}:BURSt?",
@@ -1028,6 +1030,198 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {"dg1000z": [":SOURce1:BURSt?", ":SOURce2:BURSt?"]}
+      }
+    },
+    {
+      "id": "source.burst.mode",
+      "header": "[:SOURce[<n>]]:BURSt:MODE",
+      "page": "2-84",
+      "group": ":SOURce:BURSt Commands",
+      "description": "Whether a burst has a number of cycles (TRIG), no end (INF), or lasts as long as a gate is open (GAT). Beamfind only sends TRIGgered.",
+      "pattern": "SOURce<n>:BURSt:MODE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["TRIGgered"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:MODE", ":SOURce2:BURSt:MODE"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:MODE?", ":SOURce2:BURSt:MODE?"]}
+      }
+    },
+    {
+      "id": "source.burst.cycles",
+      "header": "[:SOURce[<n>]]:BURSt:NCYCles",
+      "page": "2-85",
+      "group": ":SOURce:BURSt Commands",
+      "description": "How many cycles a burst has, up to 1,000,000, or 500,000 with the timer.",
+      "pattern": "SOURce<n>:BURSt:NCYCles",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:NCYCles",
+        "effect": "CONFIGURE",
+        "args": [{"name": "cycles", "type": "int", "min": 1, "max": 1000000}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:NCYCles", ":SOURce2:BURSt:NCYCles"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:NCYCles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:NCYCles?", ":SOURce2:BURSt:NCYCles?"]}
+      }
+    },
+    {
+      "id": "source.burst.source",
+      "header": "[:SOURce[<n>]]:BURSt:TRIGger:SOURce",
+      "page": "2-89",
+      "group": ":SOURce:BURSt Commands",
+      "description": "What starts a burst: the inner timer, or a trigger that's sent. Beamfind doesn't choose a signal at the rear panel.",
+      "pattern": "SOURce<n>:BURSt:TRIGger:SOURce",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "MANual"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:TRIGger:SOURce", ":SOURce2:BURSt:TRIGger:SOURce"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:TRIGger:SOURce?", ":SOURce2:BURSt:TRIGger:SOURce?"]}
+      }
+    },
+    {
+      "id": "source.burst.period",
+      "header": "[:SOURce[<n>]]:BURSt:INTernal:PERiod",
+      "page": "2-83",
+      "group": ":SOURce:BURSt Commands",
+      "description": "The time from one burst's start to the next one's, in seconds. Only with the inner timer. One that's shorter than the cycles and 2 us is lengthened without an error.",
+      "pattern": "SOURce<n>:BURSt:INTernal:PERiod",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:INTernal:PERiod",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "period",
+            "type": "number",
+            "min": 2.0166e-06,
+            "max": 500,
+            "unit": "s",
+            "places": 10
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:INTernal:PERiod", ":SOURce2:BURSt:INTernal:PERiod"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:INTernal:PERiod?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:INTernal:PERiod?", ":SOURce2:BURSt:INTernal:PERiod?"]}
+      }
+    },
+    {
+      "id": "source.burst.idle",
+      "header": "[:SOURce[<n>]]:BURSt:IDLE",
+      "page": "2-91",
+      "group": ":SOURce:BURSt Commands",
+      "description": "Where the output waits between bursts: at the signal's lowest level, its middle or its highest. By the factory it's the first point (FPT), and it can be any point's number. Beamfind doesn't send those two.",
+      "pattern": "SOURce<n>:BURSt:IDLE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:IDLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "idle", "type": "enum", "values": ["BOTTOM", "CENTER", "TOP"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:IDLE", ":SOURce2:BURSt:IDLE"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:IDLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:IDLE?", ":SOURce2:BURSt:IDLE?"]}
+      }
+    },
+    {
+      "id": "source.burst.delay",
+      "header": "[:SOURce[<n>]]:BURSt:TDELay",
+      "page": "2-87",
+      "group": ":SOURce:BURSt Commands",
+      "description": "How long a burst waits after its trigger, in seconds. Beamfind only sends 0.",
+      "pattern": "SOURce<n>:BURSt:TDELay",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:TDELay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "delay", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "Beamfind sends it by itself, as a burst comes on with <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:TDELay", ":SOURce2:BURSt:TDELay"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:TDELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:TDELay?", ":SOURce2:BURSt:TDELay?"]}
+      }
+    },
+    {
+      "id": "source.burst.phase",
+      "header": "[:SOURce[<n>]]:BURSt:PHASe",
+      "page": "2-85",
+      "group": ":SOURce:BURSt Commands",
+      "description": "The phase in degrees that a burst starts with. Beamfind only sends 0.",
+      "pattern": "SOURce<n>:BURSt:PHASe",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:PHASe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "phase", "type": "number", "min": 0, "max": 0, "unit": "deg"}],
+        "internal": "Beamfind sends it by itself, as a burst comes on with <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:PHASe", ":SOURce2:BURSt:PHASe"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt:PHASe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:PHASe?", ":SOURce2:BURSt:PHASe?"]}
+      }
+    },
+    {
+      "id": "source.burst.trigger",
+      "header": "[:SOURce[<n>]]:BURSt:TRIGger[:IMMediate]",
+      "page": "2-88",
+      "group": ":SOURce:BURSt Commands",
+      "description": "Starts one burst, if its source is MANual and the output is on.",
+      "pattern": "SOURce<n>:BURSt:TRIGger[:IMMediate]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt:TRIGger",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_trigger",
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt:TRIGger", ":SOURce2:BURSt:TRIGger"]}
       }
     },
     {
@@ -1040,7 +1234,7 @@
       "refused": "never sent because it names no channel, so it may start the other one's sweep or burst too. Use <unit>_trigger"
     },
     {
-      "refused": "never sent because each channel's sweep has commands of its own. Use <unit>_configure to set one, and <unit>_trigger to start it",
+      "refused": "never sent because each channel's sweep and burst have commands of their own. Use <unit>_configure to set one, and <unit>_trigger to start it",
       "commands": [
         {":TRIGger[<n>]:DELay": ["TRIGger<n>:DELay", "TRIGger:DELay"]},
         {":TRIGger[<n>][:IMMediate]": ["TRIGger<n>[:IMMediate]", "TRIGger[:IMMediate]"]},
@@ -1049,31 +1243,8 @@
       ]
     },
     {
-      "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off",
+      "refused": "never sent because Beamfind doesn't set modulation here. Set it at the generator, with the outputs off",
       "commands": [
-        {
-          "[:SOURce[<n>]]:BURSt:GATE:POLarity": ["SOURce<n>:BURSt:GATE:POLarity", "[SOURce:]BURSt:GATE:POLarity"]
-        },
-        {"[:SOURce[<n>]]:BURSt:IDLE": ["SOURce<n>:BURSt:IDLE", "[SOURce:]BURSt:IDLE"]},
-        {
-          "[:SOURce[<n>]]:BURSt:INTernal:PERiod": ["SOURce<n>:BURSt:INTernal:PERiod", "[SOURce:]BURSt:INTernal:PERiod"]
-        },
-        {"[:SOURce[<n>]]:BURSt:MODE": ["SOURce<n>:BURSt:MODE", "[SOURce:]BURSt:MODE"]},
-        {"[:SOURce[<n>]]:BURSt:NCYCles": ["SOURce<n>:BURSt:NCYCles", "[SOURce:]BURSt:NCYCles"]},
-        {"[:SOURce[<n>]]:BURSt:PHASe": ["SOURce<n>:BURSt:PHASe", "[SOURce:]BURSt:PHASe"]},
-        {"[:SOURce[<n>]]:BURSt:TDELay": ["SOURce<n>:BURSt:TDELay", "[SOURce:]BURSt:TDELay"]},
-        {
-          "[:SOURce[<n>]]:BURSt:TRIGger:SLOPe": ["SOURce<n>:BURSt:TRIGger:SLOPe", "[SOURce:]BURSt:TRIGger:SLOPe"]
-        },
-        {
-          "[:SOURce[<n>]]:BURSt:TRIGger:SOURce": ["SOURce<n>:BURSt:TRIGger:SOURce", "[SOURce:]BURSt:TRIGger:SOURce"]
-        },
-        {
-          "[:SOURce[<n>]]:BURSt:TRIGger:TRIGOut": ["SOURce<n>:BURSt:TRIGger:TRIGOut", "[SOURce:]BURSt:TRIGger:TRIGOut"]
-        },
-        {
-          "[:SOURce[<n>]]:BURSt:TRIGger[:IMMediate]": ["SOURce<n>:BURSt:TRIGger[:IMMediate]", "[SOURce:]BURSt:TRIGger[:IMMediate]"]
-        },
         {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
         {"[:SOURce[<n>]][:MOD]:AM:DSSC": ["SOURce<n>[:MOD]:AM:DSSC", "[SOURce:][MOD:]AM:DSSC"]},
         {
@@ -1177,6 +1348,20 @@
         },
         {
           "[:SOURce[<n>]][:MOD]:PWM[:DEViation][:WIDTh]": ["SOURce<n>[:MOD]:PWM[:DEViation][:WIDTh]", "[SOURce:][MOD:]PWM[:DEViation][:WIDTh]"]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind sets only a burst's cycles, timer, source and idle level. Set it at the generator, with the outputs off",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:BURSt:GATE:POLarity": ["SOURce<n>:BURSt:GATE:POLarity", "[SOURce:]BURSt:GATE:POLarity"]
+        },
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger:SLOPe": ["SOURce<n>:BURSt:TRIGger:SLOPe", "[SOURce:]BURSt:TRIGger:SLOPe"]
+        },
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger:TRIGOut": ["SOURce<n>:BURSt:TRIGger:TRIGOut", "[SOURce:]BURSt:TRIGger:TRIGOut"]
         }
       ]
     },

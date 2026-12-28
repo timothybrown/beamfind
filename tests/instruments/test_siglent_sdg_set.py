@@ -256,6 +256,7 @@ REFUSED = [
     ("CH1", TEN, of(burst_mode="gated"), "only triggered"),
     ("CH1", TEN, of(burst_cycles="infinite"), "only a number"),
     ("CH1", TEN, of(burst_delay=1.0), "Leave it out"),
+    ("CH1", TEN, of(burst_idle="low"), "can't set burst_idle on this generator. Leave"),
 ]
 
 

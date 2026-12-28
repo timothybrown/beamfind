@@ -121,10 +121,10 @@ untested: dg1000z-gated-unknown
 The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
 What it makes of the signal isn't modelled. Not yet settled on the bench.
 
-Modes, harmonics and SUM: a modulation, a burst, harmonics and SUM are set at the panel only,
-and the question for each gives ON or OFF (PG pp. 2-86, 2-113, 2-152 and 2-162). Guess: a new
-waveform doesn't end them, and nothing else shows them. What they make of the signal isn't
-modelled, but at_socket has them too. Not yet settled on the bench.
+A modulation, harmonics and SUM: they're set at the panel only, and the question for each gives
+ON or OFF (PG pp. 2-113, 2-152 and 2-162). Guess: a new waveform doesn't end them, and nothing
+else shows them. What they make of the signal isn't modelled, but at_socket has them too. Not
+yet settled on the bench.
 
 A sweep: its switch ends a modulation or a burst, and does nothing with harmonics on or for a
 pulse, DC or noise (PG p. 2-167). It has a start and a stop, in either order (PG p. 2-99), 1 ms
@@ -136,12 +136,32 @@ doesn't end it, and the plain frequency stays as it was. The levels go by its hi
 the output does as it passes a step isn't modelled. Not yet settled on the bench.
 untested: dg1000z-sweep-peaks
 
-A sweep that's switched on or off: guess: it gives no answer for 0.35 s then, as after a new
+A burst: its switch ends a modulation or a sweep, and does nothing for DC (PG pp. 2-84 and
+2-86). By the factory it has 1 cycle every 10 ms, by itself, without a delay and from phase 0
+(PG pp. 2-83 to 2-89). The answers are TRIG, INF or GAT, and INT, EXT or MAN. It has up to
+1,000,000 cycles, or 500,000 with INT (PG p. 2-85), and up to 100 s of delay (PG p. 2-87).
+Guess: as for a sweep, all of that can be set while it's off, and stays until somebody changes
+it, a new waveform included. Not yet settled on the bench.
+
+A burst's timer: from 2.0166 us to 500 s, and one that's shorter than the cycles and 2 us gets
+longer without an error (PG p. 2-83). The user's guide has 1 us for both (UG p. 2-67), and the
+longer one is the stricter. Guess: it stays that long. Not yet settled on the bench.
+untested: dg1000z-burst-timer
+
+Where a burst waits: FPT, TOP, CENTER, BOTTOM or a point's number, and by the factory FPT (PG
+p. 2-91). What comes out then isn't modelled. Not yet settled on the bench.
+untested: dg1000z-burst-idle
+
+Older firmware and that question: guess: it gives no answer and has -113 on its list (knows_idle
+= False). By the factory the simulator knows it. Not yet settled on the bench.
+untested: dg1000z-idle-question
+
+A mode that's switched on or off: guess: it gives no answer for 0.35 s then, as after a new
 waveform. Nobody has said so. Not yet settled on the bench.
 untested: dg1000z-new-mode
 
-A trigger: it starts one sweep if the source is MANual and the output is on, and is ignored
-otherwise (PG p. 2-169). Guess: without an error. Not yet settled on the bench.
+A trigger: it starts one sweep or one burst if the source is MANual and the output is on, and is
+ignored otherwise (PG pp. 2-88 and 2-169). Guess: without an error. Not yet settled on the bench.
 
 Tracking: CH2 takes over CH1's settings, and then what changes there, all but the switch (PG p.
 2-180). The answer is ON, OFF or INVERTED, for both channels. That CH2's signal is turned over
