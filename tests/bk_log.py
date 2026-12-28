@@ -7,7 +7,7 @@ the check calls a finding.
 
 - **One question has two in those words.** 0x5F gives the input, and the readings with the
   trips. So a whole answer to it goes in as the answers to ``INP?`` and ``MEAS:ALL:INFO?``.
-- **Off** is only an input that says off while less than 0.05 A flows, or 1 % of the rating
+- **Off** is only an input that says off while less than 0.05 A flows, or 0.2 % of the rating
   if that's more. With more it isn't one of the check's two words, which makes it unknown.
 - **An answer from local** is the OWON's empty line, about the input. The flags still count.
 - **Flags:** the load holds at its amps and watts, so those are no trips. The check has no
@@ -26,7 +26,7 @@ from load_check import LoadLog
 
 from beamfind.sim.bk_8500 import FRAME_BYTES, as_text
 
-STILL_A = 30 / 100  # an 8500's rating
+STILL_A = 30 / 500  # of an 8500's rating
 _FIXED = {
     "X6A?": "*IDN?",
     "X20 1": "SYST:REM",

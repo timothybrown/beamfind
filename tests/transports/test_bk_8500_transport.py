@@ -149,5 +149,17 @@ def test_a_damaged_or_strange_answer_is_lost_and_a_refusal_is_told_from_it(
         with pytest.raises(AmbiguousIO):
             ask(link, clock)
         link.clear(clock.now + 9)
+    # Who it is doesn't change, so the same answer twice is one. Two that differ are lost.
+    who, other = summed("aa 00 6a 38"), summed("aa 00 6a 39")
+    link.take_unsolicited()
+    script.answers[summed("aa 00 6a")] = who * 2
+    link.send("X6A?", clock.now + 9)
+    assert link.receive(FRAME, clock.now + 9) == who[3:-1].hex(" ").encode()
+    assert link.take_unsolicited() == [("unexpected", who.hex(" "))]
+    script.answers[summed("aa 00 6a")] = who + other
+    link.send("X6A?", clock.now + 9)
+    with pytest.raises(AmbiguousIO, match="a second one"):
+        link.receive(FRAME, clock.now + 9)
+    link.clear(clock.now + 9)
     with pytest.raises(DeadlineExceeded):
         link.send(command, clock.now)

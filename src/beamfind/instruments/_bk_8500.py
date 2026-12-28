@@ -69,7 +69,9 @@ _SETTINGS: Final = {
 _LEVEL_WIRES: Final = ("X22", "X24", "X26", "X80", "X82", "X84")
 # The function that 0x5E gives (M p. 68). SHORT is asked about on its own.
 _PROGRAMS: Final = ("normal", "normal", "transient", "list", "battery")
-# Less than this isn't taken for current, or less than 1 % of the rating if that's more.
+# Less than this isn't taken for current, or less than 0.2 % of the rating if that's more.
+# With none, the reading may be off by 0.15 % of it, or by 45 mA on an 8502 (M pp. 16 and
+# 17). An ITECH's may be off by 0.05 % (its manual, version 2.2, pp. 50 to 63).
 STILL_A: Final = 0.05
 # The readings are renewed at a rate that the manual doesn't give (M p. 13). So a stop that
 # still reads a current looks once more after this long.
@@ -254,9 +256,18 @@ class FramedLoad(LoadDriver):
         return entry_id == STATE
 
     def _draws_while_off(self, said: State) -> bool:
-        rated = 0 if self.row is None else self.row.amps
-        flows = abs(said.amps) >= max(STILL_A, rated / 100)
+        flows = abs(said.amps) >= self._still_a()
         return said.remote and not said.on and flows
+
+    def _still_a(self) -> float:
+        return STILL_A if self.row is None else max(STILL_A, self.row.amps / 500)
+
+    def off_by(self, quantity: str, reads: float) -> float:
+        """M pp. 16 and 17: up to 0.2 % of the amps, and 1 % of the watts with 0.1 % of the
+        rating."""
+        if quantity == "amps":
+            return self._still_a() + reads / 500
+        return reads / 100 + getattr(self.row, quantity) / 1000
 
     def input_state(self, reply: str) -> OutputState:
         """Unknown in local, where a key can change it at any time, and with a current that
@@ -491,6 +502,7 @@ def load_row(
         watts_step=watts_step,
         ohms_step=0.01,
         ohms_range=ohms,
+        volts_low=0.1,
     )
 
 

@@ -12,12 +12,18 @@ means that it holds while the input is on, and that it has shut off once it's of
 At its watts it only holds (U p. 42). It has a shutoff for watts too, but F has no command
 that switches it on."""
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Final
 
 from beamfind.instruments._bk_8500 import FramedLoad, State, load_row, simulated
 from beamfind.instruments.base import IdentitySequence
-from beamfind.load.limits import LoadModelRow, held_to, with_symbol
+from beamfind.load.limits import (
+    LoadModelRow,
+    held_to,
+    shutoff_last_read,
+    with_symbol,
+)
 from beamfind.workers import SequenceContext
 
 # F gives no unit (p. 22). The panel has seconds (U p. 25).
@@ -114,6 +120,9 @@ class ITECHIT8500(FramedLoad):
         delay = self._byte(ctx, "current.shutoff.delay.read")
         on = self._byte(ctx, "current.shutoff.state.read")
         self._shutoff = limit, delay, on
+        if on == 0:  # what it had while it was on says nothing any more
+            self._last_levels = {**self._last_levels, "amps": None}
+            self._notice(ctx, shutoff_last_read(self.unit.name, "amps"), None)
         if self._purpose == "read" and on in (0, 1):
             amps, wait = (
                 "unknown" if each is None else f"{each:g}"
@@ -125,6 +134,12 @@ class ITECHIT8500(FramedLoad):
                 + ("" if on else " A turn-on sets it and switches it on.")
             )
         return levels if on == 1 else levels | {"amps": None}
+
+    def own_limit(
+        self, quantity: str, levels: Mapping[str, float | None]
+    ) -> float | None:
+        """For the amps it's 0x24, and not the shutoff's level."""
+        return self._shutoff[0] if quantity == "amps" else levels.get(quantity)
 
     def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:
         """It's switched on last, so that it never runs with what the panel left."""

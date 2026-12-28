@@ -23,7 +23,8 @@ returns. 0x80 is done. Any other known status means that the load took nothing
 number: no answer, a wrong first byte, length or sum, another address, the answer to
 another command, or a status that no manual has. It poisons the link as on any other. But
 a whole, good answer to another command beside the right one only came late, so it's set
-aside (``take_unsolicited``).
+aside (``take_unsolicited``). So is a second answer to ``X6A?`` that's the same as the first,
+since who it is doesn't change.
 
 **The address** sent is 0, the factory's (M p. 49, F p. 7). M calls the address optional
 (p. 47), and F says that nothing gets through with a wrong one (p. 7). So a load set to
@@ -42,7 +43,12 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.line import LineTransport
-from beamfind.transports.serial import LineFraming, LineSettings, SerialPort
+from beamfind.transports.serial import (
+    _PORT_ERRORS,
+    LineFraming,
+    LineSettings,
+    SerialPort,
+)
 
 FRAME_BYTES = 26
 START = 0xAA
@@ -73,6 +79,10 @@ LINE_FRAMING = LineFraming(
 # How long a set's answer may take. At 4800 baud a frame alone takes 55 ms each way, and a
 # question's own time is in the catalog.
 ANSWER = ReplyContract(ReplyKind.COUNT, FRAME_BYTES, deadline_s=1.0)
+WHO = "X6A?"
+# How long a stop waits for a late answer before it asks who it is once more. A guess. The
+# load answers one thing after the other, so what's late holds up all that follows.
+LATE_S = 2.0
 
 _COMMAND = re.compile(r"X([0-9A-F]{2})(?:\?| (0|[1-9][0-9]{0,9}))")
 
@@ -126,6 +136,18 @@ class BK8500Transport(LineTransport):
         an OFF that went out too soon could take the "done" of a lost command for its own.
         After a whole reply the pause is short anyway."""
 
+    def clear_for_stop(self, deadline: float) -> None:
+        """For a stop whose question who it is got no answer that counts. That can be a
+        late one, so this waits for it first. The worker then asks once more. It sends
+        nothing, as any clear here."""
+        port, end = self._port, min(deadline, self._clock() + LATE_S)
+        try:
+            while port is not None and not port.in_waiting and self._clock() < end:
+                self._sleep(self._framing.quiet_s)
+        except _PORT_ERRORS as error:
+            raise self._failed("read", error, "") from error
+        self.clear(deadline)
+
     def send(self, command: str, deadline: float) -> None:
         """Send one command. For a set, read its status too: FrameRefused if the load
         didn't take it, and AmbiguousIO if it may have."""
@@ -170,7 +192,9 @@ class BK8500Transport(LineTransport):
                 raise self._broken("its checksum is wrong")
             if address != ADDRESS:
                 raise self._broken(f"it's from address {address}")
-            if answers != expected and not (answers == STATUS and whole[3] in REFUSALS):
+            again = bool(answer) and (answer, self._command) == (whole, WHO)
+            refused = answers == STATUS and whole[3] in REFUSALS
+            if again or (answers != expected and not refused):
                 self._keep(whole)
             elif answer:
                 raise self._broken("a second one came", TwoAnswers)
