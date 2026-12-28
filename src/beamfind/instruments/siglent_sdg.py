@@ -134,11 +134,11 @@ _SWEEP: Final = {
     "TRSR": ("sweep_source", _SOURCES),
 }
 # What a burst can have from its last use, and what goes out against it. In this order, since a
-# gate lets no number of cycles be set, and a burst without an end no timer.
+# gate lets no number of cycles be set. It waits for a trigger, unless the call says more.
 _NOT_AGAIN: Final = (
-    ("burst_mode", "gated", "burst.mode", {"mode": "NCYC"}),
-    ("burst_cycles", "infinite", "burst.cycles", {"cycles": 1}),
-    ("trigger_source", "external", "burst.source", {"source": "INT"}),
+    ("burst_mode", ("gated",), "burst.mode", {"mode": "NCYC"}),
+    ("burst_cycles", ("infinite",), "burst.cycles", {"cycles": 1}),
+    ("trigger_source", ("external", "timer"), "burst.source", {"source": "MAN"}),
 )
 _FITS: Final = {"burst", "burst_cycles", "trigger_timer", "frequency"}  # one another
 # Each setting's catalog entry, and its argument's name there.
@@ -582,13 +582,14 @@ class SiglentSDG(TwoChannelGenerator):
         if other and value:
             self._came_on = channel, current
         if name == "sweep" and value:
-            if not self._sweep(ctx, channel).get("sweep_mode"):
+            again = self._sweep(ctx, channel).get("sweep_mode")
+            if again != "auto" and not current["sweep"]:
                 ctx.send("sweep.source", {"n": n, "source": "INT"})
             if self._sweep(ctx, channel).get("sweep_direction") != "up":
                 ctx.send("sweep.direction", {"n": n, "direction": "UP"})
-        elif name == "burst" and value:
+        elif name == "burst" and value and not current["burst"]:
             for part, last, entry, args in _NOT_AGAIN:
-                if self._burst(ctx, channel).get(part) == last:
+                if self._burst(ctx, channel).get(part) in last:
                     ctx.send(entry, {"n": n, **args})
             if current["shape"] != "pulse":
                 self._burst(ctx, channel)
@@ -659,7 +660,9 @@ class SiglentSDG(TwoChannelGenerator):
                 these = listed(shapes, "or")
                 return f"The shape {shape} has no {mode}. Choose {these}."
         if on["burst"]:
-            return self._burst_problem(changes, settings | changes)
+            comes_on = ends or not settings["burst"]
+            waits = {"trigger_source": "manual"} if comes_on else {}
+            return self._burst_problem(changes, settings | waits | changes)
         return self._sweep_problem(changes, settings, shape) if on["sweep"] else None
 
     def _burst_problem(

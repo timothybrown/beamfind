@@ -60,11 +60,13 @@ UPWARDS = of(sweep_source="INT", sweep_direction="UP", frequency=54.0)
 EACH, FIVE = of(mode=BURST), of(burst=True, burst_cycles=5)
 TEN, MANUAL = EACH | of(burst_cycles=10, burst_period=0.02), of(burst_source="MAN")
 AGAIN = of(burst_gated=True, burst_source="EXT", burst_cycles=None, phase=90.0)
-AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,INT STPS,0 PRD,0.1"
+AGAINS = "LOAD,50 STATE,ON GATE_NCYC,NCYC TIME,1 TRSR,MAN STPS,0 TRSR,INT PRD,0.1"
+WAITS, TIMED = of(sweep_source="MAN"), of(trigger_source="timer")
 ASKED, PLAIN = of(trigger_source="manual"), of(burst_mode="triggered")
 FASTER = of(frequency=1e4, burst_cycles=100, trigger_timer=0.0101)
 SLOWER = of(frequency=100.0, burst_cycles=9, trigger_timer=0.1)
 ITSELF = of(trigger_source="timer", trigger_timer=0.0011, burst_cycles=1)
+CHANGED = "STATE,OFF STATE,ON TRSR,MAN STPS,0"
 SETTINGS = [
     ("CH1", {}, of(amplitude=20.0), "AMP,20", of(amplitude=20)),
     ("CH1", {}, of(amplitude=12.345702), "AMP,12.345702", {}),  # it shows six digits
@@ -97,9 +99,13 @@ SETTINGS = [
     ("CH1", HIGH, of(frequency=1e3, amplitude=15.0) | SINE, ENDS, of(mode=None)),
     ("CH1", HIGH, of(sweep=False, amplitude=15.0), "STATE,OFF AMP,15", {}),
     ("CH1", {}, of(shape="dc", sweep=False), "WVTP,DC STATE,OFF", {}),
-    ("CH1", {}, FIVE | ASKED, "STATE,ON STPS,0 TRSR,MAN TIME,5", MANUAL),
-    ("CH2", AGAIN, of(burst=True, trigger_timer=0.1), AGAINS, of(phase=0.0)),
-    ("CH1", SLOW, of(burst=True) | PLAIN, "STATE,ON GATE_NCYC,NCYC", EACH),
+    # What starts it isn't left as it was last used: a sweep runs, and a burst waits.
+    ("CH1", WAITS, WIDE, "STATE,ON TRSR,INT STOP,9000", of(sweep_source="INT")),
+    ("CH1", SWEPT | WAITS, WIDE, "STATE,ON STOP,9000", WAITS),
+    ("CH1", {}, FIVE, "STATE,ON TRSR,MAN STPS,0 TIME,5", MANUAL),
+    ("CH1", TEN, FIVE, "STATE,ON TIME,5", of(burst_source="INT")),
+    ("CH2", AGAIN, TIMED | of(burst=True, trigger_timer=0.1), AGAINS, of(phase=0.0)),
+    ("CH1", SLOW | MANUAL, of(burst=True) | PLAIN, "STATE,ON GATE_NCYC,NCYC", EACH),
     # The timer fits the cycles at every step, or the generator would lengthen it for good.
     ("CH1", TEN, FASTER, "FRQ,10000 TIME,100 PRD,0.0101", {}),
     ("CH1", TEN, SLOWER, "PRD,0.1 TIME,9 FRQ,100", {}),
@@ -107,7 +113,7 @@ SETTINGS = [
     ("CH1", TEN, of(burst=False, frequency=9.0), "STATE,OFF FRQ,9", {}),
     ("CH1", TEN, of(shape="ramp", frequency=9.0), "WVTP,RAMP FRQ,9", of(mode=None)),
     # Either one's OFF would end the other.
-    ("CH1", SWEPT, of(burst=True, sweep=False), "STATE,OFF STATE,ON STPS,0", EACH),
+    ("CH1", SWEPT, of(burst=True, sweep=False), CHANGED, EACH),
     ("CH1", TEN, WIDE | of(burst=False), "STATE,OFF STATE,ON STOP,9000", SWEPT),
     ("CH1", TEN, of(sweep=False, burst_cycles=2), "TIME,2", EACH),
 ]
@@ -192,8 +198,9 @@ REFUSED = [
     ("CH1", {}, WIDE | of(shape="ramp", sweep_stop=2e6), "up to 1000000 Hz, not 2"),
     ("CH1", SLOW, of(sweep=True), "The shape pulse has no sweep"),
     ("CH1", of(amplitude=15.0), WIDE | of(sweep_stop=3e7), "above 20 MHz, not 15"),
-    ("CH1", {}, FIVE | of(trigger_timer=1e-3), "at least 0.005001 s"),
-    ("CH1", {}, FIVE | of(burst_cycles=11), "Only the burst was set."),
+    ("CH1", {}, FIVE | TIMED | of(trigger_timer=1e-3), "at least 0.005001 s"),
+    ("CH1", {}, FIVE | of(trigger_timer=1.0), 'Give trigger_source="timer" too'),
+    ("CH1", TEN, FIVE | SINE | of(trigger_timer=1.0), 'trigger_source="timer" too'),
     ("CH1", TEN, of(trigger_timer=0.01), "at least 0.01001 s"),
     ("CH1", TEN, of(burst_cycles=20), "20 cycles at 1000 Hz"),
     ("CH1", TEN, of(frequency=400.0), "10 cycles at 400 Hz"),
@@ -226,8 +233,6 @@ async def test_what_it_would_cut_off_or_hasnt_got_is_refused_first(
         assert found.error and why in found.text, found.text
         only = ["C1:BSWV WVTP,PULSE"] if "Only the shape" in why else []
         only += ["C1:SWWV STATE,ON"] * ("Only the sweep" in why)
-        if "Only the burst" in why:
-            only = ["C1:BTWV STATE,ON", "C1:BTWV STPS,0"]
         assert sent(r) == only and (only or vars(r.sim.channels[name]) == before)
 
 
