@@ -95,9 +95,10 @@ _AC_VOLTS = (0.1, 1.0, 10.0, 100.0, 750.0)
 # untested: k2000-top-range
 _TOPS = (750.0, 757.5)  # the highest AC range, as pp. A-3 and 5-12 have it
 
-# Chosen here: the longest that one question and all of a reading may take, in seconds. A
-# call has 60.
-_ONE_S, _ALL_S = 15.0, 35.0
+# Chosen here, in seconds: what's kept of the call for the settings after a reading, which
+# take 8 at 1200 baud. A third of the rest, for one answer of a repeating filter, is within
+# the 20 s that the catalog gives it.
+_KEPT_S = 10.0
 
 
 class K2000Settings(Settings):
@@ -411,9 +412,11 @@ class Keithley2000(NoCurrentMeter):
         assert isinstance(now, K2000Settings)
         self._no_scan(now.scan)
         super()._check_ready(now)
+
+    def _check_time(self, ctx: SequenceContext, now: Settings) -> None:
         old, each = self._counts(now)
-        one, whole = each * self._each_s, each * self._each_s * (old + 1)
-        if one > _ONE_S or whole > _ALL_S:
+        whole = each * self._each_s * (old + 1)
+        if whole > ctx.remaining_s() - _KEPT_S:
             raise ToolError(
                 f"Beamfind asked for no reading: with the filter ({now.filter or 'unknown'},"
                 f" {now.filter_count or '?'}) and the speed as they are, a new one could take"
@@ -427,6 +430,8 @@ class Keithley2000(NoCurrentMeter):
             )
 
     def _fresh(self, ctx: SequenceContext, now: Settings, index: int) -> str:
+        if index == 1:
+            self._check_time(ctx, now)
         for _ in range(self._counts(now)[0] if index == 1 else 0):
             ctx.query("fresh")
             ctx.check_cancelled()

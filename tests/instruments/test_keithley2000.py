@@ -237,6 +237,7 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
     "function,values,signal,validity,value,unit,said",
     [
         ("RES", {}, 5e6, "ok", 5e6, "ohm", "averages the last 10 "),
+        ("RES", {"AVER_COUN": 100}, 5e6, "ok", 5e6, "ohm", "the last 100 "),  # 30 s
         ("RES", {"AVER_TCON": "REP"}, 50, "ok", 50, "ohm", "averages 10 new "),
         ("CONT", {}, 3, "ok", 3, "ohm", ""),
         (
