@@ -1,5 +1,4 @@
 """Keithley's 2000 multimeter behind a network adapter or on a serial cable, from its manual.
-It isn't offered yet.
 
 The pages are those of the User's Manual (2000-900-01 Rev. F). ``NoCurrentMeter`` keeps it
 out of current: one relay picks the shunt that a circuit in its amps jack runs through
@@ -68,7 +67,7 @@ from beamfind.transports.open import Serial, Vxi11, kind_of
 from beamfind.transports.serial import LineFraming
 from beamfind.workers import SequenceContext
 
-MAKER, MODEL = "KEITHLEY INSTRUMENTS INC.", "MODEL 2000"
+MAKER, MODEL = "KEITHLEY INSTRUMENTS INC.", "2000"
 # A reading, alone or with the unit and the channel that FORMat can add (p. 5-28).
 _READING = re.compile(
     r"([+-]?\d(?:\.\d+)?E[+-]?\d+)([A-Z]*?)(?:4W)?(?:, *\d+[A-Z]*)?", re.IGNORECASE
@@ -160,6 +159,7 @@ class Keithley2000(NoCurrentMeter):
     allow_usb_port = True  # many cables have no serial number
     line_framing = LineFraming(line_ending=b"\r", prompts=(), clear_byte=None)
     catalog_file = "keithley2000.json"
+    bench_sheet = "meter-2000"
     family_label = "Keithley 2000"
     checked_text = None
     untested_sentence = "Check the first readings against another meter."
@@ -277,6 +277,11 @@ class Keithley2000(NoCurrentMeter):
             super()._give_back(ctx)
 
     # Who it is
+
+    @classmethod
+    def identity_fields(cls, reply: str) -> list[str]:
+        """The meter says "MODEL 2000" (p. 4-43)."""
+        return [f.removeprefix("MODEL ") for f in super().identity_fields(reply)]
 
     @classmethod
     def _check_form(cls, reply: str, unit: str | None = None) -> None:

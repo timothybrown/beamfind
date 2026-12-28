@@ -299,7 +299,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
   `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
   `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's (`TruevoltLike`), and shows
-  how models with ranges and speeds of their own go into the rows of one driver.
+  how models with ranges and speeds of their own go into the rows of one driver. `keithley2000.py` is for a meter
+  that measures all the time by itself: its `_fresh` throws away what may be older than the call, and its settings
+  have fields of their own (`settings_type`).
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its

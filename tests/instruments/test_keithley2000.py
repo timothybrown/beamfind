@@ -8,8 +8,8 @@ import pytest
 from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conformance
 
 from beamfind.config import ConfigError
-from beamfind.instruments._keithley2000 import K2000ConfigureArgs, Keithley2000
 from beamfind.instruments.base import ToolError, check_driver
+from beamfind.instruments.keithley2000 import K2000ConfigureArgs, Keithley2000
 from beamfind.sim.keithley2000 import IDENTITY, Sim2000, SimLine2000
 from beamfind.transports.base import AmbiguousIO
 
@@ -69,6 +69,7 @@ def test_which_names_and_lines_it_takes():
         for ask in asks:
             identity = ask(reply)
             assert identity.serial == "1234567" and identity.unconfirmed
+            assert identity.row.idn_model == "2000"
             assert identity.firmware.startswith("B15")
     for reply in ("NDCV+1.234567E+0", "+1.00012451E+01", "+1.23E+00VDC,0INTCHAN"):
         for ask in asks:

@@ -322,6 +322,22 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
 - **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
+### Keithley 2000 (`keithley2000` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| Keithley 2000 | A USB-serial cable and a straight cable to its RS-232 port | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| The same over GPIB | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | The same | — |
+
+**We haven't tested this driver on a real meter yet.** Its commands come from Keithley's manual. We aren't sure yet whether a real one knows the command that asks for a new reading. If it doesn't, a reading ends with an error and gives no number. <!-- untested: k2000-fresh --> Claude adds it with you, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/keithley-2000.md) says what to look out for, and the [bench sheet](bench-sheets/meter-2000.md) would confirm it.
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting goes out and no reading is taken.
+- **A lead in the AMPS jack probably conducts to the front LO in every function.** Take it out before you measure voltage. <!-- untested: k2000-amps-jack -->
+- **A fresh reading takes a second or more,** since Beamfind first throws away what's older than the call, also in the meter's filter. <!-- untested: k2000-filter-count -->
+- **Over GPIB only the LOCAL key gives the panel back.** Over RS-232 it stays in use.
+- **A scanner card's relays are the user's.** During a scan Beamfind gives only the meter's status, and while a channel is closed it doesn't change the function. <!-- untested: k2000-card-partner -->
+- **Not supported:** the 2010 and the 2015, and also the 2001, 2002 and 2700.
+
 ### HP 3456A (`hp3456a` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |

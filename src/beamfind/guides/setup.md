@@ -351,6 +351,16 @@ Guide*, 34401-90004). Before the call:
 - It gives 0 for its serial number, so step 4 goes by its firmware: compare `firmware` with
   8: REVISION in its D: SYS MENU (p. 89). With two of them, only the cables tell them apart.
 
+**A Keithley 2000 can be on one as well** (`keithley2000`; pages of its *User's Manual*,
+2000-900-01 Rev. F). Before the call:
+
+- The cable to it is a straight one, not a null modem (p. 4-8). If a reply comes garbled, have
+  the user try one that connects only pins 2, 3 and 5.
+- The user presses SHIFT, then RS232, which has to say ON. That switches GPIB off (p. 4-3). With
+  ▼ they see BAUD, FLOW and TX TERM. TX TERM has to be LF (p. 4-7).
+- Give `baud` as in BAUD: 4800 from the factory (p. 4-6). `data_bits` is always 8, `parity`
+  `none` and `stop_bits` 1. Beamfind doesn't take 300 or 600 baud: have the user set 9600.
+
 ## On a network port of its own
 
 For now that's a Keysight 34461A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
@@ -369,8 +379,8 @@ by network. If nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 197, 175,
-195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 2000, 197,
+175, 195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
@@ -390,6 +400,9 @@ the network or the bus, so ask the user for:
     ADDRESSABLE. It reads them only as it's switched on, and it has to run on line power. A
     195 or 195A shows it as it's switched on, or after PRGM and 3, and ENT leaves it as it
     is: 16 from the factory. With 40 or 41 it only talks.
+  - A Keithley 2000 shows it as it's switched on, or after SHIFT, GPIB and ENTER: 16 from the
+    factory. ENTER once more shows LANG, which has to say SCPI (*User's Manual*, 2000-900-01
+    Rev. F, pp. 2-16 and 4-4). For its RS-232 port see "On a serial port".
   - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
@@ -414,8 +427,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
-- For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
-  For an HP 3456A or a Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+- For an HP 34401A or a Keithley 2000, `wiring` needs `volts`, `current` and `vm_comp`: see the
+  end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -425,8 +438,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 ## Meter
 
 A Keysight 34461A and a Siglent SDM connect by USB or their own network port, an HP 34401A
-through a network adapter or on a serial cable, and the old Keithleys through a network
-adapter. Their points are at the end of this section. The others are for any other meter on
+and a Keithley 2000 through a network adapter or on a serial cable, and the older Keithleys
+through a network adapter. Their points are at the end of this section. The others are for any other meter on
 a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
@@ -494,6 +507,25 @@ it:
   call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
   comes back after each call, but not in current or while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
+
+For a Keithley 2000 (`keithley2000`), once "On a serial port" or "Behind a network adapter" has
+found it:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that. If the first reading ends with an error after about 20 seconds, and
+  the next result names error -113, the meter doesn't know the command for a new reading. Then
+  Beamfind can't read it: ask the user to report that.
+- `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
+  **Have the user take every lead out of the AMPS jack,** which probably conducts to the front LO
+  in every function. Put what stays there in `current`.
+- **The rear TRIGGER LINK connector gives a pulse after each measurement,** and that's the
+  `vm_comp`: ask what's connected to it.
+- Beamfind never selects current on it, as with the 34461A.
+- **If it has a scanner card,** its relays are the user's. During a scan Beamfind gives only the
+  status, and while a channel is closed it doesn't change the function.
+- Over GPIB the question put the meter in remote, and only its LOCAL key gives the panel back.
+  Over RS-232 the panel stays in use.
+- `guide/keithley-2000.md` has the rest. A 2010 or 2015 isn't supported yet: see the last section.
 
 For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithley195`), once
 "Behind a network adapter" has found it:
