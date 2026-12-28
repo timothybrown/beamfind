@@ -11,6 +11,9 @@ _HERTZ = "FREQuency(?::STARt|:STOP)?"
 _SET = rf"{_LEVEL}|{_PULSE}|FUNCtion(?::RAMP:SYMMetry)?|{_HERTZ}|PHASe"
 _SWEPT = r"STATe (?:ON|OFF)|TIME \d+(?:\.\d+)?|SPACing (?:LINEAR|LOGARITHMIC)"
 _SWEPT += r"|(?:HTIMe(?::STARt)?|RTIMe) 0|TRIGger(?::SOURce (?:INTERNAL|MANUAL))?"
+_GIVEN = r" (?:ON|OFF)|:NCYCles \d+|:INTernal:PERiod \d+(?:\.\d+)?|:MODE TRIGGERED"
+_GIVEN += r"|:IDLE (?:BOTTOM|CENTER|TOP)|:TDELay 0|:PHASe 0"
+_GIVEN += r"|:TRIGger(?::SOURce (?:INTERNAL|MANUAL))?"
 
 
 class DG1000ZLog(TwoChannelLog):
@@ -24,6 +27,7 @@ class DG1000ZLog(TwoChannelLog):
         (r":OUTPut([12]):POLarity (NORMAL|INVERTED)", "OUTPut{0}:POLarity {1}"),
         (rf":SOURce([12]):({_SET}) ([A-Z]+|-?\d+(?:\.\d+)?)", "SOURce{0}:OWN {1},{2}"),
         (rf":SOURce([12]):SWEep:({_SWEPT})", "SOURce{0}:SWEep {1}"),
+        (rf":SOURce([12]):BURSt({_GIVEN})", "SOURce{0}:BURSt {1}"),
         (r":OUTPut([12])\?", "OUTPut{0}?"),
         (r":SOURce([12]):APPLy\?", "SOURce{0}:VOLTage?"),
     )
@@ -42,7 +46,9 @@ class DG1000ZLog(TwoChannelLog):
         held = state["holds"]
         swept = held["mode"] == "SWE" and held["sweep_source"] != "EXT"
         on = [held[n] for n in ("harmonics", "summed", "held", "gated")]
-        on.append(held["mode"] and not swept)
+        given = held["mode"] == "BURS" and held["burst_source"] != "EXT"
+        given = given and held["burst_mode"] == "TRIG"
+        on.append(held["mode"] and not swept and not given)
         on.append(held["inverted"] and float(state["offset"]))
         return any(on) or held["shape"] in ("NOISE", "ARB")
 
