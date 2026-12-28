@@ -150,7 +150,7 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **This driver is confirmed.** One real 3456A has been through steps 1 to 18 of its [bench sheet](../bench-sheets/meter3456a.md) (2026-12-28), through an adapter of our own: DC volts up to 9 V and ohms up to 10 kΩ, with two and four wires, matched its display. That holds for every 3456A, since it can't say which firmware it has.
 
-**Nobody has compared AC volts, more than 12 V or more than 12 kΩ yet.** <!-- untested: hp3456a-ac-and-high --> Our meter can't settle all of that: its 100 V range has a fault of its own. So compare those with the display, or with a source that you know, before you rely on them. `dvm_measure` says so too. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
+**Nobody has compared AC volts, more than 12 V or more than 12 kΩ yet.** <!-- untested: hp3456a-ac-and-high --> Our meter can't settle all of that: its 100 V range had a fault, and we don't know the cause yet. So compare those with the display, or with a source that you know, before you rely on them. `dvm_measure` says so too. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 **There are two ways to get a reading:**
 
