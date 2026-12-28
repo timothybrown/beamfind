@@ -823,6 +823,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     self.require_range(rest, current, only)
                     order += self._next_off(rest, current)
             notes = [*found, *self.moved_since(changes, current.settings)]
+            if "burst_idle" in changes:
+                notes += self._rests({channel: current})
             # The one rule every check uses: the peaks as the generator displays
             # them, at its resolution. What was sent may have digits the
             # display doesn't show; the turn-on judges the display, and so

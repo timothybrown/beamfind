@@ -152,6 +152,12 @@ def says(r, part, answer):
     )
 
 
+def put(r, panel):
+    """What somebody set at the panel, and what the generator says with it."""
+    says(r, *panel.get("says", ("nothing", "")))
+    r.sim.panel_set("CH1", **{n: v for n, v in panel.items() if n != "says"})
+
+
 FAST, PULSE = of(frequency=25e6, amplitude=10.0), of(shape="pulse", frequency=1e6)
 WIDE, KEPT = of(shape="PULSE", hold="WIDT"), "PULSe:WIDTh 0.0000001"
 SWEPT, OUTSIDE = of(mode="SWE"), of(sweep_source="EXT")
@@ -253,8 +259,7 @@ SETTINGS = [
 @pytest.mark.parametrize("panel,change,said", SETTINGS)
 async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change, said):
     async with rig() as r:
-        says(r, *panel.get("says", ("nothing", "")))
-        r.sim.panel_set("CH1", **{n: v for n, v in panel.items() if n != "says"})
+        put(r, panel)
         before = vars(r.sim.channels["CH1"]).copy()
         found = await r.call("gen_configure", channel="CH1", **change)
         if found.error:
@@ -435,6 +440,8 @@ MODES = [
     (FIVE | of(offset=-1.0), {}, WAVE_AT, WAITS_AT.format("−1")),
     # Set at the panel, or turned over, which the guide doesn't say more of.
     (CLOCK, of(burst_idle="FPT"), CLOCKS, ANY),
+    # The voltage goes by what the peaks go by, not by an answer of its own.
+    (CLOCK, of(says=("VOLTage:LOW", "3.300000E+00")), CLOCKS, WAITS_AT.format("0")),
     (FIVE | of(polarity="inverted"), {}, STRAIGHT, ANY),
 ]
 SWEEPS = "SWEep", "phase, symmetry and sweep", of(sweep_time=2.0)
@@ -453,7 +460,7 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(
         assert not sent(r)
         found = await r.call("gen_configure", channel="CH1", **asked)
         assert panel or "sweep" in asked or line in found.data["notes"], found.text
-        r.sim.panel_set("CH1", **panel)
+        put(r, panel)
         found = await r.call("gen_trigger", channel="CH1")
         assert IGNORED in found.data["notes"], found.text
         given = await approved(r, "output_on", channels=["CH1"])
@@ -491,18 +498,23 @@ async def test_firmware_that_cant_say_where_a_burst_waits_can_be_turned_off(rig,
         assert not (await r.call("gen_status")).error
 
 
+UNDONE = " did not read back as requested."
 LOST = [
-    (LATE, of(burst=True), "TDELay 0", "burst_delay"),
-    (LEFT, of(sweep=True), "RTIMe 0", "sweep_return"),
-    (SWEPT, of(shape="square"), "STATe OFF", "sweep"),
-]
+    (LATE, of(burst=True), "TDELay 0", f"burst_delay{UNDONE}"),
+    (LEFT, of(sweep=True), "RTIMe 0", f"sweep_return{UNDONE}"),
+    (SWEPT, of(shape="square"), "STATe OFF", f"sweep{UNDONE}"),
+    (TEN | of(burst_idle="TOP"), of(burst_idle="low"), "IDLE BOTTOM", f"burst_idle{UNDONE}"),
+    # The old stop leaves less for the levels, and one of them can't be read.
+    (of(amplitude=15.0, sweep_stop=2e7, says=("VOLTage:LOW", "-7.50000E+00")),
+     of(sweep=True), None, "As the sweep came on, CH1's levels changed to -5 V to 5 V."),
+]  # fmt: skip
 
 
-@pytest.mark.parametrize("panel,change,lost,what", LOST)
-async def test_what_the_panel_left_on_is_undone_or_told(rig, panel, change, lost, what):
+@pytest.mark.parametrize("panel,change,lost,said", LOST)
+async def test_what_the_panel_left_on_is_undone_or_told(rig, panel, change, lost, said):
     async with rig() as r:
-        r.sim.panel_set("CH1", **panel)
-        r.tap.drop = lambda message: message.endswith(lost)
+        put(r, panel)
+        r.tap.drop = lambda message: lost and message.endswith(lost)
         found = await r.call("gen_configure", channel="CH1", **change)
-        assert f"{what} did not read back as requested." in found.text, found.text
-        assert found.error and sent(r)[-1].endswith(lost)
+        assert found.error is bool(lost) and said in found.text, found.text
+        assert "stands still" not in found.text and sent(r)[-1].endswith(lost or "ON")

@@ -577,8 +577,6 @@ class RigolDG1000Z(TwoChannelGenerator):
             if read(channel) != reads:
                 ctx.send(entry, {"n": n, **args})
                 self._came_back(what, reads, read(channel))
-        if name == "burst_idle":
-            ctx.note(self.rests(channel, current | {name: value}))
         # untested: dg1000z-align-phase
         if name == "phase":  # UG p. 2-9
             ctx.note(
@@ -665,12 +663,14 @@ class RigolDG1000Z(TwoChannelGenerator):
     def rests(self, channel: str, settings: Settings) -> str | None:
         # untested: dg1000z-burst-idle
         if settings["burst"]:
-            ends = {"low": "low", "center": "offset", "high": "high"}
-            volts = settings.get(ends.get(settings.get("burst_idle")))
+            parts = {"low": -0.5, "center": 0.0, "high": 0.5}
+            up = parts.get(settings.get("burst_idle"))
             # Nobody knows whether it turns over with the signal.
-            if volts is None or settings["polarity"] != "normal":
+            if up is None or settings["polarity"] != "normal":
                 return super().rests(channel, settings)
-            at = f"{volts + 0.0:.6g} V".replace("-", "−")
+            # As the peaks, so that an approval can't contradict itself.
+            volts = round(settings["offset"] + up * settings["amplitude"], 9) + 0.0
+            at = f"{volts:.6g} V".replace("-", "−")
             return f"By Rigol's guide, {channel} stands still at {at} between bursts."
         sides = zip(self._row.steps, self._sides(settings))
         passed = [f"{step / 1e6:g} MHz" for (step, _), on in sides if len(on) > 1]

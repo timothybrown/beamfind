@@ -380,13 +380,22 @@ class TwoChannelGenerator(GeneratorDriver):
             channel, before = self._came_on
             swing, center = self.swing(sent, before, before["shape"])
             kept = {"amplitude": swing, "offset": center}.items()
-            read = [level for level in kept if level[1] is not None]
+            read = [(k, v) for k, v in kept if None not in (v, settings[k])]
             if not all(self.setting_matches(*level, settings) for level in read):
+                low, high = self.ends(settings)
                 said.append(
                     f"As {_CALLED[mode]} came on, {channel}'s levels changed to"
-                    f" {settings['low']:.6g} V to {settings['high']:.6g} V. Set them again."
+                    f" {low:.6g} V to {high:.6g} V. Set them again."
                 )
         return said
+
+    @staticmethod
+    def ends(settings: Settings) -> tuple[float, float]:
+        """Its low and its high level. One that wasn't read comes from the others."""
+        half = settings["amplitude"] / 2
+        worked_out = settings["offset"] - half, settings["offset"] + half
+        shown = settings.get("low"), settings.get("high")
+        return tuple(b if a is None else a for a, b in zip(shown, worked_out))
 
     # untested: sdg-sweep-first
     def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
