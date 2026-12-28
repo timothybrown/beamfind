@@ -357,7 +357,8 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="request a stop on switchable outputs (bench_safe)",
         description="Request a stop on all switchable outputs at once (bench_safe)."
-        " Check each reading. This skips the meter. Treat Trigger Out as live."
+        " Check each reading. This skips the meter, and leaves a relay"
+        " switch's relays as they are. Treat Trigger Out as live."
         " Exits 0 only if at least one switchable output was checked and all"
         " switchable outputs read off.",
     )
