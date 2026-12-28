@@ -33,8 +33,11 @@ ANSWERS = [
     (":OUTPut1:MODE?", "GATED", {"output": "unknown", "gated": True}),
     (":OUTPut1:MODE?", "NORM", {"output": "unknown", "gated": None}),
     (":OUTPut1:LOAD?", "5.0", {"output": "off", "load": None, "peaks": None}),
+    (":OUTPut1:LOAD?", "9.9e+37", {"load": "high_z"}),  # not as many digits
+    (":OUTPut1:LOAD?", "1.000000E+0", {"load": None}),  # cut, or it would be 1 ohm
     (":OUTPut1:POLarity?", "INV", {"polarity": "inverted"}),
     (":OUTPut1:POLarity?", "NORM", {"polarity": "normal"}),
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.0000000E+00,DEF"', DC),
     (":SOURce1:VOLTage:UNIT?", "VRMS", {"unit": "Vrms", "peaks": None}),
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00"', DC),  # an owner's
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF"', DC),
@@ -184,6 +187,7 @@ SETTINGS = [
     (of(says=("POL", "INVERT")), of(offset=1.0), "since the polarity couldn't be read"),
     (of(says=("POL", "INVERT")), of(shape="dc"), "since the polarity couldn't be read"),
     (of(says=("POL", "INVERT")), of(amplitude=3.0), "VOLTage 3"),
+    (of(says=("ERR", ' 0, "No error" ')), of(phase=1.0), "PHASe 57.2958"),
     (of(shape="PULSE", says=("DCYC", "HALF")), of(frequency=1e4), "read pulse_duty, so"),
 ]  # fmt: skip
 
