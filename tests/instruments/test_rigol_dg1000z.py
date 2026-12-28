@@ -211,6 +211,11 @@ SETTINGS = [
     (SWEPT | OUTSIDE, of(phase=1.0), "starts. Turn it off with the generator's Sweep key."),
     (SWEPT | of(says=("TRIGger:SOURce", "BUS")), of(phase=1.0), "sweep couldn't be read"),
     (SWEPT | of(says=("SWEep:TIME", "1")), of(phase=1.0), "PHASe 57.2958"),
+    # The plain frequency from before counts once the sweep is off.
+    (SWEPT | of(frequency=2e7, amplitude=10.0), of(sweep=False, high=6.0, low=0.0),
+     "SWEep:STATe OFF; VOLTage:LOW 0; VOLTage:HIGH 6"),
+    (of(says=("VOLTage:LOW", "-2.50000E+00")), of(sweep=True, high=2.0),
+     f"{ON}; VOLTage:HIGH 2"),  # a level that wasn't read hasn't changed
     ({}, of(burst=True), "can't set burst on this generator. It leaves modulation, burst"),
 ]  # fmt: skip
 
@@ -378,6 +383,7 @@ UPTO = of(sweep=True, sweep_stop=1e7, sweep_mode="manual")
 ITS = "sine, sweep {} on request{}, 5 Vpp, offset 0 V: peaks −2.5 V to +2.5 V at High Z"
 PASSES = "On its way CH1 passes 10 MHz and 30 MHz, where this generator's output may"
 PASSES += " jump for a moment."
+IGNORED = "CH1 is off, and this generator does nothing with a trigger then."
 MODES = [
     (BOTH, ITS.format("40 MHz to 1 kHz in 1 s", ", down"), PASSES),
     (UPTO, ITS.format("100 Hz to 10 MHz in 1 s", ""), None),
@@ -391,7 +397,8 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(rig, asked, words
         assert "CH1 has no sweep that waits for a trigger." in found.text, found.text
         assert not sent(r)
         await r.call("gen_configure", channel="CH1", **asked)
-        await r.call("gen_trigger", channel="CH1")  # which it ignores while it's off
+        found = await r.call("gen_trigger", channel="CH1")
+        assert IGNORED in found.data["notes"], found.text
         given = await approved(r, "output_on", channels=["CH1"])
         assert given["expect"]["CH1"] == words
         mine = "High Z, phase, symmetry and sweep settings may change without asking."
@@ -402,7 +409,8 @@ async def test_a_mode_is_approved_in_words_and_sent_on_request(rig, asked, words
         for notes in (given["notes"], found.data["notes"], live["notes"]):
             assert [n for n in notes if "On its way" in n] == [line] * bool(line)
         sent(r)
-        assert not (await r.call("gen_trigger", channel="CH1")).error
+        found = await r.call("gen_trigger", channel="CH1")
+        assert not found.error and IGNORED not in found.text, found.text
         assert sent(r) == [":SOURce1:SWEep:TRIGger"]
         assert [channel.sweeps for channel in r.sim.channels.values()] == [1, 0]
 

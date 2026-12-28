@@ -369,7 +369,8 @@ class TwoChannelGenerator(GeneratorDriver):
             channel, before = self._came_on
             swing, center = self.swing(sent, before, before["shape"])
             kept = {"amplitude": swing, "offset": center}.items()
-            if not all(self.setting_matches(*level, settings) for level in kept):
+            read = [level for level in kept if level[1] is not None]
+            if not all(self.setting_matches(*level, settings) for level in read):
                 said.append(
                     f"As {_CALLED[mode]} came on, {channel}'s levels changed to"
                     f" {settings['low']:.6g} V to {settings['high']:.6g} V. Set them again."
@@ -378,11 +379,12 @@ class TwoChannelGenerator(GeneratorDriver):
 
     # untested: sdg-sweep-first
     def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
-        """What a mode had last can only be read once it's on. The other one goes off before
-        that, since on a Siglent its OFF would end both."""
+        """What a mode had last can only be read once it's on. One that ends goes off before
+        that, since on a Siglent its OFF would end both, and before the rest, which has to fit
+        the plain frequency then."""
         first = super().comes_first(changes, current)
         opens = [m for m in self.modes if changes.get(m) and not current[m]]
-        ends = [m for m in self.modes if opens and m in changes and current[m]]
+        ends = [m for m in self.modes if changes.get(m) is False and current[m]]
         return first or next(iter(ends + opens), None)
 
     def setting_order(

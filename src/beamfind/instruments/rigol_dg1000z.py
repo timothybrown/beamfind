@@ -596,9 +596,13 @@ class RigolDG1000Z(TwoChannelGenerator):
         )
 
     def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
-        """PG p. 2-169. Without its output on, the generator ignores it."""
+        """PG p. 2-169"""
         self.waiting(channel, self._sweep(ctx, channel))
         ctx.send("source.sweep.trigger", {"n": int(channel[2:])})
+        if self.output_now(ctx, channel) == "off":
+            ctx.note(
+                f"{channel} is off, and this generator does nothing with a trigger then."
+            )
 
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
