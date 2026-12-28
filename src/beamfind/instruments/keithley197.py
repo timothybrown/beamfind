@@ -9,6 +9,9 @@ word lacks one for the data logger (1753 pp. 3-12 and 3-14).
 REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into current or takes it
 out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
 
+**In autorange the status word has the range in use** (bench 2026-12-27), where the manual has 0
+(p. 4-7). So nothing tells whether AUTO is on, and the digit can change by itself.
+
 **A range that was set stays,** and the buttons still show the old one, by which the meter goes from
 power-on (p. 4-5). The manual doesn't say what a button does after that.
 
@@ -67,13 +70,14 @@ _VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
 _OHMS = ("auto", "200ohm", "2kohm", "20kohm", "200kohm", "Mohm")
 _AMPS = ("auto", "200uA", "2mA", "20mA", "200mA", "2A", "10A")
 
+RANGE_IN_USE = "The one in use. The meter doesn't tell whether AUTO is on"
 RANGE_STAYS = (
     "The meter stays in this range, whatever its range buttons show, until another one is set"
     " or it's switched off and on."
 )
 STILL_RANGING = (
-    "An overload in auto can mean that the meter was still looking for its range. Measure once"
-    " more."
+    "With AUTO on, an overload can mean that the meter was still looking for its range. Measure"
+    " once more."
 )
 OTHER_TRIGGER = (
     "The meter's trigger was {} before. Now it's continuous on talk, as from power-on."
@@ -115,7 +119,7 @@ class MeasureResult(ReadResult):
     """Readings that Beamfind ordered."""
 
     function: str = Field(description="As it was chosen at the panel")
-    range: str
+    range: str = Field(description=RANGE_IN_USE)
     relative: bool = Field(
         description="Whether REL was on, so that no value is the input's"
     )
@@ -128,7 +132,7 @@ class MeasureResult(ReadResult):
 class StatusResult(MeterResult):
     model: str | None
     function: str = Field(description="As it's chosen at the panel")
-    range: str
+    range: str = Field(description=RANGE_IN_USE)
     relative: bool = Field(description="Whether REL is on")
     trigger: Trigger
     notice: str | None
@@ -222,18 +226,17 @@ class Keithley197(KeithleyX):
         if args.db not in (None, now.endswith("D")):  # it can change the range as well
             settings.append(f"D{args.db:d}")
             wanted = now[:2] + ("D" if args.db else "V")
-        same = wanted == now
-        # The manual doesn't say what a change to or from dB does to the range.
-        code = before["range"] if same else None
+        code = None  # any range fits but for a fixed one that was asked for
         if args.range is not None:
-            code = str(_ranges(now).index(args.range))
-            settings.append(f"R{code}")
+            index = _ranges(now).index(args.range)
+            settings.append(f"R{index}")
+            code = str(index) if index else None
         if args.rel is not None:
             settings.append("Z0")
         settings.append("G0")
         # Another function has a baseline of its own, or none.
         rel = args.rel
-        if rel is None and same:
+        if rel is None and wanted == now:
             rel = before["relative"] == "1"
 
         def chosen(word: re.Match[str]) -> bool:
@@ -264,7 +267,7 @@ class Keithley197(KeithleyX):
         if args.range not in (None, "auto"):
             taken.notes.append(RANGE_STAYS)
         # untested: keithley-auto-overload
-        if after["range"] == "0" and any(one.value is None for one in taken.readings):
+        if code is None and any(one.value is None for one in taken.readings):
             taken.notes.append(STILL_RANGING)
         if before["trigger"] != "0":
             had = TRIGGERS[int(before["trigger"])]
@@ -329,9 +332,10 @@ class Keithley197(KeithleyX):
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
-        """Ask the meter for its model, function, range, REL and trigger, and show the last
-        reading that Beamfind took. This changes no setting, but the meter's RMT sign comes
-        on and stays on. It can't tell its input, REL's baseline or its firmware."""
+        """Ask the meter for its model, function, range in use, REL and trigger, and show the
+        last reading that Beamfind took. This changes no setting, but the meter's RMT sign
+        comes on and stays on. It can't tell whether AUTO is on, its input, REL's baseline or
+        its firmware."""
 
         def ask(ctx: SequenceContext) -> StatusResult:
             word, identity = self._word(ctx), ctx.unit.identity

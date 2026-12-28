@@ -48,6 +48,7 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 | **Baseline** | `rel` | `rel` |
 | **One call takes** | About 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
 
+- **In `auto` you see the range in use.** A 197 doesn't tell whether AUTO is on, so neither `dmm_status` nor a result can. <!-- untested: keithley195-auto-digit -->
 - **What you set stays after the call.** On a 197 or 175 the range buttons then don't show the range. Switching the meter off and on goes back to them (197 p. 4-5). On a 195A every call overwrites the function, range, speed and filter that you had, and the result says which function, range and digits those were.
 - **`rel` true makes what's connected now the baseline,** so that call reads about 0, and later ones the difference. After an overload it's switched off again. Left out, REL or ZERO stays as you had it. <!-- untested: keithley-rel-baseline -->
 - **Leave the panel alone during a call.** Afterwards Beamfind asks the meter for its settings again. If they aren't the ones that it sent, no number is given.

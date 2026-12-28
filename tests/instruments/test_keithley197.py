@@ -120,21 +120,30 @@ async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
 
 
 NEW, OVER = 1.5, 1000.0
-DB = 20 * 0.28705  # 1.5 V against 0.7746 V
+DB = 5.7404  # 1.5 V against 0.7746 V
 
 
 @pytest.mark.parametrize(
     ("model", "panel", "asked", "sent", "expected"),
     [
-        ("197", {}, {}, "G0T1X", (NEW, "V")),
-        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0T1X", (NEW, "V")),
-        ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V")),
-        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
-        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
-        ("197", {"range": 3}, {"db": False}, "G0T1X", (NEW, "V")),  # it's off already
-        ("197", {}, {"rel": True}, "Z0G0T1X|U0X|Z1X", (0, "V")),
-        ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
-        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
+        ("197", {}, {}, "G0T1X", (NEW, "V", "2V")),
+        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0T1X", (NEW, "V", "2V")),
+        # In auto the word has the range in use, and that can change as the call runs.
+        ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V", "2V")),
+        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0T1X", (9, "V", "20V")),
+        ("197", {"DCV": 9.0}, {}, "G0T1X", (9, "V", "20V")),
+        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm", "Mohm")),
+        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB", "2V")),
+        (
+            "197",
+            {"range": 3},
+            {"db": False},
+            "G0T1X",
+            (NEW, "V", "20V"),
+        ),  # it's off already
+        ("197", {}, {"rel": True}, "Z0G0T1X|U0X|Z1X", (0, "V", "2V")),
+        ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V", "2V")),
+        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V", "2V")),
         ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
         ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
         ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
@@ -176,8 +185,7 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             )
             assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
             assert ("not_the_input" in reading) is asked.get("rel", False)
-        stays = "20V" if asked == {"db": False} else "auto"
-        assert said["range"] == asked.get("range", stays)
+        assert said["range"] == expected[2]
         # Its display goes on by itself.
         assert b.meter.trigger == 0 and b.meter.running
 
@@ -195,7 +203,7 @@ def rel(baseline):
 WRONG = {
     "another function": {2: panel(function=ACV)},
     "for a moment": {1: panel(function=ACV), 2: panel(function=DCV)},
-    "another range": {2: panel(range=3)},
+    "another range": {2: panel(range=4)},
     "REL": {2: rel((DCV, 0.5))},
     "REL for a moment": {2: rel((DCV, 0.5)), "word": rel(None)},
     "a refused code": {},
@@ -229,6 +237,7 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
     tmp_path, what, model
 ):
     asked = {"function": "VDC"} if model == "195A" else {}
+    asked |= {"range": "2V"} if what == "another range" else {}
     async with bench(tmp_path, model) as b:
         b.meter.refuses = {"T1"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
@@ -300,7 +309,8 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
             return
         said = (await b.call("status")).structured_content
         found = said["model"], said["function"], said["range"], said["trigger"]
-        assert found == (model, "VDC", "auto", "continuous on talk")
+        in_use = "auto" if model.startswith("195") else "2V"
+        assert found == (model, "VDC", in_use, "continuous on talk")
     for name in ("keithley197", "keithley195"):
         for entry in sim_assumptions(name):
             assert not INTERNAL.search(entry), entry

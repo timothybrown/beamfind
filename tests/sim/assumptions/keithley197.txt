@@ -24,6 +24,9 @@ comes once after U0X, in place of the next reading. Guess: at once, also while a
 is under way, and a 197A says 197 too. Not yet settled on the bench.
 untested: keithley197-word
 
+In autorange the word has the range in use, and never the 0 that the manual has for it (p. 4-7).
+Settled on the bench (2026-12-27) for one 197A, on four ranges.
+
 A string waits until an X, and one with a letter or number that the meter doesn't know is
 ignored whole (pp. 4-3 and 4-4). Not yet settled on the bench.
 

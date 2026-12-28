@@ -9,6 +9,13 @@
 - **What settles it:** The sheet, steps 1 and 2.
 - **If it turns out fine:** Set `name_seen` in the row, and take this entry out.
 
+## keithley195-auto-digit
+
+- **What we do:** With `range` auto, `dmm_measure` takes any range in the status word after it. `dmm_status` gives the range that the word has, or auto if it has 0.
+- **What isn't known:** Which of the two a 195A gives. By its table it's 0 (p. 4-15). A 197A has the same in its manual, and gives the range in use.
+- **What settles it:** The sheet, step 1, with AUTO lit.
+- **If it turns out fine:** If it's 0, ask for it: in `_measure`, compare the range in auto too.
+
 ## keithley195-trigger-back
 
 - **What we do:** `dmm_measure` leaves the meter in `T0`, continuous on talk, and not in `T6`, in which it wakes up. It says so once.

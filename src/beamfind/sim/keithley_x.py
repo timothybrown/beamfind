@@ -45,11 +45,15 @@ class SimKeithley197:
         rb"[ \r\n]|(?P<code>R[0-5]|[ZDKGB][01]|T[0-5]|U0|L0)|(?P<value>V[+-]?[\d.]+)"
     )
 
+    # A real 197A's word has the range in use in autorange (bench 2026-12-27).
+    range_in_use = True
+
     def __init__(self, model: str = "197", *, clock: Callable[[], float]) -> None:
         self._clock = clock
         self.model = model
         self.inputs = {DCV: 1.23456, ACV: 0.5, OHM: 1500.0, DCA: 0.0123, ACA: 0.001}
         self.function, self.range, self.trigger = DCV, 0, 0
+        self.used = 2  # the range of the last measurement
         self.prefix = True
         self.baseline: tuple[int, float | None] | None = None  # and its function
         self.refuses: set[str] = set()
@@ -110,7 +114,7 @@ class SimKeithley197:
         ranges = self._tops(done.function)
         tops = [ranges[done.range - 1]] if done.range else ranges
         top = next((top for top in tops if abs(value) <= 1.1 * top), None)
-        flag = "N"
+        flag, self.used = "N", done.range or 1 + ranges.index(top or tops[-1])
         if top is None:  # it looks like any number
             flag, value, top = "O", 1.1 * tops[-1], tops[-1]
         elif done.function in (DC_DB, AC_DB):
@@ -179,10 +183,14 @@ class SimKeithley197:
     def relative(self) -> bool:
         return self.baseline is not None and self.baseline[0] == self.function
 
+    def _digit(self) -> int:
+        """The range in the status word: in autorange the one in use, or 0 (p. 4-7)."""
+        return self.range or (self.used if self.range_in_use else 0)
+
     def _word(self) -> str:
         """The status word (Figure 4-1, p. 4-7). A 175's lacks the logger's digit (1753
         p. 3-12)."""
-        now = f"{self.function}{self.range}{self.relative:d}0{self.trigger}"
+        now = f"{self.function}{self._digit()}{self.relative:d}0{self.trigger}"
         logger = "0" if self.model == "197" else ""
         return (self.model if self.prefix else "") + now + logger + "0000:"
 
@@ -217,6 +225,8 @@ class SimKeithley197:
 class SimKeithley195(SimKeithley197):
     """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
     it in current, where one can open or close the circuit."""
+
+    range_in_use = False
 
     commands = re.compile(  # Table 4-11, pp. 4-15 and 4-16
         rb"[ \r\n]|(?P<code>[FP][0-6]|[RT][0-7]|S\d|[ZKBA][01]|G[0-5]|U0|L1|H\d)"
@@ -281,7 +291,7 @@ class SimKeithley195(SimKeithley197):
         """Table 4-15, p. 4-20, with two bytes for the delay that are no digits."""
         function = (DCV, ACV, OHM, DCA, ACA).index(self.function)
         return (
-            f"{self.model} {self.trigger}{function}{self.range}000{self.speed}0"
+            f"{self.model} {self.trigger}{function}{self._digit()}000{self.speed}0"
             f"{self.relative:d}\n\xff{self.multiplex}04{self.source}{self.filter}=:"
         )
 

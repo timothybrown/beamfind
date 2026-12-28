@@ -15,6 +15,10 @@ The two bytes of the delay are no text (p. 4-20, note 8). Guess, the stricter on
 and a byte over 127. Not yet settled on the bench.
 untested: keithley195-word
 
+In autorange the word has 0 for the range, by the table. It can also have the range in use, as
+a 197A's has. Not yet settled on the bench.
+untested: keithley195-auto-digit
+
 It wakes up in DC volts, with two samples of one line cycle, the filter of 8 readings and T6,
 continuous on the external trigger (p. 4-13). Guess: in autorange, where the table has the 1000 V
 range. Not yet settled on the bench.

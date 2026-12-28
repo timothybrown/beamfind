@@ -150,7 +150,9 @@ class _Settings(MeterResult):
     """What the status word says."""
 
     function: str
-    range: str | None = Field(description="None in temperature")
+    range: str | None = Field(
+        description="The one in use, or auto if the meter says so. None in temperature"
+    )
     digits: float = Field(description="How many digits of a value are worth reading")
     average: int = Field(description="Samples in each reading")
     filter: int = Field(
@@ -321,11 +323,15 @@ class Keithley195(KeithleyX):
         ranges = _RANGES[args.function]
         asked = {
             "function": args.function,
-            "range": args.range,
             "digits": args.digits,
             "average": args.average,
             "filter": 64 if args.filter else 1,
         }
+        # In autorange a 197A's word has the range in use, where the manual has 0. Nobody has
+        # seen a 195A's, so there any range fits.
+        # untested: keithley195-auto-digit
+        if args.range != "auto":
+            asked["range"] = args.range
         same = was["function"] == args.function
         # Each function has a baseline of its own (p. 4-18).
         rel = was["relative"] if args.rel is None and same else args.rel
