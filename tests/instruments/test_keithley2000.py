@@ -132,6 +132,8 @@ async def test_each_function_is_the_one_asked_for(
             await rig.set("FREQ:APER 0.5")
             assert sim.values["FREQ:APER"] == 0.5
         if limit:
+            auto = await configure(rig, range="auto")
+            assert auto.stopped is None and sim.values[f"{name}:RANG:AUTO"]
             sim.garbled = {f"{name}:RANG": "+1.00000000E+02"}
             wrong = await configure(rig, range=limit, trigger="immediate")
             assert "reads +1.00000000E+02, not" in wrong.stopped and wrong.sent == []
