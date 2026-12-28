@@ -4,9 +4,6 @@ from contextlib import asynccontextmanager
 
 from spe_log import SPELog
 
-from beamfind import app as app_module
-from beamfind.instruments._owon_spe import OwonSPE
-from beamfind.instruments.loader import load_drivers
 from beamfind.sim.owon_spe import SimOwonSPE
 from tests.conftest import FakeClock
 from tests.instruments.korad_rig import Rig, astray, supply_served
@@ -62,8 +59,6 @@ async def spe_rig(tmp_path, monkeypatch, *, bench=BENCH, judged=True, **how):
     clock = FakeClock()
     sim = SimOwonSPE(clock=clock.monotonic, **how)
     log = SPELog(sim, "psu", serial="1234567", wall=clock.wall)
-    drivers = load_drivers(None) | {OwonSPE.model: OwonSPE}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
 
     def rig(app, people):
         return SPERig(app, sim, clock, people, log)

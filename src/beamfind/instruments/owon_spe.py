@@ -149,6 +149,7 @@ class OwonSPE(SeparateSwitchSupply):
         "whether its output is really off each time it says so, and what it says after a"
         " shutoff has tripped"
     )
+    bench_sheet = "owon-spe"
     fixed_line = True
     off_caveat = OFF_CAVEAT
     allow_usb_port = True  # its USB chip gives no number

@@ -8,7 +8,7 @@ from supply_check import SPES
 
 from beamfind.catalog.model import load_catalog
 from beamfind.instruments.base import ToolError
-from beamfind.instruments._owon_spe import OwonSPE
+from beamfind.instruments.owon_spe import OwonSPE
 from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.owon_spe import MODELS, Sides
 from tests.instruments.korad_play import BATTERY

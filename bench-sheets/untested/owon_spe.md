@@ -1,26 +1,26 @@
 # OWON SPE (`owon_spe`)
 
-[How to use this list](README.md). "PM" is OWON's *Single Channel DC Power Supply Programming Manual*, and "UM" its *SPE Series User Manual* V1.0.6. **Nobody has tried one with Beamfind yet.** Owners of an SPE6053 and an SPE6103, and of Kiprim's twins, have written programs for them, and that's what we know beyond the manuals.
+[How to use this list](README.md). "PM" is OWON's *Single Channel DC Power Supply Programming Manual*, and "UM" its *SPE Series User Manual* V1.0.6. The sheet is [owon-spe.md](../owon-spe.md), and the page [owon-spe.md](../../guide/owon-spe.md). **Nobody has tried one with Beamfind yet.** Owners of an SPE6053 and an SPE6103, and of Kiprim's twins, have written programs for them, and that's what we know beyond the manuals.
 
 ## spe-off-witness
 
-- **What we do:** An output is off only if `OUTPut?` says so and it measures less than 0.5 V and 0.02 A. That's asked again while the volts still fall, up to 3 s. A battery on it keeps it from ever reading off. The prompt and each turn-off say that nobody has compared its "off" with a meter.
+- **What we do:** An output is off only if `OUTPut?` says so twice and it measures less than 0.5 V and 0.02 A in between. That's asked again while the volts still fall, up to 3 s. A battery on it keeps it from ever reading off. The prompt and each turn-off say that nobody has compared its "off" with a meter.
 - **What isn't known:** Whether "off" is off at the terminals, and what it measures while something else holds them up.
-- **What settles it:** `OUTPut?` and `MEASure:ALL:INFO?` after a turn-off, with a meter on the terminals. Then the same with a 1.5 V cell on them.
-- **If it turns out fine:** Take out `OFF_CAVEAT` and the first half of `unsure`. The two answers stay.
+- **What settles it:** The sheet, steps 4 and 9.
+- **If it turns out fine:** Take out `OFF_CAVEAT` and the first half of `unsure`. The three answers stay.
 
 ## spe-answers
 
 - **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip.
 - **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms.
-- **What settles it:** One `<unit>_status`, with its answers from `bench_log`.
+- **What settles it:** The sheet, step 2.
 - **If it turns out fine:** Keep the forms that were seen, and take the way around `ERR` out if every model knows the question.
 
 ## spe-trip-state
 
 - **What we do:** After a trip its switch may still read on, which counts as on. A turn-on is refused for as long as the supply shows a trip. If an OFF doesn't take that away, we send the person to its power button.
 - **What isn't known:** What `OUTPut?` says after a trip, and what takes the sign away. If only an "on" does, the power button is needed after each trip.
-- **What settles it:** A turn-on with a resistor that trips the over-current shutoff, `<unit>_status`, `<unit>_output_off` and `<unit>_status` again.
+- **What settles it:** The sheet, step 5.
 - **If it turns out fine:** If an OFF takes it away, take the power button out of `no_clear`. If only an "on" does, let a new turn-on clear it, as on the Rigol. Set `trip_reads_on` by what it said.
 
 ## spe-level-trips
@@ -39,16 +39,16 @@
 
 ## spe-comes-on
 
-- **What we do:** The prompt says that power comes on within about 3 s and that the volts take 2 to 5 s more. The result of a turn-on has what it measured by then, which can be too low.
+- **What we do:** The prompt says that power comes on within about 3 s and that the volts take 2 to 5 s more. The result of a turn-on has what it measured by then, with a note while that's below what's set.
 - **What isn't known:** Whether that holds for every model. One owner saw 16 V after 1.6 s, and another 60 V after 5 s.
-- **What settles it:** A turn-on at 5 V and one at 30 V with a meter or a scope on it.
+- **What settles it:** The sheet, step 4, and a turn-on at 30 V with a meter on it.
 - **If it turns out fine:** Put the right times into the prompt.
 
 ## spe-list
 
 - **What we do:** The prompt says that a list of volts and times may run in place of the settings, if its display shows List at the top. Setup asks for that and for the output at power-on to be switched off.
 - **What isn't known:** Whether an "on" by command starts the list, as its key does (UM p. 13), and whether anything tells it.
-- **What settles it:** A list of one step at 1 V, set at the panel, and then a turn-on with nothing connected.
+- **What settles it:** The sheet, step 11.
 - **If it turns out fine:** If a command never starts it, take the sentence out of the prompt.
 
 ## spe-other-models

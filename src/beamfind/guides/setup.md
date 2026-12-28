@@ -35,7 +35,7 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
-its `usb_path` and `devnum`. For a meter, a load or a Korad supply on a serial cable, see "On a serial port". Say what
+its `usb_path` and `devnum`. For a meter, a load, or a Korad or OWON supply on a serial cable, see "On a serial port". Say what
 each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
 list: tell the user what was in it, and if any may be left.
 
@@ -249,6 +249,31 @@ stop bit, no flow control.
 - **Stopping it at the panel:** its power button, which always works. Its other keys can be
   locked while Beamfind uses it.
 
+### OWON SPE (`owon_spe`)
+
+An OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 or SPE6103 on its USB cable. See "On a serial
+port" for asking it: 115200 baud, 8 data bits, no parity, 1 stop bit, no flow control. The scan
+shows only a USB-serial chip, `1a86:7523`, which many things have, so ask the user which it is. One
+with a LAN port in its place can't be used. UM is OWON's *SPE Series User Manual*, V1.0.6.
+
+- **Say first that we haven't tested this driver on a real supply, and that nobody has compared
+  its "off" with a meter yet.** After a turn-off, the user looks at the light of its On/Off key or
+  a meter.
+- **Have the user switch off two things at the panel,** which Beamfind can't read. If the output
+  comes on by itself at power-on, they hold **On/Off** for 3 seconds (UM p. 14). If the display
+  shows **List** at the top, they hold **Memory** for 3 seconds: the next "on" would run a list with
+  volts and amps of its own (UM pp. 13, 14).
+- `usb_port`, never `usb_serial`, since its USB chip gives no number.
+- It has one output, `CH1`. Give `volts` and `amps`, up to 30 V for an SPE3 and 60 V for an SPE6,
+  and 5 A for an SPE3051 or SPE6053 and 10 A for the others.
+- **Propose `supply_volts_cap` and `supply_amps_cap`.** Its two shutoffs are always on, from the
+  factory above what it can give. With these, a turn-on sets them to the limits.
+- **Ask what's on its front USB port.** It only charges, and Beamfind can't switch it off.
+- **Beamfind runs its timer.** The output stays on if the computer, the service or the cable
+  fails.
+- **Stopping it at the panel:** if unsure, use the power button. Otherwise press On/Off, and only
+  if it's lit. It toggles.
+
 ### Siglent SPD3303X and SPD3303X-E (`siglent_spd`)
 
 Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
@@ -359,7 +384,7 @@ DHO800 or DHO900 or a Siglent SDS800X HD. On those it's a best guess whether a r
 say so once, and point to `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md` or
 `guide/siglent-sds800x-hd.md`.
 
-## On a serial port: a meter, a load or a Korad supply
+## On a serial port: a meter, a load, or a Korad or OWON supply
 
 It must say who it is before it's added. Keep it on. **First have the user check a
 meter's leads.** Warn that opening a port can reset some boards, and have them check the

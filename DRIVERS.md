@@ -195,6 +195,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   (`known_by_its_cable`): a stop sends its OFF before it asks who's there. `siglent_spd.py` defines
   `SiglentSPD`, model `siglent_spd`, over USB. It's the first whose link keeps pauses there, and the
   first with an output that nothing can read: a stop of all others sends that one its OFF too.
+  `owon_spe.py` defines `OwonSPE`, model `owon_spe`, on a serial line that ends each answer with a line
+  feed. It gives a serial number, so it's asked who it is once on each connection.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
   speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
@@ -584,9 +586,9 @@ than that. `tests/supply/made_up.py` has supplies that lack each of these things
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
-checks name three. For `korad_ka.py`, `hp66xx.py` and `siglent_spd.py` the supply check judges every
+checks name three. For `korad_ka.py`, `hp66xx.py`, `siglent_spd.py` and `owon_spe.py` the supply check judges every
 test and a random play over all tools instead, from a log that writes what went over the line down in
-the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`). They share a rig,
+the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
 `supply_served` in `tests/instruments/korad_rig.py`.
 
 ### Share what the output classes share
