@@ -245,20 +245,23 @@ def _hertz(value: float) -> str:
 
 def _sweep(settings: Settings) -> str:
     ends = f"{_hertz(settings['sweep_start'])} to {_hertz(settings['sweep_stop'])}"
-    words = [f"sweep {ends} in {seconds_text(settings['sweep_time'])}"]
+    time = settings["sweep_time"]
+    said = "an unknown time" if time is None else seconds_text(time)
+    words = [f"sweep {ends} in {said}"]
     if settings["sweep_mode"] == "manual":
         words[0] += " on request"
     if settings["sweep_spacing"] != "linear":
-        words.append(settings["sweep_spacing"])
+        words.append(settings["sweep_spacing"] or "unknown spacing")
     if settings["sweep_direction"] != "up":
-        words.append(settings["sweep_direction"])
+        words.append(settings["sweep_direction"] or "unknown direction")
     return ", ".join(words)
 
 
 def _burst(settings: Settings) -> str:
     cycles, how = settings["burst_cycles"], "on request"
     if settings["trigger_source"] == "timer":
-        how = f"every {seconds_text(settings['trigger_timer'])}"
+        timer = settings["trigger_timer"]
+        how = f"every {seconds_text(timer)}" if timer else "at an unknown interval"
     return f"{cycles} cycle{'s' * (cycles != 1)} {how}"
 
 

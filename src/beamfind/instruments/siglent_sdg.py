@@ -450,8 +450,8 @@ class SiglentSDG(TwoChannelGenerator):
         return {"modulation": kind, "modulation_source": said}
 
     def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
-        """Whether it's on, and then all of its parts, or None if one is missing. Newer
-        firmware has more in the answer, which doesn't count."""
+        """Whether it's on, and then its parts. Without its source or its ends, which the
+        levels hang on, it counts as unread. The rest is None if it isn't as in the guide."""
         form = "STATE,(?:OFF|ON,(.+),CARR,.+)"
         found = self._ask(ctx, "sweep", form, channel)
         if found is None or found[1] is None:
@@ -464,15 +464,15 @@ class SiglentSDG(TwoChannelGenerator):
                 settings[name] = number and float(number[1])
             else:
                 settings[name] = means.get(value)
-        if None in settings.values():
+        if None in map(settings.get, ("sweep_source", "sweep_start", "sweep_stop")):
             self._odd(ctx, f"C{channel[2:]}:SWWV?", found.string)
             return {"sweep": None}
         modes = {"internal": "auto", "manual": "manual"}
         return settings | {"sweep_mode": modes.get(settings["sweep_source"])}
 
     def _burst(self, ctx: SequenceContext, channel: str) -> Settings:
-        """As ``_sweep`` (PG pp. 47 and 49). A gated one says less, and noise's next to
-        nothing."""
+        """As ``_sweep`` (PG pp. 47 and 49), but it's the timer that can be None. A gated one
+        says less, and noise's next to nothing."""
         form = "STATE,(?:OFF|ON,(.+),CARR,.+)"
         found = self._ask(ctx, "burst", form, channel)
         if found is None or found[1] is None:
@@ -486,12 +486,12 @@ class SiglentSDG(TwoChannelGenerator):
         cycles = said.get("TIME", "")
         endless = "infinite" if cycles == "INF" else None
         settings["burst_cycles"] = int(cycles) if cycles.isdecimal() else endless
-        if source == "timer":
-            number = re.fullmatch(f"{_NUMBER}S", said.get("PRD", ""))
-            settings["trigger_timer"] = number and float(number[1])
         if None in settings.values():
             self._odd(ctx, f"C{channel[2:]}:BTWV?", found.string)
             return {"burst": None}
+        if source == "timer":
+            number = re.fullmatch(f"{_NUMBER}S", said.get("PRD", ""))
+            settings["trigger_timer"] = number and float(number[1])
         return settings
 
     def external_inputs(self, settings: Settings) -> dict[str, bool | None]:

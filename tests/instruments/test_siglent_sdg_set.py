@@ -420,6 +420,37 @@ async def test_live_changes_stay_approved(tmp_path, monkeypatch, panel, change, 
         assert not r.sim.channels["CH1"].on
 
 
+ODD = "sine, sweep 500 Hz to 1.5 kHz in an unknown time, unknown spacing, unknown direction, "
+
+
+@pytest.mark.parametrize(
+    "panel,odd,words,change",
+    [
+        (SWEPT, "TIME,1S TIME,1 LINE LINEAR UP Up", ODD, of(sweep_time=1.0)),
+        (TEN, "02S 02", "10 cycles at an unknown interval, ", of(trigger_timer=0.02)),
+    ],
+)
+async def test_what_the_levels_dont_hang_on_can_be_unknown(
+    tmp_path, monkeypatch, panel, odd, words, change
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.sim.panel_set("CH1", **panel)
+        odd = odd.encode().split()
+
+        def other(data):
+            for old, new in zip(odd[::2], odd[1::2], strict=True):
+                data = data.replace(old, new)
+            return data
+
+        r.tap.rewrite = lambda asked: other if "WV?" in asked else None
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert words in given["expect"]["CH1"]
+        await turned_on(r, "CH1")
+        assert not (await r.call("gen_configure", channel="CH1", amplitude=3.0)).error
+        found = await r.call("gen_configure", channel="CH1", **change)
+        assert found.error and "did not read back" in found.text, found.text
+
+
 HALF = of(amplitude=8.0, offset=4.0)
 STALE = HALF | of(sweep_stop=3e7)
 
