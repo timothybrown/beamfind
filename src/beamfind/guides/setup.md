@@ -250,7 +250,8 @@ Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
 - Give `volts` and `amps` for `CH1` and `CH2`, up to 32 V and 3.2 A. `supply_volts_cap` and
   `supply_amps_cap` aren't possible.
 - **Ask what's on CH3 too, and put it in `wiring`.** Beamfind can't read CH3 and never turns it
-  on, but a stop of the whole supply turns it off.
+  on. A stop of the whole supply sends it an OFF, but can't tell whether that worked, also when
+  `bench_safe` says `all_off`. So the user looks at its key.
 - **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
   more, keeps that from reading off. Once the output's timer has run out, Beamfind sends all three
   outputs an OFF every 10 seconds, until the battery is off.
@@ -332,9 +333,10 @@ A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-11
   the levels, up to about 12 V, and with an offset of its own it can give 12 V while both outputs
   are off (UG pp. 2-109 and 2-111). So have it in `wiring`, choose limits that fit it, and tell the
   user to switch it off by itself.
-- **Have the user check these,** or Beamfind sets nothing: tracking and coupling off under Utility >
-  Coupling Set, and under Utility > Channel Set > Output Set the mode on Normal and the range on
-  Auto, for each channel (UG pp. 2-88 and 2-90 to 2-93).
+- **Have the user check these.** Tracking and coupling are off under Utility > Coupling Set, or
+  Beamfind sets nothing. For each channel, under Utility > Channel Set > Output Set, the mode is on
+  Normal and the range on Auto, or Beamfind sets nothing on that channel (UG pp. 2-88 and 2-90 to
+  2-93).
 - **Stopping it at the panel:** if unsure, use the power switch. Otherwise, if the keys do nothing,
   press Help once, briefly, which gives the panel back (UG p. 1-9). Then press a channel's Output key
   only if it's lit. It toggles (UG p. 1-6).

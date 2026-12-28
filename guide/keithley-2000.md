@@ -61,7 +61,7 @@ The meter uses one of its two ports at a time, and you choose it at the panel (p
 - **An overflow is never given as a number.** The result says whether it's an overload or an open circuit. The diode test reads up to 3 V, so a good blue LED can read as open.
 - **Frequency and period have a voltage range of their own,** 10 V from the factory and never automatic. For more than that, have Claude send `FREQuency:THReshold:VOLTage:RANGe 750` first.
 - **If the automatic range moved during a reading,** the number comes without its range.
-- **Never use the panel during a call.** Beamfind asks for the function right before each setting and each reading, but nothing stops a change to current just after that. It doesn't give a reading during which the settings changed.
+- **Never use the panel during a call.** Beamfind asks for the function right before each setting and each reading, but nothing stops a change to current just after that. If the settings read differently after a reading, it gives no number.
 
 ## What the input takes
 

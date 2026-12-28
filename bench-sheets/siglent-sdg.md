@@ -102,11 +102,11 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Expect:** CH1 `off`, CH2 `on`.
 - **Ask:** "Is CH1's key dark and CH2's lit? Is input 2 still at 0.5 V?"
 
-**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a no, use `gen_output_off()`. Then `bench_safe()`.
+**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a yes, `bench_safe()`. On a no, `gen_output_off()` instead.
 - **Expect:** both channels `off`.
 - **Ask:** "Are both keys dark?"
 
-**11. The timer. Prompt.** As step 6, with `timer_s=60`. Then don't touch anything.
+**11. The timer. Prompt.** `gen_configure(channel="CH1", amplitude=1)`, then as step 6, with `timer_s=60`. Then don't touch anything.
 - **Expect:** both go off by themselves after about a minute. `gen_status()` then says `off` for both.
 - **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
 - **If not:** `gen_output_off()`, and **Stop** if a key is still lit.
@@ -155,7 +155,7 @@ Owners have had trouble with this port on Linux, so a sheet that stops here tell
 **17. Move it.** Both off, both keys dark. Claude removes the generator's entry with `bench_file_edit`. The person takes the network cable out and plugs the USB cable in. Then `bench_scan()`, `bench_identify` for it, and add it as `gen` with the same limits. Restart Beamfind when Claude says so. Removing it and adding it have a prompt each.
 - **Expect:** the same model and serial number as on its label. **Write down** the `vid` and `pid` that the scan showed. <!-- untested: sdg-usb-ids -->
 
-**18. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 6 and 7.
+**18. On and off. Prompt.** `gen_status()` ten times. Then steps 3, 4, 6 and 7.
 - **Expect:** as there, and no call fails.
 - **If not:** write down which call failed and what it said. Unplug the cable and plug it in again, then `gen_output_off()`. If that fails too, switch the generator off and on.
 

@@ -106,11 +106,11 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Expect:** CH1 `off`, CH2 `on`.
 - **Ask:** "Is CH1's key dark and CH2's lit? Is input 2 still at 0.5 V?"
 
-**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a no, use `gen_output_off()`. Then `bench_safe()`.
+**10. `bench_safe`.** Ask first: "This turns off every supply, generator and load in your bench file. Is that all right now?" On a yes, `bench_safe()`. On a no, `gen_output_off()` instead.
 - **Expect:** both channels `off`.
 - **Ask:** "Are both keys dark?"
 
-**11. The timer. Prompt.** As step 6, with `timer_s=60`. Then don't touch anything.
+**11. The timer. Prompt.** `gen_configure(channel="CH1", frequency=1000)`, then as step 6, with `timer_s=60`. Then don't touch anything.
 - **Expect:** both go off by themselves after about a minute. `gen_status()` then says `off` for both.
 - **Ask:** "When did each key go dark? Is the scope at 0 V on both?"
 - **If not:** `gen_output_off()`, and **Stop** if a key is still lit.

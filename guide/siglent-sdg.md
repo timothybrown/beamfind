@@ -18,7 +18,7 @@ On this page, UM is Siglent's *SDG2000X User Manual* (UM0202X-E02C). The SDG1000
 
 **To stop it through Claude,** ask for `gen_output_off` or `bench_safe`, where `gen` is your generator's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 
-- **Without a channel, `gen_output_off` stops both.** `gen_output_off(channels=["CH1"])` leaves CH2 as it is.
+- **Without a channel, `gen_output_off` stops both.** `gen_output_off(channels=["CH1"])` leaves CH2 as it is, unless the connection had just failed: then both get an OFF, and the result says so.
 - **CH2's OFF goes out 0.3 seconds after CH1's.** An owner's generator lost a setting that came right behind another one, and we don't know whether an OFF can get lost too. <!-- untested: sdg-off-gap -->
 - **It's called off only if the generator says so.** If a channel still reads on, it gets one more OFF. Otherwise it's `unknown`, and you look at its key.
 
@@ -59,7 +59,7 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 - **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator. A higher frequency can change it, and then the result lists `square_duty` under `side_effects`.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. It keeps its width when the frequency changes. While the channel is on, give `pulse_width` along with a higher frequency.
 - **`phase`** is in radians. The generator takes it only while Utility > Mode says Phase-locked (UM p. 125).
-- **Not supported yet:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms. If one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
+- **Not supported yet:** modulation, sweep, burst, harmonics, noise, stored and your own waveforms. If the generator says that one of these is on, Beamfind sets nothing on that channel and doesn't turn it on. Turn it off at the generator first.
 
 ## Two channels
 
@@ -76,7 +76,7 @@ At 50 Ω it's half of these levels. They're from Siglent's data sheets (EN02H pp
 
 Beamfind works out the lowest and highest voltage from the amplitude and the offset, at the load in your bench file. **`load = 50` on an input with a high impedance gives twice the voltage,** so use `high_z` unless there's a 50 Ω termination at the far end.
 
-- **Harmonics come on top of these levels.** If they're on, Beamfind sets and turns on nothing on that channel. One owner's generator gave no answer about them. If yours doesn't either, the first call fails. Turn the outputs off once, and Beamfind goes on without that question until it's restarted. Each approval then tells you to look at the screen first: **Waveforms**, **Sine**, **Harmonic** (UM p. 48). <!-- untested: sdg-harmonics-unread -->
+- **Harmonics come on top of these levels.** If the generator says that they're on, Beamfind sets and turns on nothing on that channel. One owner's generator gave no answer about them. If yours doesn't either, the first call fails. Turn the outputs off once, and Beamfind goes on without that question until it's restarted. Each approval then tells you to look at the screen first: **Waveforms**, **Sine**, **Harmonic** (UM p. 48). <!-- untested: sdg-harmonics-unread -->
 - **An inverted output with an offset is refused.** The manual says that the offset stays (UM p. 108), and an owner measured that it turns over too. <!-- untested: sdg-inverted-offset -->
 - **A jump as an output switches on or off** isn't covered. We don't know if there is one.
 - **Its overvoltage protection can turn an output off** when something else drives a voltage into it. The generator then shows a message (UM p. 126). Beamfind only sees that the output is off, not why.
