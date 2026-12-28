@@ -16,7 +16,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
 from math import degrees, inf, isclose, radians
-from types import MappingProxyType
 from typing import Any, ClassVar, NoReturn
 
 from beamfind.catalog.model import Catalog, Form
@@ -148,11 +147,9 @@ class TwoChannelGenerator(GeneratorDriver):
     moves = MOVES
     instead = _INSTEAD  # what to do about a setting that it hasn't got
     turn_off = ". Turn that off at the generator."  # after each of ``not_peaks``
-    leaves = "modulation, sweep, burst and noise"  # to the panel
     # Where an inverted output's offset goes isn't known: why, for its two refusals. A family
     # that knows it has None.
     inverted_offset = None
-    modes = MappingProxyType({})  # those of MODES that Beamfind sets
     # The channel and what it read right before its last mode came on.
     _came_on = "", {}
 
@@ -178,6 +175,7 @@ class TwoChannelGenerator(GeneratorDriver):
         at the rear panel starts it, or a burst has no end of its own."""
         known = settings.copy()
         # untested: sdg-sweep-peaks
+        # untested: dg1000z-sweep-peaks
         if settings.get("sweep_mode"):
             known["sweep"] = False
         # untested: sdg-fm-peaks
@@ -251,12 +249,6 @@ class TwoChannelGenerator(GeneratorDriver):
         raise ToolError("Beamfind has no such command for this generator.")
 
     live_predicates = check_limits = _never
-
-    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
-        raise ToolError(
-            "Beamfind can't trigger this generator, since it uses no sweep or burst on it."
-            " Trigger it at its panel."
-        )
 
     def waiting(self, channel: str, settings: Settings) -> str:
         """The mode that waits for a trigger, or a refusal."""

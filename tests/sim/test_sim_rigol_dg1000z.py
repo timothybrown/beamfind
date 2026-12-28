@@ -17,7 +17,12 @@ gated gate ; :OUTP1 OFF | :OUTP1:MODE? | GATED | 1000.0
 gated negative | :OUTP1? | OFF | 1000.0
 :VOLT:OFFS -30 ; 1 ; :VOLT 10 | :VOLT:OFFS? | 5.000000E+00 | None
 :VOLT 30 ; 1 ; :FREQ 30000000 ; 1 ; :OUTP1:LOAD 50 | :VOLT:HIGH? | 2.500000E+00 | None
-:VOLT 30 ; 1 ; :FREQ 30000001 ; 1 ; :FREQ 1 | :VOLT? | 5.000000E+00 | None"""
+:VOLT 30 ; 1 ; :FREQ 30000001 ; 1 ; :FREQ 1 | :VOLT? | 5.000000E+00 | None
+on ; :SWE:STAT ON | :SWE:STAT? | None | 1000.0
+on ; :SWE:STAT ON ; 0.4 ; :FUNC SQU ; 0.4 | :SWE:STAT? | ON | 1000.0
+on ; :SWE:STAT ON ; 0.4 ; :SWE:TRIG:SOUR EXT ; 0.1 | :SWE:TRIG:SOUR? | EXT | 1000.0
+:FREQ:STAR 5000 ; 0.1 | :FREQ:STOP? | 1.000000E+03 | None
+:VOLT 30 ; 1 ; :FREQ:STAR 20000000 ; 1 ; :SWE:STAT ON ; 1 | :VOLT? | 1.000000E+01 | None"""
 
 
 def test_what_an_output_gives_and_what_it_answers():

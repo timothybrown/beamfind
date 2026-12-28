@@ -63,7 +63,7 @@ async def test_only_a_whole_answer_counts(rig, question, answer, known):
 
 
 PAST = [("harmonics", True, "harmonics are on"), ("summed", True, "is added on top")]
-PAST += [("mode", mode, " is on") for mode in ("MOD", "SWE", "BURS")]
+PAST += [("mode", mode, " is on") for mode in ("MOD", "BURS")]
 PAST += [("shape", shape, "no answer says") for shape in ("NOISE", "ARB")]
 PAST += [("held", True, "the range is on hold"), ("tracking", "INVERTED", "(tracking)")]
 PAST += [("coupled", {what}, what) for what in ("frequency", "phase", "amplitude")]
@@ -154,6 +154,14 @@ def says(r, part, answer):
 
 FAST, PULSE = of(frequency=25e6, amplitude=10.0), of(shape="pulse", frequency=1e6)
 WIDE, KEPT = of(shape="PULSE", hold="WIDT"), "PULSe:WIDTh 0.0000001"
+SWEPT, OUTSIDE = of(mode="SWE"), of(sweep_source="EXT")
+QUICK = of(sweep_stop=2e7, amplitude=10.0)
+LEFT = of(sweep_hold=1.0, sweep_start_hold=2.0, sweep_return=500.0)
+ONCE = of(sweep=True, sweep_start=5e3, sweep_stop=20.0, sweep_time=0.5)
+ONCE |= of(sweep_spacing="logarithmic", sweep_mode="manual")
+ONCES = "FREQuency:STARt 5000; FREQuency:STOP 20; SWEep:TRIGger:SOURce MANUAL;"
+ONCES += " SWEep:SPACing LOGARITHMIC; SWEep:TIME 0.5"
+ON, WAITS = "SWEep:STATe ON", "SWEep:HTIMe:STARt 0; SWEep:HTIMe 0; SWEep:RTIMe 0"
 SETTINGS = [
     ({}, of(amplitude=20.0), "VOLTage 20"),
     ({}, of(amplitude=12.345), "VOLTage 12.345"),  # it holds four digits
@@ -191,6 +199,19 @@ SETTINGS = [
     (of(says=("POL", "INVERT")), of(amplitude=3.0), "VOLTage 3"),
     (of(says=("ERR", ' 0, "No error" ')), of(phase=1.0), "PHASe 57.2958"),
     (of(shape="PULSE", says=("DCYC", "HALF")), of(frequency=1e4), "read pulse_duty, so"),
+    ({}, ONCE, f"{ON}; {ONCES}"),
+    (OUTSIDE | LEFT, of(sweep=True), f"{ON}; SWEep:TRIGger:SOURce INTERNAL; {WAITS}"),
+    # What the status shows of one that's on stays, and what it doesn't goes.
+    (SWEPT | LEFT | of(sweep_source="MAN"), of(sweep=True), f"{ON}; {WAITS}"),
+    (SWEPT | QUICK, of(shape="square", amplitude=20.0),
+     "SWEep:STATe OFF; FUNCtion SQUARE; VOLTage 20"),
+    (SWEPT | of(amplitude=20.0), QUICK, "VOLTage 10; FREQuency:STOP 20000000"),
+    (SWEPT | QUICK, of(high=10.0, low=6.0), "would be 15 V apart, and the most here is 10"),
+    (SWEPT | of(amplitude=15.0), of(sweep_start=2e7), "to 10 Vpp at High Z above 10 MHz"),
+    (SWEPT | OUTSIDE, of(phase=1.0), "starts. Turn it off with the generator's Sweep key."),
+    (SWEPT | of(says=("TRIGger:SOURce", "BUS")), of(phase=1.0), "sweep couldn't be read"),
+    (SWEPT | of(says=("SWEep:TIME", "1")), of(phase=1.0), "PHASe 57.2958"),
+    ({}, of(burst=True), "can't set burst on this generator. It leaves modulation, burst"),
 ]  # fmt: skip
 
 
@@ -209,8 +230,9 @@ async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change,
             assert "e-17" not in found.text, found.text
             assert (ALIGN in found.data["notes"]) is ("phase" in change), found.text
             read = found.data["after"]["settings"]
-            wrong = [n for n in change.keys() - {"shape", "polarity"}
-                     if read[n] != pytest.approx(change[n], rel=1e-3)]  # fmt: skip
+            near = {n: v if type(v) is str else pytest.approx(v, rel=1e-3)
+                    for n, v in change.items()}  # fmt: skip
+            wrong = [n for n, value in near.items() if read[n] != value]
             notes = [n for n in found.data["notes"] if "a later setting moved it" in n]
             assert wrong == [note.split()[0] for note in notes], found.text
         assert not [e for e in r.sim.log if e.kind in ("lost", "unheard")]
@@ -272,6 +294,14 @@ LIVE = [
      "Give pulse_duty in place of pulse_width, or turn CH1 off first."),
     ("not held", of(shape="PULSE"), of(frequency=2e3, pulse_width=1e-4),
      "pulse_width reads 5e-05 now, not 0.0001: a later setting moved it. Nothing more"),
+    ("swept", SWEPT, of(sweep_stop=1e7, sweep_time=2.0),
+     "FREQuency:STOP 10000000; SWEep:TIME 2"),
+    ("to a step", SWEPT, of(sweep_start=1.1e7), "Going past 10 MHz can make this"),
+    ("over it", SWEPT | of(sweep_start=1.2e7, sweep_stop=2e7),
+     of(sweep_start=1e3, sweep_stop=2e3), "Going past 10 MHz can make this"),
+    ("past it as before", SWEPT | QUICK, of(sweep_stop=1.5e7), "FREQuency:STOP 15000000"),
+    ("sweep", {}, of(sweep=True), "Turn CH1 off to change its sweep"),
+    ("source", SWEPT, of(sweep_mode="manual"), "Turn CH1 off to change its sweep_mode"),
 ]  # fmt: skip
 
 
@@ -304,7 +334,7 @@ FOUND = [of(gated=True), of(held=True), of(summed=True), of(harmonics=True)]
 FOUND += [of(mode="MOD"), of(unit="VRMS"), of(load=75), of(tracking="INVERTED")]
 FOUND += [of(inverted=True, offset=0.1), of(coupled={"phase"}), of(frequency=5e3)]
 FOUND += [of(says=("1:POL", "INVERT"))]
-FOUND += [of(amplitude=4.0), None]
+FOUND += [of(amplitude=4.0), SWEPT | OUTSIDE, None]
 
 
 @pytest.mark.parametrize("pause", [False, True])
@@ -341,3 +371,53 @@ async def test_a_turn_on_goes_by_what_holds_after_its_pause(rig, found, pause):
             assert again.data["arguments"] is None and again.data["blocked"], again.text
         await r.wait(60)
         assert not any(channel.on for channel in r.sim.channels.values())
+
+
+BOTH = of(sweep=True, sweep_start=4e7, sweep_stop=1e3, sweep_mode="manual")
+UPTO = of(sweep=True, sweep_stop=1e7, sweep_mode="manual")
+ITS = "sine, sweep {} on request{}, 5 Vpp, offset 0 V: peaks −2.5 V to +2.5 V at High Z"
+PASSES = "On its way CH1 passes 10 MHz and 30 MHz, where this generator's output may"
+PASSES += " jump for a moment."
+MODES = [
+    (BOTH, ITS.format("40 MHz to 1 kHz in 1 s", ", down"), PASSES),
+    (UPTO, ITS.format("100 Hz to 10 MHz in 1 s", ""), None),
+]
+
+
+@pytest.mark.parametrize("asked,words,line", MODES)
+async def test_a_mode_is_approved_in_words_and_sent_on_request(rig, asked, words, line):
+    async with rig(model="DG1062Z") as r:
+        found = await r.call("gen_trigger", channel="CH1")
+        assert "CH1 has no sweep that waits for a trigger." in found.text, found.text
+        assert not sent(r)
+        await r.call("gen_configure", channel="CH1", **asked)
+        await r.call("gen_trigger", channel="CH1")  # which it ignores while it's off
+        given = await approved(r, "output_on", channels=["CH1"])
+        assert given["expect"]["CH1"] == words
+        mine = "High Z, phase, symmetry and sweep settings may change without asking."
+        assert mine in given["notes"][1], given
+        found = await r.call("gen_output_on", **given)
+        change = of(channel="CH1", change=of(sweep_time=2.0))
+        live = await approved(r, "set_live", **change)
+        for notes in (given["notes"], found.data["notes"], live["notes"]):
+            assert [n for n in notes if "On its way" in n] == [line] * bool(line)
+        sent(r)
+        assert not (await r.call("gen_trigger", channel="CH1")).error
+        assert sent(r) == [":SOURce1:SWEep:TRIGger"]
+        assert [channel.sweeps for channel in r.sim.channels.values()] == [1, 0]
+
+
+LOST = [
+    (LEFT, of(sweep=True), "RTIMe 0", "sweep_return"),
+    (SWEPT, of(shape="square"), "STATe OFF", "sweep"),
+]
+
+
+@pytest.mark.parametrize("panel,change,lost,what", LOST)
+async def test_what_the_panel_left_on_is_undone_or_told(rig, panel, change, lost, what):
+    async with rig() as r:
+        r.sim.panel_set("CH1", **panel)
+        r.tap.drop = lambda message: message.endswith(lost)
+        found = await r.call("gen_configure", channel="CH1", **change)
+        assert f"{what} did not read back as requested." in found.text, found.text
+        assert found.error and sent(r)[-1].endswith(lost)

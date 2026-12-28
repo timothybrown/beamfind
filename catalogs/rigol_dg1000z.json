@@ -766,7 +766,7 @@
       "set": {
         "wire": ":SOURce{n}:MOD",
         "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off"
       },
       "query": {
         "wire": ":SOURce{n}:MOD?",
@@ -782,13 +782,15 @@
       "header": "[:SOURce[<n>]]:SWEep:STATe",
       "page": "2-167",
       "group": ":SOURce:SWEep Commands",
-      "description": "Reads whether the channel sweeps its frequency.",
+      "description": "Whether the channel sweeps its frequency. It comes on with the settings that it had last, and ends a modulation or a burst. Only for a sine, a square, a ramp and a stored waveform.",
       "pattern": "SOURce<n>:SWEep:STATe",
       "infixes": {"n": [1, 2]},
       "set": {
         "wire": ":SOURce{n}:SWEep:STATe",
-        "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:STATe", ":SOURce2:SWEep:STATe"]}
       },
       "query": {
         "wire": ":SOURce{n}:SWEep:STATe?",
@@ -797,6 +799,213 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:STATe?", ":SOURce2:SWEep:STATe?"]}
+      }
+    },
+    {
+      "id": "source.sweep.start",
+      "header": "[:SOURce[<n>]]:FREQuency:STARt",
+      "page": "2-99",
+      "group": ":SOURce:FREQuency Commands",
+      "description": "The frequency in hertz that each sweep starts with. With one above the stop it goes down. The highest is the waveform's own.",
+      "pattern": "SOURce<n>:FREQuency:STARt",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FREQuency:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "start", "type": "number", "min": 1e-06, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency:STARt", ":SOURce2:FREQuency:STARt"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FREQuency:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency:STARt?", ":SOURce2:FREQuency:STARt?"]}
+      }
+    },
+    {
+      "id": "source.sweep.stop",
+      "header": "[:SOURce[<n>]]:FREQuency:STOP",
+      "page": "2-100",
+      "group": ":SOURce:FREQuency Commands",
+      "description": "The frequency in hertz that each sweep ends with. In a wide one the amplitude may change.",
+      "pattern": "SOURce<n>:FREQuency:STOP",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FREQuency:STOP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "stop", "type": "number", "min": 1e-06, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency:STOP", ":SOURce2:FREQuency:STOP"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FREQuency:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency:STOP?", ":SOURce2:FREQuency:STOP?"]}
+      }
+    },
+    {
+      "id": "source.sweep.time",
+      "header": "[:SOURce[<n>]]:SWEep:TIME",
+      "page": "2-169",
+      "group": ":SOURce:SWEep Commands",
+      "description": "How long a sweep takes from its start to its stop, in seconds.",
+      "pattern": "SOURce<n>:SWEep:TIME",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:TIME",
+        "effect": "CONFIGURE",
+        "args": [{"name": "time", "type": "number", "min": 0.001, "max": 500, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:TIME", ":SOURce2:SWEep:TIME"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:TIME?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:TIME?", ":SOURce2:SWEep:TIME?"]}
+      }
+    },
+    {
+      "id": "source.sweep.spacing",
+      "header": "[:SOURce[<n>]]:SWEep:SPACing",
+      "page": "2-166",
+      "group": ":SOURce:SWEep Commands",
+      "description": "How the frequency changes: by the same number of hertz each second, or by the same factor. In steps is never sent.",
+      "pattern": "SOURce<n>:SWEep:SPACing",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:SPACing",
+        "effect": "CONFIGURE",
+        "args": [{"name": "spacing", "type": "enum", "values": ["LINear", "LOGarithmic"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:SPACing", ":SOURce2:SWEep:SPACing"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:SPACing?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:SPACing?", ":SOURce2:SWEep:SPACing?"]}
+      }
+    },
+    {
+      "id": "source.sweep.source",
+      "header": "[:SOURce[<n>]]:SWEep:TRIGger:SOURce",
+      "page": "2-171",
+      "group": ":SOURce:SWEep Commands",
+      "description": "What starts a sweep: the end of the one before, or a trigger that's sent. Beamfind doesn't choose a signal at the rear panel.",
+      "pattern": "SOURce<n>:SWEep:TRIGger:SOURce",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "MANual"]}],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:TRIGger:SOURce", ":SOURce2:SWEep:TRIGger:SOURce"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:TRIGger:SOURce?", ":SOURce2:SWEep:TRIGger:SOURce?"]}
+      }
+    },
+    {
+      "id": "source.sweep.hold",
+      "header": "[:SOURce[<n>]]:SWEep:HTIMe[:STOP]",
+      "page": "2-164",
+      "group": ":SOURce:SWEep Commands",
+      "description": "How long it stays at the stop, in seconds. Beamfind only sends 0.",
+      "pattern": "SOURce<n>:SWEep:HTIMe[:STOP]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:HTIMe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "hold", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "Beamfind sends it by itself, as a sweep comes on with <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:HTIMe", ":SOURce2:SWEep:HTIMe"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:HTIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:HTIMe?", ":SOURce2:SWEep:HTIMe?"]}
+      }
+    },
+    {
+      "id": "source.sweep.start_hold",
+      "header": "[:SOURce[<n>]]:SWEep:HTIMe:STARt",
+      "page": "2-163",
+      "group": ":SOURce:SWEep Commands",
+      "description": "How long it stays at the start, in seconds. Beamfind only sends 0.",
+      "pattern": "SOURce<n>:SWEep:HTIMe:STARt",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:HTIMe:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "start_hold", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "Beamfind sends it by itself, as a sweep comes on with <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:HTIMe:STARt", ":SOURce2:SWEep:HTIMe:STARt"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:HTIMe:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:HTIMe:STARt?", ":SOURce2:SWEep:HTIMe:STARt?"]}
+      }
+    },
+    {
+      "id": "source.sweep.return",
+      "header": "[:SOURce[<n>]]:SWEep:RTIMe",
+      "page": "2-165",
+      "group": ":SOURce:SWEep Commands",
+      "description": "How long it takes from the stop back to the start, in seconds. Beamfind only sends 0.",
+      "pattern": "SOURce<n>:SWEep:RTIMe",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:RTIMe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "return", "type": "number", "min": 0, "max": 0, "unit": "s"}],
+        "internal": "Beamfind sends it by itself, as a sweep comes on with <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:RTIMe", ":SOURce2:SWEep:RTIMe"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:RTIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:RTIMe?", ":SOURce2:SWEep:RTIMe?"]}
+      }
+    },
+    {
+      "id": "source.sweep.trigger",
+      "header": "[:SOURce[<n>]]:SWEep:TRIGger[:IMMediate]",
+      "page": "2-169",
+      "group": ":SOURce:SWEep Commands",
+      "description": "Starts one sweep, if its source is MANual and the output is on.",
+      "pattern": "SOURce<n>:SWEep:TRIGger[:IMMediate]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:TRIGger",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_trigger",
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:TRIGger", ":SOURce2:SWEep:TRIGger"]}
       }
     },
     {
@@ -810,7 +1019,7 @@
       "set": {
         "wire": ":SOURce{n}:BURSt",
         "effect": "FORBIDDEN",
-        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+        "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off"
       },
       "query": {
         "wire": ":SOURce{n}:BURSt?",
@@ -828,17 +1037,11 @@
       "group": "IEEE488.2 Common Commands",
       "description": "Starts a sweep or a burst that waits for it.",
       "pattern": "*TRG",
-      "refused": "never sent because it starts a sweep or a burst, which Beamfind doesn't use here. Do it at the generator"
+      "refused": "never sent because it names no channel, so it may start the other one's sweep or burst too. Use <unit>_trigger"
     },
     {
-      "refused": "never sent because it starts a sweep or a burst, which Beamfind doesn't use here. Do it at the generator",
+      "refused": "never sent because each channel's sweep has commands of its own. Use <unit>_configure to set one, and <unit>_trigger to start it",
       "commands": [
-        {
-          "[:SOURce[<n>]]:BURSt:TRIGger[:IMMediate]": ["SOURce<n>:BURSt:TRIGger[:IMMediate]", "[SOURce:]BURSt:TRIGger[:IMMediate]"]
-        },
-        {
-          "[:SOURce[<n>]]:SWEep:TRIGger[:IMMediate]": ["SOURce<n>:SWEep:TRIGger[:IMMediate]", "[SOURce:]SWEep:TRIGger[:IMMediate]"]
-        },
         {":TRIGger[<n>]:DELay": ["TRIGger<n>:DELay", "TRIGger:DELay"]},
         {":TRIGger[<n>][:IMMediate]": ["TRIGger<n>[:IMMediate]", "TRIGger[:IMMediate]"]},
         {":TRIGger[<n>]:SLOPe": ["TRIGger<n>:SLOPe", "TRIGger:SLOPe"]},
@@ -846,11 +1049,12 @@
       ]
     },
     {
-      "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off",
+      "refused": "never sent because Beamfind doesn't set modulation or burst here. Set it at the generator, with the outputs off",
       "commands": [
         {
           "[:SOURce[<n>]]:BURSt:GATE:POLarity": ["SOURce<n>:BURSt:GATE:POLarity", "[SOURce:]BURSt:GATE:POLarity"]
         },
+        {"[:SOURce[<n>]]:BURSt:IDLE": ["SOURce<n>:BURSt:IDLE", "[SOURce:]BURSt:IDLE"]},
         {
           "[:SOURce[<n>]]:BURSt:INTernal:PERiod": ["SOURce<n>:BURSt:INTernal:PERiod", "[SOURce:]BURSt:INTernal:PERiod"]
         },
@@ -867,22 +1071,10 @@
         {
           "[:SOURce[<n>]]:BURSt:TRIGger:TRIGOut": ["SOURce<n>:BURSt:TRIGger:TRIGOut", "[SOURce:]BURSt:TRIGger:TRIGOut"]
         },
-        {"[:SOURce[<n>]]:BURSt:IDLE": ["SOURce<n>:BURSt:IDLE", "[SOURce:]BURSt:IDLE"]},
         {
-          "[:SOURce[<n>]]:FREQuency:CENTer": ["SOURce<n>:FREQuency:CENTer", "[SOURce:]FREQuency:CENTer"]
+          "[:SOURce[<n>]]:BURSt:TRIGger[:IMMediate]": ["SOURce<n>:BURSt:TRIGger[:IMMediate]", "[SOURce:]BURSt:TRIGger[:IMMediate]"]
         },
-        {"[:SOURce[<n>]]:FREQuency:SPAN": ["SOURce<n>:FREQuency:SPAN", "[SOURce:]FREQuency:SPAN"]},
-        {
-          "[:SOURce[<n>]]:FREQuency:STARt": ["SOURce<n>:FREQuency:STARt", "[SOURce:]FREQuency:STARt"]
-        },
-        {"[:SOURce[<n>]]:FREQuency:STOP": ["SOURce<n>:FREQuency:STOP", "[SOURce:]FREQuency:STOP"]},
-        {
-          "[:SOURce[<n>]]:MARKer:FREQuency": ["SOURce<n>:MARKer:FREQuency", "[SOURce:]MARKer:FREQuency"]
-        },
-        {"[:SOURce[<n>]]:MARKer[:STATe]": ["SOURce<n>:MARKer[:STATe]", "[SOURce:]MARKer[:STATe]"]},
-        {
-          "[:SOURce[<n>]][:MOD]:AM[:DEPTh]": ["SOURce<n>[:MOD]:AM[:DEPTh]", "[SOURce:][MOD:]AM[:DEPTh]"]
-        },
+        {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
         {"[:SOURce[<n>]][:MOD]:AM:DSSC": ["SOURce<n>[:MOD]:AM:DSSC", "[SOURce:][MOD:]AM:DSSC"]},
         {
           "[:SOURce[<n>]][:MOD]:AM:INTernal:FREQuency": ["SOURce<n>[:MOD]:AM:INTernal:FREQuency", "[SOURce:][MOD:]AM:INTernal:FREQuency"]
@@ -894,6 +1086,9 @@
           "[:SOURce[<n>]][:MOD]:AM:SOURce": ["SOURce<n>[:MOD]:AM:SOURce", "[SOURce:][MOD:]AM:SOURce"]
         },
         {"[:SOURce[<n>]][:MOD]:AM:STATe": ["SOURce<n>[:MOD]:AM:STATe", "[SOURce:][MOD:]AM:STATe"]},
+        {
+          "[:SOURce[<n>]][:MOD]:AM[:DEPTh]": ["SOURce<n>[:MOD]:AM[:DEPTh]", "[SOURce:][MOD:]AM[:DEPTh]"]
+        },
         {
           "[:SOURce[<n>]][:MOD]:ASKey:AMPLitude": ["SOURce<n>[:MOD]:ASKey:AMPLitude", "[SOURce:][MOD:]ASKey:AMPLitude"]
         },
@@ -910,9 +1105,6 @@
           "[:SOURce[<n>]][:MOD]:ASKey:STATe": ["SOURce<n>[:MOD]:ASKey:STATe", "[SOURce:][MOD:]ASKey:STATe"]
         },
         {
-          "[:SOURce[<n>]][:MOD]:FM[:DEViation]": ["SOURce<n>[:MOD]:FM[:DEViation]", "[SOURce:][MOD:]FM[:DEViation]"]
-        },
-        {
           "[:SOURce[<n>]][:MOD]:FM:INTernal:FREQuency": ["SOURce<n>[:MOD]:FM:INTernal:FREQuency", "[SOURce:][MOD:]FM:INTernal:FREQuency"]
         },
         {
@@ -923,7 +1115,7 @@
         },
         {"[:SOURce[<n>]][:MOD]:FM:STATe": ["SOURce<n>[:MOD]:FM:STATe", "[SOURce:][MOD:]FM:STATe"]},
         {
-          "[:SOURce[<n>]][:MOD]:FSKey[:FREQuency]": ["SOURce<n>[:MOD]:FSKey[:FREQuency]", "[SOURce:][MOD:]FSKey[:FREQuency]"]
+          "[:SOURce[<n>]][:MOD]:FM[:DEViation]": ["SOURce<n>[:MOD]:FM[:DEViation]", "[SOURce:][MOD:]FM[:DEViation]"]
         },
         {
           "[:SOURce[<n>]][:MOD]:FSKey:INTernal:RATE": ["SOURce<n>[:MOD]:FSKey:INTernal:RATE", "[SOURce:][MOD:]FSKey:INTernal:RATE"]
@@ -938,7 +1130,7 @@
           "[:SOURce[<n>]][:MOD]:FSKey:STATe": ["SOURce<n>[:MOD]:FSKey:STATe", "[SOURce:][MOD:]FSKey:STATe"]
         },
         {
-          "[:SOURce[<n>]][:MOD]:PM[:DEViation]": ["SOURce<n>[:MOD]:PM[:DEViation]", "[SOURce:][MOD:]PM[:DEViation]"]
+          "[:SOURce[<n>]][:MOD]:FSKey[:FREQuency]": ["SOURce<n>[:MOD]:FSKey[:FREQuency]", "[SOURce:][MOD:]FSKey[:FREQuency]"]
         },
         {
           "[:SOURce[<n>]][:MOD]:PM:INTernal:FREQuency": ["SOURce<n>[:MOD]:PM:INTernal:FREQuency", "[SOURce:][MOD:]PM:INTernal:FREQuency"]
@@ -950,6 +1142,9 @@
           "[:SOURce[<n>]][:MOD]:PM:SOURce": ["SOURce<n>[:MOD]:PM:SOURce", "[SOURce:][MOD:]PM:SOURce"]
         },
         {"[:SOURce[<n>]][:MOD]:PM:STATe": ["SOURce<n>[:MOD]:PM:STATe", "[SOURce:][MOD:]PM:STATe"]},
+        {
+          "[:SOURce[<n>]][:MOD]:PM[:DEViation]": ["SOURce<n>[:MOD]:PM[:DEViation]", "[SOURce:][MOD:]PM[:DEViation]"]
+        },
         {
           "[:SOURce[<n>]][:MOD]:PSKey:INTernal:RATE": ["SOURce<n>[:MOD]:PSKey:INTernal:RATE", "[SOURce:][MOD:]PSKey:INTernal:RATE"]
         },
@@ -966,12 +1161,6 @@
           "[:SOURce[<n>]][:MOD]:PSKey:STATe": ["SOURce<n>[:MOD]:PSKey:STATe", "[SOURce:][MOD:]PSKey:STATe"]
         },
         {
-          "[:SOURce[<n>]][:MOD]:PWM[:DEViation]:DCYCle": ["SOURce<n>[:MOD]:PWM[:DEViation]:DCYCle", "[SOURce:][MOD:]PWM[:DEViation]:DCYCle"]
-        },
-        {
-          "[:SOURce[<n>]][:MOD]:PWM[:DEViation][:WIDTh]": ["SOURce<n>[:MOD]:PWM[:DEViation][:WIDTh]", "[SOURce:][MOD:]PWM[:DEViation][:WIDTh]"]
-        },
-        {
           "[:SOURce[<n>]][:MOD]:PWM:INTernal:FREQuency": ["SOURce<n>[:MOD]:PWM:INTernal:FREQuency", "[SOURce:][MOD:]PWM:INTernal:FREQuency"]
         },
         {
@@ -983,22 +1172,28 @@
         {
           "[:SOURce[<n>]][:MOD]:PWM:STATe": ["SOURce<n>[:MOD]:PWM:STATe", "[SOURce:][MOD:]PWM:STATe"]
         },
-        {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
         {
-          "[:SOURce[<n>]]:SWEep:HTIMe:STARt": ["SOURce<n>:SWEep:HTIMe:STARt", "[SOURce:]SWEep:HTIMe:STARt"]
+          "[:SOURce[<n>]][:MOD]:PWM[:DEViation]:DCYCle": ["SOURce<n>[:MOD]:PWM[:DEViation]:DCYCle", "[SOURce:][MOD:]PWM[:DEViation]:DCYCle"]
         },
         {
-          "[:SOURce[<n>]]:SWEep:HTIMe[:STOP]": ["SOURce<n>:SWEep:HTIMe[:STOP]", "[SOURce:]SWEep:HTIMe[:STOP]"]
+          "[:SOURce[<n>]][:MOD]:PWM[:DEViation][:WIDTh]": ["SOURce<n>[:MOD]:PWM[:DEViation][:WIDTh]", "[SOURce:][MOD:]PWM[:DEViation][:WIDTh]"]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind sets only a sweep's start, stop, time, spacing and source. Set it at the generator, with the outputs off",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:FREQuency:CENTer": ["SOURce<n>:FREQuency:CENTer", "[SOURce:]FREQuency:CENTer"]
         },
-        {"[:SOURce[<n>]]:SWEep:RTIMe": ["SOURce<n>:SWEep:RTIMe", "[SOURce:]SWEep:RTIMe"]},
-        {"[:SOURce[<n>]]:SWEep:SPACing": ["SOURce<n>:SWEep:SPACing", "[SOURce:]SWEep:SPACing"]},
+        {"[:SOURce[<n>]]:FREQuency:SPAN": ["SOURce<n>:FREQuency:SPAN", "[SOURce:]FREQuency:SPAN"]},
+        {
+          "[:SOURce[<n>]]:MARKer:FREQuency": ["SOURce<n>:MARKer:FREQuency", "[SOURce:]MARKer:FREQuency"]
+        },
+        {"[:SOURce[<n>]]:MARKer[:STATe]": ["SOURce<n>:MARKer[:STATe]", "[SOURce:]MARKer[:STATe]"]},
         {"[:SOURce[<n>]]:SWEep:STEP": ["SOURce<n>:SWEep:STEP", "[SOURce:]SWEep:STEP"]},
-        {"[:SOURce[<n>]]:SWEep:TIME": ["SOURce<n>:SWEep:TIME", "[SOURce:]SWEep:TIME"]},
         {
           "[:SOURce[<n>]]:SWEep:TRIGger:SLOPe": ["SOURce<n>:SWEep:TRIGger:SLOPe", "[SOURce:]SWEep:TRIGger:SLOPe"]
-        },
-        {
-          "[:SOURce[<n>]]:SWEep:TRIGger:SOURce": ["SOURce<n>:SWEep:TRIGger:SOURce", "[SOURce:]SWEep:TRIGger:SOURce"]
         },
         {
           "[:SOURce[<n>]]:SWEep:TRIGger:TRIGOut": ["SOURce<n>:SWEep:TRIGger:TRIGOut", "[SOURce:]SWEep:TRIGger:TRIGOut"]

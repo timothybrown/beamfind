@@ -73,9 +73,11 @@ class GeneratorHooks(ABC):
         return None
 
     # untested: sdg-burst-rests
+    # untested: dg1000z-step-off-only
     def rests(self, channel: str, settings: Settings) -> str | None:
-        """What a channel that's on gives while its signal waits, in a sentence that names
-        it, or None. Each approval and the result of a turn-on say it."""
+        """What a channel that's on does beside its levels and settings, such as what it gives
+        while its signal waits, in a sentence that names it, or None. Each approval and the
+        result of a turn-on say it."""
         return None
 
     def coupling(self, ctx: SequenceContext) -> str | None:

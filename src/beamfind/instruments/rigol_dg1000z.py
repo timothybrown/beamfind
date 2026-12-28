@@ -13,13 +13,16 @@ and only an output that isn't gated reads off.
 
 It takes the nearest that it can do to what's asked, without an error, and then an offset
 can move with the amplitude (PG pp. 2-182 and 2-185). An owner's could jump while its output
-was on and its level changed. So no level goes out then."""
+was on and its level changed. So no level goes out then.
+
+It sweeps, by itself or on request. Its other modes are only read."""
 
 import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from math import radians
 from typing import Any, ClassVar, Final
 
@@ -29,14 +32,17 @@ from beamfind.generator.levels import Load, Setting, Settings, at_load, load_tex
 from beamfind.generator.types import InstrumentError
 from beamfind.instruments._two_channels import (
     ENDS,
+    MODES,
     MOVES,
     SWING,
     TwoChannelGenerator,
     TwoChannelRow,
+    with_modes,
 )
-from beamfind.instruments.base import IdentitySequence, OutputState
+from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.transports.open import Usbtmc, Vxi11
+from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
 # Seven digits and an exponent, on every page with a number. More digits pass too, but not
@@ -71,10 +77,12 @@ _OWN: Final = {
     },
 }
 _ALWAYS: Final = {"frequency", "amplitude", "offset", "high", "low", "phase"}
-_TAKES: Final = {
+_HAS: Final = {
     shape: _ALWAYS | ({*_OWN.get(shape, ())} - {"square_duty"})
     for shape in ("sine", "square", "ramp", "pulse")
 } | {"dc": {"offset"}}
+_MODES: Final = {"sweep": MODES["sweep"]}  # PG p. 2-167 for its waveforms
+_TAKES: Final = with_modes(_HAS, _MODES)
 # Each setting's catalog entry, and its argument's name there.
 _SETTINGS: Final = {
     "shape": ("source.function", "shape"),
@@ -85,16 +93,41 @@ _SETTINGS: Final = {
     "pulse_leading": ("source.pulse.rise", "rise"),
     "pulse_trailing": ("source.pulse.fall", "fall"),
     **{name: (f"source.{name}", name) for name in _ALWAYS},
+    "sweep": ("source.sweep", "state"),
+    "sweep_mode": ("source.sweep.source", "source"),
+    **{
+        f"sweep_{x}": (f"source.sweep.{x}", x)
+        for x in ("start", "stop", "time", "spacing")
+    },
 }
 _WORDS: Final = {
     "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
     | {"pulse": "PULSE", "dc": "DC"},
     "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
+    "sweep_spacing": {"linear": "LINEAR", "logarithmic": "LOGARITHMIC"},
+    "sweep_mode": {"auto": "INTERNAL", "manual": "MANUAL"},
 }
-# A new amplitude can move the offset too (PG p. 2-185).
+_SPACINGS: Final = {"LIN": "linear", "LOG": "logarithmic", "STE": "step"}
+_SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
+# What a mode can have from its last use: its name, its entry, what goes out against it, and
+# what it reads then, by which words, or as a number. A sweep can stay at its start or its
+# stop for up to 500 s, and take as long from there back to the start (PG pp. 2-163 to 2-165).
+_BY_ITSELF: Final = "source.sweep.source", {"source": "INTERNAL"}, "internal", _SOURCES
+_AS_NEW: Final = {
+    "sweep": (
+        ("sweep_source", *_BY_ITSELF),
+        *(
+            (f"sweep_{x}", f"source.sweep.{x}", {x: 0}, 0.0, None)
+            for x in ("start_hold", "hold", "return")
+        ),
+    )
+}
+# A new amplitude can move the offset too (PG p. 2-185), and a sweep's ends say which way it
+# goes.
+_ENDS: Final = ("sweep_start", "sweep_stop")
 _MOVES: Final = MOVES | {"amplitude": SWING}
-_INSTEAD: Final = {
-    "pulse_period": "Give the frequency.",
+_MOVES |= {end: MOVES[end] | {"sweep_direction"} for end in _ENDS}
+_INSTEAD: Final = TwoChannelGenerator.instead | {
     "pulse_hold": "Choose Width or Duty for a pulse at its panel: the one that's highlighted"
     " there stays when the frequency changes.",
     "pulse_delay": "Give a pulse a phase.",
@@ -105,7 +138,7 @@ _NOT_PEAKS: Final = {
     # untested: dg1000z-am-refused
     "modulation": "modulation is on, and AM may go past the levels that are shown. Turn"
     " it off with the generator's Mod key.",
-    "sweep": "a sweep is on, which Beamfind doesn't work out yet. Turn it off with the"
+    "sweep": "a sweep is on that a signal at the rear panel starts. Turn it off with the"
     " generator's Sweep key.",
     "burst": "a burst is on, which Beamfind doesn't work out yet. Turn it off with the"
     " generator's Burst key.",
@@ -128,7 +161,9 @@ _GATED = (
 @dataclass(frozen=True)
 class DG1000ZRow(TwoChannelRow):
     profile: str
+    names_modes: ClassVar[bool] = True
     levels_live: ClassVar[bool] = False
+    sweeps_down: ClassVar[bool] = True  # PG p. 2-99
     digits: ClassVar[int] = 7
     hz_near: ClassVar[float] = 6e-7
     # The rated window is cut down to 0.1 mV there, so the highest level can lie past it.
@@ -205,7 +240,10 @@ class RigolDG1000Z(TwoChannelGenerator):
     takes = _TAKES
     instead = _INSTEAD
     moves = _MOVES
-    off_only = ("shape", "polarity")
+    modes = _MODES
+    leaves = "modulation, burst and noise"
+    # untested: dg1000z-sweep-off-only
+    off_only = ("shape", "polarity", "sweep", "sweep_mode")
     not_peaks = _NOT_PEAKS
     turn_off = ""  # each of them says how
     no_peaks = _NO_PEAKS
@@ -329,8 +367,9 @@ class RigolDG1000Z(TwoChannelGenerator):
         for name in SWING & settings.keys():  # without leftovers such as 4e-17
             if settings[name] is not None:
                 settings[name] = round(settings[name], 9) + 0.0
-        for name in ("modulation", "sweep", "burst", "harmonics", "sum"):
+        for name in ("modulation", "burst", "harmonics", "sum"):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
+        settings |= self._sweep(ctx, channel)
         held = {"ON": False, "OFF": True}
         settings["range_hold"] = self._word(ctx, "source.range", held, channel)
         return settings | {"gated": self._gate(ctx, channel)}
@@ -366,6 +405,30 @@ class RigolDG1000Z(TwoChannelGenerator):
             kept = {"WIDT": "width", "DUTY": "duty"}
             settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
         return settings
+
+    def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
+        """Whether it's on, and only then its parts. Without its source or its ends, which the
+        levels hang on, it counts as unread."""
+        if not (on := self._word(ctx, "source.sweep", _SWITCH, channel)):
+            return {"sweep": on}
+        start, stop, time_s = (
+            self._number(ctx, f"source.sweep.{part}", channel)
+            for part in ("start", "stop", "time")
+        )
+        spacing = self._word(ctx, "source.sweep.spacing", _SPACINGS, channel)
+        source = self._word(ctx, "source.sweep.source", _SOURCES, channel)
+        if None in (start, stop, source):
+            return {"sweep": None}
+        return {
+            "sweep": True,
+            "sweep_start": start,
+            "sweep_stop": stop,
+            "sweep_time": time_s,
+            "sweep_spacing": spacing,
+            "sweep_direction": "down" if start > stop else "up",
+            "sweep_source": source,
+            "sweep_mode": {"internal": "auto", "manual": "manual"}.get(source),
+        }
 
     def coupling(self, ctx: SequenceContext) -> str | None:
         """PG pp. 2-22 and 2-180."""
@@ -431,11 +494,28 @@ class RigolDG1000Z(TwoChannelGenerator):
         value: Setting,
         current: Settings,
     ) -> set[str]:
-        """An owner's gave no answer for 0.35 s after a new waveform."""
+        """An owner's gave no answer for 0.35 s after a new waveform, and nobody knows it for
+        a mode. The guide doesn't say that a new waveform ends one, so Beamfind does."""
+        n = int(channel[2:])
+        for mode in [m for m in self.modes if name == "shape" and current[m]]:
+            ctx.send(f"source.{mode}", {"n": n, "state": False})
+            self.sleep(0.5)
+            now = self._word(ctx, f"source.{mode}", _SWITCH, channel)
+            self._came_back(mode, False, now)
         moved = super().write_setting(ctx, channel, name, value, current)
         # untested: dg1000z-new-waveform
-        if name == "shape":
+        # untested: dg1000z-new-mode
+        if name == "shape" or name in self.modes:
             self.sleep(0.5)
+        for what, entry, args, reads, words in _AS_NEW[name] if value is True else ():
+            if current[name] and what in current:  # what the status shows may stay
+                continue
+            read = partial(self._number, ctx, entry)
+            if words is not None:
+                read = partial(self._word, ctx, entry, words)
+            if read(channel) != reads:
+                ctx.send(entry, {"n": n, **args})
+                self._came_back(what, reads, read(channel))
         # untested: dg1000z-align-phase
         if name == "phase":  # UG p. 2-9
             ctx.note(
@@ -443,6 +523,14 @@ class RigolDG1000Z(TwoChannelGenerator):
                 " Phase at the generator."
             )
         return moved
+
+    def _came_back(self, name: str, sent: Setting, read: Setting | None) -> None:
+        """For what no call asked for, in the class's words."""
+        if read != sent:
+            raise ToolError(
+                f"{name} did not read back as requested. Sent {sent!r}, read {read!r}."
+                f" Check {self.unit.name}_status."
+            )
 
     # untested: dg1000z-level-steps
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
@@ -477,7 +565,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         """Which of high and low can go out first, how far apart they get at most in between,
         and the most Vpp there."""
         row, load = self._row, settings["load"]
-        both = {settings["frequency"], changes.get("frequency", settings["frequency"])}
+        both = {self.highest(settings), self.highest(settings | changes)}
         most = at_load(row, max(row.step(hz)[1] for hz in both), "high_z", load)
         between = {"high": changes["high"] - settings["low"]}
         between["low"] = settings["high"] - changes["low"]
@@ -488,6 +576,29 @@ class RigolDG1000Z(TwoChannelGenerator):
     def first_end(self, changes: dict[str, Setting], settings: Settings) -> str | None:
         ways = [] if settings["low"] is None else self._ways(changes, settings)[0]
         return ways[0] if len(ways) == 1 else None
+
+    def _sides(self, settings: Settings) -> list[set[bool]]:
+        """For each of the row's steps, on which side of it the signal's frequency is. If it's
+        on both, the signal passes that step again and again."""
+        ends = _ENDS if settings["sweep"] else ("frequency",)
+        known = [hz for hz in map(settings.get, ends) if hz is not None]
+        return [{hz > step for hz in known} for step, _ in self._row.steps]
+
+    # untested: dg1000z-step-off-only
+    def rests(self, channel: str, settings: Settings) -> str | None:
+        sides = zip(self._row.steps, self._sides(settings))
+        passed = [f"{step / 1e6:g} MHz" for (step, _), on in sides if len(on) > 1]
+        if not passed:
+            return None
+        return (
+            f"On its way {channel} passes {listed(passed)}, where this generator's output may"
+            " jump for a moment."
+        )
+
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        """PG p. 2-169. Without its output on, the generator ignores it."""
+        self.waiting(channel, self._sweep(ctx, channel))
+        ctx.send("source.sweep.trigger", {"n": int(channel[2:])})
 
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
@@ -512,15 +623,18 @@ class RigolDG1000Z(TwoChannelGenerator):
                 f" way to -5 V. Turn {channel} off, set it, and turn it on again, or leave"
                 " that out to change the rest."
             )
+        if (problem := super().live_problem(channel, changes, settings)) is not None:
+            return problem
         # untested: dg1000z-step-off-only
-        old, new = settings.get("frequency"), changes.get("frequency")
-        steps = [hz for hz, _ in self._row.steps] if None not in (old, new) else []
-        if past := [hz for hz in steps if (old > hz) != (new > hz)]:
+        # A signal that passes one anyway was approved with that.
+        steps = [hz for hz, _ in self._row.steps]
+        sides = zip(steps, self._sides(settings), self._sides(settings | changes))
+        if past := [hz for hz, was, now in sides if now != was and len(was) == 1]:
             return (
                 f"Going past {past[0] / 1e6:g} MHz can make this generator's output jump."
                 f" Turn {channel} off, set it, and turn it on again."
             )
-        return super().live_problem(channel, changes, settings)
+        return None
 
     # The front and the rear panel
 

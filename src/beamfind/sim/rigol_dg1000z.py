@@ -4,8 +4,9 @@ measured on a DG1022Z. Nobody on the project has one.
 It's the Siglent's simulator (``sim/siglent_sdg.py``) with Rigol's commands and answers, and
 with what makes this one hard to drive:
 
-- **A new waveform keeps it busy for 0.35 s.** A question gets no answer then, and a setting
-  is lost, as behind any other setting. An ON or OFF acts.
+- **A new waveform keeps it busy for 0.35 s,** and so does a sweep that's switched on or off.
+  A question gets no answer then, and a setting is lost, as behind any other setting. An ON
+  or OFF acts.
 - **An ON within 0.5 s after a setting brings the old signal** until that time is over, while
   every answer already gives the new one.
 - **A new range** drops the signal of an output that's on for 40 ms.
@@ -56,6 +57,11 @@ _WAVES |= {"SQUARE": "SQUARE", "PULSE": "PULSE"}
 _LACKS = {"DC": ("frequency", "AMP", "phase"), "NOISE": ("frequency", "phase")}
 _COUPLED = {"FREQ": "frequency", "PHASE": "phase", "AMPL": "amplitude"}
 _NUMBERS = ("frequency", "phase", "duty", "symmetry", "width", "rise", "fall")
+_NUMBERS += ("sweep_start", "sweep_stop", "sweep_time")
+_WAITS = ("sweep_hold", "sweep_start_hold", "sweep_return")
+# Its short word for each spacing and source of a sweep, however it's spelled.
+_SPACINGS = {w[:n]: w[:3] for w in ("LINEAR", "LOGARITHMIC", "STEP") for n in (3, 99)}
+_SOURCES = {w[:n]: w[:3] for w in ("INTERNAL", "EXTERNAL", "MANUAL") for n in (3, 99)}
 
 _OUT, _SOUR = ":OUTPut[<n>]", "[:SOURce[<n>]]"
 _VOLT = f"{_SOUR}:VOLTage[:LEVel][:IMMediate]"
@@ -91,6 +97,15 @@ _COMMANDS = {
     "summed": f"{_SOUR}:SUM[:STATe]",
     "MOD": f"{_SOUR}:MOD[:STATe]",
     "SWE": f"{_SOUR}:SWEep:STATe",
+    "sweep_start": f"{_SOUR}:FREQuency:STARt",
+    "sweep_stop": f"{_SOUR}:FREQuency:STOP",
+    "sweep_time": f"{_SOUR}:SWEep:TIME",
+    "sweep_spacing": f"{_SOUR}:SWEep:SPACing",
+    "sweep_source": f"{_SOUR}:SWEep:TRIGger:SOURce",
+    "sweep_hold": f"{_SOUR}:SWEep:HTIMe[:STOP]",
+    "sweep_start_hold": f"{_SOUR}:SWEep:HTIMe:STARt",
+    "sweep_return": f"{_SOUR}:SWEep:RTIMe",
+    "sweeps": f"{_SOUR}:SWEep:TRIGger[:IMMediate]",
     "BURS": f"{_SOUR}:BURSt[:STATe]",
     "harmonics": f"{_SOUR}:HARMonic[:STATe]",
 }
@@ -115,6 +130,17 @@ class RigolChannel(Channel):
     gate: bool = False
     negative: bool = False
     summed: bool = False
+    sweep_start: float = 100.0
+    sweep_stop: float = 1000.0
+    sweep_spacing: str = "LIN"
+    sweep_hold: float = 0.0
+    sweep_start_hold: float = 0.0
+    sweep_return: float = 0.0
+
+    @property
+    def highest(self) -> float:
+        swept = max(self.sweep_start, self.sweep_stop)
+        return swept if self.mode == "SWE" else self.frequency
 
 
 def _shown(value: str | float | bool | None) -> str:
@@ -191,7 +217,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
 
     def _reply(self, text: str) -> str | None:
         key, name = self._spelt(text.removesuffix("?"))
-        if key is None:
+        if key in (None, "sweeps"):
             self.errors.append(UNDEFINED)
             return None
         if key == "error":
@@ -244,7 +270,7 @@ class SimRigolDG1000Z(SimSiglentSDG):
         if not runs:
             self.errors.append(UNDEFINED)
             return 0.0
-        if key == "shape":
+        if key in ("shape", "SWE"):
             self._busy_until = self.clock() + runs
         self._change("remote", name, **vars(after))
         return runs
@@ -263,9 +289,23 @@ class SimRigolDG1000Z(SimSiglentSDG):
             channel.unit = value
         elif key == "shape" and value in _WAVES:
             channel.shape = _WAVES[value]
+        elif key == "SWE" and value in ("ON", "1", "OFF", "0"):
+            if value in ("ON", "1"):
+                swept = channel.shape not in ("PULSE", "DC", "NOISE")
+                swept = swept and not channel.harmonics
+                channel.mode = "SWE" if swept else channel.mode
+            elif channel.mode == "SWE":
+                channel.mode = None
+        elif key == "sweep_spacing" and value in _SPACINGS:
+            channel.sweep_spacing = _SPACINGS[value]
+        elif key == "sweep_source" and value in _SOURCES:
+            channel.sweep_source = _SOURCES[value]
+        elif key == "sweeps" and not value:
+            waits = channel.mode == "SWE" and channel.sweep_source == "MAN"
+            channel.sweeps += channel.on and waits
         elif number is None:
             return None
-        elif key in _NUMBERS:
+        elif key in (*_NUMBERS, *_WAITS):
             if key == "frequency" and channel.hold == "DUTY":
                 top = self.models[self.model].top(channel.shape)
                 channel.width *= channel.frequency / _clip(number, 1e-6, top)
@@ -280,16 +320,23 @@ class SimRigolDG1000Z(SimSiglentSDG):
         else:
             return None
         self._fit(channel)
-        return NEW_WAVE_S if key == "shape" else SETTING_S
+        return NEW_WAVE_S if key in ("shape", "SWE") else SETTING_S
 
     def _fit(self, channel: Channel) -> None:
         amplitude, offset = channel.amplitude, channel.offset
         channel.phase = _clip(channel.phase, 0, 360)
+        ends = channel.sweep_start, channel.sweep_stop
         super()._fit(channel)
+        # A sweep may go down here.
+        most = self.models[self.model].top(channel.shape)
+        channel.sweep_start, channel.sweep_stop = (_clip(hz, 1e-6, most) for hz in ends)
+        channel.sweep_time = _clip(channel.sweep_time, 0.001, 500)
+        for name in _WAITS:
+            setattr(channel, name, _clip(getattr(channel, name), 0, 500))
         # Here the amplitude goes first. An offset that no longer fits goes to the upper
         # limit, one below zero too.
         steps = 20.0, 10.0, 5.0
-        top = steps[(channel.frequency > 10e6) + (channel.frequency > 30e6)]
+        top = steps[(channel.highest > 10e6) + (channel.highest > 30e6)]
         channel.amplitude = min(amplitude, top)
         most = self._peak(channel) - channel.amplitude / 2
         channel.offset = offset if abs(offset) <= most + 1e-9 else most

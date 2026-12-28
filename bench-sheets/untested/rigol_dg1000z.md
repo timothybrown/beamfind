@@ -32,10 +32,10 @@
 
 ## dg1000z-step-off-only
 
-- **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz. Beamfind refuses one that goes past either, and says to turn the channel off.
+- **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz, and so has a sweep. Beamfind refuses one that goes past either, and says to turn the channel off. A sweep that passes one from the start is allowed. Each approval and the turn-on's result say that the output may jump there.
 - **What isn't known:** Whether the generator changes its range there. The most that it gives halves at both (UG p. 5-3), and a range change made one owner's output drop out, and once go to −10 V. Nobody has said that a new frequency does that.
 - **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp from 9 to 11 MHz and back. No step yet for 30 MHz, which takes a DG1062Z.
-- **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`, and the half sentence off the page.
+- **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`, the sentence out of `rests`, and the half sentence off the page.
 
 ## dg1000z-am-refused
 
@@ -50,6 +50,27 @@
 - **What isn't known:** How long the generator stays silent. One owner's DG1022Z gave no answer for 0.35 s. A question in that time costs the connection.
 - **What settles it:** No step yet. Steps 3 and 4 of the sheet only show whether half a second is enough. It takes a small program, with both outputs off: a new waveform, then a question after 0, 0.1, 0.2 and 0.4 s, for each of the five waveforms.
 - **If it turns out fine:** Shorten the wait in `write_setting`.
+
+## dg1000z-new-mode
+
+- **What we do:** After a sweep is switched on or off, Beamfind waits half a second before it asks anything.
+- **What isn't known:** Whether the generator stays silent then, as one owner's DG1022Z did for 0.35 s after a new waveform. A question in that time costs the connection.
+- **What settles it:** No step yet. It takes the small program for `dg1000z-new-waveform`, with `:SOUR1:SWE:STAT ON` and `OFF` in place of the waveforms.
+- **If it turns out fine:** Shorten the wait for a mode in `write_setting`, or take it out.
+
+## dg1000z-sweep-peaks
+
+- **What we do:** With a sweep on, the peaks count as those of the plain signal.
+- **What isn't known:** How much they change in a wide sweep. By Rigol's guide the amplitude may change then, and it doesn't say how much (PG p. 2-99). The user's guide only has a flatness for the generator as a whole: ±0.1 dB up to 10 MHz and ±0.2 dB up to 60 MHz, about 1 and 2 % (UG p. 5-3). Nor do we know what the output gives while a sweep waits for its trigger.
+- **What settles it:** No step yet. It takes a scope on CH1, and a sweep from 100 Hz to 20 MHz with 1 Vpp: how high does it go at the start, in the middle and at the end, and how much while it waits?
+- **If it turns out fine:** Take the point off the page. If the signal goes further past its levels than the flatness, let `peaks_unknown` name the sweep again.
+
+## dg1000z-sweep-off-only
+
+- **What we do:** The sweep's switch, and whether it waits for a trigger, change only while the channel is off. A sweep that's on goes off before a new waveform goes out, since the guide doesn't say that the waveform ends it.
+- **What isn't known:** What comes out as they change. The sweep comes on with the settings that it had last, which nobody has approved. No level is among them.
+- **What settles it:** No step yet. At the panel, with the scope waiting for more than the level that's set: the Sweep key on and off, ten times. Then a new waveform while it's on: does the key stay lit?
+- **If it turns out fine:** Take `sweep_mode` out of `off_only`. The switch stays there. If a new waveform ends the sweep, take the OFF out of `write_setting`.
 
 ## dg1000z-level-steps
 

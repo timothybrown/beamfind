@@ -121,10 +121,27 @@ untested: dg1000z-gated-unknown
 The amplifier: :PA? gives ON or OFF (PG p. 2-64). Guess: without a PA1011 there's no answer.
 What it makes of the signal isn't modelled. Not yet settled on the bench.
 
-Modes, harmonics and SUM: a modulation, a sweep, a burst, harmonics and SUM are set at the
-panel only, and the question for each gives ON or OFF (PG pp. 2-86, 2-113, 2-152, 2-162 and
-2-167). Guess: a new waveform doesn't end them, and nothing else shows them. What they make of
-the signal isn't modelled, but at_socket has them too. Not yet settled on the bench.
+Modes, harmonics and SUM: a modulation, a burst, harmonics and SUM are set at the panel only,
+and the question for each gives ON or OFF (PG pp. 2-86, 2-113, 2-152 and 2-162). Guess: a new
+waveform doesn't end them, and nothing else shows them. What they make of the signal isn't
+modelled, but at_socket has them too. Not yet settled on the bench.
+
+A sweep: its switch ends a modulation or a burst, and does nothing with harmonics on or for a
+pulse, DC or noise (PG p. 2-167). It has a start and a stop, in either order (PG p. 2-99), 1 ms
+to 500 s of time (PG p. 2-169), and up to 500 s at the start, at the stop and on the way back
+(PG pp. 2-163 to 2-165). By the factory that's 100 Hz to 1 kHz in 1 s, linear, by itself. The
+answers are LIN, LOG or STE, and INT, EXT or MAN (PG pp. 2-166 and 2-171). Guess: they can be
+set while it's off, all of them stay as they are until somebody changes them, a new waveform
+doesn't end it, and the plain frequency stays as it was. The levels go by its higher end. What
+the output does as it passes a step isn't modelled. Not yet settled on the bench.
+untested: dg1000z-sweep-peaks
+
+A sweep that's switched on or off: guess: it gives no answer for 0.35 s then, as after a new
+waveform. Nobody has said so. Not yet settled on the bench.
+untested: dg1000z-new-mode
+
+A trigger: it starts one sweep if the source is MANual and the output is on, and is ignored
+otherwise (PG p. 2-169). Guess: without an error. Not yet settled on the bench.
 
 Tracking: CH2 takes over CH1's settings, and then what changes there, all but the switch (PG p.
 2-180). The answer is ON, OFF or INVERTED, for both channels. That CH2's signal is turned over
