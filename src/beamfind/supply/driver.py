@@ -1309,14 +1309,16 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 error = ToolError(f"{what}. {stopped}", unit=unit, next_step=way)
                 return FailedRaise(error)
             result = self._read_after(ctx, change, [after])
-            result.notes.extend([*notes, *self._sooner(output)])
+            result.notes.extend([*notes, *self._sooner(output, change.plan.deadline)])
             return result
 
-    def _sooner(self, output: str) -> list[str]:
-        """After a live change: whose timer turns this output off before its own does."""
-        timers = filter(None, map(self.timer.earliest, self._alike(output)))
+    def _sooner(self, output: str, own: float | None) -> list[str]:
+        """After a live change: whose timer turns this output off before the new deadline of
+        its ``own`` does, or None for never. Its old timer still stands here."""
+        others = [o for o in self._alike(output) if o != output]
+        timers = filter(None, map(self.timer.earliest, others))
         first = min(timers, key=lambda timer: timer.deadline, default=None)
-        if first is None or first.channel == output:
+        if first is None or (own is not None and own <= first.deadline):
             return []
         when = _clock_text(first.deadline_wall)
         return [

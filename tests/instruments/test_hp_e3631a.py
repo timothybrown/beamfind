@@ -2,6 +2,7 @@
 adapter and on a serial line. The supply check judges every test, from a log in its own words (``hp_e3631a_log``)."""
 
 import random
+from collections import deque
 
 import pytest
 
@@ -46,8 +47,13 @@ async def test_what_turns_one_off_turns_all_off_and_ends_their_timers(
     async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
         await r.set_up(**LEVELS)
         await r.turn_on()
-        found = await r.call("psu_set_live", **NOW, timer_s=300.0, amps=0.4)
-        assert "P6V's timer ends first" in found.text, found.text
+        for timer_s, amps in (("none", 0.9), (300.0, 0.8)):
+            now = {
+                "channel": "P6V",
+                "expect_before": {"volts": 5.0, "amps": amps + 0.1},
+            }
+            found = await r.call("psu_set_live", **now, timer_s=timer_s, amps=amps)
+            assert "P25V's timer ends first" in found.text, found.text
 
         def pending():
             return [name for name in NAMES if r.driver.timer.pending_op(name)]
@@ -100,7 +106,9 @@ async def test_one_answer_of_the_switch_counts_for_every_output(
 async def test_a_setting_goes_to_its_output_and_n25vs_with_a_minus(
     tmp_path, monkeypatch
 ):
-    async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
+    old = deque([(0.0, b"0\n")])  # from before Beamfind started
+    async with hp_e3631a_rig(tmp_path, monkeypatch, _replies=old) as r:
+        assert r.driver.row is not None
         r.behind, r.act = ["INSTrument P25V"], lambda: r.sim.knob("P6V")
         found = await r.call("psu_configure", channel="P25V", volts=5)
         assert "didn't say that P25V is selected" in found.text, found.text
@@ -137,6 +145,7 @@ async def test_a_setting_goes_to_its_output_and_n25vs_with_a_minus(
         (["INST N25V", "VOLT:TRIG -12", "CURR:TRIG 0.5"], None),
         (["INST N25V", "VOLT:TRIG -12", "CURR:TRIG 0.8"], "take N25V to -12 V, 0.8 A"),
         (["INST P25V", "VOLT:TRIG 15"], "take P25V to 15 V, 1 A"),
+        (["INST N25V", "CURR:TRIG 0.8"], "take N25V to -12 V, 0.8 A"),
         (["OUTP:TRAC ON"], "Tracking of P25V and N25V (its Track key) is on"),
     ],
 )
@@ -144,6 +153,8 @@ async def test_what_could_move_an_output_blocks_a_turn_on(
     tmp_path, monkeypatch, stored, says
 ):
     async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
+        # On the easier side no level is stored after a power-on. Then the amps can be alone.
+        r.sim.wakes_stored = stored[1:] != ["CURR:TRIG 0.8"]
         r.sim.power_cycle()
         await r.set_up(**LEVELS)
         for text in stored:

@@ -142,7 +142,9 @@ class E3631ALog(HPLog):
         if word == "*IDN?":  # the check drops an A at the end of a model
             return answer.replace(",E3631A,", ",E3631AA,")
         switch = {"1": "ON", "0": "OFF"}.get(answer, answer)
-        if self._place == 2 and re.fullmatch(r"\d{4}\.\d", answer):
+        if self._place == 2:  # whatever else came there, a 0 too, is no answer
+            if not re.fullmatch(r"\d{4}\.\d", answer):
+                return f"no version: {answer}"
             return "ON" if self._took["before"]["channels"]["CH2"]["output"] else "OFF"
         if word.startswith(":OUTPut?"):
             return switch
@@ -227,8 +229,10 @@ class E3631ALog(HPLog):
             held = {"channel": channel, "output": now.output, "steps": steps, **never}
             held |= {"volts": abs(pair[0]), "amps": pair[1], "tripped": frozenset()}
             channels[channel] = held
-            to = tuple(self.sim.pending[which].get(name) for which in ("volts", "amps"))
-            stored |= to[0] not in (None, 0) and to != pair
+            # Where no level is stored, a trigger leaves what's set (pp. 97, 98).
+            stores = self.sim.pending["volts"], self.sim.pending["amps"]
+            to = tuple(s.get(name, now) for s, now in zip(stores, pair, strict=True))
+            stored |= to[0] != 0 and to != pair
         reaches = sent == "OUTPut ON" or now.selected != "P6V"
         lines = ["D0"] * (now.tracking and reaches)
         lines += ["D1"] * (stored and sent == "OUTPut ON")

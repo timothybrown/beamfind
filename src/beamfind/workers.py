@@ -1338,7 +1338,7 @@ class SequenceContext:
         self._in_flight = None
         self._audit(LISTENED, heard, [])
         if not named:
-            worker._observe_identity(self, heard.decode("latin-1"))
+            self._query_reply(IDN_ENTRY, heard)
         return heard
 
     def prove_adapter(self) -> None:
