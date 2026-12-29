@@ -421,6 +421,8 @@ class DigitalScope(ScopeDriver):
     # Whether the acquisition mode decides which record lengths the scope can have.
     mode_limits_length: ClassVar[bool] = False
     models: ClassVar[tuple[ScopeModelRow, ...]]
+    # Whether the probe ratio is a voltage probe's alone, so that amps don't go by it.
+    ratio_for_volts_alone: ClassVar[bool] = False
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
 
     @classmethod

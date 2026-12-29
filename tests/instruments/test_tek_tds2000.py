@@ -181,10 +181,12 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         ({"trigger": {"holdoff_s": 100e-9}}, "from 5e-07 to 10 s"),
         ({"acquisition": {"averages": 10}}, "one of 4, 16, 64, 128"),
         ({"trigger": {"level_v": 0.1}}, "The source is ext"),
+        ({"channels": {"CH2": {"volts_per_div": 1}}}, "CH2 is set to A"),
+        ({"trigger": {"source": "CH2", "level_v": 0.1}}, "CH2 is set to A"),
     ],
 )
 async def test_what_it_cant_have_is_refused_before_any_change(bench, args, why):
-    source = panel(TRIGger_MAIn_EDGE_SOUrce="EXT")
+    source = panel(TRIGger_MAIn_EDGE_SOUrce="EXT", CH2_YUNit='"A"')
     async with bench(source, model="TDS 2012C") as (call, sim, _):
         before = dict(sim.settings)
         with_more = args | {

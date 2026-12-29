@@ -220,6 +220,7 @@ class TekTDS2000(TekTDSScope):
     model = "tek_tds2000"
     reached_by = (Usbtmc(),)
     models = _ROWS
+    ratio_for_volts_alone = True  # a current probe has CURRENTPRObe (PM p. 2-53)
     vid = "0699"
     catalog_file = "tek_tds2000.json"
     transfer_command = "WFMPre?"
@@ -301,6 +302,9 @@ class TekTDS2000(TekTDSScope):
             inverted=_on_off(self._q(ctx, "channel.invert", n)),
             unit=unit,
         )
+
+    def channel_unit(self, ctx: SequenceContext, ch: str) -> str | None:
+        return self._unit(ctx, self._channel(ctx, ch))
 
     def _unit(self, ctx: SequenceContext, n: int) -> str | None:
         """With "A" the channel shows amps (PM p. 2-57). Its scale and trigger level would

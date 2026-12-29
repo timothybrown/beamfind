@@ -546,7 +546,8 @@ def _check_live(
     """Check every dependency before writing even the first channel."""
     for ch, change in args.channels.items():
         ratio, scale = change.probe_ratio, change.volts_per_div
-        if (ratio, scale, change.offset_v) != (None, None, None):
+        counts = None if driver.ratio_for_volts_alone else ratio
+        if (counts, scale, change.offset_v) != (None, None, None):
             _check_volts(driver, ctx, ch)
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
