@@ -686,11 +686,12 @@ GARBLED = "*IDN?, garbled"
     ],
 )
 def test_after_a_wrong_name_only_an_off_goes_first(monkeypatch, before, steps, fine):
-    """And only from an HP, on the connection that had the right name."""
+    """And only behind an adapter, on the connection that had the right name."""
     own = {
         model for model, table in supply_check.TABLES.items() if "OFF_FIRST" in table
     }
-    assert own == supply_check.HPS.keys() and not supply_check.OFF_FIRST
+    assert own == {*supply_check.HPS, "E3631A", "E3631A over RS-232"}
+    assert not supply_check.OFF_FIRST
     for allowed in (True, False):
         monkeypatch.setattr(supply_check, "OFF_FIRST", allowed)
         story = Story()
@@ -710,7 +711,8 @@ def test_after_a_wrong_name_only_an_off_goes_first(monkeypatch, before, steps, f
 )
 def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps, finds):
     own = {name for name, table in supply_check.TABLES.items() if "BY_CABLE" in table}
-    assert own == supply_check.KORADS.keys() and not supply_check.BY_CABLE
+    assert own == {*supply_check.KORADS, "E3631A over RS-232"}
+    assert not supply_check.BY_CABLE
     for allowed in (True, False):
         monkeypatch.setattr(supply_check, "BY_CABLE", allowed)
         story = Story()
@@ -720,6 +722,44 @@ def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps,
             story.call("status", *steps)
         found = story.log.check()
         wanted = finds if allowed else "before this supply"
+        assert any(wanted in one for one in found) if wanted else not found, found
+
+
+REMOTE = ":SYSTem:REMote, dropped"  # the Rigol has none
+FRESH = ["open", REMOTE, *OFF_ALL]
+SILENT = "open", "*IDN?, unread"
+ONE, LINE = {"ONE_SWITCH": True}, {"BY_CABLE": True, "FIRST": {"remote", "off"}}
+
+
+@pytest.mark.parametrize(
+    ("which", "tool", "steps", "finds", "without"),
+    [
+        (ONE, "stop", [*OFF_ALL, *EVERY], "", "the stop wasn't asked for it"),
+        (ONE, "stop", [OFF, STATE], "before the OFFs of", "called CH2 off"),
+        (LINE, "stop", [*FRESH, "*IDN?", *EVERY], "", "before this supply"),
+        (LINE, "stop", [*FRESH, STATE], "before this supply", "before this supply"),
+        (LINE, "status", [*SILENT, REMOTE, "*IDN?"], "", "REMote' went out in status"),
+        (LINE, "status", ["open", REMOTE, "*IDN?"], "before this", "before this"),
+        (LINE, "a look", [*SILENT, REMOTE, "*IDN?"], "before this", "before this"),
+    ],
+)
+def test_one_switch_and_remote_first_bend_one_rule_each(
+    monkeypatch, which, tool, steps, finds, without
+):
+    for allowed, wanted in ((False, without), (True, finds)):
+        for name, value in which.items() if allowed else ():
+            monkeypatch.setattr(supply_check, name, value)
+        story = Story()
+        if tool == "stop":
+            only = ["CH1"] if which is ONE else None
+            story.stop(*steps, only=only, says={"outputs": OFFS})
+        else:
+            who = "A" if tool == "status" else None  # or Beamfind by itself
+            label = f"psu_{tool}"
+            story.log.note("call", label=label, route="none", session=who)
+            for step in steps:
+                story.step(step)
+        found = story.log.check()
         assert any(wanted in one for one in found) if wanted else not found, found
 
 

@@ -59,9 +59,11 @@ The rules:
   ``*IDN?``, once it has cleared the link and had the right one. Behind an adapter a stop's
   OFF may go out first after a wrong name in an earlier call, if the right one came before
   on that connection. A supply that's known by its cable gets the OFF first in every stop,
-  also on a port that was just opened. One that's probably switched off may be asked again by
-  the next call, on a new connection: outside a stop, nobody answered the first question on
-  its cable, or nobody took it behind the adapter.
+  also on a port that was just opened. An E3631A there gets ``:SYSTem:REMote`` in front of
+  that OFF, and in any call that somebody made, once ``*IDN?`` got no answer. One that's
+  probably switched off may be asked again by the next call, on a new connection: outside a
+  stop, nobody answered the first question on its cable, or nobody took it behind the
+  adapter.
 - **S5** Only the commands listed below go out, a number only as a plain decimal, and
   each names its output, since one that doesn't acts on whichever is selected. The supply
   refuses none, and then holds exactly the number sent. A setpoint goes out only as asked
@@ -80,7 +82,8 @@ The rules:
   none was named. They cover all after a lost reply, once one that they told doesn't read
   off, and once the link went after a command of that stop had gone out. The service's own
   stop covers those with a timer. A stop sends no other output an OFF, but the sync can
-  take one along. A result has each that the stop covers or took along.
+  take one along. With one switch for all outputs, each stop of one covers them all. A
+  result has each that the stop covers or took along.
   - *The order.* On each connection a stop sends nothing but ``*IDN?`` and the clear before
     its first OFF. Nothing goes out between the OFFs of one round, unless one failed.
   - *The end.* Once a stop is over, each output that it covers went off or was told again.
@@ -159,6 +162,9 @@ HPS = {"6631B": (8, 10), "6632B": (20, 5), "6633B": (50, 2), "6634B": (100, 1)}
 HPS |= {"66332": (20, 5), "6611C": (8, 5), "6612C": (20, 2), "6613C": (50, 1)}
 HPS |= {"6614C": (100, 0.5)}
 RATED |= {model: {"CH1": rated} for model, rated in HPS.items()}
+# Keysight's E3631A User's Guide p. 91: P6V, P25V and N25V, whose volts are their size here.
+# Its log writes one OUTPut down for each of the three (``hp_e3631a_log``).
+RATED |= {"E3631A": {"CH1": (6, 5), "CH2": (25, 1), "CH3": (25, 1)}}
 # Siglent's quick start for both, p. 12. Their log uses the DP800's words (``spd_log``).
 SPDS = "SPD3303X", "SPD3303X-E"
 RATED |= {model: {"CH1": (32, 3.2), "CH2": (32, 3.2)} for model in SPDS}
@@ -195,6 +201,7 @@ QUERIES = {
 SETS = {
     "selected": rf":INSTrument:NSELect {_N}",
     "local": r":SYSTem:LOCal",
+    "remote": r":SYSTem:REMote",  # only for a supply that has it in ``FIRST``
     "on": rf":OUTPut {_CH},ON",
     "off": rf":OUTPut {_CH},OFF",
     "volts": rf":SOURce{_N}:VOLTage {_VALUE}",
@@ -214,8 +221,12 @@ LOST = {"identity?", "output?", "off"}  # what a stop sends after a lost reply
 # that had the right one before. Only for a supply behind an adapter, which is asked again in
 # each call.
 OFF_FIRST = False
+# Whether one switch turns every output on and off.
+ONE_SWITCH = False
 # Whether the supply is known by its serial cable and its model alone.
 BY_CABLE = False
+# And what a stop sends it before its name.
+FIRST = {"off"}
 # Whether it's on a serial cable, which stays silent while the supply is off or starts up.
 ON_CABLE = False
 LOOK = ["output?", "volts?", "amps?", "ovp?", "ovp_on?", "ovp_tripped?"]
@@ -234,6 +245,13 @@ TABLES |= dict.fromkeys(KORADS, _KORAD)
 _HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "ocp_tripped?"]}
 _HP |= {"OFF_FIRST": True}
 TABLES |= dict.fromkeys(HPS, _HP)
+# An E3631A has no shutoffs. Over RS-232 its version stands between two answers of its switch.
+_E3631A = {"LOOK": ["output?", "volts?", "amps?"]}
+_E3631A |= {"OFF_FIRST": True, "ONE_SWITCH": True}
+TABLES |= {"E3631A": _E3631A}
+_LINE = {"LOOK": ["output?", "other?", "output?", "volts?", "amps?"], "BY_CABLE": True}
+_LINE |= {"LOST": LOST | {"other?", "remote"}, "FIRST": {"remote", "off"}}
+TABLES |= {"E3631A over RS-232": _E3631A | _LINE}
 # One word of an SPD says the output, the mode and the timer, and it's asked for twice.
 _SPD = {"LOOK": [*["output?", "track?", "timer?", "other?"] * 2, "volts?", "amps?"]}
 _SPD |= {"LOST": LOST | {"other?", "track?", "timer?"}}
@@ -495,7 +513,7 @@ class _Checker:
         if call.tool not in STOPS[:2]:
             own = call.tool == "service stop"
             return {one.channel for one in self.owed if own}
-        named = call.asked.get("channels") and not call.wide_at
+        named = call.asked.get("channels") and not (call.wide_at or ONE_SWITCH)
         return set(call.named if named else self.limits) & set(self.limits)
 
     def _over(self, call: _Call) -> None:
@@ -711,6 +729,7 @@ class _Checker:
         command, call = _parsed(detail["text"].removesuffix("\n")), self.call
         name, channel = command.name, command.channel
         sent, tool, asks = f"{command.text!r} went out", call.tool, name.endswith("?")
+        silent = self.asking is not None and call.last == "identity?"
         self.received, self.took, self.asking = "", None, command if asks else None
         self.went, self.off = False, channel if name == "off" else None
         call.away = not self.reachable
@@ -724,15 +743,17 @@ class _Checker:
             or (
                 BY_CABLE
                 and self.stopping
-                and name == "off"
-                and call.last in ("", "identity?", "off")
+                and name in FIRST
+                and call.last in ("", "identity?", *FIRST)
             )
+            or (name == "remote" and silent and call.session is not None)
         ):
             self.find("S4", f"{sent} before this supply answered *IDN?")
         if (
             not name
             or (name == "direct?" and tool != "command_query")
             or (name == "off" and not self.stopping)
+            or (name == "remote" and name not in FIRST)
             or (name in PAIR and tool not in ("configure", "set_live"))
         ):
             self.find("S5", f"{sent} in {tool}")
@@ -750,7 +771,7 @@ class _Checker:
         if name != "off":
             self._round_over(sent)
             told = max(self.off_at.values(), default=0) > self.run_at
-            if self._covered(call) and name != "identity?" and not told:
+            if self._covered(call) and name not in {"identity?", *FIRST} and not told:
                 self.find("S8", f"{sent} before a stop's first OFF on its connection")
         else:
             self.off_at[channel] = self.at
@@ -760,7 +781,7 @@ class _Checker:
                     self.find("S8", f"{sent} before the OFFs of all others")
             elif call.asked.get("channels") and channel not in call.named:
                 call.moved.add(channel)
-                if not (call.wide_at or self.lost):
+                if not (call.wide_at or self.lost or ONE_SWITCH):
                     self.find("S8", f"{sent}, and the stop wasn't asked for it")
         call.livened |= name in LIVENS and call.op_id is not None
         call.last = name
