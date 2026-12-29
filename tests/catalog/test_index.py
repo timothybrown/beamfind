@@ -46,6 +46,7 @@ INDEXED = [
     "owon_oel",
     "rigol_dp800",
     "hp3456a",
+    "hp3478a",
     "hp5335a",
     "keithley197",
     "keithley195",

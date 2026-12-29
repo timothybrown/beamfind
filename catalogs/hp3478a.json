@@ -1,0 +1,455 @@
+{
+  "model": "hp3478a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "03478-90000",
+  "notes": "<unit>_measure sends these codes, all settings in one message. None goes out by itself as a direct command. <unit>_read takes a reading and sends no setting. A device clear isn't sent either: it runs the self-test and resets every setting.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "10.14",
+      "group": "IEEE 488.2",
+      "description": "Reads the maker, model, serial and firmware of the network adapter. The meter has no such command.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it goes to the adapter, not to the meter: use <unit>_status",
+        "verified_by_profile": {"hp3478a": {"*IDN?": "2026-12-24 a VXI-11 adapter, asked at inst0"}}
+      }
+    },
+    {
+      "id": "status.binary",
+      "header": "B",
+      "page": "61",
+      "group": "Miscellaneous",
+      "description": "Asks for the status: five bytes with the function, range and digits, the trigger and the switches, the mask for service requests, the errors and a DAC value. It changes no setting, but it clears the errors and takes the place of a reading that waits, and the meter goes to remote.",
+      "pattern": "B",
+      "query": {
+        "wire": "B",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "max_bytes": 64,
+        "deadline_s": 5.0,
+        "internal": "only the driver sends it: use <unit>_status",
+        "manual_by_profile": {"hp3478a": ["B"]}
+      }
+    },
+    {
+      "id": "code.f1",
+      "header": "F1",
+      "page": "59",
+      "group": "Function",
+      "description": "DC volts.",
+      "pattern": "F1",
+      "set": {
+        "wire": "F1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F1"]}
+      }
+    },
+    {
+      "id": "code.f2",
+      "header": "F2",
+      "page": "59",
+      "group": "Function",
+      "description": "AC volts.",
+      "pattern": "F2",
+      "set": {
+        "wire": "F2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F2"]}
+      }
+    },
+    {
+      "id": "code.f3",
+      "header": "F3",
+      "page": "59",
+      "group": "Function",
+      "description": "Resistance with 2 wires.",
+      "pattern": "F3",
+      "set": {
+        "wire": "F3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F3"]}
+      }
+    },
+    {
+      "id": "code.f4",
+      "header": "F4",
+      "page": "59",
+      "group": "Function",
+      "description": "Resistance with 4 wires.",
+      "pattern": "F4",
+      "set": {
+        "wire": "F4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F4"]}
+      }
+    },
+    {
+      "id": "code.f5",
+      "header": "F5",
+      "page": "59",
+      "group": "Function",
+      "description": "DC current, at the A terminal on the front.",
+      "pattern": "F5",
+      "set": {
+        "wire": "F5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F5"]}
+      }
+    },
+    {
+      "id": "code.f6",
+      "header": "F6",
+      "page": "59",
+      "group": "Function",
+      "description": "AC current, at the A terminal on the front.",
+      "pattern": "F6",
+      "set": {
+        "wire": "F6",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["F6"]}
+      }
+    },
+    {
+      "id": "code.r-2",
+      "header": "R-2",
+      "page": "59",
+      "group": "Range",
+      "description": "The 30 mV range, in DC volts only. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R-2",
+      "set": {
+        "wire": "R-2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R-2"]}
+      }
+    },
+    {
+      "id": "code.r-1",
+      "header": "R-1",
+      "page": "59",
+      "group": "Range",
+      "description": "The 300 mV range in DC or AC volts, or the 300 mA range in DC or AC current. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R-1",
+      "set": {
+        "wire": "R-1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R-1"]}
+      }
+    },
+    {
+      "id": "code.r0",
+      "header": "R0",
+      "page": "59",
+      "group": "Range",
+      "description": "The 3 V range in DC or AC volts, or the 3 A range in DC or AC current. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R0",
+      "set": {
+        "wire": "R0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R0"]}
+      }
+    },
+    {
+      "id": "code.r1",
+      "header": "R1",
+      "page": "59",
+      "group": "Range",
+      "description": "The 30 V range in DC or AC volts, or the 30 ohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R1",
+      "set": {
+        "wire": "R1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R1"]}
+      }
+    },
+    {
+      "id": "code.r2",
+      "header": "R2",
+      "page": "59",
+      "group": "Range",
+      "description": "The 300 V range in DC or AC volts, or the 300 ohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R2",
+      "set": {
+        "wire": "R2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R2"]}
+      }
+    },
+    {
+      "id": "code.r3",
+      "header": "R3",
+      "page": "59",
+      "group": "Range",
+      "description": "The 3 kilohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R3",
+      "set": {
+        "wire": "R3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R3"]}
+      }
+    },
+    {
+      "id": "code.r4",
+      "header": "R4",
+      "page": "59",
+      "group": "Range",
+      "description": "The 30 kilohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R4",
+      "set": {
+        "wire": "R4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R4"]}
+      }
+    },
+    {
+      "id": "code.r5",
+      "header": "R5",
+      "page": "59",
+      "group": "Range",
+      "description": "The 300 kilohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R5",
+      "set": {
+        "wire": "R5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R5"]}
+      }
+    },
+    {
+      "id": "code.r6",
+      "header": "R6",
+      "page": "59",
+      "group": "Range",
+      "description": "The 3 megohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R6",
+      "set": {
+        "wire": "R6",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R6"]}
+      }
+    },
+    {
+      "id": "code.r7",
+      "header": "R7",
+      "page": "59",
+      "group": "Range",
+      "description": "The 30 megohm range. A function without it takes its own nearest range, and reports no error.",
+      "pattern": "R7",
+      "set": {
+        "wire": "R7",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["R7"]}
+      }
+    },
+    {
+      "id": "code.ra",
+      "header": "RA",
+      "page": "59",
+      "group": "Range",
+      "description": "Autorange.",
+      "pattern": "RA",
+      "set": {
+        "wire": "RA",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["RA"]}
+      }
+    },
+    {
+      "id": "code.n3",
+      "header": "N3",
+      "page": "59",
+      "group": "Digits",
+      "description": "3½ digits, integrated over 0.1 power line cycles.",
+      "pattern": "N3",
+      "set": {
+        "wire": "N3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["N3"]}
+      }
+    },
+    {
+      "id": "code.n4",
+      "header": "N4",
+      "page": "59",
+      "group": "Digits",
+      "description": "4½ digits, integrated over 1 power line cycle.",
+      "pattern": "N4",
+      "set": {
+        "wire": "N4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["N4"]}
+      }
+    },
+    {
+      "id": "code.n5",
+      "header": "N5",
+      "page": "59",
+      "group": "Digits",
+      "description": "5½ digits, integrated over 10 power line cycles.",
+      "pattern": "N5",
+      "set": {
+        "wire": "N5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["N5"]}
+      }
+    },
+    {
+      "id": "code.t1",
+      "header": "T1",
+      "page": "59",
+      "group": "Trigger",
+      "description": "Internal trigger: measures again and again by itself.",
+      "pattern": "T1",
+      "set": {
+        "wire": "T1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it",
+        "manual_by_profile": {"hp3478a": ["T1"]}
+      }
+    },
+    {
+      "id": "code.t3",
+      "header": "T3",
+      "page": "59",
+      "group": "Trigger",
+      "description": "Single trigger: starts one measurement.",
+      "pattern": "T3",
+      "set": {
+        "wire": "T3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it",
+        "manual_by_profile": {"hp3478a": ["T3"]}
+      }
+    },
+    {
+      "id": "code.t4",
+      "header": "T4",
+      "page": "59",
+      "group": "Trigger",
+      "description": "Hold: ends a measurement under way and starts no more.",
+      "pattern": "T4",
+      "set": {
+        "wire": "T4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it",
+        "manual_by_profile": {"hp3478a": ["T4"]}
+      }
+    },
+    {
+      "id": "code.z0",
+      "header": "Z0",
+      "page": "60",
+      "group": "Autozero",
+      "description": "Autozero off: the meter takes its zero when a setting changes, not for each reading (service manual, p. 3-7).",
+      "pattern": "Z0",
+      "set": {
+        "wire": "Z0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["Z0"]}
+      }
+    },
+    {
+      "id": "code.z1",
+      "header": "Z1",
+      "page": "60",
+      "group": "Autozero",
+      "description": "Autozero on.",
+      "pattern": "Z1",
+      "set": {
+        "wire": "Z1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {"hp3478a": ["Z1"]}
+      }
+    },
+    {
+      "id": "calibration.c",
+      "header": "C",
+      "page": "62",
+      "group": "Calibration",
+      "description": "Calibrates the present range to the number on the display.",
+      "pattern": "C",
+      "set": {"wire": "C", "effect": "FORBIDDEN"},
+      "refused": "never sent because it changes the meter's calibration. Somebody who calibrates it does that at the panel or with a program made for it"
+    },
+    {
+      "id": "calibration.w",
+      "header": "W",
+      "page": "SM 3-11",
+      "group": "Calibration",
+      "description": "Owners' programs read the calibration memory with it. Of the manuals only the service manual names it, in a warning.",
+      "pattern": "W",
+      "set": {"wire": "W", "effect": "FORBIDDEN"},
+      "refused": "never sent because HP warns that it can spoil the meter's calibration (service manual, p. 3-11). Backing the calibration up takes a program made for it"
+    },
+    {
+      "id": "calibration.x",
+      "header": "X",
+      "page": "SM 3-11",
+      "group": "Calibration",
+      "description": "Owners' programs write to the calibration memory with it. Of the manuals only the service manual names it, in a warning.",
+      "pattern": "X",
+      "set": {"wire": "X", "effect": "FORBIDDEN"},
+      "refused": "never sent because it writes over the meter's calibration memory, and HP warns of it (service manual, p. 3-11)"
+    },
+    {
+      "refused": "never sent because it changes five settings at once, the digits, the range and autozero too: use <unit>_measure, which sets what you name",
+      "commands": ["H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7"]
+    },
+    {
+      "refused": "never sent because extended ohms takes two measurements and some arithmetic: one with nothing connected, and one with the resistor. Use <unit>_measure for up to 30 megohms",
+      "commands": ["F7"]
+    },
+    {
+      "refused": "never sent because the meter would wait for a pulse at its external trigger input: use <unit>_measure or <unit>_read",
+      "commands": ["T2"]
+    },
+    {
+      "refused": "never sent because it measures without waiting for the input to settle, so an AC or high ohms reading may be wrong: use <unit>_measure",
+      "commands": ["T5"]
+    },
+    {
+      "refused": "never sent because it puts text on the display in place of the reading. Beamfind sends this meter no free text at all, since a letter that isn't taken for text is a command, and some spoil its calibration",
+      "commands": ["D2", "D3"]
+    },
+    {
+      "refused": "never sent because it only ends the text of D2 and D3, which Beamfind never sends. The LOCAL key brings the readings back too",
+      "commands": ["D1"]
+    },
+    {
+      "refused": "never sent because it's for service requests, which Beamfind doesn't use: <unit>_status gives the errors",
+      "commands": ["K", {"M": ["M", "M<n>"]}]
+    },
+    {
+      "refused": "never sent because <unit>_status reads the same with everything else: the errors, and the Front/Rear switch as it was at the last measurement",
+      "commands": ["E", "S"]
+    }
+  ]
+}
