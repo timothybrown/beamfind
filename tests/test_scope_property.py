@@ -805,6 +805,7 @@ class Turns:
         self.asked = []  # a worker for each thing it was asked to do, oldest first
         self.acting = None
         self.passes = None  # while held, how many more may act
+        self.guest = None  # while a turn is lent to one worker alone
 
     def watch(self, worker, patch):
         """Give ``worker`` turns, from before it starts."""
@@ -850,11 +851,13 @@ class Turns:
     @contextmanager
     def _turn(self, worker):
         def ready():
-            return self.acting is None and self.passes != 0 and self.asked[0] is worker
+            first = self.guest or self.asked[0]
+            return self.acting is None and self.passes != 0 and first is worker
 
         with self.changed:
             assert self.changed.wait_for(ready, srv.WAIT_S), "no turn came"
-            self.acting = self.asked.pop(0)
+            self.asked.remove(worker)
+            self.acting = worker
             if self.passes:
                 self.passes -= 1
         try:
@@ -865,17 +868,17 @@ class Turns:
                 self.changed.notify_all()
 
     @contextmanager
-    def lent(self):
-        """In a worker's turn, let the others act until this ends."""
+    def lent(self, guest=None):
+        """In a worker's turn, let the others act until this ends, or ``guest`` alone."""
         with self.changed:
-            worker, self.acting = self.acting, None
+            worker, self.acting, self.guest = self.acting, None, guest
             self.changed.notify_all()
         try:
             yield
         finally:
             with self.changed:
                 assert self.changed.wait_for(lambda: self.acting is None, srv.WAIT_S)
-                self.acting = worker
+                self.acting, self.guest = worker, None
 
     @contextmanager
     def held(self, passes):
@@ -994,7 +997,7 @@ class ScopeBench(RuleBasedStateMachine):
             bench_file=bench_file,
             monotonic=clock.monotonic,
             boot=clock.monotonic,
-            sleep=clock.sleep,
+            sleep=self._sleep,
             wall=clock.wall,
             hand_back_poll_s=None,
         )
@@ -1460,6 +1463,30 @@ class ScopeBench(RuleBasedStateMachine):
                 break
             self._advance(WATCH_INTERVAL_S)
 
+    def _next_poll(self):
+        """When the scope's watch polls next, or None if it doesn't."""
+        worker = self.app.workers["scope"]
+        with worker._lock:
+            watch = worker._background.get("arm-watch:scope")
+            return None if watch is None else watch.next_due
+
+    def _sleep(self, seconds):
+        """Each wait of the service's. While another instrument's call takes its time, the
+        scope's worker goes on polling on a real bench, so here it gets a turn for each poll."""
+        end, scope = self.clock.monotonic() + seconds, self.app.workers["scope"]
+        while (
+            self.turns.acting not in (None, scope)
+            and self.turns.passes is None
+            and scope.state.busy is None
+            and not scope.state.queued
+            and (due := self._next_poll()) is not None
+            and due <= end
+        ):
+            self.clock.sleep(max(0, due - self.clock.monotonic()))
+            with self.turns.lent(scope):
+                self._settle_scope()
+        self.clock.sleep(max(0, end - self.clock.monotonic()))
+
     def _wakes(self):
         """When each instrument's service timer acts next, a retry too, or None."""
         return [book.next_wake() for book in self.app._timed_units().values()]
@@ -1472,10 +1499,7 @@ class ScopeBench(RuleBasedStateMachine):
             now = self.clock.monotonic()
             due = end
             if poll_scope and self.driver.pending_arm is not None:
-                with self.worker._lock:
-                    watch = self.worker._background.get("arm-watch:scope")
-                    if watch is not None:
-                        due = min(due, watch.next_due)
+                due = min(due, self._next_poll() or due)
             # The load's and the DP800's also as they were asked for, whenever the service
             # has them due.
             for wake in (*self._wakes(), self.load_due, self.dp800_due):
