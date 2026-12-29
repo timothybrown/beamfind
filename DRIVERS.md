@@ -104,8 +104,8 @@ next check.
 
 A scope or meter has no output to turn off, so only 2 and 7 apply. **They show that Beamfind identifies
 and finds it, and no more.** Compare each reading you'll rely on with a known signal. For a meter, check
-the leads before any call, and check each way into and out of current measurement separately, on a
-circuit that can take being closed or opened. Until then, don't trust its current switching.
+the leads before any call, and check each way into and out of current measurement, on a circuit that can
+take being closed or opened.
 
 ## 1. Research the family
 
@@ -158,7 +158,7 @@ It can serve many instruments and models. Of the parts for each class below, you
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
-  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators, loads and relay switches. Supplies split by how they switch their outputs, digital oscilloscopes by how they show that a record is new, and meters by whether Beamfind can switch them to current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators, loads and relay switches. Supplies split by how they switch their outputs, digital oscilloscopes by how they show that a record is new, and meters into multimeters and counters. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
 </picture>
 
 A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
@@ -197,8 +197,9 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | `UncountedScope` | `rigol_ds1000z.py`, `rigol_dho800.py` | On `RigolScope` (`_rigol_scope.py`), which has most of both |
 | | `siglent_sds.py` | It gives the scope's own samples, not the points of the screen |
 | `AnalogScope` | `tek_2400.py` | No recording |
-| `CurrentPathMeter` | `fluke45.py` | A serial line with prompts, and a command profile picked from the identified `MeterModelRow` |
-| `MeterDriver` | see [meter families](#meter-families) | |
+| `Multimeter` | `fluke45.py` | A serial line with prompts, and a command profile picked from the identified `MeterModelRow` |
+| | see [meter families](#meter-families) | |
+| `Counter` | `hp5335a.py` | Behind a network adapter |
 | `GeneratorDriver` | `tek_afg.py`, `tek_afg3000.py` | One channel. The second is a subclass of the first, from its manuals |
 | | `siglent_sdg.py`, `rigol_dg1000z.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`) |
 | `LoadDriver` | `owon_oel.py` | A transport of its own |
@@ -283,38 +284,37 @@ The result then only says that the trigger came between the two, and that nobody
 ### Meter families
 
 Every meter is a `MeterDriver` (`src/beamfind/meter/driver.py`): no outputs, a `MeterModelRow` for each
-model, naming its `profile`, and at least a `status` and a `read` tool, both PASSIVE. Pick what to subclass:
+model, naming its `profile`, and at least a `status` and a `read` tool, both PASSIVE. Subclass **`Multimeter`**, or
+**`Counter`** for a frequency counter. The family brings its own tools and `read_sample`, which `take_readings`
+(`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and `_submit`. If you override
+`validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
 
-- **`CurrentPathMeter`** (`src/beamfind/meter/current_path.py`) if Beamfind may put the meter into or out of
-  a current function. It has the four tools and the approvals, and calls five hooks: `read_sample`,
-  `status_details`, `jack_status`, `configure_in` and `current_path_in`. Declare `current_jacks`, the words the bench
-  file's `current_jack` may say.
-- **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
-  `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
-  `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
-  If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
-  approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
-  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
-  `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
-  `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's (`TruevoltLike`), and shows
-  how models with ranges and speeds of their own go into the rows of one driver. `keithley2000.py` is for a meter
-  that measures all the time by itself: its `_fresh` throws away what may be older than the call, and its settings
-  have fields of their own (`settings_type`).
+**Measuring current is an ordinary setting** (CONFIGURE), like volts. A `Multimeter` has two things for it:
 
-`src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
+- If the bench file has to say where the current lead is, declare `current_jacks`, the words that its
+  `current_jack` may say.
+- Send each setting inside `noting_current(ctx, involved)`, where `involved` says whether the meter is in current
+  before it or after. The call then says that it may have opened the circuit. For direct commands return the same
+  from `around_direct`.
+
+`fluke45.py` is the example, with what its tools take and give in `_fluke45_types.py`. By the range of a reading it
+also shows which jack has the lead.
+
+`src/beamfind/instruments/keysight34461a.py` is for a meter that speaks SCPI. Its driver doesn't select current yet.
+The `_guard` of its base `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and
+each measurement. `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's
+(`TruevoltLike`), and shows how models with ranges and speeds of their own go into the rows of one driver.
+`keithley2000.py` is for a meter that measures all the time by itself: its `_fresh` throws away what may be older
+than the call, and its settings have fields of their own (`settings_type`).
+
+`src/beamfind/instruments/hp3456a.py` is the smallest `Multimeter`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
-own `read_sample` for that. `hp5335a.py` is a counter on the same class. `keithley197.py` and `keithley195.py`
+own `read_sample` for that. `hp5335a.py`, a counter, does the same. `keithley197.py` and `keithley195.py`
 share `_keithley_x.py`: a status word in the place of `*IDN?`, strings of codes that `X` runs, and an order that
 the status word after it has to confirm. The 195A can measure current, so its driver looks at the function right
 before each string.
 
 A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
-
-**The current-path rules know two profiles, `dmm4020` and `fluke45`.** A new one passes the type's
-check, but `judge` in `src/beamfind/meter/effects.py` then treats every change as needing approval, and
-`meter_current_path` can't name the profile. So a new profile needs rules of its own in that file and in
-the tool's arguments (`src/beamfind/meter/current_path.py`), with tests. Until it has them, refuse every change of
-setting and only read. Never borrow another meter's 10 A exceptions.
 
 ### Relay switches
 
@@ -942,7 +942,7 @@ sequence would be refused too, with the first already done.
    is opened again and the identity checked.
 
 `Driver` in `base.py` describes the hooks that seldom need an override: `attach`, `before_query`,
-`before_direct`, `direct_snapshot` and `observe_reply`, and the attributes `instrument_label`, `suggested_name`,
+`before_direct`, `around_direct`, `direct_snapshot` and `observe_reply`, and the attributes `instrument_label`, `suggested_name`,
 `idn_padding`, `wiring_keys`, `direct_sequence_s` and `quarantine_next_step`.
 
 For an instrument with outputs, implement `outputs_not_off(ctx)` so `bench_file_edit` can
@@ -1013,9 +1013,8 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   can't reach the instrument.
 
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.
-Keep the meter's current path checks in `src/beamfind/meter/effects.py`. Resistance,
-continuity and diode measuring current is CONFIGURE. Use the marked current path tool for
-entering or leaving current except where the [10 A rules](guide/meter.md#using-the-meter) apply.
+Everything a meter measures is CONFIGURE, current too, and so is the current that it sends through a
+part in resistance, continuity and diode tests.
 
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
@@ -1230,11 +1229,11 @@ hardware or use real bench state.
   [section 3](#3-split-the-code-by-equipment-class-family-and-model) says how. A meter on USBTMC runs its `USBTMC_CHECKS`, as
   `tests/instruments/test_keysight34461a.py` does, and one behind a network adapter that answers `*IDN?` its
   `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. That one runs them on its serial line too: with
-  several links, `make_sim.entry` has the fields by which the entry picks one. For a `CurrentPathMeter`, follow
+  several links, `make_sim.entry` has the fields by which the entry picks one. For a serial line with prompts, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
-  actions so the rig can move a lead, take back the panel and cycle power. It runs a real
+  actions so the rig can take back the panel and cycle power. It runs a real
   worker and serial transport with the simulator on one fake clock.
 - A new scope family gets the conformance
   checks for free. Follow `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize your family's

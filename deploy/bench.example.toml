@@ -82,9 +82,9 @@ parity = "none"
 stop_bits = 1
 flow_control = "none"
 # Check the lead before declaring "10A", "mA" or "none". Never wire both
-# current jacks. Declaring "10A" can allow entry before the jack is probed.
+# current jacks. A reading in current says so if the lead isn't there.
 current_jack = "10A"
-wiring_date = 2026-12-20        # a change of jack or date retires a saved mismatch
+wiring_date = 2026-12-20
 
 [units.meter.wiring]
 volts = "Across the 10 Ω load on supply CH1"

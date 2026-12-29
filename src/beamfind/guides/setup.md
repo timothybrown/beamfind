@@ -113,9 +113,9 @@ prompt. Their names start with the instrument's.
 
 - `afg_configure` and `afg_trigger` can change a live generator, and `load_configure` a
   live load's setting, within what the user approved.
-- `meter_configure` can pass current in resistance, continuity and diode tests. On a
-  DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
-  ranges can break it briefly.
+- `meter_configure` can pass current in resistance, continuity and diode tests. A change
+  into, within or out of current can open the circuit in a DMM4020's, 8808A's or Fluke
+  45's current jack, for a moment or for good.
 - A relay switch's tools move its relays, whatever is wired to them.
 
 **11. Pass on the bench test that an add's notes offer.** Do it once. On a no, don't ask
@@ -526,8 +526,9 @@ a serial cable.
   first call, and again after looking anything up.
 - Have the user look which current jack holds the lead: `current_jack` is `10A`, `mA` or
   `none`.
-  **Never wire both current jacks, or put a current input across a source.** A wrong
-  `10A` can switch the mA path before Beamfind probes.
+  **Never wire both current jacks, or put a current input across a source.** A lead left
+  in one shorts what it touches. The mA jack takes 200 mA on a DMM4020 and 100 mA on a
+  Fluke 45, the 10 A jack 10 A.
 - `wiring` needs `volts`, `current` and `connector`, unused inputs too. Connect only the
   USB-serial cable to the DB-9.
 - It has no limits or timer. **`bench_safe` skips it, and it has no off tool. Have the
