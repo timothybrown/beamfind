@@ -1070,7 +1070,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         try:
             for one in found:
                 self._set_shutoffs(ctx, one, cleared)
-            for one, (_, live) in zip(approved, self._each(ctx, outputs)):
+            states = self._each(ctx, outputs)
+            for one in approved:
+                live = next(states)[1]
                 now = self._read_ready(ctx, one.output).unlike(one)
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
