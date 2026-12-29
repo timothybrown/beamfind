@@ -1,4 +1,4 @@
-"""The SDS800X HD's catalog. Siglent's SDS Series Programming Guide, EN11H, is the only
+"""The catalog of Siglent's SDS scopes. Siglent's SDS Series Programming Guide, EN11H, is the only
 source of its commands, so each one that can be sent names its page there. Other editions
 have other pages."""
 
@@ -26,11 +26,13 @@ OPEN = {
     ":ACQuire:MODE?": 46,
     ":ACQuire:MDEPth?": 47,
     ":ACQuire:POINts?": 50,
+    ":ACQuire:RESolution?": 51,
     ":ACQuire:SEQuence?": 52,
     ":ACQuire:SRATe?": 54,
     ":ACQuire:TYPE?": 55,
     ":CHANnel{n}:BWLimit?": 85,
     ":CHANnel{n}:COUPling?": 86,
+    ":CHANnel{n}:IMPedance?": 87,
     ":CHANnel{n}:INVert?": 88,
     ":CHANnel{n}:OFFSet?": 91,
     ":CHANnel{n}:PROBe?": 92,
@@ -55,6 +57,12 @@ OPEN = {
     ":TRIGger:EDGE:SLOPe?": 745,
     ":TRIGger:EDGE:SOURce?": 746,
 }
+# The series, by their profiles, and the commands that only some of them have.
+ALL = {"sds800xhd", "sds1000xhd", "sds2000xhd", "sds2000xplus"}
+SOME = {
+    "channel.impedance": ALL - {"sds800xhd"},
+    "acquire.resolution": {"sds2000xplus"},
+}
 LINE = (ReplyKind.LINE, 65536)
 # What only the driver asks: the page, the kind of reply and how long it can be. The
 # points have up to 11 bytes in front and two line feeds behind (pp. 1034, 1035). The
@@ -78,12 +86,13 @@ SETS = {
     ":FORMat:DATA": (41, "SINGLE DOUBLE CUSTOM,1 CUSTOM,64", "CUSTOM,0 CUSTOM,65"),
     ":ACQuire:MMANagement": (45, "AUTO FSRATE FMDEPTH", "MAX"),
     ":ACQuire:MODE": (46, "YT", "XY ROLL"),
-    ":ACQuire:MDEPth": (47, "10K 100K 1M 10M 25M 50M 100M", "20K 200M 10000"),
+    ":ACQuire:MDEPth": (47, "10K 20K 100K 1M 10M 25M 100M 200M", "5K 10000"),
     ":ACQuire:SEQuence": (52, "OFF", "ON"),
     ":ACQuire:SRATe": (54, "1.000000E+09", "1GSA MAX"),
     ":ACQuire:TYPE": (55, "NORMAL PEAK", "AVERAGE AVERAGE,16 ERES"),
     ":CHANnel{n}:BWLimit": (85, "FULL 20M 200M", "ON 20 20MHZ"),
     ":CHANnel{n}:COUPling": (86, "DC AC GND", "ON"),
+    ":CHANnel{n}:IMPedance": (87, "ONEMEG FIFTY", "50 1M"),
     ":CHANnel{n}:INVert": (88, "ON OFF", "2"),
     ":CHANnel{n}:OFFSet": (91, "-3.800000E+00", "1V MAX"),
     ":CHANnel{n}:PROBe": (
@@ -115,7 +124,7 @@ SETS = {
     ":WAVeform:STARt": (1026, "0 99999999", "-1 100000000"),
     ":WAVeform:INTerval": (1027, "1", "0 2"),
     ":WAVeform:POINt": (1028, "0 1250000", "-1 1250001"),
-    ":WAVeform:WIDTh": (1030, "WORD", "BYTE"),
+    ":WAVeform:WIDTh": (1030, "BYTE WORD", "LONG"),
 }
 # Groups of the guide that are refused as a whole, as sets and as questions, and a part of
 # the reason. The generator's own names are among REFUSED: they have a channel in front.
@@ -140,7 +149,6 @@ REFUSED = {
     "C1:SYNC ON": "lets power out",
     "STL?": "lets power out",
     "VOLTPRT OFF": "lets power out",
-    ":CHAN1:IMP FIFT": "50 ohm",
     ":TRIG:EDGE:IMP FIFT": "external trigger",
     ":TRIG:EDGE:IMP?": "external trigger",
     "*RST": "scope_configure",
@@ -172,6 +180,7 @@ REFUSED = {
 INTERNAL = {
     ":TRIG:MODE SING": "scope_capture or scope_arm",
     ":TRIG:MODE FTRIG": "if_no_trigger",
+    ":CHAN1:IMP FIFT": "asks for the highest voltage",
     ":TRIG:RUN": "scope_configure",
     ":TRIG:STOP": "scope_configure",
     ":SYST:REM ON": "only to release the lock",
@@ -210,8 +219,9 @@ def test_each_command_is_cited_on_its_page(catalog, index):
     for entry, kind, form in forms(catalog):
         assert not form.verified_on_bench and not form.verified_by_profile
         sent = not (entry.refused or form.refused)
-        assert form.manual_by_profile.keys() == ({"sds800xhd"} if sent else set())
-        for text, page in form.manual_by_profile.get("sds800xhd", {}).items():
+        series = SOME.get(entry.id, ALL) if sent else set()
+        assert form.manual_by_profile.keys() == series
+        for text, page in form.manual_by_profile.get("sds2000xplus", {}).items():
             assert page == f"SDS PG EN11H p. {entry.page}", text
             cited[text] = int(entry.page)
             if form.internal:
@@ -233,7 +243,9 @@ def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):
     def sent(text):
         parsed = parse(catalog, text)
         assert render(parsed.form, parsed.args) == text
-        assert catalog.unverified(parsed.form, text, "sds800xhd", manual=True) is None
+        assert (
+            catalog.unverified(parsed.form, text, "sds2000xplus", manual=True) is None
+        )
         return parsed.form
 
     replies = {t: (0, *LINE) for text in OPEN for t in channels(text)} | ASKED

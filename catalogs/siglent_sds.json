@@ -17,7 +17,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": ["*IDN?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": ["*IDN?"]}
       }
     },
     {
@@ -32,14 +32,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
-        "manual_by_profile": {"sds800xhd": [":SYSTem:REMote"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":SYSTem:REMote"]}
       },
       "query": {
         "wire": ":SYSTem:REMote?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":SYSTem:REMote?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":SYSTem:REMote?"]}
       }
     },
     {
@@ -57,14 +57,14 @@
           {"name": "digits", "type": "int", "min": 1, "max": 64, "optional": true}
         ],
         "internal": "only the driver sends this, to read numbers in full. To read the settings, use <unit>_status",
-        "manual_by_profile": {"sds800xhd": [":FORMat:DATA"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":FORMat:DATA"]}
       },
       "query": {
         "wire": ":FORMat:DATA?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":FORMat:DATA?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":FORMat:DATA?"]}
       }
     },
     {
@@ -78,7 +78,7 @@
         "wire": ":TRIGger:RUN",
         "effect": "CONFIGURE",
         "internal": "use <unit>_configure to let the scope run",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:RUN"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:RUN"]}
       }
     },
     {
@@ -92,7 +92,7 @@
         "wire": ":TRIGger:STOP",
         "effect": "CONFIGURE",
         "internal": "use <unit>_configure to stop the scope",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:STOP"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:STOP"]}
       }
     },
     {
@@ -107,14 +107,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["SINGle", "NORMal", "AUTO", "FTRIG"]}],
         "internal": "use <unit>_configure for auto or normal, <unit>_capture or <unit>_arm for a Single, and <unit>_capture with if_no_trigger to force one. A Single on its own could replace a recording that somebody is reading",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:MODE"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:MODE"]}
       },
       "query": {
         "wire": ":TRIGger:MODE?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:MODE?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:MODE?"]}
       }
     },
     {
@@ -129,7 +129,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:STATus?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:STATus?"]}
       }
     },
     {
@@ -147,7 +147,7 @@
         "deadline_s": 30.0,
         "max_bytes": 4000000,
         "internal": "use <unit>_screenshot",
-        "manual_by_profile": {"sds800xhd": [":PRINt? PNG"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":PRINt? PNG"]}
       }
     },
     {
@@ -155,21 +155,21 @@
       "header": ":ACQuire:MDEPth",
       "page": "47",
       "group": "ACQuire Commands",
-      "description": "The most points a recording may have. The SDS800X HD takes 10k, 100k, 1M or 10M, and at most 100M with one channel on, 50M with two and 25M with four (p. 48). The user manual says what counts as one or two. Digital lines and roll mode allow fewer. The answer has the same words, such as 125M.",
+      "description": "The most points a recording may have. The SDS800X HD and 1000X HD take 10k, 100k, 1M or 10M, and at most 100M with one channel on, 50M with two and 25M with four (p. 48). The SDS2000X HD and 2000X Plus take 10k to 100M in steps of ten, and with one channel on twice as much (pp. 47, 48). The user manual says what counts as one or two. Digital lines and roll mode allow fewer. The answer has the same words, such as 125M.",
       "pattern": "ACQuire:MDEPth",
       "set": {
         "wire": ":ACQuire:MDEPth",
         "effect": "CONFIGURE",
-        "args": [{"name": "points", "type": "enum", "values": ["10K", "100K", "1M", "10M", "25M", "50M", "100M"]}],
+        "args": [{"name": "points", "type": "enum", "values": ["10K", "20K", "100K", "200K", "1M", "2M", "10M", "20M", "25M", "50M", "100M", "200M"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MDEPth"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MDEPth"]}
       },
       "query": {
         "wire": ":ACQuire:MDEPth?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MDEPth?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MDEPth?"]}
       }
     },
     {
@@ -184,14 +184,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["AUTO", "FSRate", "FMDepth"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MMANagement"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MMANagement"]}
       },
       "query": {
         "wire": ":ACQuire:MMANagement?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MMANagement?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MMANagement?"]}
       }
     },
     {
@@ -206,14 +206,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "samples_per_s", "type": "number", "unit": "Sa/s", "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:SRATe"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:SRATe"]}
       },
       "query": {
         "wire": ":ACQuire:SRATe?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:SRATe?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:SRATe?"]}
       }
     },
     {
@@ -228,7 +228,22 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:POINts?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:POINts?"]}
+      }
+    },
+    {
+      "id": "acquire.resolution",
+      "header": ":ACQuire:RESolution",
+      "page": "51",
+      "group": "ACQuire Commands",
+      "description": "Whether an SDS2000X Plus samples with 8 or 10 bits: 8Bits or 10Bits. Beamfind only asks, since 10 bits cut the bandwidth to about 100 MHz by its data sheet.",
+      "pattern": "ACQuire:RESolution",
+      "query": {
+        "wire": ":ACQuire:RESolution?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds2000xplus": [":ACQuire:RESolution?"]}
       }
     },
     {
@@ -243,14 +258,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "type", "type": "enum", "values": ["NORMal", "PEAK"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:TYPE"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:TYPE"]}
       },
       "query": {
         "wire": ":ACQuire:TYPE?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:TYPE?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:TYPE?"]}
       }
     },
     {
@@ -265,14 +280,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["YT"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MODE"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MODE"]}
       },
       "query": {
         "wire": ":ACQuire:MODE?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:MODE?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:MODE?"]}
       }
     },
     {
@@ -287,14 +302,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":ACQuire:SEQuence"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:SEQuence"]}
       },
       "query": {
         "wire": ":ACQuire:SEQuence?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":ACQuire:SEQuence?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":ACQuire:SEQuence?"]}
       }
     },
     {
@@ -309,14 +324,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":HISTORy"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":HISTORy"]}
       },
       "query": {
         "wire": ":HISTORy?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":HISTORy?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":HISTORy?"]}
       }
     },
     {
@@ -332,14 +347,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "bool"}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:SWITch", ":CHANnel2:SWITch", ":CHANnel3:SWITch", ":CHANnel4:SWITch"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:SWITch", ":CHANnel2:SWITch", ":CHANnel3:SWITch", ":CHANnel4:SWITch"]}
       },
       "query": {
         "wire": ":CHANnel{n}:SWITch?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:SWITch?", ":CHANnel2:SWITch?", ":CHANnel3:SWITch?", ":CHANnel4:SWITch?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:SWITch?", ":CHANnel2:SWITch?", ":CHANnel3:SWITch?", ":CHANnel4:SWITch?"]}
       }
     },
     {
@@ -355,14 +370,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "volts_per_div", "type": "number", "unit": "V", "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]}
       },
       "query": {
         "wire": ":CHANnel{n}:SCALe?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:SCALe?", ":CHANnel2:SCALe?", ":CHANnel3:SCALe?", ":CHANnel4:SCALe?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:SCALe?", ":CHANnel2:SCALe?", ":CHANnel3:SCALe?", ":CHANnel4:SCALe?"]}
       }
     },
     {
@@ -378,14 +393,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:OFFSet", ":CHANnel2:OFFSet", ":CHANnel3:OFFSet", ":CHANnel4:OFFSet"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:OFFSet", ":CHANnel2:OFFSet", ":CHANnel3:OFFSet", ":CHANnel4:OFFSet"]}
       },
       "query": {
         "wire": ":CHANnel{n}:OFFSet?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:OFFSet?", ":CHANnel2:OFFSet?", ":CHANnel3:OFFSet?", ":CHANnel4:OFFSet?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:OFFSet?", ":CHANnel2:OFFSet?", ":CHANnel3:OFFSet?", ":CHANnel4:OFFSet?"]}
       }
     },
     {
@@ -401,14 +416,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "coupling", "type": "enum", "values": ["DC", "AC", "GND"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:COUPling", ":CHANnel2:COUPling", ":CHANnel3:COUPling", ":CHANnel4:COUPling"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:COUPling", ":CHANnel2:COUPling", ":CHANnel3:COUPling", ":CHANnel4:COUPling"]}
       },
       "query": {
         "wire": ":CHANnel{n}:COUPling?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:COUPling?", ":CHANnel2:COUPling?", ":CHANnel3:COUPling?", ":CHANnel4:COUPling?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:COUPling?", ":CHANnel2:COUPling?", ":CHANnel3:COUPling?", ":CHANnel4:COUPling?"]}
       }
     },
     {
@@ -424,14 +439,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "limit", "type": "enum", "values": ["FULL", "20M", "200M"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:BWLimit", ":CHANnel2:BWLimit", ":CHANnel3:BWLimit", ":CHANnel4:BWLimit"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:BWLimit", ":CHANnel2:BWLimit", ":CHANnel3:BWLimit", ":CHANnel4:BWLimit"]}
       },
       "query": {
         "wire": ":CHANnel{n}:BWLimit?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:BWLimit?", ":CHANnel2:BWLimit?", ":CHANnel3:BWLimit?", ":CHANnel4:BWLimit?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:BWLimit?", ":CHANnel2:BWLimit?", ":CHANnel3:BWLimit?", ":CHANnel4:BWLimit?"]}
       }
     },
     {
@@ -450,14 +465,14 @@
           {"name": "ratio", "type": "number", "min": 1e-06, "max": 1000000.0, "nr3": true}
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]}
       },
       "query": {
         "wire": ":CHANnel{n}:PROBe?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:PROBe?", ":CHANnel2:PROBe?", ":CHANnel3:PROBe?", ":CHANnel4:PROBe?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:PROBe?", ":CHANnel2:PROBe?", ":CHANnel3:PROBe?", ":CHANnel4:PROBe?"]}
       }
     },
     {
@@ -473,14 +488,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "unit", "type": "enum", "values": ["V", "A"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:UNIT", ":CHANnel2:UNIT", ":CHANnel3:UNIT", ":CHANnel4:UNIT"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:UNIT", ":CHANnel2:UNIT", ":CHANnel3:UNIT", ":CHANnel4:UNIT"]}
       },
       "query": {
         "wire": ":CHANnel{n}:UNIT?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:UNIT?", ":CHANnel2:UNIT?", ":CHANnel3:UNIT?", ":CHANnel4:UNIT?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:UNIT?", ":CHANnel2:UNIT?", ":CHANnel3:UNIT?", ":CHANnel4:UNIT?"]}
       }
     },
     {
@@ -496,14 +511,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "bool"}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:INVert", ":CHANnel2:INVert", ":CHANnel3:INVert", ":CHANnel4:INVert"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:INVert", ":CHANnel2:INVert", ":CHANnel3:INVert", ":CHANnel4:INVert"]}
       },
       "query": {
         "wire": ":CHANnel{n}:INVert?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":CHANnel1:INVert?", ":CHANnel2:INVert?", ":CHANnel3:INVert?", ":CHANnel4:INVert?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:INVert?", ":CHANnel2:INVert?", ":CHANnel3:INVert?", ":CHANnel4:INVert?"]}
       }
     },
     {
@@ -511,10 +526,23 @@
       "header": ":CHANnel<n>:IMPedance",
       "page": "87",
       "group": "CHANnel Commands",
-      "description": "Channel <n>'s input impedance: ONEMeg for 1 megohm or FIFTy for 50 ohm. Not every model has both.",
+      "description": "Channel <n>'s input impedance: ONEMeg for 1 megohm or FIFTy for 50 ohm, which takes 5 V rms at most by the data sheets. At 50 ohm the scale ends at 1 V a division. The SDS800X HD has only 1 megohm.",
       "pattern": "CHANnel<n>:IMPedance",
       "infixes": {"n": [1, 4]},
-      "refused": "never sent because this scope has only 1 megohm inputs, and may not answer. 50 ohm would load the circuit, and too much voltage can damage such an input"
+      "set": {
+        "wire": ":CHANnel{n}:IMPedance",
+        "effect": "CONFIGURE",
+        "args": [{"name": "ohms", "type": "enum", "values": ["ONEMeg", "FIFTy"]}],
+        "internal": "use <unit>_configure, which asks for the highest voltage at the input",
+        "manual_by_profile": {"sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:IMPedance", ":CHANnel2:IMPedance", ":CHANnel3:IMPedance", ":CHANnel4:IMPedance"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:IMPedance?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {"sds1000xhd, sds2000xhd, sds2000xplus": [":CHANnel1:IMPedance?", ":CHANnel2:IMPedance?", ":CHANnel3:IMPedance?", ":CHANnel4:IMPedance?"]}
+      }
     },
     {
       "id": "timebase.scale",
@@ -528,14 +556,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "seconds_per_div", "type": "number", "unit": "s", "min": 2e-10, "max": 1000, "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TIMebase:SCALe"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:SCALe"]}
       },
       "query": {
         "wire": ":TIMebase:SCALe?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TIMebase:SCALe?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:SCALe?"]}
       }
     },
     {
@@ -550,14 +578,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "seconds", "type": "number", "unit": "s", "min": -5000000.0, "max": 5000, "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TIMebase:DELay"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:DELay"]}
       },
       "query": {
         "wire": ":TIMebase:DELay?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TIMebase:DELay?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:DELay?"]}
       }
     },
     {
@@ -577,7 +605,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:REFerence?"]}
       }
     },
     {
@@ -592,14 +620,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "percent", "type": "int", "min": 0, "max": 100}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence:POSition"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:REFerence:POSition"]}
       },
       "query": {
         "wire": ":TIMebase:REFerence:POSition?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TIMebase:REFerence:POSition?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:REFerence:POSition?"]}
       }
     },
     {
@@ -614,14 +642,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TIMebase:WINDow"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:WINDow"]}
       },
       "query": {
         "wire": ":TIMebase:WINDow?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TIMebase:WINDow?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TIMebase:WINDow?"]}
       }
     },
     {
@@ -636,14 +664,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "type", "type": "enum", "values": ["EDGE"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:TYPE"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:TYPE"]}
       },
       "query": {
         "wire": ":TRIGger:TYPE?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:TYPE?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:TYPE?"]}
       }
     },
     {
@@ -658,14 +686,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "source", "type": "enum", "values": ["C1", "C2", "C3", "C4", "EX", "EX5", "LINE"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SOURce"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:SOURce"]}
       },
       "query": {
         "wire": ":TRIGger:EDGE:SOURce?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SOURce?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:SOURce?"]}
       }
     },
     {
@@ -680,14 +708,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "slope", "type": "enum", "values": ["RISing", "FALLing", "ALTernate"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SLOPe"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:SLOPe"]}
       },
       "query": {
         "wire": ":TRIGger:EDGE:SLOPe?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:SLOPe?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:SLOPe?"]}
       }
     },
     {
@@ -702,14 +730,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:LEVel"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:LEVel"]}
       },
       "query": {
         "wire": ":TRIGger:EDGE:LEVel?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:LEVel?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:LEVel?"]}
       }
     },
     {
@@ -724,14 +752,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "type", "type": "enum", "values": ["OFF", "TIME"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HOLDoff"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:HOLDoff"]}
       },
       "query": {
         "wire": ":TRIGger:EDGE:HOLDoff?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HOLDoff?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:HOLDoff?"]}
       }
     },
     {
@@ -746,14 +774,14 @@
         "effect": "CONFIGURE",
         "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 8e-09, "max": 30, "nr3": true}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HLDTime"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:HLDTime"]}
       },
       "query": {
         "wire": ":TRIGger:EDGE:HLDTime?",
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:HLDTime?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:HLDTime?"]}
       }
     },
     {
@@ -773,7 +801,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:COUPling?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:COUPling?"]}
       }
     },
     {
@@ -793,7 +821,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "deadline_s": 2.0,
-        "manual_by_profile": {"sds800xhd": [":TRIGger:EDGE:NREJect?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":TRIGger:EDGE:NREJect?"]}
       }
     },
     {
@@ -808,7 +836,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "source", "type": "enum", "values": ["C1", "C2", "C3", "C4"]}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:SOURce"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:SOURce"]}
       },
       "query": {
         "wire": ":WAVeform:SOURce?",
@@ -816,7 +844,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:SOURce?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:SOURce?"]}
       }
     },
     {
@@ -831,7 +859,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 0, "max": 99999999}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:STARt"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:STARt"]}
       },
       "query": {
         "wire": ":WAVeform:STARt?",
@@ -839,7 +867,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:STARt?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:STARt?"]}
       }
     },
     {
@@ -854,7 +882,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "points", "type": "int", "min": 1, "max": 1}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:INTerval"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:INTerval"]}
       },
       "query": {
         "wire": ":WAVeform:INTerval?",
@@ -862,7 +890,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:INTerval?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:INTerval?"]}
       }
     },
     {
@@ -877,7 +905,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "points", "type": "int", "min": 0, "max": 1250000}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:POINt"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:POINt"]}
       },
       "query": {
         "wire": ":WAVeform:POINt?",
@@ -885,7 +913,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:POINt?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:POINt?"]}
       }
     },
     {
@@ -901,7 +929,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:MAXPoint?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:MAXPoint?"]}
       }
     },
     {
@@ -909,14 +937,14 @@
       "header": ":WAVeform:WIDTh",
       "page": "1030",
       "group": "WAVeform Commands",
-      "description": "How a point is sent: BYTE in one byte or WORD in two. The guide wants WORD wherever the converter has more than 8 bits, as on this model. Beamfind sets only that.",
+      "description": "How a point is sent: BYTE in one byte or WORD in two. The guide wants WORD wherever the converter has more than 8 bits. Only an SDS2000X Plus at 8 bits gets BYTE.",
       "pattern": "WAVeform:WIDTh",
       "set": {
         "wire": ":WAVeform:WIDTh",
         "effect": "CONFIGURE",
-        "args": [{"name": "width", "type": "enum", "values": ["WORD"]}],
+        "args": [{"name": "width", "type": "enum", "values": ["BYTE", "WORD"]}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:WIDTh"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:WIDTh"]}
       },
       "query": {
         "wire": ":WAVeform:WIDTh?",
@@ -924,7 +952,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:WIDTh?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:WIDTh?"]}
       }
     },
     {
@@ -939,7 +967,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "order", "type": "enum", "values": ["LSB", "MSB"]}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:BYTeorder"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:BYTeorder"]}
       },
       "query": {
         "wire": ":WAVeform:BYTeorder?",
@@ -947,7 +975,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:BYTeorder?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:BYTeorder?"]}
       }
     },
     {
@@ -962,7 +990,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:ACCelerate"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:ACCelerate"]}
       }
     },
     {
@@ -983,7 +1011,7 @@
         "reply": "line",
         "deadline_s": 2.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:SEQuence?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:SEQuence?"]}
       }
     },
     {
@@ -999,7 +1027,7 @@
         "reply": "binary",
         "deadline_s": 10.0,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:PREamble?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:PREamble?"]}
       }
     },
     {
@@ -1016,7 +1044,7 @@
         "deadline_s": 60.0,
         "max_bytes": 2500013,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"sds800xhd": [":WAVeform:DATA?"]}
+        "manual_by_profile": {"sds800xhd, sds1000xhd, sds2000xhd, sds2000xplus": [":WAVeform:DATA?"]}
       }
     },
     {

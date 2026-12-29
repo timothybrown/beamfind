@@ -1,6 +1,7 @@
-"""Siglent SDS800X HD oscilloscopes over USBTMC, simulated from Siglent's guide alone.
+"""Siglent's SDS800X HD, 1000X HD, 2000X HD and 2000X Plus oscilloscopes, simulated from
+Siglent's guide alone.
 
-No SDS800X HD has been on the bench. Each behaviour here is what Siglent's SDS Series
+None of them has been on the bench. Each behaviour here is what Siglent's SDS Series
 Programming Guide EN11H says, what an owner has published, or a guess.
 ``SIM_ASSUMPTIONS`` is the list of them, each with its page, in
 ``tests/sim/assumptions/siglent_sds.txt``. Where a guess decides what a driver may
@@ -14,7 +15,8 @@ import re
 import struct
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from math import inf
 from typing import Any, ClassVar, Literal
 
@@ -33,16 +35,22 @@ from beamfind.sim._scope_records import (
 from beamfind.sim._tek_mso2000_screen import png
 from beamfind.sim.rigol_dp800 import _header, _Refused
 
-# Each model, with its analog channels.
-MODELS = {
-    f"SDS8{band}{count}X HD": count for band in (0, 1, 2) for count in (2, 4)
-}  # fmt: skip
+# Each model, with its analog channels, and the firmware that one of its series has.
+MODELS = {f"SDS{n}X HD": n % 10 for n in (802, 804, 812, 814, 822, 824)}
+MODELS |= {f"SDS{n}X HD": n % 10 for n in (1072, 1074, 1102, 1104, 1202, 1204)}
+MODELS |= {f"SDS{n}X HD": n % 10 for n in (2104, 2204, 2354)}
+MODELS |= {f"SDS{n}X Plus": n % 10 for n in (2102, 2104, 2204, 2354, 2504)}
+FIRMWARE = {"SDS8": "4.8.12.1.1.6.5", "SDS1": "5.5.6.1.1.0.2", "SDS2": "5.4.1.3.9R6"}
 CHANNELS = ("C1", "C2", "C3", "C4")
 DIVISIONS = 10  # across the screen, p. 1037
 LEVELS = 7680  # codes a division, as owners read it
 CODE = 16  # between two codes: 12 bits, at the left end of 16
+BYTE_LEVELS = 30  # and in one byte, which a 2000X Plus counts in
 DEPTHS = {"10K": 10_000, "100K": 100_000, "1M": 1_000_000, "10M": 10_000_000}
 DEPTHS |= {"25M": 25_000_000, "50M": 50_000_000, "100M": 100_000_000}
+# A 2000X has these with one channel on, and half of each with more (pp. 47, 48).
+DOUBLE_DEPTHS = {"20K": 20_000, "200K": 200_000, "2M": 2_000_000}
+DOUBLE_DEPTHS |= {"20M": 20_000_000, "200M": 200_000_000}
 FASTEST = 2e9  # samples a second with one channel on
 SCREEN = (1024, 600)
 
@@ -114,10 +122,11 @@ class Channel(Input):
     bandwidth: str = "FULL"
     invert: bool = False
     unit: str = "V"
+    impedance: str = "ONEMeg"
 
     @property
     def scales(self) -> tuple[float, float]:
-        return 5e-4 * self.probe, 10 * self.probe
+        return 5e-4 * self.probe, (1 if self.impedance == "FIFTy" else 10) * self.probe
 
     @property
     def most_offset(self) -> float:
@@ -155,15 +164,20 @@ class Settings(ScopeSettings):
     holdoff_by: str = "OFF"
     holdoff: float = 8e-9
     noise_reject: bool = False
+    resolution: str = "8Bits"  # which only a 2000X Plus has
+    doubles: bool = False  # a 2000X, whose memory goes by one channel or more
 
     @property
     def most(self) -> int:
         """The depth that counts: fewer channels on allow more (p. 48)."""
+        if self.doubles:
+            return self.depth * (2 if self.share == 1 else 1)
         return min(self.depth, 100_000_000 // self.share)
 
     @property
     def points(self) -> int:
-        fastest = FASTEST / self.share * DIVISIONS * self.time_scale
+        share = min(self.share, 2) if self.doubles else self.share
+        fastest = FASTEST / share * DIVISIONS * self.time_scale
         return min(self.most, round(fastest))
 
     @property
@@ -180,15 +194,26 @@ class Record(Acquisition):
 
     kind = np.int16
     ends = -32768, 32767
+    code = CODE
 
     @classmethod
     def coded(cls, clean: np.ndarray, noise: np.ndarray, middle: float) -> np.ndarray:
-        whole = np.rint((clean + middle) / CODE) + noise
-        return np.clip(whole * CODE, cls.ends[0], cls.ends[1] // CODE * CODE)
+        whole = np.rint((clean + middle) / cls.code) + noise
+        return np.clip(
+            whole * cls.code, cls.ends[0], cls.ends[1] // cls.code * cls.code
+        )
 
 
 class CutAtTheScreen(Record):
     ends = -4 * LEVELS, 4 * LEVELS
+
+
+class EightBits(Record):
+    code = 256
+
+
+class TenBits(Record):
+    code = 64
 
 
 def _full(text: str) -> dict[str, str]:
@@ -215,7 +240,9 @@ _COMMANDS = tuple(
         (":FORMat:DATA", ("_s_digits",), ("_q_digits",)),
         (":SYSTem:REMote", ("_s_remote",), ("_q_remote",)),
         (":PRINt", None, ("_q_screen",)),
-        (":ACQuire:MDEPth", ("_s_setting", "depth", DEPTHS), ("_q_depth",)),
+        (":ACQuire:MDEPth", ("_s_depth",), ("_q_depth",)),
+        (":ACQuire:RESolution", ("_s_bits",), ("_q_bits",)),
+        (":CHANnel<n>:IMPedance", ("_s_ohms",), ("_q_ohms",)),
         (":ACQuire:SRATe", None, ("_q_rate",)),
         (":ACQuire:POINts", None, ("_q_points",)),
         (":CHANnel<n>:PROBe", ("_s_probe",), ("_q_setting", "probe")),
@@ -285,7 +312,7 @@ class _Wave:
 
 
 class SimSiglentSDS(RecordingScope):
-    """An SDS800X HD. See ``RecordingScope`` for what tests can do with it. ``wave`` is
+    """One of ``MODELS``. See ``RecordingScope`` for what tests can do with it. ``wave`` is
     what the ``:WAVeform`` commands have set, by whatever program."""
 
     family = "SDS800X HD"
@@ -300,11 +327,14 @@ class SimSiglentSDS(RecordingScope):
         model: str = "SDS824X HD",
         *,
         serial: str = "1234567",
-        firmware: str = "4.8.12.1.1.6.5",
+        firmware: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         answers: Answers | None = None,
     ) -> None:
         self.channels = CHANNELS[: MODELS[model]]
+        self.plus = model.endswith("Plus")
+        self.factory = partial(Settings, doubles=model.startswith("SDS2"))
+        firmware = firmware or FIRMWARE[model[:4]]
         super().__init__(model, serial, firmware, clock, answers or Answers())
 
     def _power_up(self) -> None:
@@ -318,6 +348,8 @@ class SimSiglentSDS(RecordingScope):
 
     @property
     def acquisition(self) -> type[Acquisition]:
+        if self.plus:
+            return EightBits if self.settings.resolution == "8Bits" else TenBits
         return CutAtTheScreen if self.answers.cut_off == "screen" else Record
 
     # --- The acquisition --------------------------------------------------------
@@ -373,6 +405,10 @@ class SimSiglentSDS(RecordingScope):
             low, high = now.channel(channel).scales
             value = self._range(value, low, high) / probe
             value = nearest_step(value, low / probe, high / probe) * probe
+        elif name == "impedance":
+            wide = replace(now.channel(channel), impedance=value).scales[1]
+            if now.channel(channel).scale > wide:  # it goes down by itself
+                self._change("scale", wide, channel)
         elif name == "offset":
             most = now.channel(channel).most_offset
             value = self._range(value, -most, most)
@@ -455,9 +491,40 @@ class SimSiglentSDS(RecordingScope):
         )
         return self._number(shown.points)
 
+    def _s_depth(self, args: list[str]) -> None:
+        """Guess: a 2000X ignores one that it has only with another number of channels."""
+        words, now = DEPTHS, self.settings
+        if now.doubles:
+            words = {word: points for word, points in DEPTHS.items() if word[0] == "1"}
+            if now.share == 1:
+                words = {word: points // 2 for word, points in DOUBLE_DEPTHS.items()}
+        self._assign("depth", self._one(args, words))
+
+    def _s_bits(self, args: list[str]) -> None:
+        if not self.plus:
+            raise _Refused(-113)
+        self._assign("resolution", self._one(args, _full("8Bits 10Bits")))
+
+    def _q_bits(self, args: list[str]) -> str:
+        if not self.plus:
+            raise _Refused(-113)
+        return self._q_setting(args, "resolution")
+
+    def _s_ohms(self, args: list[str], channel: str) -> None:
+        self._has_ohms()
+        self._assign("impedance", self._one(args, _full("ONEMeg FIFTy")), channel)
+
+    def _q_ohms(self, args: list[str], channel: str) -> str:
+        self._has_ohms()
+        return self._q_setting(args, "impedance", channel)
+
+    def _has_ohms(self) -> None:
+        if self.model.startswith("SDS8"):
+            raise _Refused(-113)
+
     def _q_depth(self, args: list[str]) -> str:
         self._none(args)
-        words = {points: word for word, points in DEPTHS.items()}
+        words = {points: word for word, points in (DEPTHS | DOUBLE_DEPTHS).items()}
         return words[self.settings.most].replace("K", "k")
 
     def _s_probe(self, args: list[str], channel: str) -> None:
@@ -556,6 +623,8 @@ class SimSiglentSDS(RecordingScope):
         if self.answers.numbers_follow == "record":
             now = record.settings
         channel = now.channel(wave.source)
+        narrow = self.plus and wave.width == "BYTE"
+        bits = {"8Bits": 8, "10Bits": 10}[now.resolution] if self.plus else 12
         size = 2 if wave.width == "WORD" else 1
         delay = {
             "middle": now.time_offset,
@@ -575,8 +644,8 @@ class SimSiglentSDS(RecordingScope):
             (136, "i", wave.interval),
             (156, "f", channel.scale / channel.probe),
             (160, "f", channel.offset / channel.probe),
-            (164, "f", LEVELS),
-            (172, "h", 12),
+            (164, "f", BYTE_LEVELS if narrow else LEVELS),
+            (172, "h", bits),
             (174, "h", 1),
             (176, "f", 1 / now.rate),
             (180, "d", delay),
@@ -606,7 +675,9 @@ class SimSiglentSDS(RecordingScope):
         self._event("read", wave.source, new=self.reads[-1])
         # A code in one byte is 256 times too small for what the preamble says.
         order = ">" if wave.order == "MSB" else "<"
-        data = codes.astype(f"{order}i2").tobytes()
+        # Guess: at 8 bits two bytes hold the small code, which would be as wrong.
+        small = self.plus and record.settings.resolution == "8Bits"
+        data = (codes >> 8 if small else codes).astype(f"{order}i2").tobytes()
         if wave.width == "BYTE":
             data = (codes >> 8).astype(np.int8).tobytes()
         length = len(data) if self.answers.length_in == "bytes" else len(codes)

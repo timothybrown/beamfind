@@ -1,4 +1,4 @@
-"""The Siglent SDS800X HD family on the type of scope that doesn't count its records, over
+"""Siglent's SDS scopes on the type of scope that doesn't count its records, over
 its simulated scope, through the server. ``scope_truth`` judges what a recording says by
 what the simulator knows of it."""
 
@@ -9,7 +9,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.siglent_sds import TIMES, SiglentSDS
+from beamfind.instruments.siglent_sds import TIMES, WAVEGEN, SiglentSDS
 from beamfind.scope.uncounted import LEFT_STOPPED, RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
@@ -50,23 +50,28 @@ async def test_conformance(check, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name,why",
+    "name,firmware,why",
     [
-        ("SDS802X HD", None),
-        ("SDS824X HD", None),
-        ("SDS2104X Plus", "signal generator"),
-        ("SDS2354X HD", "signal generator"),
-        ("SDS1104X HD", "50 ohms"),
-        ("SDS1204X-E", "older commands"),
-        ("SDS6204A", "isn't one this driver lists"),
+        ("SDS802X HD", "4.8.12.1.1.6.5", None),
+        ("SDS824X HD", "4.8.12.1.1.6.5", None),
+        ("SDS1102X HD", "5.5.6.1.1.0.2", None),
+        ("SDS2354X HD", "1.2.0.2", None),
+        ("SDS2104X Plus", "5.4.1.3.5R3", None),
+        ("SDS2102X Plus", "5.3.1.3.9R10", None),
+        ("SDS2104X Plus", "a new form", None),
+        ("SDS2104X Plus", "5.4.1.3.5R2", "needs 1.3.5R3 or newer"),
+        ("SDS2354X HD", "5.4.12.1.1.9.9", "needs 1.2.0.2 or newer"),
+        ("SDS1204X-E", "8.2.6.1.37R9", "older commands"),
+        ("SDS6204A", "4.8.12.1.1.6.5", "isn't one this driver lists"),
     ],
 )
-async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
+async def test_only_the_models_that_it_knows(bench, unit_config, name, firmware, why):
     driver = SiglentSDS(scope_unit(unit_config, SiglentSDS))
-    reply = f"Siglent Technologies,{name},1234567,4.8.12.1.1.6.5"
+    reply = f"Siglent Technologies,{name},1234567,{firmware}"
     if why is not None:
-        with pytest.raises(ToolError, match=why):
-            driver.check_identity(reply)
+        for check in (driver.check_identity, SiglentSDS.found_identity):
+            with pytest.raises(ToolError, match=why):
+                check(reply)
         return
     async with bench(name) as (call, _, tap, _, _):
         channels = driver.check_identity(reply).row.channel_names()
@@ -129,6 +134,9 @@ def stop(sim):
         ({"numbers_follow": "record", "cut_off": "screen"}, {}, None, "trigger"),
         ({}, {"cache": "ON", "order": "MSB", "points": 7}, None, "trigger"),
         ({}, {"older": True}, None, "trigger"),
+        ({}, {"model": "SDS2104X Plus", "resolution": "8Bits"}, None, "trigger"),
+        ({}, {"model": "SDS2104X Plus", "resolution": "10Bits"}, None, "trigger"),
+        ({}, {"model": "SDS2354X HD"}, None, "trigger"),
         ({"after_force": "FStop"}, {"signal": STEP}, None, "force"),
         ({"after_force": "runs on"}, {}, None, "trigger"),
         ({"after_force": "runs on"}, {"signal": STEP}, None, "force"),
@@ -154,8 +162,11 @@ async def test_a_recording_is_called_new_only_if_it_is(
     bench, answers, before, act, found
 ):
     """And its volts and times are right, and the scope is left as it was."""
-    async with bench(**answers) as (call, sim, tap, app, clock):
+    model = before.get("model", "SDS824X HD")
+    async with bench(model, **answers) as (call, sim, tap, app, clock):
         await call("scope_status")  # the first result begins with the notice
+        if "resolution" in before:
+            sim.panel_set(resolution=before["resolution"])
         if before.get("never"):
             sim.panel_set(sweep="NORM", level=1.0)
         # The second channel goes off the screen at both ends.
@@ -265,11 +276,14 @@ def channel(**settings):
         ({}, {"timebase": {"seconds_per_div": 1e-3, "offset_s": 2.0}}, None),
         ({}, {"timebase": {"seconds_per_div": 1e-3}, "trigger": {"level": 1.234567}}, None),
         ({}, {"timebase": {"record_length": 60_000}}, "no record_length 60000"),
+        ({}, {"timebase": {"record_length": 20_000}}, "no record_length 20000"),
+        ({"model": "SDS2204X HD"}, {"timebase": {"record_length": 200_000}}, None),
         ({}, {"timebase": {"offset_s": -1.0}}, "-1 s was asked for, and the scope took 0 s"),
         ({"out_of_range": "nearest"}, {"timebase": {"offset_s": -1.0}}, "took -5e-06 s"),
         ({}, channel(probe_ratio=3.7), None),
         ({}, channel(probe_ratio=2e6), "can't be 2000000.0"),
         ({}, channel(probe_ratio=10.0, scale_per_div=5.0, offset=12.34567), None),
+        ({}, channel(impedance="50ohm", max_v=5), "has 1 megohm alone"),
         ({}, channel(scale_per_div=50.0), "50 V was asked for, and the scope took 1 V"),
         ({"out_of_range": "nearest"}, channel(scale_per_div=50.0), "the scope took 10 V"),
         ({}, channel(coupling="ac", bandwidth_limit="20mhz"), None),
@@ -284,7 +298,8 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
     bench, answers, asked, found
 ):
     few, kind = answers.pop("few", False), answers.pop("kind", "EDGE")
-    async with bench(**answers) as (call, sim, tap, _, _):
+    model = answers.pop("model", "SDS824X HD")
+    async with bench(model, **answers) as (call, sim, tap, _, _):
         sim.panel_set(trigger_type=kind)
         tap.drop = lambda message: few and message.startswith(":FORMat:DATA ")
         fails = found is not None and not few
@@ -297,6 +312,40 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
                 for setting in out["settings"].values()
             )
             assert few or "was asked for" not in str(out["notes"])
+
+
+async def test_50_ohms_go_on_for_a_voltage_that_they_take(bench):
+    """And before a scale that only 1 megohm has."""
+    async with bench("SDS2104X Plus") as (call, sim, _, _, _):
+        sim.panel_set("C1", scale=5.0)
+        for volts in ({}, {"max_v": 5.1}):
+            on = channel(impedance="50ohm", **volts)
+            assert "max_v" in await call("scope_configure", fails=True, **on)
+        assert sim.settings.channel("C1").impedance == "ONEMeg"
+        on = channel(impedance="50ohm", max_v=5)
+        out = await call("scope_configure", **on)
+        assert out["settings"]["CH1 impedance"]["accepted"] == "50ohm"
+        assert out["also_changed"]["CH1 scale_per_div"]["after"] == 1
+        off = channel(impedance="1Mohm", scale_per_div=5.0)
+        out = await call("scope_configure", **off)
+        assert out["settings"]["CH1 scale_per_div"]["accepted"] == 5
+        assert (await call("scope_status"))["channels"]["CH2"]["impedance"] == "1Mohm"
+
+
+@pytest.mark.parametrize(
+    "model,has_one", [("SDS2354X HD", True), ("SDS824X HD", False)]
+)
+async def test_a_stop_of_everything_names_the_scopes_own_generator(
+    bench, model, has_one
+):
+    """And sends it nothing: one without that option may not answer."""
+    async with bench(model) as (call, _, tap, _, _):
+        out = await call("bench_safe")  # before any call of the scope's own
+        named = {name: unit["cannot_switch"] for name, unit in out["units"].items()}
+        assert named == ({"scope": [WAVEGEN]} if has_one else {})
+        assert not out["all_off"]
+        assert (WAVEGEN in (await call("scope_status"))["outputs"]) is has_one
+        assert not any("OUTP" in message for message in tap.received)
 
 
 @pytest.mark.parametrize(
