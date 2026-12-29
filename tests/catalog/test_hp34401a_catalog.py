@@ -19,7 +19,8 @@ CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 OURS = """FUNCtion VOLTage:DC:RANGe VOLTage:DC:RANGe:AUTO VOLTage:DC:NPLCycles
 VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
 RESistance:NPLCycles FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLCycles
-FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
+CURRent:DC:RANGe CURRent:DC:RANGe:AUTO CURRent:DC:NPLCycles CURRent:AC:RANGe
+CURRent:AC:RANGe:AUTO FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
 PERiod:VOLTage:RANGe:AUTO TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
 SAMPle:COUNt SYSTem:REMote SYSTem:LOCal"""
 DIRECT = """DETector:BANDwidth INPut:IMPedance:AUTO ZERO:AUTO FREQuency:APERture
@@ -30,7 +31,7 @@ READ?|FETC?|*TRG|TRIG:SOUR EXT|DATA:FEED RDG_STORE,""|*RST|*TST?|CAL?|CAL:VAL 1|
 CALC:STAT ON|CALC:FUNC DB|CALC:NULL:OFFS 1|SYST:LOC|SYST:REM|SYST:RWL|L1|L2|L3"""
 
 
-def test_what_can_be_sent_is_the_manuals_and_never_reaches_current():
+def test_what_can_be_sent_is_the_manuals():
     """The simulated meter knows the manual's spellings and not the catalog's, so one that
     isn't the manual's gives an error there."""
     catalog = load_catalog(CATALOGS / "hp34401a.json")
@@ -44,7 +45,7 @@ def test_what_can_be_sent_is_the_manuals_and_never_reaches_current():
         sim.hear(render(parsed.form, parsed.args).encode() + b"\n", True)
         clock.sleep(30)
         assert parsed.kind == "set" or sim.say(512, 0) is not None, form.wire
-        assert not sim.errors and not sim.touched, form.wire
+        assert not sim.errors, form.wire
 
     for entry in catalog.entries:
         assert entry.page == pages[entry.header]

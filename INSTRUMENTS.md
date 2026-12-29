@@ -322,13 +322,13 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| HP 34401A, Agilent's and Keysight's too if it calls itself `HEWLETT-PACKARD` | A GPIB adapter | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| HP 34401A, Agilent's and Keysight's too if it calls itself `HEWLETT-PACKARD` | A GPIB adapter | Volts, amps, ohms, frequency, continuity and diodes, from its manual | — |
 | The same over RS-232 | A USB-serial cable, and a null-modem cable that crosses DTR and DSR too | The same | — |
 
 **Not tested yet.** [Its part of the guide](guide/meter.md#the-hp-34401a) has the input's limits, too. [Bench sheet](bench-sheets/meter34401a.md). How to add it [on a serial cable](guide/bench-file.md#an-hp-34401a-on-a-serial-cable).
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. <!-- untested: hp34401a-no-current -->
-- **Over GPIB its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back. Over RS-232 Beamfind does after each call, but not in current or while a session holds the meter.
+- **Current:** up to 3 A, on its one amps jack. A change in current can open the circuit there, and the result says so. <!-- untested: hp34401a-current -->
+- **Over GPIB its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back. Over RS-232 Beamfind does after each call, but not while a session holds the meter.
 - **Never use its RS-232 port if the meter was changed to give pass/fail signals there:** [it can be damaged](guide/meter.md#its-rs-232-port).
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and add it with [its own driver](#keysight-34461a-keysight34461a-driver).
 - **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.

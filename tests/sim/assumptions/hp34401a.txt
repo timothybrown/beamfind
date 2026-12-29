@@ -44,7 +44,7 @@ and 217), and four times that for 4-wire ohms (guess), AC its filter's delay, an
 
 Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
 sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
-untested: hp34401a-no-current
+untested: hp34401a-current
 
 Remote: guess: every message over GPIB puts the meter in remote. SYSTem:LOCal, REMote and
 RWLock give error 514 there (p. 178), and the LOCAL key gives the panel back (guess: with

@@ -566,14 +566,13 @@ it:
 
 - `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
   Have the user look at the amps jack (I), front and rear, and put what's there in `current`.
-  **That jack probably conducts to LO in every function,** and a change of function may
-  disturb a circuit on it.
+  **That jack probably conducts to LO in every function,** so a lead left there may short
+  what it touches, and a change of function may open that circuit.
 - **The rear VM Comp connector gives a 5 V pulse after each measurement,** so ask what's
   connected to it.
-- Beamfind never selects current on it, as with the 34461A.
 - **Its display stands still in remote, so it can show an old value.** Over GPIB that's after any
   call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
-  comes back after each call, but not in current or while a session holds the meter. Tell the
+  comes back after each call, but not while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
 
 For a Keithley 2000 (`keithley2000`), once "On a serial port" or "Behind a network adapter" has

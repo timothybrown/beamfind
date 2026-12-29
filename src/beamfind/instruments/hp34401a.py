@@ -1,8 +1,9 @@
 """HP's 34401A multimeter behind a network adapter or on a serial cable, from its manual.
 
-The pages are those of the User's Guide (34401-90004, Edition 10). ``ScpiMultimeter`` keeps
-it out of current: another range can change the shunt that a circuit in its one amps jack
-runs through (p. 217), and another function probably does.
+The pages are those of the User's Guide (34401-90004, Edition 10). In
+current another range can change the shunt that the circuit in its one amps jack runs through
+(p. 217), and another function probably does. So the result of such a change says that it may
+have opened the circuit.
 
 **Over GPIB a reply that nobody read may come out in front of the next one** (pp. 115 and
 157), and a trigger delay looks like a reading. Beamfind sends no clear over VXI-11, and
@@ -43,6 +44,7 @@ from beamfind.instruments._scpi_meter import (
     StatusResult,
     _number,
     _switch,
+    amps,
 )
 from beamfind.instruments.base import (
     CallContext,
@@ -90,11 +92,9 @@ _AC_VOLTS = (0.1, 1.0, 10.0, 100.0, _TOP_AC)
 _MATH = {"NULL": "null", "DB": "dB", "DBM": "dBm", "AVER": "min-max", "LIM": "limits"}
 
 
-# untested: hp34401a-no-current
 KEPT_IN_REMOTE = (
-    "Beamfind doesn't give the meter's panel back now, since the meter would start measuring"
-    " by itself. Its display may show an old value. Press its LOCAL key when the circuit can"
-    " take it."
+    "Beamfind doesn't give the meter's panel back now, since it couldn't read the meter's"
+    " function. Its display may show an old value. Press its LOCAL key."
 )
 CHECK_THE_LINE = (
     "if somebody pressed LOCAL during the call, call again. If the panel doesn't react, its"
@@ -111,7 +111,8 @@ class HPConfigureArgs(ConfigureArgs):
         default=None,
         description=(
             '"auto", or 0.1, 1, 10, 100 or 1000 V for DC volts, with 750 V as the highest'
-            " for AC volts and frequency, or 100 to 1e8 ohms in decades"
+            " for AC volts and frequency, 0.01, 0.1, 1 or 3 A for DC current, 1 or 3 A for"
+            " AC current, or 100 to 1e8 ohms in decades"
         ),
     )
 
@@ -158,13 +159,14 @@ class HP34401A(ScpiMultimeter):
     identity_sequence = IdentitySequence(again_if_silent=True)
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
 
+    # untested: hp34401a-current
     functions: ClassVar[Mapping[str, Function]] = {
         name: replace(kind, takes=_AC_VOLTS)
         if name in ("VOLT:AC", "FREQ", "PER")
         else kind
         for name, kind in FUNCTIONS.items()
         if name != "TEMP"
-    }
+    } | amps((0.01, 0.1, 1.0, 3.0), (1.0, 3.0))  # pp. 217 and 219
     # untested: hp34401a-either-answer
     spelled: ClassVar[Mapping[str, str]] = {
         "VOLT": "VOLT:DC",
@@ -332,8 +334,7 @@ class HP34401A(ScpiMultimeter):
         count as absent, only because somebody pressed LOCAL. The port is Beamfind's alone,
         and in remote no other key works (p. 153). So either the meter is still in the
         function that it named last, or the panel is the user's already, where SYSTem:LOCal
-        should change nothing. In current, or if the function isn't known, nothing goes
-        out."""
+        should change nothing. If the function isn't known, nothing goes out."""
         if not self._by_line:
             super().hand_back(ctx)
         elif not self._kept_remote:
@@ -479,12 +480,11 @@ class HP34401A(ScpiMultimeter):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
         """Read the meter's function, terminals, range, trigger, null and dB, and show
-        Beamfind's last reading. It works in a current function too and starts no
-        measurement.
+        Beamfind's last reading. It starts no measurement.
         Like every call, it puts the meter in remote, where the display stands still and
         may show an old value. Over GPIB only the LOCAL key at its panel gives the panel
-        back. Over RS-232 Beamfind does as each call ends, but not in current or while a
-        session holds the meter.
+        back. Over RS-232 Beamfind does as each call ends, but not while a session holds the
+        meter.
         The meter can't say where the leads are. Check the wiring with the user. Null means
         unknown or not applicable."""
         return await self._passive(call, "status", self._status)
@@ -492,21 +492,19 @@ class HP34401A(ScpiMultimeter):
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take one or more readings in the function that the meter is in.
-        "fresh" starts a measurement. "settled" (DC volts and ohms only) looks for three
-        readings within three steps of the meter's resolution on one range. "burst" takes
+        "fresh" starts a measurement. "settled" (DC volts, DC current and ohms only) looks for
+        three readings within three steps of the meter's resolution on one range. "burst" takes
         count fresh readings, with statistics. Both use timeout_s within a 60-second call.
         "latest" is refused, since the meter can't be asked for its last reading: the
         status tool has Beamfind's.
-        In a current function, or if the function can't be read, nothing is measured. Nor
-        is it if the meter waits for a trigger or has a null that may wait for its first
-        reading.
+        If the function can't be read, nothing is measured. Nor is it if the meter waits for a
+        trigger or has a null that may wait for its first reading.
         Resistance, continuity and diode tests pass up to about 1 mA through the circuit.
         A reading isn't given if the settings changed while it was taken.
         Each measurement gives a 5 V pulse at the rear VM Comp connector, as the panel's
         own ones do.
         Over GPIB the meter then stays in remote until the user presses its LOCAL key.
-        Over RS-232 Beamfind gives the panel back, but not in current or while a session
-        holds the meter.
+        Over RS-232 Beamfind gives the panel back, but not while a session holds the meter.
         Check validity, partial, reason and notes before using a value."""
         if args.mode == "latest":
             unit = self.unit.name
@@ -532,10 +530,10 @@ class HP34401A(ScpiMultimeter):
         Before hazardous voltages, go through the meter's input limits with the user: at
         most 1000 V DC or 750 V AC from HI to LO, 500 V peak from LO to earth, and on the
         mains 300 V AC, only at an outlet. No range is a permission.
-        A change of function may disturb a circuit on the amps jack, whatever the meter
-        measures. If something is connected there, ask the user first.
-        It never selects current, and refuses every change while the meter is in current:
-        then the user chooses another function at the panel first.
+        Current goes through the amps jack (I), in series: at most 3 A, from no more than
+        250 V. A lead left there probably shorts what it touches in every function. A change
+        into, within or out of current can open that circuit. If something is connected
+        there, ask the user first.
         Each function keeps its own range and speed. A change of function switches null, dB
         and the other math off and clears their values.
         Check sent, stopped and the settings read back."""

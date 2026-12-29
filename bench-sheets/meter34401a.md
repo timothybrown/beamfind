@@ -6,7 +6,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** the HP 34401A behind a VXI-11 adapter, or on a USB-serial cable at its RS-232 port. Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
-**What it shows:** the meter gives its name as expected, Beamfind's settings and readings are right, in current Beamfind sends no setting and starts no measurement, and an old answer isn't taken for a new one. The short version is parts 1 and 2 and the report, about 20 minutes. Parts 3 to 5 take about 25 minutes more. Part 5 is for the adapter only, and part 6 for RS-232 only. No step has an approval prompt.
+**What it shows:** the meter gives its name as expected, Beamfind's settings and readings are right, in current too, and an old answer isn't taken for a new one. The short version is parts 1 and 2 and the report, about 20 minutes. Parts 3 to 5 take about 25 minutes more. Part 5 is for the adapter only, and part 6 for RS-232 only. No step has an approval prompt.
 
 **You need** two clip leads, a 1.5 V battery, a loose resistor of about 1 kΩ and an LED. Part 4 needs a second meter that measures ohms. Part 5, over the adapter, needs a program of your own that can send a line through the adapter. Without one, leave that part out.
 
@@ -20,7 +20,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 **Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have the person press **LOCAL**, the key marked Shift. After a setting, Beamfind keeps the meter for three minutes. It would take a change at the panel for somebody taking the meter back, and refuse settings until the person approves `bench_reclaim`.
 
-**Over the adapter the display stands still after each call,** until somebody presses LOCAL. That's expected, and it can show an old value. **Over RS-232 the panel comes back after each call,** but not while Beamfind keeps the meter after a setting, nor in current. If `Rmt` isn't lit, leave **LOCAL** out in the steps below: the key would only be Shift. Never take the display as proof that a circuit is dead. Ask what it shows all the same, and write down the answer.
+**Over the adapter the display stands still after each call,** until somebody presses LOCAL. That's expected, and it can show an old value. **Over RS-232 the panel comes back after each call,** but not while Beamfind keeps the meter after a setting. If `Rmt` isn't lit, leave **LOCAL** out in the steps below: the key would only be Shift. Never take the display as proof that a circuit is dead. Ask what it shows all the same, and write down the answer.
 
 **Never send anything to the adapter or the serial port yourself,** from a shell or a script. Only the person runs the program in part 5.
 
@@ -52,10 +52,12 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 10. `bench_release(instruments=["meter"])`. Have the person press **LOCAL**, then **Null** once, and wait until the display shows about 0. `meter_read()`. **Expect:** about 0, and a note that null is on, with about the resistor's value. **If it's refused** because null may be waiting for its first reading, write that down. Then `command_set(instrument="meter", command="CALC:STAT OFF")`, and `meter_read()` again. **Expect:** the resistor's value.
 11. **Take the resistor off.** `meter_configure(function="diode")`, then `meter_read()` with the leads open. **Expect:** `overload`, and a note that it's open. Then the LED, connected to nothing else, with HI on its longer leg, and `meter_read()`. **Write down** its color and what came. Above about 1.2 V a good LED reads as open too. **Ask:** "Did it glow?"
 
-## Part 3: current, with nothing in the amps jack
+## Part 3: current, from the battery through the resistor
 
-12. Every lead off. `bench_release(instruments=["meter"])`. Have the person press **LOCAL**, then **Shift** and **DC V** for DC current: LOCAL and Shift are the same key, pressed twice (p. 2). `meter_status()`. **Expect:** DC current. Then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** both are **Refused**, and the panel still shows DC current. **If not, stop.** Over RS-232 each of the three results also says that the panel isn't given back now, and `Rmt` stays lit.
-13. The same with AC current: `bench_release`, then **LOCAL**, **Shift** and **AC V**. Then `bench_release` again, and have the person press **LOCAL** and choose DC volts at the panel. `meter_status()`. **Expect:** DC volts.
+**Only these three in one loop: the battery, the 1 kΩ resistor and the meter.** Never the battery straight on the amps jack: that's a short circuit.
+
+12. Every lead off. `meter_configure(function="dc_current", range=0.01)`. **Expect:** `stopped` is null, a note that this may have opened the circuit in the amps jack, and DC current at the panel. **If the panel shows something else, stop.** Then one lead goes from the battery's plus through the resistor to **I**, and one from its minus to **LO**, on the side that the Front/Rear switch shows. `meter_read(mode="settled")`. **Expect:** about the battery's volts from step 7 divided by the resistor's ohms from step 9, so 1.5 mA with 1.5 V and 1 kΩ. <!-- untested: hp34401a-current -->
+13. `meter_configure(range=3)`, then `meter_read()`. **Expect:** about the same, a little less exact. `meter_configure(range="auto")`, then `meter_read()`. **Expect:** as in step 12, on the 0.01 A range. Then `meter_configure(function="ac_current", range=1)`, and `meter_read()`. **Expect:** about 0, since a battery gives no AC. **Take both leads off, out of I first.** Then `meter_configure(function="dc_volts", range="auto")`.
 
 ## Part 4: the amps jack, only with a second meter
 

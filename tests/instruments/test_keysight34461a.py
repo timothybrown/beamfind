@@ -190,7 +190,7 @@ async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change
             rig.sim.panel(function="VOLT")
             rig.after_reply("function", lambda n: n == 6 and rig.sim.panel(**change))
             done = await configure(rig, trigger="immediate")
-            assert "The last setting may have reached it in current" in done.stopped
+            assert "function is now DC current, so somebody" in done.stopped
         elif garbled:  # and a number whose null can't be read says so
             rig.sim.garbled = {}
             later = {"VOLT:NULL": "?"}

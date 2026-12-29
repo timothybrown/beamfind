@@ -1,6 +1,6 @@
 """HP's 34401A, whose driver was written from its manual, over its simulator, behind a pretend
-adapter or on a serial line. The guard that keeps it out of current is the 34461A's too, and
-tested there."""
+adapter or on a serial line. The guard against a function that can't be read is the 34461A's
+too, and tested there."""
 
 from types import SimpleNamespace
 
@@ -152,6 +152,8 @@ async def test_which_names_it_takes(tmp_path):
     [
         ("dc_volts", "VOLT:DC", 1000, 100, "V DC"),
         ("ac_volts", "VOLT:AC", 750, None, "V AC"),
+        ("dc_current", "CURR:DC", 3, 1, "A DC"),
+        ("ac_current", "CURR:AC", 3, None, "A AC"),
         ("ohms_2w", "RES", 1e4, 0.02, "ohm"),
         ("ohms_4w", "FRES", 1e8, 1, "ohm"),
         ("frequency", "FREQ:VOLT", 750, None, "Hz"),
@@ -323,21 +325,22 @@ async def test_over_rs232_only_its_name_is_asked_until_it_is_known(
     [
         ("VOLT:DC", "free"),
         ("CURR:DC", "free"),
+        ("?", "free"),
         ("VOLT:DC", "held"),
-        ("CURR:DC", "held"),
+        ("?", "held"),
         ("VOLT:DC", "held, then current at the panel"),
     ],
 )
 async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
     tmp_path, function, hold
 ):
-    """But not in current, where the panel would measure by itself, nor while a session
-    holds the meter."""
-    current = function == "CURR:DC"
+    """But not if the function can't be read, nor while a session holds the meter."""
+    unread = function == "?"
     async with rig_for(tmp_path, on_a_line) as rig:
         sim = rig.sim
         await rig.status()  # behind what follows a new connection
-        sim.function, rig.hold = function, hold[:4]
+        sim.function, rig.hold = "VOLT:DC" if unread else function, hold[:4]
+        sim.garbled = {"FUNC": "?"} if unread else {}
 
         async def refused(call, match):
             with pytest.raises(ToolError, match=match) as error:
@@ -353,24 +356,24 @@ async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
                 "read": rig.read,
                 "configure": lambda: configure(rig, function="ohms_2w", range=1e4),
             }[name]()
-            done = current and name in ("read", "configure")
-            result = await (refused(call, "is in DC current") if done else call)
+            done = unread and name in ("read", "configure")
+            result = await (refused(call, "couldn't read which") if done else call)
             lines = rig.since(start)
             assert lines[0] == REMOTE and lines.count(REMOTE) == 1, lines
-            back = hold == "free" and not current
+            back = hold == "free" and not unread
             assert [i for i, line in enumerate(lines) if line == BACK] == (
                 [len(lines) - 1] if back else []
             ), lines
-            assert sim.remote is not back and sim.touched == [] and not sim.errors
-            assert ("Press its LOCAL key" in notes(result)) is current
+            assert sim.remote is not back and not sim.errors
+            assert ("Press its LOCAL key" in notes(result)) is unread
         # Then the session lets the meter go. Nothing is asked, and nothing takes the panel.
         if "panel" in hold:
             sim.panel(function="CURR:DC")
         rig.hold, start = "free", len(rig.lines)
         rig.worker.request_hand_back()
         await rig.settle()
-        assert rig.since(start) == ([] if current or hold == "free" else [BACK])
-        assert sim.remote is current and sim.touched == []
+        assert rig.since(start) == ([] if unread or hold == "free" else [BACK])
+        assert sim.remote is unread
         assert rig.health is Health.OK
 
 

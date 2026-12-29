@@ -1,13 +1,15 @@
 """What the drivers of the 34461A, the 34401A, Siglent's SDM and the Keithley 2000 share: the
-guard that keeps them out of current, the readings, the settings and what frames each call.
+guard, the readings, the settings and what frames each call.
 
-**Beamfind has no command that puts such a meter into a current function. It sends no
-setting and starts no measurement when the meter's last answer is current.** Either may
-disturb a circuit in an amps jack. So ``_guard`` asks ``FUNC?`` right before each setting
-(``before_write``, which direct commands pass too) and each single measurement
-(``_measure``). An answer it doesn't know counts as current. No command says "only if", so
-somebody can still choose current between the answer and the command. The settings are
-read again after each measurement, and one during which they changed isn't given.
+**Beamfind sends no setting and starts no measurement while it can't read the meter's
+function.** So ``_guard`` asks ``FUNC?`` right before each setting (``before_write``, which
+direct commands pass too) and each single measurement (``_measure``). No command says "only
+if", so somebody can still choose another function between the answer and the command. The
+settings are read again after each measurement, and one during which they changed isn't
+given.
+
+Current is a function like the others, for a family that has it in ``functions`` (``amps``).
+A setting that can open the circuit in the amps jack says so (``_send``).
 
 Each family has its own catalog, with the same IDs, and its own tools. The attributes and
 abstract methods of ``ScpiMultimeter`` say what differs. It knows only fresh readings.
@@ -74,14 +76,27 @@ FUNCTIONS = {
     "CONT": Function("continuity", "ohm"),
     "DIOD": Function("diode test", "V DC"),
 }
-CURRENT = {
-    "CURR": Function("DC current", "A DC", "current.dc", "current.dc"),
-    "CURR:AC": Function("AC current", "A AC", "current.ac", "current.ac"),
-}
+
+
+def amps(dc: tuple[float, ...], ac: tuple[float, ...]) -> dict[str, Function]:
+    """The two functions for current, with a family's ranges."""
+    return {
+        "CURR": Function(
+            "DC current", "A DC", "current.dc", "current.dc", bool(dc), dc
+        ),
+        "CURR:AC": Function(
+            "AC current", "A AC", "current.ac", "current.ac", False, ac
+        ),
+    }
+
+
+CURRENT = amps((), ())
 # What configure can choose. Nothing else is ever sent with FUNC.
 SELECTS = {
     "dc_volts": "VOLT",
     "ac_volts": "VOLT:AC",
+    "dc_current": "CURR",
+    "ac_current": "CURR:AC",
     "ohms_2w": "RES",
     "ohms_4w": "FRES",
     "frequency": "FREQ",
@@ -90,7 +105,7 @@ SELECTS = {
 }
 # The resolution at each speed in power line cycles, as a part of the range (p. 453).
 _RESOLUTION = {0.02: 1e-4, 0.2: 1e-5, 1.0: 3e-6, 10.0: 1e-6, 100.0: 3e-7}
-_JUDGED = ("VOLT", "RES", "FRES")
+_JUDGED = ("VOLT", "CURR", "RES", "FRES")
 _TOO_FAR, _NO_DATA = 9.9e37, 9.91e37  # pp. 374 and 252
 _LONGEST_DELAY_S = 1.0  # beside a measurement's own time, within READ?'s 20 s
 _VALUE = re.compile(r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)(?: +(\S.*))?", re.IGNORECASE)
@@ -181,7 +196,8 @@ class ConfigureArgs(ToolInput):
     )
     nplc: float | None = Field(
         default=None,
-        description="Power line cycles for DC volts and ohms: 0.02, 0.2, 1, 10 or 100",
+        description="Power line cycles for DC volts, DC current and ohms: 0.02, 0.2, 1,"
+        " 10 or 100",
     )
     trigger: Literal["immediate"] | None = Field(
         default=None, description="One reading at once, with the meter's own delay"
@@ -300,7 +316,7 @@ class ScpiMultimeter(Multimeter):
         self._kept_remote = False  # not given back, and only a call asks again
         self._answer = ""  # FUNC?'s last reply
 
-    # The guard against current
+    # The guard, and the note on current
 
     def _own_name(self, name: str) -> str:
         """The name that ``functions`` has for one that the meter may give or take."""
@@ -315,7 +331,6 @@ class ScpiMultimeter(Multimeter):
         return name if known and self._answer == f'"{given}"' else None
 
     # untested: k34461a-no-current
-    # untested: hp34401a-no-current
     # untested: sdm-no-current
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
         """The function, asked now, if it isn't current. Nothing that changes the meter
@@ -362,12 +377,26 @@ class ScpiMultimeter(Multimeter):
             gates = listed((f"{gate:g}" for gate in self.gates), "or")
             raise ToolError(f"The gate time can be {gates} second", unit=self.unit.name)
         if form.wire == "FUNCtion" and args.get("value") not in {
-            self.spelled.get(name, name) for name in SELECTS.values()
+            self.spelled.get(name, name)
+            for name in SELECTS.values()
+            if name in self.functions
         }:
             raise ToolError(
                 f"Beamfind never selects {args.get('value')!r} on this meter",
                 unit=self.unit.name,
             )
+
+    def _send(
+        self, ctx: SequenceContext, function: str | None, entry: str, value: str | float
+    ) -> None:
+        """One setting of ``_steps``, with ``function`` as the one before it. The speed and
+        the trigger can't open a circuit."""
+        chosen = self._own_name(value) if isinstance(value, str) else ""
+        path = entry.startswith("current.") and not entry.endswith(".nplc")
+        if entry == "function":
+            path = bool({function, chosen} & CURRENT.keys())
+        with self.noting_current(ctx, path):
+            ctx.send(entry, {"value": value})
 
     # Reading the settings
 
@@ -387,7 +416,7 @@ class ScpiMultimeter(Multimeter):
             "delay_s": number("trigger.delay"),
         }
         now |= self._scaling(ctx)
-        kind = (self.functions | CURRENT).get(function or "")
+        kind = (CURRENT | self.functions).get(function or "")
         if kind is None:
             return self.settings_type(**now)
         if kind.ranges is not None:
@@ -483,7 +512,7 @@ class ScpiMultimeter(Multimeter):
             self._give_back(ctx)
 
     def _give_back(self, ctx: SequenceContext) -> None:
-        """``SYST:LOC`` (p. 397), but not in current, nor if the family can't."""
+        """``SYST:LOC`` (p. 397), unless the function is unknown or the family can't."""
         ctx.record_remote("unknown")
         self._kept_remote = (
             not self.gives_back or self._function(ctx) not in self.functions
@@ -537,6 +566,12 @@ class ScpiMultimeter(Multimeter):
         """Refuse a fresh reading that might never come, or that would change what the
         meter subtracts (pp. 222 and 373)."""
         unit = self.unit.name
+        if now.function in CURRENT and (why := self._no_jack(now)):
+            raise ToolError(
+                f"Beamfind started no measurement: {why}.",
+                unit=unit,
+                next_step="have the user look at the Front/Rear switch and the leads",
+            )
         if waits := self._waits(now):
             raise ToolError(
                 "Beamfind started no measurement, since the meter isn't set for one"
@@ -558,6 +593,10 @@ class ScpiMultimeter(Multimeter):
                     unit=unit,
                     next_step=self.zero_step,
                 )
+
+    def _no_jack(self, now: Settings) -> str | None:
+        """Why the meter can't measure current as it stands, if it can't."""
+        return None
 
     def _measure(self, ctx: SequenceContext, now: Settings, index: int) -> str:
         """The one place that asks for a fresh reading."""
@@ -611,7 +650,7 @@ class ScpiMultimeter(Multimeter):
             ctx.poison(f"{reply!r} isn't one reading")
         now = self._unchanged(ctx, now)
         reach = now.range
-        ranges = sorted({r for kind in self.functions.values() for r in kind.takes})
+        ranges = self.functions[now.function or ""].takes
         judged = now.function in _JUDGED and now.scaling == "off"
         part = self.resolution.get(now.nplc or 0) if judged else None
         reading = self._reading(
@@ -694,8 +733,8 @@ class ScpiMultimeter(Multimeter):
         if args.mode == "settled" and now.function in self.functions and not judged:
             raise ToolError(
                 "Beamfind can't judge when this reading has settled: it knows the meter's"
-                " resolution only for DC volts and ohms without scaling. It started no"
-                " measurement.",
+                " resolution only for DC volts, DC current and ohms without scaling. It"
+                " started no measurement.",
                 unit=self.unit.name,
                 next_step="take a burst and compare its readings",
             )
@@ -754,6 +793,8 @@ class ScpiMultimeter(Multimeter):
         steps: list[tuple[str, str | float]] = []
         if args.function is not None:
             function = SELECTS[args.function]
+            if function not in self.functions:
+                raise refuse("Beamfind doesn't choose current on this meter yet.")
             steps.append(("function", self.spelled.get(function, function)))
         kind = self.functions[function]
         if args.range is not None:
@@ -768,7 +809,9 @@ class ScpiMultimeter(Multimeter):
                 raise refuse(f"The range for {kind.words} can be auto, {known}.")
         if args.nplc is not None:
             if not kind.speed:
-                raise refuse(f"nplc is for DC volts and ohms, not {kind.words}.")
+                raise refuse(
+                    f"nplc is for DC volts, DC current and ohms, not {kind.words}."
+                )
             if args.nplc not in self.resolution:
                 known = listed((f"{n:g}" for n in self.resolution), "or")
                 raise refuse(f"nplc can be {known}.")
@@ -790,26 +833,29 @@ class ScpiMultimeter(Multimeter):
             before = self._seen
             assert before is not None
             steps = self._steps(args, self._guard(ctx, begun=False))
-            sent, stopped = [], None
+            sent, stopped, function = [], None, before.function
             with ctx.report_writes_on_error():
                 for entry, value in steps:
                     ctx.check_cancelled()
-                    ctx.send(entry, {"value": value})
+                    self._send(ctx, function, entry, value)
                     shown = value if isinstance(value, str) else f"{value:g}"
                     reply = ctx.query(entry).strip()
                     if not self._reads_as(reply, value):
                         stopped = f"{entry} reads {reply}, not {shown}."
                         break
+                    if entry == "function":
+                        function = self._own_name(str(value))
                     sent.append(f"{entry} {shown}")
                 after = self._seen = self._settings(ctx)
             errors = self.collect_errors(ctx)
             if errors:
                 stopped = f"{stopped or ''} The meter reported {'; '.join(errors)}."
-            if after.function not in self.functions:
-                where = CURRENT[after.function].words if after.function else "unknown"
+            if after.function != function:
+                kind = (CURRENT | self.functions).get(after.function or "")
                 stopped = (
-                    f"{stopped or ''} The meter's function is now {where}. The last"
-                    " setting may have reached it in current."
+                    f"{stopped or ''} The meter's function is now"
+                    f" {kind.words if kind else 'unknown'}, so somebody may have changed"
+                    " it during the call."
                 )
         return self.configured_type(
             before=before,
