@@ -1202,7 +1202,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "meter_status": await c.call_tool("meter_status"),
             "meter_read": await c.call_tool("meter_read"),
             "meter_configure": await c.call_tool(
-                "meter_configure", {"function": "ADC"}
+                "meter_configure", {"function": "dc_current"}
             ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(

@@ -5,7 +5,7 @@
 ## fluke45-jack-acdc
 
 - **What we do:** In combined AC+DC current Beamfind doesn't say which jack has the lead: `jack` is `not checked`. In DC or AC current alone it goes by the range that comes with a reading.
-- **What isn't known:** Whether the range shows the jack in AC+DC current too: codes 3 and 4 with the lead in the 10 A jack, 1 and 2 otherwise. For DC and AC current our DMM4020 has shown it.
+- **What isn't known:** Whether the range shows the jack in AC+DC current too: 2 and 10 A with the lead in the 10 A jack, 0.02 and 0.2 A otherwise. For DC and AC current our DMM4020 has shown it.
 - **What settles it:** The sheet, step 14.
 - **If it turns out fine:** Give `JACK_CODES` a line for it. Then the page's sentence and what the tools say of it change.
 

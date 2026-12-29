@@ -41,6 +41,7 @@ from beamfind.instruments.fluke45 import (
     ON_FLUKE45,
     REL,
     Fluke45Family,
+    _ranges,
     stream_line,
 )
 from beamfind.instruments.loader import load_drivers
@@ -1173,8 +1174,9 @@ async def test_a_reconnect_while_held_forgets_the_wire_mode_as_sent(tmp_path):
     # is unknown after any reconnect: the panel may have changed it meanwhile.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         rig.hold = "held"
-        await rig.configure(function="OHMS", wires=4)
+        await rig.configure(function="ohms_4w")
         assert rig.driver.wire_mode_as_sent == 4
+        assert (await rig.read()).readings[0].function == "ohms_4w"
         rig.sim.gone = True
         with pytest.raises(Exception):  # noqa: B017 - it went away
             await rig.query("FUNC1?")
@@ -1449,8 +1451,8 @@ async def test_format_1_takes_the_unit_from_the_function(tmp_path):
         [reading] = (await rig.read()).readings
         assert "FUNC1?" in rig.since(start)
         assert (reading.function, reading.unit, reading.value) == (
-            "DIODE",
-            "VDC",
+            "diode",
+            "V",
             0.2034,
         )
         rig.sim._queries["FUNC1?"] = lambda t: "unreadable"
@@ -1469,7 +1471,7 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         rig.sim.set_input("volts_dc", 0.97)
         rig.sim.set_input("volts_ac", 0.005)
-        both = await rig.configure(display="secondary", function="VAC", rate="S")
+        both = await rig.configure(display="secondary", function="ac_volts", rate="S")
         assert both.sent == ["VAC2", "RATE S"]
         # Both displays leave their initial top ranges during the first read.
         primary, secondary = (await rig.read()).readings
@@ -1481,11 +1483,10 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert lines.count("MEAS?") == 2 and "MEAS1?" not in lines
         assert _setters(lines) == []
         assert [
-            (r.display, r.function, r.unit, r.range_code, r.value)
-            for r in result.readings
+            (r.display, r.function, r.unit, r.range, r.value) for r in result.readings
         ] == [
-            ("primary", "VDC", "VDC", 2, 0.97),
-            ("secondary", "VAC", "VAC", 1, 0.005),
+            ("primary", "dc_volts", "V", 2, 0.97),
+            ("secondary", "ac_volts", "V", 0.2, 0.005),
         ] * 2
         assert result.statistics["primary"].mean == 0.97
         assert result.statistics["secondary"].mean == 0.005
@@ -1546,6 +1547,8 @@ async def test_emulation_current_resolution(tmp_path, function, rate, counts):
             rig.sim.turn("range", code)
             [reading] = (await rig.read()).readings
             assert reading.range_code == code and reading.validity == "ok"
+            known = (0.02, 0.2, 2, 10)[code - 1] if count else None
+            assert reading.range == known
             assert reading.resolution == count
 
 
@@ -1555,7 +1558,7 @@ async def test_emulation_settled_uses_ten_microamps_on_range_three(tmp_path):
         for code, count in ((2, 1e-5), (5, 0.01)):
             rig.sim.turn("range", code)
             [volts] = (await rig.read()).readings
-            assert volts.function == "VDC" and volts.resolution == count
+            assert volts.function == "dc_volts" and volts.resolution == count
         rig.sim.move_lead("10A")
         rig.sim.turn("function", "ADC")
         rig.sim.turn("range", 3)
@@ -1595,6 +1598,62 @@ async def test_physical_fluke45_keeps_its_current_resolution(tmp_path):
                 assert reading.range_code == 3 and reading.resolution == count
 
 
+@pytest.mark.parametrize(
+    ("model", "function", "rate", "asked", "code", "says"),
+    [
+        ("DMM4020", "dc_volts", "S", 0.2, 1, None),
+        ("DMM4020", "ac_dc_volts", "F", 750, 5, None),
+        ("DMM4020", "dc_current", "M", 10, 6, None),
+        ("8808A", "ac_current", "S", 0.02, 1, None),
+        ("8808A", "ohms_2w", "M", 1e8, 7, None),
+        # Here one code is another range at another rate, so the rate goes first.
+        ("45", "dc_volts", "S", 10, 3, None),
+        ("45", "dc_volts", "F", 30, 3, None),
+        ("45", "ohms_2w", "M", 3e8, 7, None),
+        ("45", "dc_current", "M", 0.03, 1, None),
+        ("45", "dc_volts", "F", 10, None, "use 0.3, 3, 30, 300, 1000, or auto"),
+        ("emulated", "dc_current", "S", 2, 3, None),
+        ("emulated", "dc_current", "M", 2, None, "use auto"),
+        ("DMM4020", "ac_volts", "S", 1000, None, "use 0.2, 2, 20, 200, 750, or auto"),
+        ("DMM4020", "frequency", "S", 2e3, None, "use auto"),
+        ("DMM4020", "continuity", "S", 200, None, "leave range out"),
+    ],
+)
+async def test_a_range_is_the_one_asked_for_at_the_rate_of_the_same_call(
+    tmp_path, model, function, rate, asked, code, says
+):
+    def sim(**options):
+        return make_sim(model="DMM4020" if model == "emulated" else model, **options)
+
+    async with meter_rig(FAMILY, sim, tmp_path) as rig:
+        rig.sim.move_lead("mA" if asked < 1 else "10A")
+        if model == "emulated":
+            rig.sim.emulation_switch()
+            await rig.status()
+        rig.sim.turn("rate", "S" if rate != "S" else "F")
+        await rig.status()
+        count = len(rig.lines)
+        call = rig.configure(function=function, range=asked, rate=rate)
+        if code is None:
+            with pytest.raises(ToolError, match="No requested setting") as refused:
+                await call
+            assert says in refused.value.next_step
+            assert rig.requested(rig.since(count)) == []
+            return
+        result = await call
+        assert result.stopped is None and f"RANGE {code}" in result.sent, result
+        assert result.after.primary.range == asked
+        [reading] = (await rig.read()).readings
+        # A Fluke 45 has two wires, and a DMM4020 those that were sent.
+        assert (reading.function, reading.range) == (function, asked)
+        spans = rig.sim._spans_of(rig.sim.state.function)
+        assert spans[code - 1].full_scale == asked
+        for name in ("VDC", "VAC", "VACDC", "ADC", "AAC", "AACDC", "OHMS"):
+            known = _ranges(rig.worker.state.identity, rate, name)
+            tops = tuple(span.full_scale for span in rig.sim._spans_of(name))
+            assert known == tops or model == "emulated", name
+
+
 async def test_the_fluke45_underload_spelling(tmp_path):
     # The top ohms range below its lower limit (F45 pp. 3-7, A-7).
     async with meter_rig(
@@ -1605,7 +1664,7 @@ async def test_the_fluke45_underload_spelling(tmp_path):
         rig.sim.set_input("ohms", 1000)
         [reading] = (await rig.read()).readings
         assert reading.validity == "underload" and reading.value is None
-        assert reading.unit == "OHMS" and reading.range_code == 7
+        assert reading.unit == "ohm" and reading.range == 3e8  # at rate M
         rig.sim.turn("secondary", "OHMS")
         result = await rig.read()
         assert result.readings[1].range_code is None
@@ -1663,9 +1722,9 @@ async def test_a_reading_in_current_says_if_the_lead_is_elsewhere(
     unit = meter_unit(FAMILY, current_jack=declared)
     shown = "10A" if lead == "10A" else "mA or no lead"
     for display, function in (
-        ("primary", "ADC"),
-        ("primary", "AAC"),
-        ("secondary", "ADC"),
+        ("primary", "dc_current"),
+        ("primary", "ac_current"),
+        ("secondary", "dc_current"),
     ):
         async with meter_rig(FAMILY, make_sim, tmp_path, unit=unit) as rig:
             rig.sim.move_lead(lead)
@@ -1682,7 +1741,7 @@ async def test_a_reading_in_current_says_if_the_lead_is_elsewhere(
             assert (jack.declared, jack.seen) == (declared, shown)
             assert jack.seen_at == burst.readings[-1].read_at
             # A fixed range is the primary's alone. In one the lead can have moved since.
-            await rig.configure(autorange=False)
+            await rig.set("FIXED")
             fixed = await rig.read()
             if display == "secondary":
                 assert fixed.jack == shown
@@ -1702,14 +1761,14 @@ MAY_OPEN = (
 @pytest.mark.parametrize(
     ("displays", "text", "args", "said"),
     [
-        (("VDC", None), "ADC", {"function": "ADC"}, True),
-        (("ADC", None), "VDC", {"function": "VDC"}, True),
-        (("ADC", None), "RANGE 1", {"range": 1}, True),
+        (("VDC", None), "ADC", {"function": "dc_current"}, True),
+        (("ADC", None), "VDC", {"function": "dc_volts"}, True),
+        (("ADC", None), "RANGE 1", {"range": 2e-4}, True),
         (("VDC", "ADC"), "CLR2", {"clear_secondary": True}, True),
-        (("VDC", "ADC"), "OHMS", {"function": "OHMS"}, True),  # clears it too
-        (("ADC", None), "VDC2", {"display": "secondary", "function": "VDC"}, True),
+        (("VDC", "ADC"), "OHMS", {"function": "ohms"}, True),  # clears it too
+        (("ADC", None), "VDC2", {"display": "secondary", "function": "dc_volts"}, True),
         (("ADC", None), "TRIGGER 2", {"trigger": 2}, False),
-        (("VDC", None), "OHMS", {"function": "OHMS"}, False),
+        (("VDC", None), "OHMS", {"function": "ohms"}, False),
     ],
 )
 async def test_a_change_in_current_says_that_the_circuit_may_be_open(
@@ -1744,9 +1803,9 @@ async def test_a_change_in_current_says_that_the_circuit_may_be_open(
 @pytest.mark.parametrize(
     ("model", "text", "args"),
     [
-        ("45", "WIRE4", {"function": "OHMS", "wires": 4}),
+        ("45", "WIRE4", {"function": "ohms_4w"}),
         ("45", "MNMX", {"rate": "F", "minmax": "both"}),
-        ("DMM4020", "DIODE2", {"display": "secondary", "function": "DIODE"}),
+        ("DMM4020", "DIODE2", {"display": "secondary", "function": "diode"}),
     ],
 )
 async def test_a_command_that_the_meter_lacks_is_never_sent(
@@ -1767,7 +1826,7 @@ async def test_a_refused_setting_changed_nothing(tmp_path):
         rig.sim.move_lead("10A")
         rig.sim.turn("function", "ADC")
         rig.sim.turn("secondary", "AAC")
-        result = await rig.configure(display="secondary", function="FREQ")
+        result = await rig.configure(display="secondary", function="frequency")
         assert result.stopped and "refused FREQ2" in result.stopped
         assert result.sent == [] and MAY_OPEN not in result.notes
         assert result.summary().startswith(
@@ -1777,7 +1836,7 @@ async def test_a_refused_setting_changed_nothing(tmp_path):
 
 async def test_a_direct_set_forgets_the_wire_mode(tmp_path):
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-        await rig.configure(function="OHMS", wires=4)
+        await rig.configure(function="ohms_4w")
         assert rig.driver.wire_mode_as_sent == 4  # as last sent
         known = rig.driver.remembered
         await rig.run(
@@ -1862,9 +1921,9 @@ async def test_rel_is_said_on_every_reading_and_in_the_status(tmp_path, connecte
         ({"db": "db"}, 1, "dBm", "in dBm, not in volts."),
         ({"db": "power", "db_ref": 3}, 1, "W", "in W, not in volts."),
         ({"db": "db"}, 2, "dBm", "The unit isn't sure: the meter's reply said VDC."),
-        ({"minmax": "min"}, 1, "VDC", "the lowest reading so far"),
-        ({"minmax": "max"}, 1, "VDC", "the highest reading so far"),
-        ({"hold": True}, 1, "VDC", "the last held reading"),
+        ({"minmax": "min"}, 1, "V", "the lowest reading so far"),
+        ({"minmax": "max"}, 1, "V", "the highest reading so far"),
+        ({"hold": True}, 1, "V", "the last held reading"),
         ({}, 1, None, "couldn't be read"),
     ],
 )
@@ -1904,17 +1963,15 @@ async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):
 async def test_the_db_switch_clears_before_any_range_step(tmp_path):
     # DBCLR also clears REL, which gives autorange back (p. 4-19): it goes before
     # the range step, so the range the call asks for is the one it ends with.
-    for ranging, fixed in (({"autorange": False}, None), ({"range": 2}, 2)):
-        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-            await rig.configure(db="db")
-            await rig.configure(rel=True)
-            result = await rig.configure(**ranging, db="power", rel=False)
-            assert result.stopped is None, result.stopped
-            assert result.sent[0] == "DBCLR", result.sent
-            assert result.after.primary.autorange is False, result.after
-            if fixed is not None:
-                assert result.after.primary.range_code == fixed, result.after
-            assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        await rig.configure(db="db")
+        await rig.configure(rel=True)
+        result = await rig.configure(range=2, db="power", rel=False)
+        assert result.stopped is None, result.stopped
+        assert result.sent[0] == "DBCLR", result.sent
+        assert result.after.primary.autorange is False, result.after
+        assert result.after.primary.range == 2, result.after
+        assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER
 
 
 async def test_db_power_is_refused_unsent_on_a_reference_that_refuses_it(tmp_path):
@@ -1949,7 +2006,7 @@ async def test_the_final_read_back_compares_every_setting_asked_for(tmp_path):
     # meter ends with: the call says so, by the step that asked, and names no
     # step that is in effect.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-        result = await rig.configure(autorange=True, rel=True)
+        result = await rig.configure(range="auto", rel=True)
         assert result.sent == ["AUTO", "REL"], result.sent
         assert result.stopped == "AUTO isn't in effect: AUTO? read 0, not 1"
 
@@ -2010,7 +2067,7 @@ def recalled(rig) -> None:
         ),
         # Not the last step: the next one doesn't go.
         (
-            {"function": "AAC", "range": 4, "rate": "F"},
+            {"function": "ac_current", "range": 10, "trigger": 2},
             not_taken("RANGE 4"),
             ["AAC", "RANGE 4"],
             "RANGE 4 isn't in effect: AUTO? read 1, not 0",

@@ -82,17 +82,17 @@ The first reading after a change of function can take about 5 seconds.
 - **Ask:** nothing.
 - **If not:** find out who holds it, and wait.
 
-**5. DC volts.** `meter_configure(function="VDC", autorange=true)`
-- **Expect:** `after` shows `VDC` on the primary display with autorange on, and `stopped` is null.
+**5. DC volts.** `meter_configure(function="dc_volts", range="auto")`
+- **Expect:** `after` shows `dc_volts` on the primary display with autorange on, and `stopped` is null.
 - **Ask:** "Does the display show DC volts with autorange? Is there a remote mark on the display?"
 - **If not:** **Note it**.
 
-**6. Range and rate.** `meter_configure(range=3, rate="M")`, then `meter_configure(autorange=true, rate="S")`
-- **Expect:** range 3 with autorange off and rate M, then autorange on again and rate S.
+**6. Range and rate.** `meter_configure(range=20, rate="M")`, or `range=30` on a Fluke 45, then `meter_configure(range="auto", rate="S")`
+- **Expect:** that range with autorange off and rate M, then autorange on again and rate S.
 - **Ask, after each call:** "What range and speed does the display show?"
-- **If not:** **Note it**. The full scale that your meter shows for range 3 is useful by itself.
+- **If not:** **Note it**. The full scale that your meter shows is useful by itself.
 
-**7. The second display.** `meter_configure(display="secondary", function="VAC")`, then `meter_configure(clear_secondary=true)`
+**7. The second display.** `meter_configure(display="secondary", function="ac_volts")`, then `meter_configure(clear_secondary=true)`
 - **Expect:** AC volts on the second display, then no second display.
 - **Ask, after each call:** "What does the second display show?"
 - **If not:** **Note it**.
@@ -105,23 +105,23 @@ The first reading after a change of function can take about 5 seconds.
 - **Ask:** "What does the display show?"
 - **If not:** a negative value means the leads are swapped, which is harmless. If it doesn't settle, check the clips and read once more, then **Note it** with the readings.
 
-**9. Beyond the range.** Keep the leads on the battery. `meter_configure(range=1)`, then `meter_read()`
+**9. Beyond the range.** Keep the leads on the battery. `meter_configure(range=0.2)`, or `range=0.1` on a Fluke 45, then `meter_read()`
 - **Expect:** `validity` is `overload` and `value` is null. The lowest range is well under 1.5 V, and this doesn't harm the meter.
 - **Ask:** "What does the display show?"
 - **If not:** **Note it**, with exactly what Beamfind returned.
-- **Then:** `meter_configure(autorange=true)`.
+- **Then:** `meter_configure(range="auto")`.
 
 **10. Resistance.**
 - **Ask:** "Take the leads off the battery, and put it aside. Clip the leads to the loose resistor, connected to nothing else. Tell me when they're on." Wait for a yes.
-- **Then:** `meter_configure(function="OHMS", autorange=true)`, and `meter_read(mode="settled", timeout_s=30)`. **Expect:** about the resistor's marked value.
+- **Then:** `meter_configure(function="ohms", range="auto")`, and `meter_read(mode="settled", timeout_s=30)`. **Expect:** about the resistor's marked value.
 - **Ask:** "What does the display show?"
 - **If not:** **Note it**, with both values.
 
-**11. Continuity.** Ask the person to clip the leads to each other, and wait for a yes. `meter_configure(function="CONT")`, then `meter_read()`
+**11. Continuity.** Ask the person to clip the leads to each other, and wait for a yes. `meter_configure(function="continuity")`, then `meter_read()`
 - **Expect:** close to 0 Ω.
 - **Ask:** "Does the meter beep? What does it show?"
 - **If not:** **Note it**.
-- **Then:** ask the person to take the leads apart, and `meter_configure(function="VDC", autorange=true)`.
+- **Then:** ask the person to take the leads apart, and `meter_configure(function="dc_volts", range="auto")`.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
 
@@ -137,33 +137,33 @@ Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared
 - **Expect:** a clear yes. The current will be about 15 mA with 100 Ω.
 - **If not:** don't go on until there is.
 
-**13. Measure it.** `meter_configure(function="ADC", autorange=true)`
+**13. Measure it.** `meter_configure(function="dc_current", range="auto")`
 - **Before the call, ask:** "There's no prompt for this one: the meter goes to DC current. Is the red lead in the jack that your bench file names, and the black lead still loose?" Wait for a yes.
-- **Expect:** `after` shows `ADC`, `stopped` is null, and a note says that this may have opened the circuit.
+- **Expect:** `after` shows `dc_current`, `stopped` is null, and a note says that this may have opened the circuit.
 - **Then ask:** "Connect the black lead to battery minus, and tell me when it's on." Wait for a yes. `meter_read(mode="settled", timeout_s=20)`. **Expect:** about 0.015 A. On a DMM4020 or 8808A `jack` says `10A` for the 10 A jack and `mA or no lead` for the mA jack, and no note speaks of the lead. On a Fluke 45 it says `not checked`.
 - **Ask:** "What does the display show, and in what unit?"
 - **If not:** for 0 A, check the clips and the meter's fuse. If a note says that the lead is somewhere else, and it isn't, **Note it**: the check is wrong for this meter.
 
 **14. Without a lead.** Skip this step with a Fluke 45.
-- **Ask:** "Take the black lead off the battery." Wait for a yes. `meter_configure(function="AACDC")`, then `meter_read()` and `meter_status()`. Write down `range_code` of the primary display. <!-- untested: fluke45-jack-acdc -->
-- **Then ask:** "Take the red lead out of its jack." Wait for a yes, make both calls again, and write down `range_code` again. Then `meter_configure(function="ADC")` and `meter_read()`.
+- **Ask:** "Take the black lead off the battery." Wait for a yes. `meter_configure(function="ac_dc_current")`, then `meter_read()` and `meter_status()`. Write down `range` of the primary display. <!-- untested: fluke45-jack-acdc -->
+- **Then ask:** "Take the red lead out of its jack." Wait for a yes, make both calls again, and write down `range` again. Then `meter_configure(function="dc_current")` and `meter_read()`.
 - **Expect, with `10A` declared:** the last reading comes with a note that the lead isn't in the 10 A jack. With `mA` declared there's no note, since Beamfind can't tell that jack from no lead.
 - **If not:** **Note it**.
 
-**15. Leave current.** Ask the person to check that the black lead is off the battery, and wait for a yes. `meter_configure(function="VDC", autorange=true)`
-- **Expect:** `after` shows `VDC`, `stopped` is null, and the same note as in step 13.
+**15. Leave current.** Ask the person to check that the black lead is off the battery, and wait for a yes. `meter_configure(function="dc_volts", range="auto")`
+- **Expect:** `after` shows `dc_volts`, `stopped` is null, and the same note as in step 13.
 - **Ask:** "Is the display back on DC volts?"
 - **If not:** **Stop**.
 - **Then:** ask the person to take the circuit apart and take every lead off the meter.
 
-**16. Take the panel back.** Ask the person to check that no lead is on the meter. `meter_configure(function="VDC", autorange=true)`, then `meter_status()`.
+**16. Take the panel back.** Ask the person to check that no lead is on the meter. `meter_configure(function="dc_volts", range="auto")`, then `meter_status()`.
 - **Ask, with a DMM4020 or 8808A:** "Press **S1**, then **SHIFT**, and no other S key. Then press the AC volts key. What does the display show?" That's what worked on our DMM4020. S1 may recall setup 1, so other settings can change too: step 2 has what they were.
 - **Ask, with a Fluke 45:** "Press **SHIFT** once. Then press the AC volts key. What does the display show?"
-- **Then:** `meter_status()`. **Expect:** `remote` is `taken_back`, and the primary display is `VAC`.
-- **Then:** `meter_configure(function="VDC")`. **Expect:** **Refused**, naming `bench_reclaim`.
+- **Then:** `meter_status()`. **Expect:** `remote` is `taken_back`, and the primary display is `ac_volts`.
+- **Then:** `meter_configure(function="dc_volts")`. **Expect:** **Refused**, naming `bench_reclaim`.
 - **If not:** if the refused call changed the meter, **Stop**. Otherwise **Note it**. If the panel stays locked, `bench_release(instruments=["meter"])` gives it back: go on with step 18.
 
-**17. Give control back. Prompt.** `bench_reclaim(instruments=["meter"])`, then `meter_configure(function="VDC", autorange=true)`
+**17. Give control back. Prompt.** `bench_reclaim(instruments=["meter"])`, then `meter_configure(function="dc_volts", range="auto")`
 - **Before the call, ask:** "This prompt lets Beamfind change the meter again. Are you finished at the panel?"
 - **Expect:** `reclaimed` lists `meter`, and the meter goes to DC volts.
 - **Ask:** "What does the display show?"
@@ -186,7 +186,7 @@ Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared
 ## Put it back
 
 1. Every lead is off the meter, or back where the bench file says it belongs. Ask.
-2. `meter_configure` with the function, range or autorange, and rate from step 2. If that was a current function, leave the meter on DC volts and tell the person.
+2. `meter_configure` with the function, range and rate from step 2. If that was a current function, leave the meter on DC volts and tell the person.
 3. If the second display was on, `meter_configure(display="secondary", function=<from step 2>)`, unless that was a current function too.
 4. **Tell the person what else was on in step 2,** such as REL, MIN MAX, dB, Touch Hold or another trigger type, so they can set it again at the panel. A change of function or the power cycle can clear these.
 5. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["meter"])` in its own prompt. Or they can set the meter at the panel.

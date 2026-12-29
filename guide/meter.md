@@ -16,7 +16,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, the declared jack and where the lead was last seen. The last reading is saved. This call takes no new sample. |
 | `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early. In current also `jack`. |
-| `meter_configure` | CONFIGURE | At most one function change, then wire mode, any `DBCLR`, range or autorange, rate, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
+| `meter_configure` | CONFIGURE | At most one function change, then any `DBCLR`, rate, range, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
 
 `meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, autorange may come back. Check the range on the meter even if the call stopped early.
 
@@ -116,21 +116,23 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 ## Take a reading
 
-For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
+For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"dc_volts","range":"auto"}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. **With REL on, a reading of 0 doesn't mean that the input is dead.** Each reading and `meter_status` say when REL, dB, MIN MAX or Touch Hold is on. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
-- Unknown settings can appear as null. For resistance, the wire mode is only the last mode Beamfind sent.
+- **`range` is `"auto"` or one of the meter's own ranges as a number,** in volts, amps or ohms. Another number is refused, and the refusal has the list. A DMM4020 and an 8808A have 0.2, 2, 20, 200 and 1000 V, 750 at the top in AC, and 200 Ω to 20 MΩ in decades and 100 MΩ (p. 4-22). **A Fluke 45's ranges depend on its rate** (p. 5-25): 0.1 to 100 V in decades at S and 0.3 to 300 V at M and F, for example. So give the rate in the same call. Frequency takes only `"auto"`.
+- **`ohms_2w` and `ohms_4w` set the number of wires too,** and `ohms` leaves it. The meter can't be asked for it, so a reading says `ohms` if Beamfind hasn't set it since the last change. A Fluke 45 has only two wires.
+- Unknown settings can appear as null.
 
 ## Measure current
 
-Measuring current is an ordinary setting: `meter_configure` with `{"function":"ADC"}`, `AAC` or `AACDC`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
+Measuring current is an ordinary setting: `meter_configure` with `{"function":"dc_current"}`, `"ac_current"` or `"ac_dc_current"`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
 
 - **How much each jack takes:** on a DMM4020 the mA jack takes 200 mA, behind a 440 mA fuse, and the 10 A jack 10 A, behind an 11 A fuse (pp. 2-5 and 3-13). On a Fluke 45 it's 100 mA and 10 A (p. 2-6). If you don't know the current, start with the 10 A jack.
 - **Treat a lead in a current jack as a short circuit,** whatever function the meter shows. Take it out before the leads go across a voltage.
 - **The circuit can open.** The meter is in series with it, so a change into, within or out of current can open it, for a moment or for good. The result says so. On our DMM4020 the circuit in the mA jack opened for about 4 ms each time the range passed between 2 mA and 20 mA. Autorange does that by itself too. If your circuit can't take that, switch it off first.
 - **Is the lead where the bench file has it?** On a DMM4020 or 8808A in autorange, a reading in DC or AC current shows whether the lead is in the 10 A jack. If that doesn't fit `current_jack`, the result says so. Check the leads then: a reading of 0 can also mean that there's no lead. Beamfind can't tell the mA jack from no lead. In a fixed range, in AC+DC current <!-- untested: fluke45-jack-acdc --> and on the Fluke 45 profile, `jack` is `not checked`. `meter_status` has what was last seen, and when. We've seen all this on a DMM4020. Nobody has tried it on an 8808A.
-- **Fixed ranges:** a DMM4020 takes only those of the jack with the lead (p. 3-14). That's 5 and 6 for the 10 A jack in DC current, and 3 and 4 in AC current (p. 4-22). It refuses the others, and the result says so. In its Fluke 45 mode a DMM4020 takes DC ranges 1 and 2 on the mA jack, and 3 and 4 on the 10 A jack (our bench, 2026-12-20). **On a Fluke 45 a fixed range picks the jack:** 3 is the 10 A one (pp. 2-5 and 5-25). In autorange it looks at both by itself.
+- **Fixed ranges:** a DMM4020 takes only those of the jack with the lead (p. 3-14). That's 2 and 10 A for the 10 A jack, and 0.02 and 0.2 A for the mA jack, in DC also 200 µA and 2 mA (p. 4-22). It refuses the others, and the result says so. In its Fluke 45 mode a DMM4020 takes 0.02 and 0.2 A on the mA jack, and 2 and 10 A on the 10 A jack (our bench, 2026-12-20). We know that only for DC at rate S, so otherwise Beamfind takes only `"auto"` there. **On a Fluke 45 a fixed range picks the jack:** 10 is the 10 A one, and 0.01 and 0.1, or 0.03 and 0.1 at M and F, are the mA one (pp. 2-5 and 5-25). In autorange it looks at both by itself.
 
 ## Panel access and power cycles
 
