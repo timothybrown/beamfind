@@ -109,7 +109,7 @@
 <text x="765" y="1090" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="734" y="1112" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="748" y="1136" font-size="16" fill="#15231C" font-weight="600">Siglent SDS1000X-E</text>
-<text x="748" y="1155" font-size="13" fill="#4A5B50">SDS1104X-E, SDS1204X-E, SDS1202X-E</text>
+<text x="748" y="1155" font-size="13" fill="#4A5B50">3 models</text>
 <circle cx="753" cy="1169.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="1174" font-size="13" fill="#955800">from its manual, not tried yet</text>
 <rect x="490" y="986.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
@@ -123,7 +123,7 @@
 <path d="M450 1232.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="1196" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="748" y="1220" font-size="16" fill="#15231C" font-weight="600">Tek 2465B family</text>
-<text x="748" y="1239" font-size="13" fill="#4A5B50">4 models</text>
+<text x="748" y="1239" font-size="13" fill="#4A5B50">2445B, 2455B, 2465B, 2467B</text>
 <circle cx="753" cy="1253.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
 <text x="765" y="1258" font-size="13" fill="#087E24">2465B tried on a real bench</text>
 <rect x="238" y="1196.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>

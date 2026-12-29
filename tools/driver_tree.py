@@ -82,7 +82,9 @@ def family(cls: type[Driver]) -> Node:
         state, said = "manual", "from its manual, not tried yet"
     else:
         state, said = "manual", "not tried yet"
-    models = ", ".join(names) if len(names) <= 3 else f"{len(names)} models"
+    models = ", ".join(names)
+    if len(models) > 30:  # more than the box is wide
+        models = f"{len(names)} models"
     title = cls.family_label.replace(" dialect", " family")
     return Node(cls.__name__, title, models, state, said)
 
