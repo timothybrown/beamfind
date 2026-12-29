@@ -51,6 +51,7 @@ from beamfind.instruments.base import (
     own_methods,
     tool,
 )
+from beamfind.scope.base import ImpedanceIn
 from beamfind.scope.capture import _distinct
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import ConfigureOut, Number, Setting, check_models
@@ -160,6 +161,7 @@ class ChannelDetails:
     unit: str | None = None
     inverted: bool | None = None
     fine_scale: bool | None = None
+    impedance: str | None = None  # None too on a scope that has 1 megohm alone
 
 
 @dataclass(frozen=True)
@@ -182,7 +184,7 @@ class ScopeDetails:
 # What a call may ask
 
 
-class ChannelIn(ToolInput):
+class ChannelIn(ImpedanceIn):
     enabled: StrictBool | None = None
     probe_ratio: Number | None = Field(None, gt=0)
     scale_per_div: Number | None = Field(None, gt=0)
@@ -219,6 +221,7 @@ class SettingsIn(ToolInput):
     def asked(self) -> dict[str, Value]:
         """Each setting asked for, by the names that ``ScreenStatus.flat`` has."""
         found = _flat(self, exclude_none=True)
+        found = {k: v for k, v in found.items() if not k.endswith(" max_v")}
         return found if self.run is None else found | {"running": self.run}
 
 
@@ -258,6 +261,7 @@ class ChannelOut(BaseModel):
     coupling: str | None
     probe_ratio: float | None
     bandwidth_limit: str | float | None
+    impedance: str | None = Field(None, exclude_if=lambda ohms: ohms is None)
 
 
 class TimebaseOut(BaseModel):
@@ -309,6 +313,7 @@ class ScreenStatus(ToolResult):
     def flat(self) -> dict[str, Value | None]:
         """Each setting by its name, such as "CH1 offset", without what isn't one."""
         found = _flat(self) | {"running": self.running}
+        found |= {f"{ch} impedance": c.impedance for ch, c in self.channels.items()}
         del found["trigger position"], found["trigger level_unit"]
         return found
 
@@ -498,6 +503,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # Whether it answers with the number that it took while its record length is automatic.
     # untested: dho800-read-back
     auto_reads_as_a_number: ClassVar[bool] = False
+    # Whether a model's row has every record length that it takes. Then another is refused
+    # before anything is set.
+    lengths_listed: ClassVar[bool] = False
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
@@ -657,6 +665,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         def check(row: ScopeModelRow | None) -> None:
             source = {args.trigger.source} - {None, "line"}
             check_models(self, row, channels=(*args.channels, *source))
+            length = args.timebase.record_length
+            lengths = row.record_lengths if row and self.lengths_listed else (length,)
+            if length is not None and length not in lengths:
+                raise ToolError(
+                    f"the scope has no record_length {length}. It has"
+                    f" {', '.join(map(str, lengths))}, the longest with fewer channels on",
+                    unit=self.unit.name,
+                )
             for ch, asked in args.channels.items():
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
                 taken = ratio in ratios
@@ -697,6 +713,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 unit=self.unit.name,
                 next_step="choose YT at the scope's panel, or leave these two out",
             )
+        for ch, asked in args.channels.items():
+            if asked.impedance and before.channels[ch].impedance is None:
+                raise ToolError(
+                    f"{ch}'s input has 1 megohm alone on this scope, or its impedance couldn't"
+                    " be read. Nothing was changed",
+                    unit=self.unit.name,
+                )
         self._armed = None
         if trigger.mode is not None:  # first, since it can start a stopped scope
             self.trigger_set(ctx, TriggerChange(mode=trigger.mode))
@@ -716,6 +739,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 coupling=asked.coupling,
                 probe_ratio=asked.probe_ratio,
                 bandwidth_limit=asked.bandwidth_limit,
+                impedance=asked.impedance,
             )
             if change != ChannelChange():
                 self.channel_set(ctx, ch, change)

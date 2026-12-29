@@ -1,4 +1,4 @@
-# Siglent SDS800X HD (`siglent_sds`)
+# Siglent SDS800X HD, 1000X HD, 2000X HD and 2000X Plus (`siglent_sds`)
 
 [How to use this list](README.md). "The sheet" is [scope-sds800xhd.md](../scope-sds800xhd.md). PG is Siglent's *SDS Series Programming Guide*, EN11H. Some of the code is in the class that Rigol's DS1000Z and DHO800 use too.
 
@@ -85,3 +85,31 @@
 - **What isn't known:** How fine the scope's own steps are.
 - **What settles it:** No step yet: the sheet sets only round values.
 - **If it turns out fine:** Set `codes_per_div` to the steps that were seen.
+
+## sds-usb-ids
+
+- **What we do:** Setup asks a device with `f4ec:1017` or `f4ec:1011` who it is. For another ID of Siglent's it says that this may be an SDS1000X HD or SDS2000X HD, and names the network port.
+- **What isn't known:** The IDs of those two series. The others' are from owners' programs.
+- **What settles it:** The sheet, step 28.
+- **If it turns out fine:** Put the ID into `_SERIES`, and take the sentence out of `unlisted_ids` and off the page once both are known.
+
+## sds-network
+
+- **What we do:** The scope's own network port is marked as not tried, and the page says so.
+- **What isn't known:** Whether Beamfind works over it. The data sheets name VXI-11.
+- **What settles it:** The sheet, step 28.
+- **If it turns out fine:** Take `untried=True` out of `reached_by`, and the sentence off the page.
+
+## sds2000-wavegen
+
+- **What we do:** The status of a 2000X, and each `bench_safe`, name its own generator as an output that Beamfind doesn't switch. It's never asked whether it's on.
+- **What isn't known:** Whether a scope without that option answers `C1:OUTPut?` (PG p. 1048). A question without an answer costs the connection.
+- **What settles it:** No step yet: it takes a program of its own, on a scope with the option and on one without.
+- **If it turns out fine:** Ask it, and send the OFF with a stop.
+
+## sds2000-bits
+
+- **What we do:** Before each read Beamfind asks a 2000X Plus whether it samples with 8 or 10 bits. At 8 it reads one byte a point, else two. If the scope says that a division has fewer than 256 codes, they're taken for codes of one byte.
+- **What isn't known:** What the scope says beside the points at 8 bits, and whether the volts are right in both. Another program reads it this way. Nor what a recording gives once the bits were changed after it: Beamfind leaves out points that can't have 10 bits, but a signal cut off throughout, or one read at 8 bits that was taken at 10, could pass with wrong or coarse volts. That program's authors say that a stopped scope doesn't take such a change.
+- **What settles it:** The sheet, step 26, and there: does the scope take the change while it's stopped?
+- **If it turns out fine:** Take the sentence off the page.

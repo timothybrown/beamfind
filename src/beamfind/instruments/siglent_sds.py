@@ -1,11 +1,14 @@
-"""Siglent's SDS800X HD oscilloscopes: the SDS802X HD to the SDS824X HD.
+"""Siglent's SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus oscilloscopes.
 
 Nobody on the project owns one. Every command is from Siglent's SDS Series Programming
 Guide, EN11H (SDS PG). What the guide leaves open, and what owners have published, is
 beside the line that goes by it.
 
 The points are the scope's own samples, two bytes each. They're read with the numbers
-that the scope gives beside them, and both have to fit its settings."""
+that the scope gives beside them, and both have to fit its settings. A 2000X Plus at 8 bits
+sends them in one byte, and they're kept as two like the others.
+
+What sets one series apart from another is in ``_SERIES``."""
 
 import math
 import re
@@ -17,7 +20,7 @@ from typing import Any
 
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.instruments.base import Identity, IdentitySequence, ToolError
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
@@ -47,7 +50,7 @@ from beamfind.scope.uncounted import (
 )
 from beamfind.scope.waveform import Waveform, validity
 from beamfind.transports.base import ContractViolation
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
 
@@ -63,6 +66,8 @@ _REMOTE = _SWITCH | {"1": True, "0": False}  # p. 681 has only the words
 _COUPLINGS = _spelled({"AC": "ac", "DC": "dc", "GND": "gnd"})
 _BANDWIDTHS = _spelled({"20M": "20mhz", "FULL": "full", "200M": 200e6})
 _UNITS = _spelled({"V": "V", "A": "A"})
+_IMPEDANCES = _spelled({"ONEMeg": "1Mohm", "FIFTy": "50ohm"})
+_EIGHT_BITS = _spelled({"8Bits": True, "10Bits": False})
 _TIME_MODES = _spelled({"YT": "yt", "XY": "xy", "ROLL": "roll"})
 # FTRIG takes one recording, so it's a single too (p. 731).
 _MODES = _spelled(
@@ -88,10 +93,16 @@ _SEND = {
     "mode": {"auto": "AUTO", "normal": "NORMal"},
     "acquisition": {"sample": "NORMal", "peak": "PEAK"},
     "bandwidth": {"20mhz": "20M", "full": "FULL"},
+    "impedance": {"1Mohm": "ONEMeg", "50ohm": "FIFTy"},
 }
-# P. 48. The scope takes the longer ones only with fewer channels on.
+# Pp. 47 and 48. The scope takes the longer ones only with fewer channels on. A 2000X has those
+# that begin with a 2 with one channel on, and the others with more.
 _DEPTHS = {10_000: "10K", 100_000: "100K", 1_000_000: "1M", 10_000_000: "10M"}
 _DEPTHS |= {25_000_000: "25M", 50_000_000: "50M", 100_000_000: "100M"}
+_DEPTHS |= {20_000: "20K", 200_000: "200K", 2_000_000: "2M"}
+_DEPTHS |= {20_000_000: "20M", 200_000_000: "200M"}
+_BY_10 = (10_000, 100_000, 1_000_000, 10_000_000, 25_000_000, 50_000_000, 100_000_000)
+_BY_2 = tuple(times * 10**n for n in range(4, 9) for times in (1, 2))
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?")
 _DEPTH = re.compile(r"(\d+(?:\.\d+)?)([KMG]?)")
 _DIGITS = re.compile(r"CUST(?:OM)?,(\d+)")  # its other words have 7 and 14
@@ -113,7 +124,7 @@ STILL_LOCKED = (
 )
 ABSENT_NEXT_STEP = (
     "check that the scope is on and connected, then call again: that opens a new"
-    " connection. If it still doesn't answer, unplug its USB cable and plug it in again,"
+    " connection. If it still doesn't answer, unplug its cable and plug it in again,"
     " and if that doesn't help, switch it off and on"
 )
 CALIBRATOR = (
@@ -128,40 +139,113 @@ GENERATOR = (
     "Siglent's USB generator module, if one is plugged in. Beamfind can't see it, and"
     " doesn't switch its output off: do that at the scope's panel."
 )
+# untested: sds2000-wavegen
+WAVEGEN = (
+    "The scope's own generator, on the WaveGen connector on the rear, if it has that option."
+    " Beamfind can't see whether it's on, and doesn't switch it off: do that at the scope's"
+    " panel."
+)
 NO_RECORDING = "the scope has no recording of it"
 
 
-def _row(model: str, channels: int, megahertz: int) -> ScopeModelRow:
-    return ScopeModelRow(
-        idn_maker="Siglent Technologies",
-        idn_model=model,
-        pid="1017",  # two owners' programs. The guide has none for this model
-        name_seen=False,
-        bench_checked=frozenset(),
-        from_manual=True,
-        profile="sds800xhd",
-        analog_channels=channels,
-        bandwidth_hz=megahertz * 1e6,
-        record_lengths=tuple(_DEPTHS),
-        seconds_per_div=(2e-10, 1000.0),  # the whole family's, p. 1033
+@dataclass(frozen=True)
+class _Series:
+    """What one series has. ``oldest`` is the first firmware that knows these commands (p. 24).
+    ``eight_bits`` says that it has 8 bits as well, beside the 10 that somebody can choose."""
+
+    oldest: str
+    pid: str | None
+    depths: tuple[int, ...]
+    fastest_s: float = 1e-9  # a division, by its data sheet
+    impedance: bool = False
+    wavegen: bool = False
+    eight_bits: bool = False
+
+
+# By their profiles. The USB IDs are from owners' programs, and the guide has none.
+# untested: sds-usb-ids
+_SERIES = {
+    "sds800xhd": _Series(
+        "1.1.3.1", "1017", _BY_10, 2e-10
+    ),  # the whole family's, p. 1033
+    "sds1000xhd": _Series("1.1.0.2", None, _BY_10, impedance=True),
+    "sds2000xhd": _Series("1.2.0.2", None, _BY_2, impedance=True, wavegen=True),
+    "sds2000xplus": _Series(
+        "1.3.5R3", "1011", _BY_2, 5e-10, impedance=True, wavegen=True, eight_bits=True
+    ),
+}
+
+
+def _rows(
+    profile: str, name: str, models: Mapping[str, int]
+) -> tuple[ScopeModelRow, ...]:
+    """``models``: each number, whose last digit is how many channels it has, and its MHz."""
+    series = _SERIES[profile]
+    return tuple(
+        ScopeModelRow(
+            idn_maker="Siglent Technologies",
+            idn_model=f"SDS{number}{name}",
+            pid=series.pid,
+            name_seen=False,
+            bench_checked=frozenset(),
+            from_manual=True,
+            profile=profile,
+            analog_channels=int(number[-1]),
+            bandwidth_hz=megahertz * 1e6,
+            record_lengths=series.depths,
+            seconds_per_div=(series.fastest_s, 1000.0),
+        )
+        for number, megahertz in models.items()
     )
 
 
-# Siglent's data sheet, EN01E.
-_ROWS = tuple(
-    _row(f"SDS8{band}{channels}X HD", channels, megahertz)
-    for band, megahertz in ((0, 70), (1, 100), (2, 200))
-    for channels in (2, 4)
-)
-# The others that somebody is likely to have, and why this driver doesn't take them.
-_OTHERS = (
-    (
-        r"SDS2\d{3}X (HD|PLUS)",
-        "it has a signal generator, which is an output that Beamfind wouldn't switch off",
+_ROWS = (
+    # Siglent's data sheet, EN01E.
+    *_rows(
+        "sds800xhd",
+        "X HD",
+        {"802": 70, "804": 70, "812": 100, "814": 100, "822": 200, "824": 200},
     ),
-    (r"SDS1\d{3}X HD", "its inputs can be 50 ohms, which this driver doesn't know"),
-    (r"SDS[12]\d{3}.*", "it may only know Siglent's older commands"),
+    # Data sheet EN01G, and user manual EN01B for the two with 70 MHz.
+    *_rows(
+        "sds1000xhd",
+        "X HD",
+        {"1072": 70, "1074": 70, "1102": 100, "1104": 100, "1202": 200, "1204": 200},
+    ),
+    # Data sheet EN02B, and user manual EN01A for the first.
+    *_rows("sds2000xhd", "X HD", {"2104": 100, "2204": 200, "2354": 350}),
+    # Data sheet EN01D. The last is what a 2354X with the 500 MHz option says.
+    *_rows(
+        "sds2000xplus",
+        "X Plus",
+        {"2102": 100, "2104": 100, "2204": 200, "2354": 350, "2504": 500},
+    ),
 )
+
+
+def _series(ctx: SequenceContext) -> _Series:
+    assert ctx.unit.identity is not None
+    return _SERIES[ctx.unit.identity.row.profile]
+
+
+def _version(firmware: str) -> tuple[int, ...]:
+    """The last four numbers, as owners have it: ``4.8.12.1.1.6.5`` is 1.1.6.5, and
+    ``5.4.1.3.9R6`` is 1.3.9R6. Empty if there are fewer."""
+    numbers = [int(n) for n in re.findall(r"\d+", firmware)][-4:]
+    return tuple(numbers) if len(numbers) == 4 else ()
+
+
+def _new_enough(found: Identity, unit: str | None) -> Identity:
+    """Refuse firmware that only knows Siglent's older commands."""
+    oldest = _SERIES[found.row.profile].oldest
+    if (version := _version(found.firmware)) and version < _version(oldest):
+        raise ToolError(
+            f"this {found.row.idn_model} has firmware {found.firmware}, which only knows"
+            f" Siglent's older commands. Beamfind needs {oldest} or newer (SDS PG EN11H p. 24)",
+            unit=unit,
+            next_step="update the scope's firmware: it's on Siglent's website",
+        )
+    return found
 
 
 @dataclass(frozen=True)
@@ -180,11 +264,17 @@ class _Preamble:
 
 class SiglentSDS(UncountedScope):
     model = "siglent_sds"
-    reached_by = (Usbtmc(),)
+    # untested: sds-network
+    reached_by = (Usbtmc(), Vxi11(untried=True))
     models = _ROWS
     vid = "f4ec"
+    unlisted_ids = (
+        "It may be one of Siglent's SDS1000X HD or SDS2000X HD scopes, whose USB IDs Beamfind"
+        " doesn't know. These work by their network port. bench_scan's support_request has"
+        " this ID: please send it."
+    )
     catalog_file = "siglent_sds.json"
-    family_label = "Siglent SDS800X HD"
+    family_label = "Siglent SDS"
     checked_text = None
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
@@ -212,7 +302,7 @@ class SiglentSDS(UncountedScope):
     most_points = 1_250_000
     absent_next_step = ABSENT_NEXT_STEP
     no_class_requests = (
-        "no USBTMC clear or status-byte read is sent to an SDS800X HD, since nobody on the"
+        "no USBTMC clear or status-byte read is sent to these scopes, since nobody on the"
         " project has seen what one does there"
     )
     capabilities = ScopeCapabilities(
@@ -223,6 +313,12 @@ class SiglentSDS(UncountedScope):
         average_counts=(4, *(2**n for n in range(4, 14))),  # p. 55
         bw_limits=("20mhz", "full"),
         record_divisions=DIVISIONS,
+    )
+
+    lengths_listed = True
+    _wavegen = False  # until it has said which model it is
+    _unlocks = (
+        False  # whether a read may have locked the panel, and nothing has undone it
     )
 
     @staticmethod
@@ -243,10 +339,17 @@ class SiglentSDS(UncountedScope):
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:
         said = super().unlisted(maker, model, reply)
-        for names, why in _OTHERS:
-            if re.fullmatch(names, model.upper()):
-                return f"{said}: {why}"
-        return said
+        older = re.fullmatch(r"SDS[12]\d{3}.*", model.upper())
+        return f"{said}: it may only know Siglent's older commands" if older else said
+
+    def check_identity(self, reply: str) -> Identity:
+        found = super().check_identity(reply)
+        self._wavegen = _SERIES[found.row.profile].wavegen  # refused or not
+        return _new_enough(found, self.unit.name)
+
+    @classmethod
+    def found_identity(cls, reply: str) -> Identity:
+        return _new_enough(super().found_identity(reply), None)
 
     def _n(self, ctx: SequenceContext, ch: str) -> int:
         """A channel's number, if this model has it. Nothing is sent."""
@@ -301,6 +404,9 @@ class SiglentSDS(UncountedScope):
     def on_connect(self, ctx: SequenceContext) -> None:
         """The scope gives three digits unless it's told otherwise (p. 41), which would
         round what was set. This changes only the form of its answers."""
+        if self._unlocks and not ctx.taken_back:  # the read lost its answer
+            self.panel_release(ctx)
+            self._unlocks = False
         found = _DIGITS.fullmatch(self._reply(ctx, "format.digits"))
         if found is not None and int(found[1]) < DIGITS and not ctx.taken_back:
             ctx.send("format.digits", {"precision": "CUSTom", "digits": DIGITS})
@@ -334,13 +440,20 @@ class SiglentSDS(UncountedScope):
         return ChannelDetails(
             unit=self._word(ctx, "channel.unit", _UNITS, n),
             inverted=self._word(ctx, "channel.invert", _SWITCH, n),
+            impedance=self._word(ctx, "channel.impedance", _IMPEDANCES, n)
+            if _series(ctx).impedance
+            else None,
         )
 
     def channel_set(
         self, ctx: SequenceContext, ch: str, change: ChannelChange
     ) -> ChannelSettings:
-        """The probe ratio first, which moves the scale (p. 93)."""
+        """The probe ratio before the scale, which it moves (p. 93), and the 50 ohms before
+        both, which have fewer scales (p. 87)."""
         n = self._n(ctx, ch)
+        if change.impedance is not None:
+            ohms = _SEND["impedance"][change.impedance]
+            ctx.send("channel.impedance", {"n": n, "ohms": ohms})
         if change.probe_ratio is not None:
             ratio = {"n": n, "kind": "VALue", "ratio": change.probe_ratio}
             ctx.send("channel.probe", ratio)
@@ -403,12 +516,6 @@ class SiglentSDS(UncountedScope):
     def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
         """The depth last, and nothing right after a new time base, which can be lost."""
         depth = change.record_length_nominal
-        if depth is not None and depth not in _DEPTHS:
-            raise ToolError(
-                f"the scope has no record_length {depth}. It has"
-                f" {', '.join(map(str, _DEPTHS))}, the longest with fewer channels on",
-                unit=self.unit.name,
-            )
         if change.seconds_per_div is not None:
             ctx.send("timebase.scale", {"seconds_per_div": change.seconds_per_div})
             # untested: sds800-waits
@@ -597,10 +704,12 @@ class SiglentSDS(UncountedScope):
             )
         if points < 1:
             raise Turned(NO_RECORDING)
-        self._ask_for(ctx, n, points)
+        narrow = _series(ctx).eight_bits and self._eight_bits(ctx)
+        self._ask_for(ctx, n, points, "BYTE" if narrow else "WORD")
         before = self._about(ctx, ch)
         with ctx.busy(70, f"reading {ch}'s points"):
             self._check_on(ctx, ch)
+            self._unlocks = lock == "unlocked"
             reply = ctx.query_bytes("waveform.data")
         # untested: sds800-panel-lock
         # An owner's scope locked its panel at a read.
@@ -611,9 +720,10 @@ class SiglentSDS(UncountedScope):
                 self.panel_release(ctx)
                 if self.panel_lock_state(ctx) != "unlocked":
                     ctx.note(STILL_LOCKED)
-        codes = _block(reply, points)
+        self._unlocks = False
+        codes = _block(reply, points, 1 if narrow else 2)
         self._check_on(ctx, ch)
-        said = _preamble(_block(ctx.query_bytes("waveform.preamble")))
+        said = _preamble(_block(ctx.query_bytes("waveform.preamble")), narrow)
         ctx.send(
             "waveform.points", {"points": 0}
         )  # all, as another program may count on
@@ -654,11 +764,29 @@ class SiglentSDS(UncountedScope):
             "INVERTED": {None: "", True: "1", False: "0"}[details.inverted],
             "CODES_PER_DIV": repr(said.codes_per_div),
         }
-        # A recording is kept with the high byte first.
-        turned = np.frombuffer(codes, dtype="<i2").astype(">i2").tobytes()
+        # A recording is kept in two bytes, with the high one first.
+        read = np.frombuffer(codes, dtype="i1" if narrow else "<i2").astype(">i2")
+        if _series(ctx).eight_bits and not narrow and (read & 63).any():
+            # The guide has 10 bits at the left end of 16 (p. 1036).
+            raise Turned(
+                "its points don't have the 10 bits that the scope is set to. If that was"
+                " changed since the recording, change it back"
+            )
+        turned = (read * 256 if narrow else read).astype(">i2").tobytes()
         return RawWaveform(ch, kept, turned, width, None)
 
-    def _ask_for(self, ctx: SequenceContext, n: int, points: int) -> None:
+    def _eight_bits(self, ctx: SequenceContext) -> bool:
+        """Whether it samples with 8 bits now. The guide wants one byte a point then, and two
+        at 10 (p. 1030). What two would give at 8 it doesn't say."""
+        eight = self._word(ctx, "acquire.resolution", _EIGHT_BITS)
+        if eight is None:
+            raise ToolError(
+                "couldn't read whether the scope samples with 8 or 10 bits",
+                unit=self.unit.name,
+            )
+        return eight
+
+    def _ask_for(self, ctx: SequenceContext, n: int, points: int, width: str) -> None:
         """Say which points the next read gives. Other programs' settings stay in force."""
         # With the cache on, the points may not be the latest (p. 1023). These two aren't
         # read back: older firmware may not know them, and then they're as they should be.
@@ -668,7 +796,7 @@ class SiglentSDS(UncountedScope):
         ctx.send("waveform.order", {"order": "LSB"})
         for entry, name, value in (
             ("source", "source", f"C{n}"),
-            ("width", "width", "WORD"),
+            ("width", "width", width),
             ("interval", "points", 1),
             ("start", "point", 0),
             ("points", "points", points),
@@ -729,10 +857,13 @@ class SiglentSDS(UncountedScope):
         return TimedScreenImage(png, {}, True, running, "unknown", taken)
 
     def outputs_inventory(self) -> list[str]:
-        return [CALIBRATOR, AUXILIARY_OUT, GENERATOR]
+        return [CALIBRATOR, AUXILIARY_OUT, WAVEGEN if self._wavegen else GENERATOR]
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"WaveGen": WAVEGEN} if self._wavegen else {}
 
 
-def _block(reply: bytes, points: int | None = None) -> bytes:
+def _block(reply: bytes, points: int | None = None, each: int = 2) -> bytes:
     """What a block holds. The number in front of the points counts bytes on p. 1031 and
     points on p. 1035, so it can be either, if as many came. One or two line feeds follow,
     and the last of them is gone by here. With no recording, owners got a few words
@@ -742,7 +873,7 @@ def _block(reply: bytes, points: int | None = None) -> bytes:
     length = int(reply[2:start]) if reply[2:start].isdigit() else 0
     if length == 0:
         raise Turned(NO_RECORDING)
-    size = length if points is None else 2 * points
+    size = length if points is None else each * points
     data = reply[start:]
     if length not in (size, points) or data[size:] not in (b"", b"\n"):
         size = -1
@@ -751,18 +882,22 @@ def _block(reply: bytes, points: int | None = None) -> bytes:
     return data[:size]
 
 
-def _preamble(data: bytes) -> _Preamble:
-    """Zeros while there's no recording, as an owner found."""
+def _preamble(data: bytes, narrow: bool) -> _Preamble:
+    """Zeros while there's no recording, as an owner found. ``narrow``: one byte a point."""
     if len(data) < 346 or not data.startswith(b"WAVEDESC"):
         raise Turned(NO_RECORDING)
 
     def at(place: int, kind: str) -> Any:
         return struct.unpack_from(f"<{kind}", data, place)[0]
 
-    if (at(32, "h"), at(34, "h")) != (1, 0):
-        raise Turned("its points didn't come as two bytes each, the low one first")
+    if at(32, "h") != (not narrow) or (at(34, "h") and not narrow):
+        raise Turned("its points didn't come in the form that was asked for")
     numbers = [at(place, "f") for place in (156, 160, 164, 176)]
     numbers += [at(180, "d"), at(328, "f")]
     if not all(map(math.isfinite, numbers)) or min(numbers[2], numbers[3]) <= 0:
         raise Turned(f"its preamble has numbers that can't be: {numbers}")
+    # It can count a division in codes of one byte, 30 of them, or of two, which are 7680.
+    # untested: sds2000-bits
+    if numbers[2] < 256:
+        numbers[2] *= 256
     return _Preamble(at(344, "h") + 1, at(116, "i"), *numbers)

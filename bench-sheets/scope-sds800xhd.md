@@ -1,8 +1,8 @@
-# Scope sheet for the Siglent SDS800X HD
+# Scope sheet for the Siglent SDS800X HD, 1000X HD, 2000X HD and 2000X Plus
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** an SDS802X HD, 804X HD, 812X HD, 814X HD, 822X HD or 824X HD over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+**For:** an SDS800X HD, SDS1000X HD, SDS2000X HD or SDS2000X Plus, over USB or its network port. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, and takes recordings with the right volts and times. Part 3 answers what we'd most like to know: how good Beamfind's guess is that a recording is new.
 
@@ -12,7 +12,7 @@ It takes about 40 minutes, and parts 1 and 2 alone about 15. No step has an appr
 
 ## How to stop
 
-**Say "stop."** The scope drives only its test signal, and Auxiliary Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. Anybody can press Run/Stop at the panel.
+**Say "stop."** The scope drives only its test signal, and Auxiliary Out on the back can pulse. **A 2000X's own generator stays off,** and only the scope's panel switches it. So nothing can be left on, and `bench_safe()` sends it nothing. Anybody can press Run/Stop at the panel.
 
 ## Rules for Claude
 
@@ -20,7 +20,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 ## Before the first call
 
-**At the scope, once:** a probe from CH1 to the scope's own test signal, nothing on the other inputs or on Auxiliary Out. **If a USB generator module is plugged in, take it off:** Beamfind can't see it or switch it off. The time mode is YT, and zoom, history and sequence are off. CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
+**At the scope, once:** a probe from CH1 to the scope's own test signal, nothing on the other inputs or on Auxiliary Out. **If a USB generator module is plugged in, take it off:** Beamfind can't see it or switch it off. **On a 2000X nothing is on the WaveGen connector,** and the Wave Gen key isn't lit. The time mode is YT, and zoom, history and sequence are off. CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
 
 ## Part 1: read it
 
@@ -42,7 +42,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
        run=true)
    ```
 
-   On a scope with four channels, switch CH3 and CH4 off, too. **Expect:** each `accepted` is what was asked, or close to it. **If the record length wasn't taken, that's an answer that we need: write it down.**
+   On a scope with four channels, switch CH3 and CH4 off, too. **A 2000X has other lengths with one channel on:** ask it for a `record_length` of 200000 here and in step 16, and for 20000 at the end of step 16. **Expect:** each `accepted` is what was asked, or close to it. **If the record length wasn't taken, that's an answer that we need: write it down.**
 5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
 6. `scope_capture()`. **Expect:** `new`, and the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id`, the numbers and all its notes. <!-- untested: sds800-volts -->
 7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s.
@@ -74,6 +74,11 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 23. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
 24. **Its faster way to read. At the scope:** the person looks for WAV ACC in the SERVICE menu, and switches it on if it's there. Then `scope_capture()`. **Expect:** `new`. **Ask:** "Is WAV ACC off now? Does the screen show any message?" **Expect:** off, and no message. **Write down** the answers, or that there's no WAV ACC, and the firmware. <!-- untested: sds800-cache-off -->
 
+25. **50 Ω, only on a 1000X HD or 2000X.** Nothing on CH2. `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then `scope_screenshot()`. **Expect:** accepted, and the picture shows 50 Ω at CH2. Then `{"impedance": "1Mohm", "scale_per_div": 5}`. **Expect:** both taken.
+26. **8 and 10 bits, only on a 2000X Plus. At the scope:** the person sets 8 bits. Steps 5 and 6. Then 10 bits, and the same. **Expect:** the same volts both times, and those of the screen. **Write down** what `command_query(instrument="scope", command=":ACQuire:RESolution?")` says each time, and whether the scope lets you change the bits while it's stopped. <!-- untested: sds2000-bits -->
+27. **The generator, only on a 2000X.** `bench_safe()`. **Expect:** it names the WaveGen output under `cannot_switch`. <!-- untested: sds2000-wavegen --> It turns off the other instruments on this bench too.
+28. **The other way in.** If you have both, add the scope by its other connection, and do steps 1 to 6 again. **Write down** its line of `lsusb` without the serial number. <!-- untested: sds-network --> <!-- untested: sds-usb-ids -->
+
 ## Put it back
 
-25. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.
+29. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.

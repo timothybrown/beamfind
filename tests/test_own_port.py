@@ -10,6 +10,7 @@ import pytest
 from beamfind import daemon
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.siglent_sds import SimSiglentSDS
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.vxi11 import SimGateway
 from tests.conftest import FakeClock
@@ -219,6 +220,7 @@ LEADS["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
 # its place. The scope is confirmed over USB, so it needs no yes here either.
 METER = "keysight34461a", Sim34461A, LEADS, YES, {}
 SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
+SIGLENT = "siglent_sds", SimSiglentSDS, {"wiring": {"CH1": "nothing"}}, YES, {}
 
 
 @pytest.mark.parametrize(
@@ -226,6 +228,7 @@ SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
     [
         (METER, "", None),
         (SCOPE, "", None),
+        (SIGLENT, "", None),
         (METER, BY_USB, "remove that entry and add it again"),
         (METER, DVM.replace(ADDRESS, "192.0.2.21"), "Change dvm's address"),
         (METER, "", "can't show"),
@@ -235,6 +238,7 @@ SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
     ids=[
         "new",
         "a scope",
+        "a Siglent scope",
         "there by USB",
         "moved",
         "words for Claude",
@@ -261,7 +265,7 @@ async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
         call = {name: ways["network"][name] for name in ("sends", "note")}
         # The scope has no key for that: its panel stays the user's.
         key = "in remote, which its Local key ends." in call["note"]
-        assert key is ("remote" in call["note"]) is (driver != "tek_mso2000")
+        assert key is ("remote" in call["note"]) is (driver == METER[0])
         call |= {"address": ADDRESS, "driver": driver}
         entry = {"driver": driver, "address": ADDRESS, "instrument_serial": SERIAL}
         entry |= rest | {"wiring_date": "2026-12-26"}

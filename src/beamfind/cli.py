@@ -632,7 +632,8 @@ def _safe(args: argparse.Namespace) -> int:
         if not args.json:
             _out("every switchable output read off")
         return EXIT_OK
-    if result.get("units") == {}:
+    units = result.get("units")
+    if units is not None and not any(unit["outputs"] for unit in units.values()):
         _error("no outputs were checked")
     else:
         _error(

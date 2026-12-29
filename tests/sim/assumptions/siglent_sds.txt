@@ -10,7 +10,8 @@
 
 Identity: *IDN? gives the maker, the model, the serial number and the firmware (SDS PG p.
 37). An owner has published "Siglent Technologies", "SDS824X HD" and a version like
-4.8.12.1.1.6.5. Guess: the other five models have their names in the same form. Not yet
+4.8.12.1.1.6.5. Two others have the same form: an SDS1104X HD with 5.5.6.1.1.0.2, and an
+SDS2504X Plus with 5.3.1.3.9R10. Guess: the other models have their names in the same form. Not yet
 settled on the bench.
 
 Spelling: a word is its long form or its capitals, in any case (SDS PG p. 731). Answers
@@ -74,6 +75,20 @@ Memory depth: 10k to 100M points, 50M with two channels on and 25M with more (SD
 2 GSa/s give over the screen, or 1 GSa/s with two channels and half of that with more, but
 no more than the depth. One that's too long for the channels counts as the longest. Not
 yet settled on the bench.
+
+Memory depth of a 2000X: 20k to 200M points with one channel on, and half of that with more
+(SDS PG pp. 47, 48). Guess: it ignores one that it has only with the other number of
+channels, and turning a channel on halves the depth. Not yet settled on the bench.
+
+8 or 10 bits: only a 2000X Plus has the choice (SDS PG p. 51). A point is one byte at 8 bits
+and two at 10 (p. 1030), and a division has 30 codes of one byte (p. 1037). Another program
+reads 7680 of two bytes at 10. Guess: at 8 bits two bytes would hold the small code, and it
+begins with 8 bits. Not yet settled on the bench.
+untested: sds2000-bits
+
+50 ohms: all but the SDS800X HD have them (SDS PG p. 87, and the data sheets). Guess: a scale
+above 1 V a division at 1X goes down to it, an SDS800X HD doesn't answer the question, and
+what the input takes isn't modelled. Not yet settled on the bench.
 
 Sampling rate: the guide says only that it's the current one (SDS PG p. 54). Guess: a
 stopped scope gives that of the recording that it holds. The other side: that of the next

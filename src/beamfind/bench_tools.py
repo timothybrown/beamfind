@@ -1497,8 +1497,13 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
     if not units:
         # Nothing was turned off or read, so nothing says "all off".
         notes.append(NO_OUTPUTS)
+    all_off = bool(units) and all(_all_off(report) for report in units.values())
+    # One that a stop skips can have an output of its own, such as a scope's generator.
+    for name in sorted(app.workers.keys() - units.keys()):
+        if fixed := list(app.drivers[name].fixed_outputs().values()):
+            units[name] = SafeReport(unit=name, outputs={}, cannot_switch=fixed)
     return BenchSafeResult(
-        all_off=bool(units) and all(_all_off(report) for report in units.values()),
+        all_off=all_off,
         units=units,
         notes=notes,
     )
