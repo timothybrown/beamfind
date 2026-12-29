@@ -811,7 +811,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "verified_on_bench": "NOT VERIFIED YET: put the bench run's date here"
+        "verified_on_bench": "2026-12-29 fw v1.56"
       }
     },
     {
@@ -827,7 +827,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "verified_on_bench": "NOT VERIFIED YET: put the bench run's date here"
+        "verified_on_bench": "2026-12-29 fw v1.56"
       }
     },
     {

@@ -533,4 +533,5 @@ replies, and up to 0.17 s. Not yet settled on the bench.
 Units and Invert: CH<x>:YUNits? gives the unit in quotes and CH<x>:INVert? gives 0 or 1
 (programmer manual pp. 2-101 and 2-110). In another unit all of a channel's numbers and
 its record's preamble are in it. With Invert on the record's points are turned over, and
-the trigger still goes by the signal as it comes in. Not yet settled on the bench.
+the trigger still goes by the signal as it comes in. The bench has shown the two answers'
+form, "V" and 0 (2026-12-29), but no other unit and no Invert. Not yet settled on the bench.

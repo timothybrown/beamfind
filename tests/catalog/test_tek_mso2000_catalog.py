@@ -751,6 +751,8 @@ def test_every_query_and_request_is_verified(cat):
                 date = DIGITAL_BENCH
             elif entry.id in {"data.encoding", "channel.position"}:
                 date = "2026-12-19 fw v1.56"
+            elif entry.id in {"channel.invert", "channel.unit"}:
+                date = "2026-12-29 fw v1.56"
             else:
                 date = BENCH
             assert form.verified_on_bench == date, (entry.id, kind)
@@ -827,7 +829,8 @@ def test_learn_headers_cover_both_reads():
     [report] = [
         json.loads(path.read_text(encoding="utf-8"))
         for path in BENCH_RESULTS.glob("scope-bench-*.json")
-        if "learn_string" in json.loads(path.read_text(encoding="utf-8"))["experiments"]
+        if "learn_string"
+        in json.loads(path.read_text(encoding="utf-8")).get("experiments", ())
     ]
     learned = report["experiments"]["learn_string"]
     assert report["meta"]["idn_model_fw"][1].endswith("FV:v1.56")
