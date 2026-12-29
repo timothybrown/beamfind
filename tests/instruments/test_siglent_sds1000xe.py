@@ -64,7 +64,9 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
     async with bench("SDS1202X-E") as (call, _, tap, app, _):
         ways = {w.connects_by: w for w in _supported(app) if w.driver == driver.model}
         assert "Siglent Technologies SDS1202X-E" in ways["network"].models
-        assert len(ways["USB"].models) == len(ways["network"].models) - 1
+        for told in ("models", "from_manual"):
+            usb, network = (getattr(ways[how], told) for how in ("USB", "network"))
+            assert len(usb) == len(network) - 1
         assert [*(await call("scope_status"))["channels"]] == ["CH1", "CH2"]
         # What it may not answer isn't asked, since that would cost the connection.
         for command, why in {
@@ -88,6 +90,8 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
         ({"header": "OFF", "stopped_says": "as it was"}, {}, None, "trigger"),
         ({}, {"part": (4, 100, 7)}, None, "trigger"),
         ({}, {"waits": True, "signal": STEP}, None, "force"),
+        # A length that needs a limit, on a scope that says 1 for every point.
+        ({"every_point": 1}, {"part": (1, 0, 0), "deep": 1_400_000, "slow": 5e-5}, None, "trigger"),
         ({}, {"model": "SDS1202X-E"}, None, "trigger"),
         ({}, {"signal": STEP}, stop, "CH1 is left out: the scope has no recording"),
         (
@@ -120,10 +124,10 @@ async def test_a_recording_is_called_new_only_if_it_is(
         sim.panel_set("C1", scale=0.5, offset=-0.7)
         sim.panel_set("C2", scale=0.5, invert=True, unit="A")
         sim.panel_set("C2", on=True)
-        deep = before.get("deep", 14_000)
-        sim.panel_set(time_scale=before.get("slow", 1e-3), level=1.0, depth=deep)
+        deep, a_div = before.get("deep", 14_000), before.get("slow", 1e-3)
+        sim.panel_set(time_scale=a_div, level=1.0, depth=deep)
         sim.put("C1", before.get("signal", SINE))
-        sim.put("C2", Signal("sine", 3.0, -3.0, hz=210, noise=1))
+        sim.put("C2", Signal("sine", 3.0, -3.0, hz=0.21 / a_div, noise=1))
         clock.sleep(2)
         sim.part = part = before.get("part", (0, 0, 0))
         if "waits" in before:  # a Single, which a second one would end
@@ -175,6 +179,9 @@ async def test_a_recording_is_called_new_only_if_it_is(
         if found in by and "waits" not in before and not fails:
             was = "normal" if before.get("never") else "auto"
             assert f"The scope's trigger mode was {was} before this." in out["notes"]
+        ask = {"capture_id": out["capture_id"], "channel": "CH1"}
+        part = await call("capture_window", **ask, start_s=0, stop_s=1e-6)
+        assert (out["notes"][0] in part["notes"]) is (found not in by)
         second = out["channels"]["CH2"]
         assert second["clipped"] > 0 and second["max"] < 2
         assert second["inverted"] is True
@@ -320,6 +327,8 @@ async def test_what_isnt_one_plain_recording_is_refused_first(bench, panel, why)
 
 
 async def test_the_picture_is_the_scopes_bitmap(bench):
-    async with bench() as (call, _, tap, _, _):
+    """At 48 bytes a read, and as slow as an owner's scope answered."""
+    async with bench() as (call, sim, tap, _, clock):
+        sim.on_read_request = lambda size: clock.sleep(0.0025)
         out = await call("scope_screenshot")
         assert "SCDP" in tap.received and out["running"] is True

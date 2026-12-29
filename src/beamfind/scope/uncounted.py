@@ -975,7 +975,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             )
             return self._screen(ctx, reference.channels, *keep, (reference, forced))
 
-        most = SCREEN_S + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
+        most = (
+            self.slow_link_s
+            + SCREEN_S
+            + (timeout_s + READING_S + 5 * LONGEST_S if new else 0)
+        )
         return await self._keeping(call, take, "capture", most, args.channels)
 
     @tool(name="arm", title="Arm the scope", effect=Effect.CONFIGURE)
@@ -1004,7 +1008,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self._armed = reference
             return ArmOut(channels=reference.channels)
 
-        most = READING_S + 4 * LONGEST_S
+        most = self.slow_link_s + READING_S + 4 * LONGEST_S
         return await self.sequence_call(
             call,
             wait,
@@ -1048,7 +1052,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " since it replaces what the scope holds",
             )
 
-        most = SCREEN_S + args.timeout_s + 4 * LONGEST_S
+        most = self.slow_link_s + SCREEN_S + args.timeout_s + 4 * LONGEST_S
         return await self._keeping(call, take, "fetch", most)
 
     async def _keeping(
@@ -1406,6 +1410,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 "trigger": before.trigger.model_dump(),
                 "acquisition": before.acquisition.model_dump(),
             }
+            doubts = {}
+            if self.own_samples and not new:  # for whoever reads a part of it
+                doubts["doubts"] = (
+                    first[:1] if single is None else [first[0], points_are]
+                )
             identity = ctx.unit.identity
             assert identity is not None
             ctx.check_cancelled()
@@ -1420,7 +1429,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 stimulus=None,
                 numacq=None,
                 averages=before.acquisition.averages,
-                settings=settings,
+                settings=settings | doubts,
                 notes=notes,
                 warnings=warnings,
             )

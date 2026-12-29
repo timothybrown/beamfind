@@ -1051,7 +1051,7 @@
           }
         ],
         "reply": "binary",
-        "deadline_s": 60.0,
+        "deadline_s": 120.0,
         "max_bytes": 1250100,
         "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
         "manual_by_profile": {
@@ -1075,7 +1075,7 @@
         "wire": "SCDP",
         "effect": "PASSIVE",
         "reply": "binary",
-        "deadline_s": 30.0,
+        "deadline_s": 120.0,
         "max_bytes": 2000000,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {

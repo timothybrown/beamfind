@@ -418,6 +418,8 @@ class DigitalScope(ScopeDriver):
     """The scope equipment class. See the module docstring."""
 
     capabilities: ClassVar[ScopeCapabilities]
+    # How much longer than others its pictures and recordings may take, over a slow link.
+    slow_link_s: ClassVar[float] = 0.0
     # Whether the acquisition mode decides which record lengths the scope can have.
     mode_limits_length: ClassVar[bool] = False
     models: ClassVar[tuple[ScopeModelRow, ...]]
@@ -985,7 +987,7 @@ class DigitalScope(ScopeDriver):
             call,
             take,
             label="screenshot",
-            deadline_s=SETUP_SEQUENCE_S,
+            deadline_s=SETUP_SEQUENCE_S + self.slow_link_s,
             writes=True,
             arm_permit="screenshot",
         )

@@ -58,6 +58,7 @@ class Answers:
     - ``stopped_says``: a stopped scope's trigger mode reads ``STOP``, or as it was.
     - ``delay_shows``: a ``TRDL`` above 0 shows what comes ``earlier`` than the trigger, as
       owners measured, or ``later``, as in the guide.
+    - ``every_point``: how it says that it sends every point, 0 or, as an owner's did, 1.
     - ``deaf_s``: how long after a new time base every setting is lost.
     - ``recovers_by``: what ends a wedge and drops an unread reply, a USBTMC ``clear``, a
       ``reopen`` as well, or ``nothing``.
@@ -69,6 +70,7 @@ class Answers:
     stale_s: float = 0.3
     stopped_says: Literal["STOP", "as it was"] = "STOP"
     delay_shows: Literal["earlier", "later"] = "earlier"
+    every_point: Literal[0, 1] = 0
     deaf_s: float = 0.5
     recovers_by: Literal["clear", "reopen", "nothing"] = "clear"
     # No questions here, and as on the DS1000Z.
@@ -499,7 +501,8 @@ class SimSiglentSDS1000XE(RecordingScope):
 
     def _q_points(self, args: list[str]) -> str:
         self._none(args)
-        return "SP,{},NP,{},FP,{}".format(*self.part)
+        every, points, first = self.part
+        return f"SP,{every or self.answers.every_point},NP,{points},FP,{first}"
 
     def _q_data(self, args: list[str], channel: str) -> bytes:
         """P. 248. While a Single waits there's no record."""

@@ -53,9 +53,9 @@
 
 ## sds1000xe-usb-reads
 
-- **What we do:** Over USB Beamfind asks for 48 bytes at a time.
-- **What isn't known:** Whether newer firmware takes more. Two owners' scopes with 6.1.37R9 lost the link at more, with Linux's own driver.
-- **What settles it:** The sheet, steps 3 and 14 over USB, for the 48. No step tries more.
+- **What we do:** Over USB Beamfind asks for 48 bytes at a time. A picture is 16,003 reads then, so it gets 120 s, a channel's points get 120 s, and each such call 120 s more than on other scopes. The page says that a picture may take 40 s or more.
+- **What isn't known:** How long one read takes: an owner's short questions took 2.5 ms each. And whether newer firmware takes more. Two owners' scopes with 6.1.37R9 lost the link at more, with Linux's own driver.
+- **What settles it:** The sheet, steps 3 and 14 over USB, for the 48 and the times. No step tries more.
 - **If it turns out fine:** Raise `MOST_AT_ONCE`, or take it out, with a report that names the firmware.
 
 ## sds1000xe-usb-ids

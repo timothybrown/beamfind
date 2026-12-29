@@ -8,7 +8,7 @@ This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.m
 
 **By its network port,** give the scope a fixed address and tell Claude that address. The [bench file page](bench-file.md#an-instrument-on-its-own-network-port) has the rest. **Anybody on that network can operate the scope too.** Close other programs that use it first, since by owners' reports it can stop answering if two do. Nobody has tried Beamfind over this port yet. <!-- untested: sds1000xe-network -->
 
-**By USB,** only an SDS1104X-E or SDS1204X-E: plug it in, and Claude finds it with `bench_scan` and [adds it with you](bench-file.md). Beamfind reads it in small pieces, because owners' scopes lost the link at larger ones. <!-- untested: sds1000xe-usb-reads --> So the network port may be faster.
+**By USB,** only an SDS1104X-E or SDS1204X-E: plug it in, and Claude finds it with `bench_scan` and [adds it with you](bench-file.md). Beamfind reads it in small pieces, because owners' scopes lost the link at larger ones. <!-- untested: sds1000xe-usb-reads --> So the network port may be faster: over USB a picture may take 40 seconds or more, and a long recording a few minutes.
 
 **The SDS1202X-E works by its network port only.** Over USB it shows another vendor's number than the other two, which Beamfind can't look for yet in one driver. <!-- untested: sds1000xe-usb-ids -->
 
@@ -78,6 +78,8 @@ This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.m
 ## If it stops answering
 
 Beamfind never clears this scope's connection. After a lost answer the next call opens a new one. If it still doesn't answer, close other programs that use it, then unplug its cable and plug it in again. If that doesn't help, switch it off and on.
+
+**If another program then gets shortened recordings,** switch the scope off and on, too. After a lost answer the scope may still have the limit that Beamfind set for one read, and a power-on resets it (PG p. 255).
 
 ## Not supported
 

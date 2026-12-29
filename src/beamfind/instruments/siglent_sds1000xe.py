@@ -213,6 +213,9 @@ class SiglentSDS1000XE(UncountedScope):
     lengths_listed = True
     digits_read = DIGITS
     own_samples = True
+    # Over USB a picture is 16,000 reads. At an owner's 2.5 ms each that's 40 s.
+    # untested: sds1000xe-usb-reads
+    slow_link_s = 120.0
     says_if_locked = False
     zoom_matters = False  # the points are those of the whole recording
     says_its_next_points = True
@@ -636,7 +639,9 @@ class SiglentSDS1000XE(UncountedScope):
         )
         if found is None:
             raise ToolError(
-                "couldn't read which points the scope sends", unit=self.unit.name
+                "couldn't read which points the scope sends",
+                unit=self.unit.name,
+                next_step="switch the scope off and on, which resets that",
             )
         part = tuple(int(number) for number in found.groups())
         # A stopped scope can hold far more than its settings of now would give, and a longer
@@ -650,12 +655,18 @@ class SiglentSDS1000XE(UncountedScope):
         try:
             if change:  # another program's settings, which it gets back
                 self._ask_for(ctx, (0, most, 0))
-                if self._reply(ctx, "waveform.setup") != f"SP,0,NP,{most},FP,0":
+                said = self._reply(ctx, "waveform.setup")
+                if not re.fullmatch(rf"SP,[01],NP,{most},FP,0", said):  # both are all
                     raise ToolError(
                         "the scope didn't take which points to send",
                         unit=self.unit.name,
+                        next_step=(
+                            "set a record_length of 140000 or less while the scope runs:"
+                            " Beamfind then asks for no part. If that doesn't help, switch"
+                            " the scope off and on, which resets it"
+                        ),
                     )
-            with ctx.busy(70, f"reading {ch}'s points"):
+            with ctx.busy(130, f"reading {ch}'s points"):
                 self._check_on(ctx, ch)
                 reply = ctx.query_bytes("waveform.data", {"n": n, "section": "DAT2"})
         finally:
