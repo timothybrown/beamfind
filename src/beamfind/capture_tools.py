@@ -212,9 +212,12 @@ def _unusual(settings: dict) -> tuple[str, ...]:
     return tuple(said)
 
 
-def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResult:
+def _described(
+    result: CaptureWindowResult, settings: dict, whole: dict
+) -> CaptureWindowResult:
     """Name a unit other than volts, an inverted channel, and points that aren't the
-    scope's own samples but its screen's."""
+    scope's own samples but its screen's. Repeat what's in doubt about this channel or
+    about the ``whole`` recording."""
     result._unusual = _unusual(settings)
     if unit := _unit(settings):
         result.unit = unit
@@ -228,7 +231,7 @@ def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResu
         )
     elif "inverted" in settings and settings["inverted"] is None:
         result.notes.append(f"{result.channel}'s recording {SIGN_UNKNOWN}")
-    result.notes += settings.get("doubts", ())
+    result.notes += [*whole.get("doubts", ()), *settings.get("doubts", ())]
     if settings.get("points") == "screen":
         if result.mode == "raw":
             result.mode = "screen"
@@ -472,7 +475,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             ],
             **edge,
         )
-        return _described(result, channel.settings)
+        return _described(result, channel.settings, record.settings)
     window = replace(
         wf,
         codes=wf.codes[start:stop],
@@ -499,7 +502,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
         ),
         **edge,
     )
-    return _described(result, channel.settings)
+    return _described(result, channel.settings, record.settings)
 
 
 def _store(call: CallContext) -> CaptureStore:

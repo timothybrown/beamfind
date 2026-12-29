@@ -85,7 +85,8 @@ A read with nothing recorded: two owners got the words without a block. Guess: i
 be a block of zero length (nothing_there). Not yet settled on the bench.
 
 Which points: WFSU sets every how many, how many and from which on, and stays (SDS PG p.
-255). Guess: each of the three works alone. An owner found that the first needs the second.
+255). 0 and 1 both stand for every point, and an owner's scope said 1 (every_point).
+Guess: each of the three works alone. An owner found that the first needs the second.
 Not yet settled on the bench.
 
 Picture: a bitmap of 800 by 480 points with 16 bits each and its three color masks, bare,

@@ -626,6 +626,14 @@ def _supported(app: App) -> list[SupportedModels]:
         not_by_usb = {
             f"{row.idn_maker} {row.idn_model}" for row in cls.models if row.not_by_usb
         }
+
+        def by(
+            kind: Kind, models: list[str], barred: set[str] = not_by_usb
+        ) -> list[str]:
+            """Those that this link reaches. A firmware can stand behind a name."""
+            usb = kind == "usbtmc"
+            return [m for m in models if not usb or m.split(" (")[0] not in barred]
+
         named: dict[str, list[str]] = {cls.model: []}
         manual: dict[str, list[str]] = {}
         for row in cls.models:
@@ -643,8 +651,8 @@ def _supported(app: App) -> list[SupportedModels]:
             SupportedModels(
                 driver=name,
                 connects_by=ENTRY_KINDS[kind].connects_by,
-                models=[m for m in models if kind != "usbtmc" or m not in not_by_usb],
-                from_manual=manual.get(name),
+                models=by(kind, models),
+                from_manual=by(kind, manual.get(name, [])) or None,
                 speeds=cls.menu_speeds.get(name) if kind == "serial" else None,
                 **(_words_for(cls, name, kind) or {}),
             )
