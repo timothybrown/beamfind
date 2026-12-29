@@ -98,5 +98,5 @@ Beamfind never clears this scope's connection. After a lost answer the next call
 
 ## Not supported
 
-- **Other Siglent scopes.** Older ones, such as the 1000X-E and the 2000X-E, speak another language.
+- **Older Siglent scopes.** They speak another language. The SDS1000X-E has [a page of its own](siglent-sds1000x-e.md).
 - **Digital lines,** the generator, math, the scope's own measurements, decoders, saved setups, and any trigger but edge in `scope_configure`.

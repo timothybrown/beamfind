@@ -30,6 +30,7 @@ from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.instruments.siglent_sdg import SiglentSDG
 from beamfind.instruments.siglent_sdm import SiglentSDM
 from beamfind.instruments.siglent_sds import SiglentSDS
+from beamfind.instruments.siglent_sds1000xe import SiglentSDS1000XE
 from beamfind.instruments.siglent_spd import SiglentSPD
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
@@ -261,6 +262,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         SiglentSDG,
         SiglentSDM,
         SiglentSDS,
+        SiglentSDS1000XE,
         SiglentSPD,
         TekAFGFamily,
         TekAFG3000,
