@@ -142,6 +142,10 @@ MEMORY = (
     " screen"
 )
 LONGEST_S = 30.0
+# How many times longer than the length that's set a recording can be, on a scope that says
+# its lengths. An owner's was a quarter longer. Its rate has steps of up to two and a half,
+# and the simulator's comes to twice.
+LONGER_BY = 2
 READING_S = 60.0
 
 type Value = bool | int | float | str
@@ -507,6 +511,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     points_are: ClassVar[str] = (
         "Each channel is the points of the screen, not the scope's own samples."
     )
+    own_samples: ClassVar[bool] = False
     bytes_a_point: ClassVar[int] = 1
     most_points: ClassVar[int | None] = None
     # Whether it goes into roll by itself at a long time per division, and out at a shorter.
@@ -1214,9 +1219,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self.sleep(0.1)
 
     def _judge(
-        self, reference: _Reference, points: dict[str, bytes], after: ScreenStatus
+        self,
+        reference: _Reference,
+        points: dict[str, bytes],
+        at_first: ScreenStatus,
+        after: ScreenStatus,
     ) -> str | None:
-        """Why Beamfind can't tell that these points are new, or None if they are."""
+        """Why Beamfind can't tell that these points are new, or None if they are.
+        ``at_first`` is from just before they were read."""
         before = reference.status
         was, now = before.flat(), after.flat()
         # A Single changes these two itself.
@@ -1230,7 +1240,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         both = reference.points.keys() & points.keys()
         if turned:
             return f"the scope was changed meanwhile ({', '.join(turned)})."
-        if after.running is not False:
+        if at_first.running is not False or after.running is not False:
             return "the scope ran again before it was read."
         if not reference.steady:
             return "this scope gives different points for one recording."
@@ -1309,11 +1319,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     def _shorter(self, channels: int, now: ScreenStatus, stopped: bool) -> str | None:
         """The call that sets the longest length that Beamfind reads, and before it the one
-        that lets a stopped scope run. A recording can be longer than its length, so none that
-        was already too long."""
-        most = (self.most_points or 0) / channels / 1.25
-        if isinstance(set_to := now.timebase.record_length, int):
-            most = min(most, set_to - 1)
+        that lets a stopped scope run."""
+        most = (self.most_points or 0) / channels / LONGER_BY
         if not (fits := [n for n in now._lengths if n <= most]):
             return None
         tool, starts = f"{self.unit.name}_configure", ""
@@ -1360,7 +1367,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     unit=self.unit.name,
                     next_step=NOTHING_TO_SEND,
                 )
-            why = None if single is None else self._judge(single[0], points, after)
+            why = (
+                None
+                if single is None
+                else self._judge(single[0], points, before, after)
+            )
             new = single is not None and why is None
             by: Literal["triggered", "forced", "reused"] = "reused"
             if single is not None and new:
@@ -1371,7 +1382,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             first = [f"{AGE} {points_are}"]
             if single is not None:
                 first = [NEW if new else f"{CANT_TELL}{why}"]
-                first += [UNTRIED, points_are, self.left_stopped]
+                stopped = [self.left_stopped] if after.running is False else []
+                first += [UNTRIED, points_are, *stopped]
             if by == "triggered":
                 first.append(BY_TRIGGER)
             notes = [*first, *self._doubts, *left_out, *moments]
@@ -1438,7 +1450,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if self.sample_meaning(raw).unit == "V":
             channel["volts_per_div"] = channel.pop("scale_per_div")
             channel["offset_v"] = channel.pop("offset")
-        kept = {"points": "screen"} | channel
+        kept = {"points": "own" if self.own_samples else "screen"} | channel
+        if self._doubts:  # so that whoever reads a part of it knows them, too
+            kept["doubts"] = list(self._doubts)
         return self.keep_channel(stage, raw, self.to_waveform(raw), kept), raw.codes
 
     def _moments(

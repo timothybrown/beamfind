@@ -385,6 +385,10 @@ def _value(arg: Argument, text: str) -> Any:
     match arg.type:
         case ArgType.NUMBER if _is_nr3(arg):
             unit = f" in {arg.unit}" if arg.unit else ""
+            if arg.suffix is not None:
+                if not text.upper().endswith(arg.suffix):
+                    raise CommandRefused(f"{arg.name}: write {arg.suffix} behind it")
+                text = text[: -len(arg.suffix)]
             if not _NR3.fullmatch(text):
                 raise CommandRefused(
                     f"{arg.name}: {_shown(text)!r} isn't a number{unit}: write digits,"
@@ -524,7 +528,7 @@ def _render_value(arg: Argument, value: object) -> str:
             value, bool
         ):
             if _is_nr3(arg):
-                text = render_nr3(_float(arg, value))
+                text = render_nr3(_float(arg, value)) + (arg.suffix or "")
             else:
                 text = _decimal(value, arg.places)
             if arg.decimals is not None:

@@ -39,7 +39,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
        run=true)
    ```
 
-   On a scope with four channels, switch CH3 and CH4 off, too. **If the record length wasn't taken, that's an answer that we need: write it down.** **Ask:** "Is the trigger's mark now left or right of the middle?" **We expect:** left, by two divisions, since `offset_s` above 0 shows what comes later. Then `scope_capture()`, and `capture_window(capture_id="<that one>", channel="CH1", start_s=-0.0001, stop_s=0.0001)`. **We expect:** the rising edge is at 0 s. **If the mark is on the right, or the edge is at 0.0004 or -0.0004 s, the sign is wrong: write down which.** <!-- untested: sds1000xe-delay-sign --> Then `scope_configure(timebase={"seconds_per_div": 0.001, "offset_s": 0}, trigger={"mode": "auto"}, run=true)`.
+   On a scope with four channels, switch CH3 and CH4 off, too. **If the record length wasn't taken, that's an answer that we need: write it down.** **Ask:** "Is the trigger's mark now left or right of the middle?" **We expect:** left, by two divisions, since `offset_s` above 0 shows what comes later. Then `scope_capture()`, and `capture_window(capture_id="<that one>", channel="CH1", start_s=-0.00045, stop_s=0.00045)`. **We expect:** the rising edge is at 0 s, and the falling one isn't in this window. **If the mark is on the right, or the edge is at 0.0004 or -0.0004 s, the sign is wrong: write down which.** <!-- untested: sds1000xe-delay-sign --> Then `scope_configure(timebase={"seconds_per_div": 0.001, "offset_s": 0}, trigger={"mode": "auto"}, run=true)`.
 
 ## Part 2: volts, times and lengths
 

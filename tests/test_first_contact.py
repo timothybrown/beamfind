@@ -21,6 +21,7 @@ from beamfind.first_contact import (
     NothingSent,
     asks_alike,
     first_contact,
+    gentlest,
 )
 from beamfind.instruments import fluke45
 from beamfind.instruments.base import IdentitySequence, check_driver
@@ -31,7 +32,7 @@ from beamfind.transports import discovery, owon_oel
 from beamfind.transports import open as opening
 from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
-from beamfind.transports.open import Usbtmc, kinds_of
+from beamfind.transports.open import Usbtmc, kinds_of, link_by
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode
@@ -713,4 +714,9 @@ def test_drivers_that_reach_it_over_other_links_do_not_ask_alike():
     class Same(Plain):
         identity_sequence = IdentitySequence()
 
+    class Small(Plain):  # which only says how much to ask for at once
+        identity_sequence = IdentitySequence()
+        reached_by = (replace(link_by(Plain, "usbtmc"), max_request=48),)
+
     assert asks_alike([Plain, Same]) and not asks_alike([Plain, Resyncing])
+    assert asks_alike([Plain, Small]) and gentlest([Plain, Small]) is Small

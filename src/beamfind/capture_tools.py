@@ -228,6 +228,7 @@ def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResu
         )
     elif "inverted" in settings and settings["inverted"] is None:
         result.notes.append(f"{result.channel}'s recording {SIGN_UNKNOWN}")
+    result.notes += settings.get("doubts", ())
     if settings.get("points") == "screen":
         if result.mode == "raw":
             result.mode = "screen"

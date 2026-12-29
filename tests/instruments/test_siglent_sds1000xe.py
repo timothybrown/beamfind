@@ -10,6 +10,7 @@ from scope_bench import scope_bench, scope_unit
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.siglent_sds1000xe import FORCED, SIGN, SiglentSDS1000XE
 from beamfind.scope.uncounted import RAN_ON
+from beamfind.setup_tools import _supported
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds1000xe import Answers, SimSiglentSDS1000XE
 
@@ -60,7 +61,10 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
         assert (
             len(driver.check_identity(said.format(name)).row.channel_names()) == count
         )
-    async with bench("SDS1202X-E") as (call, _, tap, _, _):
+    async with bench("SDS1202X-E") as (call, _, tap, app, _):
+        ways = {w.connects_by: w for w in _supported(app) if w.driver == driver.model}
+        assert "Siglent Technologies SDS1202X-E" in ways["network"].models
+        assert len(ways["USB"].models) == len(ways["network"].models) - 1
         assert [*(await call("scope_status"))["channels"]] == ["CH1", "CH2"]
         # What it may not answer isn't asked, since that would cost the connection.
         for command, why in {
@@ -95,8 +99,9 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
         ({"stopped_memory": "old"}, {"signal": STEP}, stop, "the same as before"),
         # Somebody lets it run again once it has triggered, or turns a knob in a read.
         ({}, {"then": lambda sim: sim.panel_set(sweep="AUTO")}, None, "the scope ran again"),
+        ({"stale_s": 0.0}, {"first": lambda sim: sim.panel_single(), "slow": 1e-2}, None, "the scope ran again"),
         ({}, {"then": lambda sim: sim.panel_set("C1", scale=1.0), "on_screen": 1e-3}, None, "somebody changed CH1"),
-        ({}, {"deep": 14_000_000, "on_screen": 5e-5}, None, "CH1 is left out: it has over 357002 points"),
+        ({}, {"deep": 1_400_000, "slow": 2e-3, "on_screen": 5e-4}, None, "CH1 is left out: it has over 357002 points"),
         ({}, {"on_screen": 1e-3}, None, "This was read from the screen"),
         ({}, {"on_screen": 5e-4}, None, "could be read. CH1 is left out: it has 7000 points"),
     ],
@@ -116,7 +121,7 @@ async def test_a_recording_is_called_new_only_if_it_is(
         sim.panel_set("C2", scale=0.5, invert=True, unit="A")
         sim.panel_set("C2", on=True)
         deep = before.get("deep", 14_000)
-        sim.panel_set(time_scale=1e-3, level=1.0, depth=deep)
+        sim.panel_set(time_scale=before.get("slow", 1e-3), level=1.0, depth=deep)
         sim.put("C1", before.get("signal", SINE))
         sim.put("C2", Signal("sine", 3.0, -3.0, hz=210, noise=1))
         clock.sleep(2)
@@ -135,6 +140,8 @@ async def test_a_recording_is_called_new_only_if_it_is(
             last = reads == (1 if "on_screen" in before else 3)
             if "then" in before and last and message == "C1:OFST?" and not done:
                 done.append(before["then"](sim))
+            if "first" in before and reads == 2 and message == "HSMD?" and not done:
+                done.append(not sim.running and before["first"](sim))
 
         tap.before = while_it_waits
         began, fails = clock.now, "left out" in found or "somebody" in found
@@ -152,13 +159,11 @@ async def test_a_recording_is_called_new_only_if_it_is(
             sim.put("C1", SINE)
             if "deep" in before:
                 sim.panel_run_stop()
-                sim.panel_set(depth=14_000)
+                sim.panel_set(time_scale=1e-3, depth=14_000)
             out, found = await call("scope_capture"), "trigger"
         # After the force it runs on in auto, until Beamfind stops it.
         wrong = judged(app, sim, out, began)
-        if (
-            "ran again" in found
-        ):  # each channel has another moment, and the notes say so
+        if "then" in before and "ran again" in found:  # and the notes say so
             wrong.remove("samples: they are of several records")
         assert [w for w in wrong if found != "force" or "auto" not in w] == []
         by = {"trigger": "trigger or Force key", "force": "forced by Beamfind"}
@@ -190,6 +195,10 @@ async def test_the_times_are_right_or_the_result_doubts_them(bench, offset_s, sh
         assert bool(found) is (shows == "later" and bool(offset_s))
         doubt = f"off by {2 * abs(offset_s):g} s"
         assert (doubt in str(out["notes"])) is bool(offset_s)
+        part = {"capture_id": out["capture_id"], "channel": "CH1"}
+        part = await call("capture_window", **part, start_s=0, stop_s=1e-5)
+        assert part["mode"] == "raw" and "not its own" not in str(part["notes"])
+        assert (doubt in str(part["notes"])) is bool(offset_s)
         # An offset of four digits, at a scale that shows more than three.
         sim.panel_set("C1", scale=0.005)
         sim.panel_set("C1", offset=-1.234)

@@ -43,6 +43,7 @@ from beamfind.scope.types import (
     TriggerSettings,
 )
 from beamfind.scope.uncounted import (
+    LONGER_BY,
     ChannelDetails,
     ScopeDetails,
     Turned,
@@ -133,6 +134,7 @@ def _row(model: str, channels: int, megahertz: int, pid: str | None) -> ScopeMod
         name_seen=False,
         bench_checked=frozenset(),
         from_manual=True,
+        not_by_usb=pid is None,
         profile="sds1000xe",
         analog_channels=channels,
         bandwidth_hz=megahertz * 1e6,
@@ -210,6 +212,7 @@ class SiglentSDS1000XE(UncountedScope):
     )
     lengths_listed = True
     digits_read = DIGITS
+    own_samples = True
     says_if_locked = False
     zoom_matters = False  # the points are those of the whole recording
     says_its_next_points = True
@@ -628,27 +631,37 @@ class SiglentSDS1000XE(UncountedScope):
                 unit=self.unit.name,
                 next_step="set a shorter record_length",
             )
-        part = self._reply(ctx, "waveform.setup")
-        if found := re.fullmatch(r"SP,(\d+),NP,(\d+),FP,(\d+)", part):
-            part = tuple(int(number) for number in found.groups())
+        found = re.fullmatch(
+            r"SP,(\d+),NP,(\d+),FP,(\d+)", self._reply(ctx, "waveform.setup")
+        )
+        if found is None:
+            raise ToolError(
+                "couldn't read which points the scope sends", unit=self.unit.name
+            )
+        part = tuple(int(number) for number in found.groups())
         # A stopped scope can hold far more than its settings of now would give, and a longer
         # answer than there's room for costs the connection. So ask for a little more than
-        # should be there. That says as well if there's more.
+        # should be there, unless even twice its length fits. That says as well if there's
+        # more.
         most = 0
-        if (self._depth(ctx) or math.inf) > self.most_points:
+        if (self._depth(ctx) or math.inf) * LONGER_BY > self.most_points:
             most = round(1.02 * points) + 2
-        whole = not most and part in ((0, 0, 0), (1, 0, 0))
-        if not whole:  # another program's settings, which it gets back
-            self._ask_for(ctx, (0, most, 0))
-            if self._reply(ctx, "waveform.setup") != f"SP,0,NP,{most},FP,0":
-                raise ToolError(
-                    "the scope didn't take which points to send", unit=self.unit.name
-                )
-        with ctx.busy(70, f"reading {ch}'s points"):
-            self._check_on(ctx, ch)
-            reply = ctx.query_bytes("waveform.data", {"n": n, "section": "DAT2"})
-        if not whole and isinstance(part, tuple):
-            self._ask_for(ctx, part)
+        change = most or part not in ((0, 0, 0), (1, 0, 0))
+        try:
+            if change:  # another program's settings, which it gets back
+                self._ask_for(ctx, (0, most, 0))
+                if self._reply(ctx, "waveform.setup") != f"SP,0,NP,{most},FP,0":
+                    raise ToolError(
+                        "the scope didn't take which points to send",
+                        unit=self.unit.name,
+                    )
+            with ctx.busy(70, f"reading {ch}'s points"):
+                self._check_on(ctx, ch)
+                reply = ctx.query_bytes("waveform.data", {"n": n, "section": "DAT2"})
+        finally:
+            if change:
+                with ctx.cleanup():
+                    self._ask_for(ctx, part)
         codes = _block(reply)
         if (
             self._about(ctx, ch) != before

@@ -672,6 +672,7 @@
             "unit": "s",
             "min": 1e-09,
             "max": 100,
+            "suffix": "S",
             "nr3": true
           }
         ],
@@ -709,6 +710,7 @@
             "name": "seconds",
             "type": "number",
             "unit": "s",
+            "suffix": "S",
             "nr3": true
           }
         ],

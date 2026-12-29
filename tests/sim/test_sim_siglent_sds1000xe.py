@@ -19,7 +19,7 @@ class Scope:
             clock=self.clock.monotonic, answers=Answers(**({"deaf_s": 0} | answers))
         )
         self.port = SimKernelPort(self.sim, self.clock.monotonic, self.clock.sleep)
-        self.write("TDIV 1E-3", "MSIZ 14K", "C1:VDIV 5E-1", "C1:OFST -1")
+        self.write("TDIV 1E-3S", "MSIZ 14K", "C1:VDIV 5E-1", "C1:OFST -1")
         self.write("C1:TRLV 1", "TRMD NORM")
         self.sim.put("C1", Signal("sine", 2.0, 0.0, hz=150, noise=2))
         self.clock.sleep(2)
@@ -60,7 +60,7 @@ def twice_single(scope):
         (says("MSIZ?", after=["C2:TRA ON", "MSIZ 14K", "MSIZ 70K"]), {}, ["MSIZ 70K"]),
         (says("MSIZ?", "TRMD?", after=["STOP", "MSIZ 140K"]), {}, ["MSIZ 14K", "TRMD STOP"]),
         (says("TRMD?", after=["STOP"]), {"stopped_says": "as it was"}, ["TRMD NORM"]),
-        (says("MSIZ?", after=["TDIV 1E-4", "MSIZ 140K"]), {"deaf_s": 0.5}, ["MSIZ 14M"]),
+        (says("MSIZ?", after=["TDIV 1E-4S", "MSIZ 140K"]), {"deaf_s": 0.5}, ["MSIZ 14M"]),
         (twice_single, {}, "TRMD STOP"),
     ],
 )  # fmt: skip
@@ -72,7 +72,7 @@ def test_what_it_answers(ask, answers, expected):
 def test_a_recording_goes_by_the_guides_formulas(shows, way):
     """Its volts (p. 248), and its times (p. 249) with the delay on either side."""
     scope = Scope(delay_shows=shows)
-    scope.write("TRDL 2E-3", "TRMD SINGLE")
+    scope.write("TRDL 2E-3S", "TRMD SINGLE")
     scope.clock.sleep(2)
     reply = scope.ask("C1:WF? DAT2").encode("latin-1")
     assert reply[:22] == b"C1:WF DAT2,#9000014000" and reply[-1:] == b"\n"

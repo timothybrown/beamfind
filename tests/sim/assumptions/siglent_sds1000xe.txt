@@ -66,6 +66,10 @@ Sample rate: 1 GSa/s divided by 1, 2, 4, 10, 20, 50 and so on, the slowest that 
 memory, so a recording can be up to twice as long as its length. That fits an owner's
 list, whose longest was a quarter longer. Guess: a stopped scope gives the rate of its recording. Not yet settled on the bench.
 
+Times: TDIV and TRDL take a number with its unit (SDS PG pp. 173 and 174). Guess: one
+without a unit is ignored. Two owners' programs send none, so theirs may take it. Not yet
+settled on the bench.
+
 After a new time base: guess: every setting is lost for a while (deaf_s), as an owner of
 another of Siglent's scopes found. Not yet settled on the bench.
 

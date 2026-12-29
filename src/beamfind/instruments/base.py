@@ -358,7 +358,10 @@ class ModelRow:
     ``from_manual`` says that the model's commands were taken from its manual, as
     nobody on the project owns one. An instrument on a firmware that isn't in
     ``bench_checked`` is then held to stricter rules (``Identity.unconfirmed``). Such a
-    row needs a ``profile``, by which the catalog cites the manual's pages."""
+    row needs a ``profile``, by which the catalog cites the manual's pages.
+
+    ``not_by_usb`` is for a model that the driver reaches only by its network port,
+    though it reaches others by USB. Setup then doesn't offer it by USB."""
 
     idn_maker: str
     idn_model: str
@@ -366,6 +369,9 @@ class ModelRow:
     name_seen: bool
     bench_checked: frozenset[str]
     from_manual: Annotated[bool, Field(exclude_if=lambda given: not given)] = (
+        dataclasses.field(default=False, kw_only=True)
+    )
+    not_by_usb: Annotated[bool, Field(exclude_if=lambda given: not given)] = (
         dataclasses.field(default=False, kw_only=True)
     )
 

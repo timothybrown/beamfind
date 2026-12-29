@@ -278,6 +278,9 @@ class Argument(_Model):
     # Words that a number's place takes too, in capitals, such as HZ for High Z.
     # Serialized only when set, as ``nr3``.
     words: list[str] = Field(default=[], exclude_if=lambda words: not words)
+    # What an ``nr3`` number is always sent with, such as S for seconds, where the manual
+    # gives a unit and doesn't say what a number without one means. Serialized as ``nr3``.
+    suffix: str | None = Field(default=None, exclude_if=lambda unit: unit is None)
 
     @field_validator("values")
     @classmethod
@@ -322,6 +325,8 @@ class Argument(_Model):
             self.type is not ArgType.NUMBER or self.nr3 or self.decimals is not None
         ):
             raise ValueError("places and words are for plain numbers")
+        if self.suffix is not None and not (self.nr3 and self.suffix.isupper()):
+            raise ValueError("a suffix is in capitals, behind an nr3 number")
         if self.words and self.safety:
             raise ValueError("a safety argument takes numbers only, so no words")
         return self

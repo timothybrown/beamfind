@@ -194,7 +194,7 @@ _COMMANDS = tuple(
         ("XYDS", None, ("_q_xy",)),
         ("HSMD", None, ("_q_setting", "history")),
         ("WFSU", ("_s_points",), ("_q_points",)),
-        ("TDIV", ("_s_setting", "time_scale", None), ("_q_setting", "time_scale")),
+        ("TDIV", ("_s_time",), ("_q_setting", "time_scale")),
         (r"C(\d):WF", None, ("_q_data",)),
         (r"C(\d):UNIT", None, ("_q_setting", "unit")),
         (r"C(\d):INVS", None, ("_q_setting", "invert")),
@@ -405,8 +405,18 @@ class SimSiglentSDS1000XE(RecordingScope):
         each = zip(self.channels, self.settings.channels, strict=False)
         return ",".join(f"{n},{'ON' if c.bandwidth else 'OFF'}" for n, c in each)
 
+    def _seconds(self, args: list[str]) -> float:
+        """With its unit, as the guide has it (pp. 173 and 174). Guess: without one it does
+        nothing."""
+        if not args or not args[0].endswith("S"):
+            raise _Refused(0)
+        return self._one([args[0].removesuffix("S"), *args[1:]], None)
+
+    def _s_time(self, args: list[str]) -> None:
+        self._assign("time_scale", self._seconds(args))
+
     def _s_delay(self, args: list[str]) -> None:
-        middle = self._one(args, None)
+        middle = self._seconds(args)
         if self.answers.delay_shows == "earlier":
             middle = -middle
         low, high = self.settings.time_offsets
