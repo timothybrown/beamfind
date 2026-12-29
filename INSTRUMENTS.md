@@ -231,18 +231,25 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
-### Siglent SDS800X HD (`siglent_sds` driver)
+### Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus (`siglent_sds` driver)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
 | `SDS802X HD`, `SDS804X HD` | 2, 4 | 70 MHz | `f4ec:1017` | — |
 | `SDS812X HD`, `SDS814X HD` | 2, 4 | 100 MHz | The same | — |
 | `SDS822X HD`, `SDS824X HD` | 2, 4 | 200 MHz | The same | — |
+| `SDS1072X HD`, `SDS1074X HD` | 2, 4 | 70 MHz | Not known | — |
+| `SDS1102X HD`, `SDS1104X HD` | 2, 4 | 100 MHz | Not known | — |
+| `SDS1202X HD`, `SDS1204X HD` | 2, 4 | 200 MHz | Not known | — |
+| `SDS2104X HD`, `SDS2204X HD`, `SDS2354X HD` | 4 | 100, 200, 350 MHz | Not known | — |
+| `SDS2102X Plus`, `SDS2104X Plus` | 2, 4 | 100 MHz | `f4ec:1011` | — |
+| `SDS2204X Plus`, `SDS2354X Plus`, `SDS2504X Plus` | 4 | 200, 350, 500 MHz | The same | — |
 
-**Not tested yet.** [Its page](guide/siglent-sds800x-hd.md), and its [bench sheet](bench-sheets/scope-sds800xhd.md). It connects over USB.
+**Not tested yet.** [Its page](guide/siglent-sds800x-hd.md) has the firmware that each needs, and its [bench sheet](bench-sheets/scope-sds800xhd.md). It connects over USB or its own network port.
 
 - **It reads the settings, sets them, takes screenshots and saves the scope's own points,** 1,250,000 at most. New recordings are [a best guess](guide/siglent-sds800x-hd.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the 2000X Plus and HD, which have a generator, the 1000X HD, older Siglent scopes, the network port, and digital lines.
+- **50 Ω inputs** on all but the SDS800X HD. Claude has to give the highest voltage at the input, and more than 5 V is refused.
+- **Not supported:** older Siglent scopes, digital lines, and the generator of a 2000X, which Beamfind and `bench_safe` don't switch off.
 
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 

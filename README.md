@@ -48,7 +48,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Tektronix 2445B, 2455B, 2465B and 2467B](guide/tek-2465b.md) with Option 10. They're analog, so without recordings | GPIB | 2465B |
 | | [Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus](guide/rigol-ds1000z.md) | USB | [Not yet](bench-sheets/scope-ds1000z.md) |
 | | [Rigol DHO802, DHO804, DHO812, DHO814, DHO914 and DHO924](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
-| | [Siglent SDS802X HD to SDS824X HD](guide/siglent-sds800x-hd.md) | USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
+| | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
 | | [Keysight 34461A](guide/meter.md#the-keysight-34461a), without current | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a), without current | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
@@ -166,6 +166,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **A meter or a relay switch:** `bench_safe` skips both. A meter's power switch may not open a current path, and a relay stays as it is, so isolate the circuit from its sources.
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z can stay live too.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
+- **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
 - **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps on your instrument's page first. [The table above](#is-my-instrument-supported) links to it.
 
 ## Contributing
