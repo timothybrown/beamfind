@@ -135,7 +135,7 @@ def test_every_multimeter_takes_and_gives_the_shared_words():
     meters = {
         d for d in loader.load_drivers(None).values() if issubclass(d, Multimeter)
     }
-    assert len(meters) == 8
+    assert len(meters) == 9
     for meter in meters:
         for spec in meter(meter_unit(meter)).tool_specs("meter"):
             asked = spec.input_model.model_json_schema()["properties"]

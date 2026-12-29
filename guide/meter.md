@@ -1,6 +1,6 @@
 # Using the meter
 
-This page is about the Fluke 45 family on a serial cable: the Tektronix DMM4020, the Fluke 8808A and the Fluke 45. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own. **[Siglent's SDM3045X, SDM3055 and SDM3065X](siglent-sdm.md), [Keithley's 197, 175, 195 and 195A](keithley-197-195.md) and the [Keithley 2000](keithley-2000.md) have pages of their own.**
+This page is about the Fluke 45 family on a serial cable: the Tektronix DMM4020, the Fluke 8808A and the Fluke 45. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a), the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) and the [HP 3478A](#the-hp-3478a-behind-a-network-adapter) have sections of their own. **[Siglent's SDM3045X, SDM3055 and SDM3065X](siglent-sdm.md), [Keithley's 197, 175, 195 and 195A](keithley-197-195.md) and the [Keithley 2000](keithley-2000.md) have pages of their own.**
 
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings and fuses, and what happens if [the circuit opens](#measure-current). Isolate and discharge the circuit before resistance, continuity or diode tests, which pass a current of their own. **No meter tool asks for your approval.**
 
@@ -188,3 +188,41 @@ With `dvm_read` you set everything at the panel, which stays yours the whole tim
 - **A reading can come damaged,** if one is waiting in the meter just when it's sent settings: 3 of 61 did, with a wrong character (2026-12-25). `dvm_measure` throws those away, and `dvm_read` drops one after it. If a damaged one still comes, the call says so: read again. **If another program sends the meter settings while you read,** a wrong digit could come too, and Beamfind couldn't notice.
 - **The output has to be as it is from power-on:** in text, with the end signal (EOI) on (p. 3-25). If a program has changed that, no reading gets through. Switching the meter off and on puts it back, and clears its stored readings and program.
 - **Several readings per trigger** are refused. Store 1 in the register N RDGS/TRIG at the panel (p. 3-11).
+
+## The HP 3478A, behind a network adapter
+
+**We haven't tested this on a real 3478A yet.** It was written from the manuals. We still have some questions, above all whether the meter tells its settings while it waits in hold, which `dmm_measure` relies on. If it doesn't, that ends with an error and gives no number. <!-- untested: hp3478a-b-in-hold --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench sheet](../bench-sheets/meter3478a.md), so that we can improve the driver.
+
+Beamfind reaches this 5½ digit multimeter through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operator's Manual* (03478-90000), and SM is its *Service Manual* (03478-90001).
+
+**Before you connect it:**
+
+- **Turn the CAL ENABLE switch at the front off,** with a small screwdriver. Its slot upright is on (p. 10). It protects the calibration, which is in a memory that a battery keeps. If it's on, every result says so. <!-- untested: hp3478a-cal-switch -->
+- **Don't use Beamfind while another program reads or restores the calibration.** Beamfind itself never sends the commands for that. To back the calibration up, use a program made for it.
+- **Look at the A terminal.** It probably conducts to LO in every function, whatever the meter shows. A lead left there shorts what it touches, until the fuse blows. <!-- untested: hp3478a-a-terminal -->
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `dmm_measure` | CONFIGURE | Sets the function, range, digits and autozero that Claude asks for, checks that the meter took them, and takes new readings. |
+| `dmm_read` | PASSIVE | Takes new readings in whatever the meter is set to. |
+| `dmm_status` | PASSIVE | Shows the function, range, digits, autozero, trigger, terminals, the CAL ENABLE switch and Beamfind's last reading. |
+
+**Every reading has its unit,** since Beamfind asks the meter for its settings before and after each one. If they changed meanwhile, that reading isn't given.
+
+- **Check the wiring and the voltage first.** At most 303 V rms or 450 V peak between HI and LO, and 500 V peak from either to earth (p. 80). **In ohms at most 350 V peak** (p. 81). These hold on every range. Choosing a range permits nothing.
+- **Ohms sends current through your circuit:** 1 mA on the ranges up to 3 kΩ, less on the others, and up to 6.5 V with nothing connected (p. 81). Beamfind doesn't ask you first. Switch the circuit off and discharge it.
+- **Current** goes through the A terminal and LO, in series with your circuit: at most 3 A, from a source of less than 250 V, behind a 3 A fuse (p. 81). It's an ordinary setting, so nobody asks you first. **Switch the circuit off and take every other lead off the front before you connect it** (p. 11): one that's still on your circuit can short the source.
+- **With autozero off, `ohms_4w` keeps the zero of the old leads** (p. 9). After you change them, have Claude measure with autozero on.
+- **Every measurement gives a pulse at the rear Voltmeter Complete connector** (p. 34), the panel's own ones too. A scanner that's wired to it may switch on each one. Say in the bench file's `vm_comp` what's connected there.
+- **Functions:** `dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `dc_current` and `ac_current`. **Ranges:** `"auto"`, or as a number 0.03 (DC only), 0.3, 3, 30 and 300 V, 30 Ω to 30 MΩ (`3e7`) in decades, or 0.3 and 3 A (p. 59). **Digits:** 5.5, 4.5 or 3.5. What the call leaves out stays as it was. But another function without a range gets autorange, so that no old range goes along unnoticed.
+- **How long it takes:** about half a second for each reading at 5½ digits. In AC it's 1 s, and 0.6 s more for each change of range (p. 81). The first call on a connection listens for up to 3 s first. <!-- untested: hp3478a-listen-first --> `dmm_read` throws one reading away, since it may have begun before the call. <!-- untested: hp3478a-first-dropped --> No new reading begins after about 50 s.
+- **Front or rear terminals:** each reading says which, by the Front/Rear switch. In is the rear. On the wrong side a reading looks like any other. The rear has no terminal for current (SM 3-3), so a current reading from there isn't given. <!-- untested: hp3478a-rear-current -->
+- **"Its calibration is in doubt":** the meter found an error in its calibration memory. Its display said UNCALIBRATED as it was switched on, and its battery may be empty. The readings are given, but compare them with another meter before you rely on them. The meter doesn't say which range it's about.
+
+**The panel:**
+
+- **Leave it alone during a call.** Beamfind notices a setting that changed, but not one that was changed and put back within one reading.
+- **After any call it's locked but for LOCAL** (p. 45), and the REM sign is on. **Press LOCAL without the blue SHIFT key:** after SHIFT it begins a calibration (SM 3-6), which the CAL ENABLE switch stops. <!-- untested: hp3478a-panel -->
+- **`dmm_measure` changes what you set there.** Its result has the settings from before and after. The meter then measures by itself.
+- **In hold, or after SGL TRIG,** `dmm_read` takes nothing and says so. Press LOCAL, then INT TRIG, or have Claude use `dmm_measure`.
+- **If the connection breaks,** the meter may be left in hold, where its display stands still. Press LOCAL, then INT TRIG, or call `dmm_measure` again.

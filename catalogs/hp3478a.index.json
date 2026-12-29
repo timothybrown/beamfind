@@ -1,0 +1,247 @@
+[
+  {
+    "header": "*IDN?",
+    "group": "IEEE 488.2",
+    "page": "10.14"
+  },
+  {
+    "header": "B",
+    "group": "Miscellaneous",
+    "page": "61"
+  },
+  {
+    "header": "F1",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "F2",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "F3",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "F4",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "F5",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "F6",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "R-2",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R-1",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R0",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R1",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R2",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R3",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R4",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R5",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R6",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "R7",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "RA",
+    "group": "Range",
+    "page": "59"
+  },
+  {
+    "header": "N3",
+    "group": "Digits",
+    "page": "59"
+  },
+  {
+    "header": "N4",
+    "group": "Digits",
+    "page": "59"
+  },
+  {
+    "header": "N5",
+    "group": "Digits",
+    "page": "59"
+  },
+  {
+    "header": "T1",
+    "group": "Trigger",
+    "page": "59"
+  },
+  {
+    "header": "T3",
+    "group": "Trigger",
+    "page": "59"
+  },
+  {
+    "header": "T4",
+    "group": "Trigger",
+    "page": "59"
+  },
+  {
+    "header": "Z0",
+    "group": "Autozero",
+    "page": "60"
+  },
+  {
+    "header": "Z1",
+    "group": "Autozero",
+    "page": "60"
+  },
+  {
+    "header": "C",
+    "group": "Calibration",
+    "page": "62"
+  },
+  {
+    "header": "W",
+    "group": "Calibration",
+    "page": "SM 3-11"
+  },
+  {
+    "header": "X",
+    "group": "Calibration",
+    "page": "SM 3-11"
+  },
+  {
+    "header": "H0",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H1",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H2",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H3",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H4",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H5",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H6",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "H7",
+    "group": "Home command",
+    "page": "60"
+  },
+  {
+    "header": "F7",
+    "group": "Function",
+    "page": "59"
+  },
+  {
+    "header": "T2",
+    "group": "Trigger",
+    "page": "59"
+  },
+  {
+    "header": "T5",
+    "group": "Trigger",
+    "page": "59"
+  },
+  {
+    "header": "D2",
+    "group": "Display",
+    "page": "60"
+  },
+  {
+    "header": "D3",
+    "group": "Display",
+    "page": "60"
+  },
+  {
+    "header": "D1",
+    "group": "Display",
+    "page": "60"
+  },
+  {
+    "header": "K",
+    "group": "Miscellaneous",
+    "page": "62"
+  },
+  {
+    "header": "M",
+    "group": "Miscellaneous",
+    "page": "62"
+  },
+  {
+    "header": "E",
+    "group": "Miscellaneous",
+    "page": "62"
+  },
+  {
+    "header": "S",
+    "group": "Miscellaneous",
+    "page": "62"
+  },
+  {
+    "header": "R-3",
+    "group": "Range",
+    "page": "SM 3-12"
+  }
+]

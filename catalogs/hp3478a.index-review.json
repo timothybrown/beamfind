@@ -1,0 +1,14 @@
+{
+  "alphabetical": 49,
+  "group_tables": 49,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-29",
+  "notes": {
+    "method": "Written by hand. *IDN? goes to the network adapter, and IEEE 488.2 defines it (section 10.14). The rest are the meter's program codes, checked against images of the pages: the Operator's Manual 03478-90000, pp. 59 to 62, and Table 3-6 of the Service Manual 03478-90001, p. 3-12. The groups are that table's, but for the calibration, which has one of its own here.",
+    "scope": "All codes of both manuals. R-3 is only in the table, and chooses the lowest range, as R-2 does. W and X are only in the caution on p. 3-11 of the Service Manual (SM). M stands for the manual's Mxx, D2 and D3 for a code with text behind it."
+  }
+}
