@@ -519,6 +519,7 @@ PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
         ("rigol_dg1000z", {"1": 6, "2": 208, "5": 14}),
         ("korad_ka", {}),  # its sheets have no chapters
         ("siglent_sds", {}),  # nor has its guide
+        ("siglent_sds1000xe", {}),  # nor this one
         ("rigol_dho800", {}),  # nor this one
         ("siglent_spd", {}),  # nor its quick start
     ],

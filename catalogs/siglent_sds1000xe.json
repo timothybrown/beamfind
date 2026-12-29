@@ -255,13 +255,7 @@
       "group": "ACQUIRE",
       "description": "How many points a recording has.",
       "pattern": "SANU",
-      "query": {
-        "wire": "SANU?",
-        "effect": "PASSIVE",
-        "reply": "line",
-        "deadline_s": 2.0,
-        "refused": "never sent because the scope doesn't answer it in this form, by owners' reports, and a lost answer costs the connection. <unit>_status gives the record length"
-      }
+      "refused": "never sent because the scope doesn't answer it in this form, by owners' reports, and a lost answer costs the connection. <unit>_status gives the record length"
     },
     {
       "id": "acquire.xy",

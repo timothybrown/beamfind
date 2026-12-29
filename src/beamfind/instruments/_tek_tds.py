@@ -6,8 +6,6 @@ back setting by setting.
 limits. "TDS PM" is the TDS Family Oscilloscopes Programmer Manual, 070-9876-00."""
 
 import re
-import struct
-import zlib
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import ClassVar
@@ -27,9 +25,9 @@ from beamfind.instruments._tek_scope import (
 )
 from beamfind.instruments.base import ToolError
 from beamfind.scope.base import unchanged
+from beamfind.scope.bitmap import png_of
 from beamfind.scope.driver import ScopeStatus, TimedScreenImage
 from beamfind.scope.types import (
-    PNG_SIGNATURE,
     LearnCheck,
     RawWaveform,
     SampleMeaning,
@@ -357,33 +355,3 @@ def _as_command(catalog: Catalog, path: str, value: str) -> ParsedCommand | None
         except CommandRefused:
             continue
     return None
-
-
-def png_of(bitmap: bytes) -> bytes:
-    """A PNG of a bitmap with a table of colors, such as BMPCOLOR's 256. ValueError for any
-    other, or one that isn't whole."""
-    if len(bitmap) < 54 or bitmap[:2] != b"BM":
-        raise ValueError("it isn't a bitmap")
-    start, _, wide, high, _, bits, packed = struct.unpack_from("<IIiiHHI", bitmap, 10)
-    if bits not in (1, 4, 8) or packed or not (0 < wide <= 4096 and 0 < high <= 4096):
-        raise ValueError(f"it has {bits} bits a point and is {wide} by {high}")
-    table = 4 << bits
-    if start < 54 + table:
-        raise ValueError(f"its points start at {start}, too early for its colors")
-    # Both formats pack a row alike, but here each ends at a multiple of four bytes.
-    used = (wide * bits + 7) // 8
-    row = (used + 3) // 4 * 4
-    colors = np.frombuffer(bitmap, np.uint8, table, start - table).reshape(-1, 4)
-    points = np.frombuffer(bitmap, np.uint8, row * high, start).reshape(high, row)
-    lines = np.zeros((high, used + 1), np.uint8)  # each begins with its filter, none
-    lines[:, 1:] = points[::-1, :used]
-    parts = (
-        (b"IHDR", struct.pack(">IIBBBBB", wide, high, bits, 3, 0, 0, 0)),
-        (b"PLTE", colors[:, 2::-1].tobytes()),
-        (b"IDAT", zlib.compress(lines.tobytes())),
-        (b"IEND", b""),
-    )
-    return PNG_SIGNATURE + b"".join(
-        len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
-        for kind, data in parts
-    )
