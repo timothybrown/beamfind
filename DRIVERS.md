@@ -313,7 +313,8 @@ than the call, and its settings have fields of their own (`settings_type`).
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `Multimeter`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
-own `read_sample` for that. `hp5335a.py`, a counter, does the same. `keithley197.py` and `keithley195.py`
+own `read_sample` for that. `hp5335a.py`, a counter, does the same. `hp3478a.py` is for a meter that tells all its
+settings in one answer: each reading counts only if that answer is the same right after it, and so it has its unit. `keithley197.py` and `keithley195.py`
 share `_keithley_x.py`: a status word in the place of `*IDN?`, strings of codes that `X` runs, and an order that
 the status word after it has to confirm. The 195A measures current only with an option, so its driver sends that
 function first and alone, and reads it back.
@@ -826,7 +827,8 @@ the form is `internal`. The adapter still gets `*IDN?`, and the instrument never
 - **`*IDN?` goes to the adapter, and every other message to the instrument.** The transport sees to that. It sends
   the instrument nothing until `ctx.listen` has opened its link on this connection. Before the first message on a
   connection, hear a reply in the instrument's own form, as `_check_it_is_one` does, since the adapter's
-  serial number says nothing about what is behind it.
+  serial number says nothing about what is behind it. If the instrument tells its settings, ask for those and check
+  every bit of the answer, as `_ask` in `hp3478a.py` does.
 - **An instrument from before SCPI takes program codes,** such as `F1`. Give each one an entry whose `pattern`
   is the code itself, or `W10STI` for a number stored in a register, with its page, and send those that belong
   together as one message with `ctx.send_codes([...])`. Leave out of the catalog what must never go out.

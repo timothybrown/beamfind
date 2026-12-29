@@ -375,6 +375,20 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **This driver is written from HP's manual, and one real 3456A has confirmed it** (2026-12-28), through an adapter of our own: DC volts up to 9 V, ohms up to 10 kΩ with two and four wires, the front and the rear terminals, and the panel. Nobody has compared AC volts, more than 12 V or more than 12 kΩ yet. <!-- untested: hp3456a-ac-and-high --> [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) tries yours.
 
+### HP 3478A (`hp3478a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 3478A | A GPIB adapter | Volts, ohms and amps, from its manuals | — |
+
+**Not tested yet.** [Its part of the guide](guide/meter.md#the-hp-3478a-behind-a-network-adapter), and its [bench sheet](bench-sheets/meter3478a.md). We aren't sure yet whether it tells its settings while it waits in hold. If it doesn't, `dmm_measure` ends with an error and gives no number. <!-- untested: hp3478a-b-in-hold -->
+
+- **Every reading has its unit,** since the meter tells its settings. Each says whether it's from the front or the rear terminals, too.
+- **Current:** up to 3 A, at the A terminal on the front. That terminal probably conducts to LO in every function, so take a lead out of it before you measure voltage. <!-- untested: hp3478a-a-terminal -->
+- **Turn its CAL ENABLE switch off before you connect it.** Beamfind never sends the commands that reach the calibration, so it can't back it up either. <!-- untested: hp3478a-cal-switch -->
+- **Any call locks its panel but for LOCAL.** <!-- untested: hp3478a-panel -->
+- **Not supported:** extended ohms for more than 30 MΩ, the external trigger, and text on the display.
+
 ### Keithley 197 and 175 (`keithley197` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |

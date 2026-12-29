@@ -28,6 +28,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [meter34401a.md](meter34401a.md) | HP 34401A, behind a network adapter or on a serial cable | 20 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor, an LED; for part 4 a second meter |
 | [meter-2000.md](meter-2000.md) | Keithley 2000, on a serial cable or behind a network adapter | 15 min | 40 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor; for step 15 a second meter |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A battery, clip leads, a 1 kΩ or 10 kΩ resistor; for step 20 a generator and a supply |
+| [meter3478a.md](meter3478a.md) | HP 3478A behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor; for step 13 a second meter |
 | [meter-keithley.md](meter-keithley.md) | Keithley 197, 197A, 175, 175A, 195 and 195A, behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor |
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [hp3488a.md](hp3488a.md) | HP 3488A relay switch with a 44470A, 44471A or 44472A, behind a network adapter | 20 min | 35 min | A meter with ohms, clip leads, a 1.5 V cell, a 1 kΩ resistor |

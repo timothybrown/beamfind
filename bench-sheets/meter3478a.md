@@ -23,7 +23,8 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 **Ask the person to check:**
 
 - No other program is using the adapter, and nobody needs the settings of the meter.
-- **The CAL ENABLE switch at the front is off.** Upright is on (p. 14). It protects the calibration, and stays off for the whole sheet.
+- **The CAL ENABLE switch at the front is off.** Its slot upright is on (p. 10). It protects the calibration, and stays off for the whole sheet.
+- **LOCAL is always pressed without the blue SHIFT key.** After SHIFT it begins a calibration.
 - The display doesn't say UNCALIBRATED when the meter is switched on. If it does, its readings may be wrong (p. 13). The sheet is still useful.
 - The Front/Rear switch is out, for the front terminals. The A terminal is empty.
 - The two leads are on INPUT HI and LO, and hold nothing.
