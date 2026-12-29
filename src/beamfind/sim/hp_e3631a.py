@@ -156,6 +156,7 @@ class SimE3631A:
         self.rounds = self.wakes_stored = True
         self.reply_delay_s = 0.05  # p. 187, and twice that for a measurement
         self.gone = False
+        self.connection = 0  # one more at each power-on
         self.errors: list[int] = []
         self.places = {place: State() for place in (1, 2, 3)}  # as delivered (p. 58)
         self._log: list[SimEvent] = []
@@ -288,6 +289,7 @@ class SimE3631A:
 
     def power_cycle(self) -> None:
         with self._acting("power"):
+            self.connection += 1
             self._wake()
             self._event("power")
 

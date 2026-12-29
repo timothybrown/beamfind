@@ -1,9 +1,9 @@
 """What a family supplies to the supply class: its commands and its replies' meaning.
 
-The class sees one switch for each output, or with ``one_switch`` one for all. A value that wasn't read is None or unknown,
-never a default. For every reply of the wrong form the family calls the class's
-``misread`` with the command as it was sent, since such a reply may belong to another
-question."""
+The class sees one switch for each output, or with ``one_switch`` one for all. A value that
+wasn't read is None or unknown, never a default. For every reply of the wrong form the
+family calls the class's ``misread`` with the command as it was sent, since such a reply may
+belong to another question."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
