@@ -285,7 +285,9 @@ The result then only says that the trigger came between the two, and that nobody
 
 Every meter is a `MeterDriver` (`src/beamfind/meter/driver.py`): no outputs, a `MeterModelRow` for each
 model, naming its `profile`, and at least a `status` and a `read` tool, both PASSIVE. Subclass **`Multimeter`**, or
-**`Counter`** for a frequency counter. The family brings its own tools and `read_sample`, which `take_readings`
+**`Counter`** for a frequency counter. A `Multimeter` also has `measure`, CONFIGURE: it sets the meter, checks that,
+and takes new readings, all in one sequence. Its functions, units and ranges are those of `FunctionWord` and
+`UnitWord` (`src/beamfind/meter/types.py`), with a range as a number or `"auto"`. The family brings its own tools and `read_sample`, which `take_readings`
 (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and `_submit`. If you override
 `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
 

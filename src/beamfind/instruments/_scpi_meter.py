@@ -35,15 +35,19 @@ from beamfind.instruments.base import ToolError, ToolInput, status_identity
 from beamfind.meter.driver import MAY_HAVE_OPENED, Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
+    NEW_READINGS,
     FunctionWord,
     MeterResult,
     ReadArgs,
     Reading,
     ReadResult,
+    SetAndReadResult,
     UnitWord,
     Validity,
     _last_reading,
     _Record,
+    new_readings,
+    none_read,
 )
 from beamfind.words import listed
 from beamfind.workers import TAKEN_BACK, SequenceContext
@@ -90,7 +94,7 @@ def amps(dc: tuple[float, ...], ac: tuple[float, ...]) -> dict[str, Function]:
 
 
 CURRENT = ("CURR", "CURR:AC")
-# What configure can choose. Nothing else is ever sent with FUNC.
+# What measure can choose. Nothing else is ever sent with FUNC.
 SELECTS = {
     "dc_volts": "VOLT",
     "ac_volts": "VOLT:AC",
@@ -228,7 +232,7 @@ class StatusResult(MeterResult):
         return self._summary(" ".join(parts))
 
 
-class ConfigureArgs(ToolInput):
+class MeasureArgs(ToolInput):
     function: Literal[*SELECTS] | None = None
     range: Literal["auto"] | float | None = Field(
         default=None,
@@ -246,25 +250,18 @@ class ConfigureArgs(ToolInput):
     trigger: Literal["immediate"] | None = Field(
         default=None, description="One reading at once, with the meter's own delay"
     )
+    count: int = Field(default=1, strict=True, ge=0, description=NEW_READINGS)
 
     @model_validator(mode="after")
     def _something(self) -> Self:
-        if not self.model_dump(exclude_none=True):
-            raise ValueError("say what to change: no setting was given")
+        if not self.count and self.model_dump(exclude_none=True) == {"count": 0}:
+            raise ValueError("say what to change: with count 0 nothing is read")
         return self
 
 
-class ConfigureResult(MeterResult):
-    """The settings before and after. ``sent`` has the requested settings that read back
-    as asked, and ``stopped`` says why the call stopped, if it did."""
-
+class MeasureResult(SetAndReadResult):
     before: Settings
     after: Settings
-    sent: list[str]
-    stopped: str | None = None
-
-    def summary(self) -> str:
-        return self.settings_summary(self.sent, self.stopped)
 
 
 def _number(reply: str) -> float | None:
@@ -336,7 +333,7 @@ class ScpiMultimeter(Multimeter):
     # A family with more settings has its own.
     settings_type: ClassVar[type[Settings]] = Settings
     status_type: ClassVar[type[StatusResult]] = StatusResult
-    configured_type: ClassVar[type[ConfigureResult]] = ConfigureResult
+    measured_type: ClassVar[type[MeasureResult]] = MeasureResult
 
     @abstractmethod
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
@@ -358,7 +355,9 @@ class ScpiMultimeter(Multimeter):
         self._framed: SequenceContext | None = None  # the call that begin_write let in
         self._kept_remote = False  # not given back, and only a call asks again
         self._answer = ""  # FUNC?'s last reply
-        self._expected: str | None = None  # the function a call of configure is in
+        self._expected: str | None = (
+            None  # the function that measure's settings are for
+        )
         self._going = False  # whether a setting passed the guard
 
     # The guard, and the note on current
@@ -623,16 +622,7 @@ class ScpiMultimeter(Multimeter):
                 unit=unit,
                 next_step="have the user look at the Front/Rear switch and the leads",
             )
-        if waits := self._waits(now):
-            raise ToolError(
-                "Beamfind started no measurement, since the meter isn't set for one"
-                f" immediate reading: its {listed(waits)}.",
-                unit=unit,
-                next_step=(
-                    f'{unit}_configure with trigger "immediate" sets that.'
-                    f" {unit}_{self.last_reading_step}"
-                ),
-            )
+        self._check_trigger(now)
         for on, waiting, what in (
             (now.null is not False, now.null_waits, "null"),
             (now.scaling != "off", now.scaling_waits, "dB scaling"),
@@ -645,6 +635,20 @@ class ScpiMultimeter(Multimeter):
                     next_step=self.zero_step,
                 )
 
+    def _check_trigger(self, now: Settings) -> None:
+        """Refuse a reading that might never come."""
+        unit = self.unit.name
+        if waits := self._waits(now):
+            raise ToolError(
+                "Beamfind started no measurement, since the meter isn't set for one"
+                f" immediate reading: its {listed(waits)}.",
+                unit=unit,
+                next_step=(
+                    f'{unit}_measure with trigger "immediate" sets that.'
+                    f" {unit}_{self.last_reading_step}"
+                ),
+            )
+
     def _no_jack(self, now: Settings) -> str | None:
         """Why the meter can't measure current as it stands, if it can't."""
         return None
@@ -654,7 +658,7 @@ class ScpiMultimeter(Multimeter):
         if now.function in self.functions:  # or else the guard says why not
             self._check_ready(now)
         ctx.check_cancelled()
-        if self._guard(ctx, begun=index > 1) != now.function:
+        if self._guard(ctx, begun=index > 1 or ctx.wrote) != now.function:
             raise ConfigurationChanged("The meter's function changed.")
         return self._fresh(ctx, now, index)
 
@@ -665,15 +669,17 @@ class ScpiMultimeter(Multimeter):
 
     def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
         """The settings after a measurement, if they are those from before it."""
-        now = self._seen = self._settings(ctx)
+        now = self._settings(ctx)
         changed = _differences(before, now)
         if now.function is None:
             changed = [f"function {WORDS.get(before.function)} -> unknown"]
         if changed:
+            # They stay unseen, so the next change finds that somebody took the panel.
             raise ConfigurationChanged(
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
                 f" give its reading: {'; '.join(changed)}."
             )
+        self._seen = now
         if now.function in CURRENT and (why := self._no_jack(now)):
             raise ConfigurationChanged(f"Beamfind doesn't give the reading: {why}.")
         return now
@@ -871,9 +877,7 @@ class ScpiMultimeter(Multimeter):
             raise self._unsent(f"The range for {kind.words} can be auto, {known}.")
         return [(f"{kind.ranges}.range", wanted)]
 
-    def _steps(
-        self, args: ConfigureArgs, function: str
-    ) -> list[tuple[str, str | float]]:
+    def _steps(self, args: MeasureArgs, function: str) -> list[tuple[str, str | float]]:
         """The settings asked for as catalog entries and values, in order."""
         steps: list[tuple[str, str | float]] = []
         if args.function is not None:
@@ -912,13 +916,19 @@ class ScpiMultimeter(Multimeter):
         finally:
             self._expected = None
 
-    def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
-        with self.changing(ctx) as found:
+    def _set_and_read(
+        self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
+    ) -> MeasureResult:
+        """The settings, each read back, and then new readings in them. A meter that waits for
+        a trigger gets no setting, and one that didn't take them all gives no reading."""
+        with ctx.report_writes_on_error(), self.changing(ctx) as found:
             before = self._seen
             assert before is not None
+            if args.count and args.trigger is None:
+                self._check_trigger(before)
             steps = self._steps(args, self._guard(ctx, begun=False))
             sent, stopped = [], None
-            with ctx.report_writes_on_error(), self._in(before.function):
+            with self._in(before.function):
                 for entry, value in steps:
                     ctx.check_cancelled()
                     self._send(ctx, before, entry, value)
@@ -931,7 +941,7 @@ class ScpiMultimeter(Multimeter):
                         self._expected = self._own_name(str(value))
                     sent.append(f"{entry} {shown}")
                 function = self._expected
-                after = self._seen = self._settings(ctx)
+            after = self._seen = self._settings(ctx)
             errors = self.collect_errors(ctx)
             if errors:
                 stopped = f"{stopped or ''} The meter reported {'; '.join(errors)}."
@@ -942,12 +952,25 @@ class ScpiMultimeter(Multimeter):
                     f" {kind.words if kind else 'unknown'}, so somebody may have changed"
                     " it during the call."
                 )
-        return self.configured_type(
-            before=before,
-            after=after,
-            sent=sent,
-            stopped=stopped and stopped.strip(),
-            notes=[f"An error from before this call: {error}" for error in found],
+            stopped = stopped and stopped.strip()
+            taken = none_read(stopped)
+            if args.count and not stopped:
+                # They're all asked for again, as somebody may have changed one since.
+                for entry, value in steps:
+                    reply = ctx.query(entry).strip()
+                    if not self._reads_as(reply, value):
+                        stopped = (
+                            f"{entry} reads {reply} now, so it may have been changed."
+                        )
+                        taken = none_read(stopped)
+                        break
+            if args.count and not stopped:
+                asked = new_readings(args.count, ctx.remaining_s())
+                taken = dict(self._read(ctx, asked, wall))
+        notes = [f"An error from before this call: {error}" for error in found]
+        taken["notes"] = [*notes, *taken.get("notes", [])]
+        return self.measured_type(
+            **taken, before=before, after=after, sent=sent, stopped=stopped
         )
 
 

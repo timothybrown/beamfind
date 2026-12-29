@@ -42,14 +42,15 @@ The meter uses one of its two ports at a time, and you choose it at the panel (p
 
 ## Take a reading
 
-**For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
+**For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and then takes a new reading. Compare the number with another meter.
 
-| `meter_configure` | |
+| `meter_measure` | |
 |---|---|
 | `function` | `dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`. Period and temperature can be read once you've chosen them at the panel |
 | `range` | `auto`, or 0.1, 1, 10, 100 or 1000 V DC, the same up to 750 V AC, 10 mA, 100 mA, 1 A or 3 A DC, 1 A or 3 A AC, or 100 Ω to 100 MΩ in decades |
 | `nplc` | 0.01, 0.1, 1 or 10 power line cycles, for DC volts, DC current and ohms |
 | `trigger` | `immediate`: the meter measures all the time, with its own delay and hold off |
+| `count` | New readings to take after that, 1 if left out. 0 only sets. If a setting didn't take, it reads nothing and says why |
 
 **A fresh reading has nothing in it from before the call.** The meter measures all the time by itself, and from the factory its filter averages the last 10 measurements (pp. 2-14 and 2-15). So Beamfind first throws away every reading that could still have an old one in it, 11 with that filter. In DC that takes about a second, and in AC about 8. <!-- untested: k2000-filter-count -->
 

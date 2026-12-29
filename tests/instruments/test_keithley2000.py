@@ -9,7 +9,7 @@ from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conform
 
 from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, check_driver
-from beamfind.instruments.keithley2000 import K2000ConfigureArgs, Keithley2000
+from beamfind.instruments.keithley2000 import K2000MeasureArgs, Keithley2000
 from beamfind.sim.keithley2000 import IDENTITY, Sim2000, SimLine2000
 from beamfind.transports.base import AmbiguousIO
 
@@ -41,8 +41,8 @@ def rig_for(tmp_path, make_sim=Sim2000, **how):
     return meter_rig(FAMILY, make_sim, tmp_path, **how)
 
 
-def configure(rig, **args):
-    return rig.driver.configure(rig.call, K2000ConfigureArgs(**args))
+def configure(rig, count=0, **args):
+    return rig.driver.measure(rig.call, K2000MeasureArgs(count=count, **args))
 
 
 def notes(result) -> str:

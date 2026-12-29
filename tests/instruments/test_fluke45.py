@@ -30,6 +30,7 @@ from beamfind.catalog.index import search as search_index
 from beamfind.catalog.model import ArgType, Form, load_catalog
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
 from beamfind.effects import Effect
+from beamfind.instruments._fluke45_types import MeasureArgs
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     COMP,
@@ -2092,6 +2093,55 @@ async def test_a_step_not_in_effect_is_named(tmp_path, args, arrange, sent, said
         result = await rig.configure(**args)
         assert result.sent == sent
         assert result.stopped and said in result.stopped, result.stopped
+
+
+@pytest.mark.parametrize(
+    ("args", "arrange", "sent", "said"),
+    [
+        ({"function": "ohms_4w", "range": 2e3}, None, ["OHMS", "WIRE4", "RANGE 2"], ""),
+        ({"function": "ohms_2w", "count": 3}, None, ["OHMS", "WIRE2"], ""),
+        ({"rate": "F", "count": 0}, None, ["RATE F"], ""),
+        ({}, None, [], ""),
+        ({"function": "dc_current"}, None, ["ADC"], NOWHERE),
+        # No setting goes out if no reading can come, and no reading if one didn't take.
+        ({"rate": "F"}, ("trigger", 4), None, "unavailable with trigger type 4"),
+        ({"rate": "F"}, ("modifier", "HOLD"), None, "Touch Hold is on"),
+        ({"rate": "F"}, not_taken("RATE F"), ["RATE F"], "RATE? read S, not F"),
+    ],
+)
+async def test_measure_sets_the_meter_and_then_reads_it_in_one_call(
+    tmp_path, args, arrange, sent, said
+):
+    unit = meter_unit(FAMILY, current_jack="none")
+    async with meter_rig(FAMILY, make_sim, tmp_path, unit=unit) as rig:
+        rig.sim.set_input("ohms", 1500)
+        await rig.read()
+        if isinstance(arrange, tuple):
+            rig.sim.turn(*arrange)
+        elif arrange:
+            arrange(rig)
+        count = len(rig.lines)
+        call = rig.driver.measure(rig.call, MeasureArgs(**args))
+        if sent is None:
+            with pytest.raises(ToolError, match=said):
+                await call
+            assert rig.requested(rig.since(count)) == []
+            return
+        result = await call
+        lines, wanted = rig.since(count), args.get("count", 1)
+        assert result.sent == sent and lines.count("REMS") == lines.count("LOCS") == 1
+        if arrange:
+            wanted = 0
+            assert said in result.stopped and said in result.summary()
+            assert result.partial and not result.readings
+        else:
+            assert result.stopped is None and not result.partial
+            assert said in " ".join(result.notes)
+        assert lines.count("MEAS1?") == wanted == len(result.readings)
+        if "ohms" in args.get("function", ""):
+            assert {(r.unit, r.value) for r in result.readings} == {("ohm", 1500)}
+        rate = "S" if arrange else args.get("rate", "S")
+        assert result.after.rate == rate
 
 
 async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):

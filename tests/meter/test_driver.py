@@ -53,6 +53,7 @@ class TestMeter(Multimeter):
     current_jacks = frozenset({"front"})
     status = Fluke45Family.status
     read = Fluke45Family.read
+    measure = Fluke45Family.measure
 
     def read_sample(self, *args):
         raise AssertionError("no tool of the test meter runs")
@@ -75,6 +76,9 @@ def test_check_class_refuses_a_concrete_model_or_outputs():
     own = {n: v for n, v in vars(TestMeter).items() if not n.startswith("_")}
     own["__module__"] = __name__
     check_driver(type("Plain", (Multimeter,), own))
+    del own["measure"]
+    with pytest.raises(TypeError, match="lacks the tool measure"):
+        check_driver(type("Plain", (Multimeter,), own))
     del own["read"]
     with pytest.raises(TypeError, match="lacks a tool that every meter has.*: read"):
         check_driver(type("Plain", (Multimeter,), own))
@@ -112,7 +116,8 @@ def test_no_meter_tool_asks_for_approval():
         effects = tool_effects(meter)
         assert effects["status"] is effects["read"] is Effect.PASSIVE, meter
         assert set(effects.values()) == {Effect.PASSIVE, Effect.CONFIGURE}, meter
-    assert tool_effects(Fluke45Family).keys() == {"status", "read", "configure"}
+    names = {"status", "read", "measure", "configure"}
+    assert tool_effects(Fluke45Family).keys() == names
     # What it can do to the circuit is said where the tool is chosen.
     said = " ".join(Fluke45Family.configure.__doc__.split())
     assert "can start or stop current measurement" in said[:100]

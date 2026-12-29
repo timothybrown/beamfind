@@ -508,6 +508,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     on_meter = await _listed_by_effect(meter, mode)
     assert {n for n in on_meter if n.startswith("meter_")} == {
         "meter_configure",
+        "meter_measure",
         "meter_read",
         "meter_status",
     }
@@ -1030,6 +1031,7 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert {"bench_identify", "bench_scan"} <= unmarked
     assert {n for n in unmarked if n.startswith("meter_")} == {
         "meter_configure",
+        "meter_measure",
         "meter_read",
         "meter_status",
     }
@@ -1204,6 +1206,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "meter_configure": await c.call_tool(
                 "meter_configure", {"function": "dc_current"}
             ),
+            "meter_measure": await c.call_tool("meter_measure", {"count": 2}),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
                 "supply_configure", {"channels": {"CH1": {"volts": 2.0, "amps": 0.05}}}
@@ -1339,7 +1342,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     for name, result in results.items():
         assert not result.is_error, (name, text(result))
         jsonschema.validate(result.structured_content, tools[name].output_schema)
-    for name in ("meter_status", "meter_read", "meter_configure"):
+    for name in ("meter_status", "meter_read", "meter_configure", "meter_measure"):
         assert "meter" in text(results[name]).lower()
         assert not re.search(r"\bunit\b", text(results[name]), re.IGNORECASE)
     assert results["meter_configure"].structured_content["sent"] == ["ADC"]

@@ -3,7 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "2000-900-01F",
-  "notes": "Resistance, continuity and diode tests pass current through the circuit. A change in current can open its circuit. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings. The commands are from Keithley's manual, and none has been tried here.",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. A change in current can open its circuit. Use <unit>_measure for the function, range, speed and trigger, and <unit>_read for readings. The commands are from Keithley's manual, and none has been tried here.",
   "entries": [
     {
       "id": "common.idn",
@@ -75,7 +75,7 @@
       "set": {
         "wire": "FUNCtion", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "string", "max_len": 8}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["FUNCtion"]}
       },
       "query": {
@@ -112,7 +112,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["INITiate:CONTinuous"]}
       },
       "query": {
@@ -130,7 +130,7 @@
       "set": {
         "wire": "VOLTage:DC:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.1, "max": 1000, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe"]}
       },
       "query": {
@@ -154,7 +154,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["VOLTage:DC:RANGe:AUTO"]}
       },
       "query": {
@@ -172,7 +172,7 @@
       "set": {
         "wire": "VOLTage:DC:NPLCycles", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["VOLTage:DC:NPLCycles"]}
       },
       "query": {
@@ -282,7 +282,7 @@
       "set": {
         "wire": "VOLTage:AC:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe"]}
       },
       "query": {
@@ -306,7 +306,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["VOLTage:AC:RANGe:AUTO"]}
       },
       "query": {
@@ -439,7 +439,7 @@
       "set": {
         "wire": "RESistance:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000, "unit": "ohm"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["RESistance:RANGe"]}
       },
       "query": {
@@ -463,7 +463,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["RESistance:RANGe:AUTO"]}
       },
       "query": {
@@ -481,7 +481,7 @@
       "set": {
         "wire": "RESistance:NPLCycles", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["RESistance:NPLCycles"]}
       },
       "query": {
@@ -591,7 +591,7 @@
       "set": {
         "wire": "FRESistance:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000, "unit": "ohm"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["FRESistance:RANGe"]}
       },
       "query": {
@@ -615,7 +615,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["FRESistance:RANGe:AUTO"]}
       },
       "query": {
@@ -633,7 +633,7 @@
       "set": {
         "wire": "FRESistance:NPLCycles", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["FRESistance:NPLCycles"]}
       },
       "query": {
@@ -1070,7 +1070,7 @@
       "set": {
         "wire": "CURRent:DC:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.01, "max": 3, "unit": "A"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["CURRent:DC:RANGe"]}
       },
       "query": {
@@ -1094,7 +1094,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["CURRent:DC:RANGe:AUTO"]}
       },
       "query": {
@@ -1147,7 +1147,7 @@
       "set": {
         "wire": "CURRent:AC:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 1, "max": 3, "unit": "A"}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["CURRent:AC:RANGe"]}
       },
       "query": {
@@ -1171,7 +1171,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["CURRent:AC:RANGe:AUTO"]}
       },
       "query": {
@@ -1338,7 +1338,7 @@
       "set": {
         "wire": "CURRent:DC:NPLCycles", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.01, "max": 10}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["CURRent:DC:NPLCycles"]}
       },
       "query": {
@@ -1537,7 +1537,7 @@
             "values": ["IMMediate"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["TRIGger:SOURce"]}
       },
       "query": {
@@ -1585,7 +1585,7 @@
             "values": ["ON"]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["TRIGger:DELay:AUTO"]}
       },
       "query": {
@@ -1603,7 +1603,7 @@
       "set": {
         "wire": "SAMPle:COUNt", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"keithley2000": ["SAMPle:COUNt"]}
       },
       "query": {
@@ -1748,7 +1748,7 @@
       "commands": ["*OPC", "*WAI"]
     },
     {
-      "refused": "never sent because it chooses a function, resets its settings and stops the meter from measuring by itself: use <unit>_configure and <unit>_read",
+      "refused": "never sent because it chooses a function, resets its settings and stops the meter from measuring by itself: use <unit>_measure",
       "commands": [
         "CONFigure:CURRent:AC",
         "CONFigure:CURRent[:DC]",

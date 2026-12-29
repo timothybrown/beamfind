@@ -113,9 +113,9 @@ prompt. Their names start with the instrument's.
 
 - `afg_configure` and `afg_trigger` can change a live generator, and `load_configure` a
   live load's setting, within what the user approved.
-- `meter_configure` can pass current in resistance, continuity and diode tests. A change
-  into, within or out of current can open the circuit in a DMM4020's, 8808A's or Fluke
-  45's current jack, for a moment or for good.
+- `meter_measure`, and `meter_configure` on a DMM4020, 8808A or Fluke 45, can pass current in
+  resistance, continuity and diode tests. A change into, within or out of current can open
+  the circuit in a meter's current jack, for a moment or for good.
 - A relay switch's tools move its relays, whatever is wired to them.
 
 **11. Pass on the bench test that an add's notes offer.** Do it once. On a no, don't ask
