@@ -306,7 +306,12 @@ def _offset_basis(
     )
 
 
-INVERTED = "{ch} is inverted at the scope: a new recording's values have the signal's opposite sign."
+INVERTED = "{ch} is inverted at the scope: this recording's values have the signal's opposite sign."
+# Beside the warning that the count reads 0. The bench, 2026-12-29.
+MAYBE_TURNED = (
+    "Invert may have been changed since this recording. Its values keep the sign that they"
+    " were recorded with."
+)
 
 
 class TekScope(CountingScope):
@@ -549,10 +554,15 @@ class TekScope(CountingScope):
 
     def _say_sign(self, ctx: SequenceContext, ch: str, inverted: bool | None) -> str:
         """Say what a reader of a recording has to know, for whoever reads it from the
-        screen too: ``inverted`` is as it's set now, which needn't be the record's. Gives
-        the word that the record's preamble keeps."""
+        screen too: ``inverted`` is as it's set now, which needn't be the record's. A change
+        sets the count to 0, but for a restore's. Gives the word that the record's preamble
+        keeps."""
         if getattr(ctx, "reads_screen", False):
-            inverted = None
+            if self.zeroes_count:  # so its count says nothing
+                inverted = None
+            elif not ctx.unchanged or ch in self._turned:
+                ctx.note(MAYBE_TURNED, once=True)
+                return "?"
         if inverted is None:
             ctx.note(f"{ch}'s recording {SIGN_UNKNOWN}")
         elif inverted:

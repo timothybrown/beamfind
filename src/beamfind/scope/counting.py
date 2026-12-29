@@ -181,6 +181,8 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
         # the count kept beside them.
         self.stopped_single_wall: float | None = None
         self._restored_channels: dict[str, str] = {}
+        # Those whose Invert a restore changed, which keeps the record and its count.
+        self._turned: set[str] = set()
         self._kept_count: int | None = None
         # The unit's pending arm (Task 22), and the lock held only to swap it or to
         # compare its lease's number, so ending it waits on nothing else.
@@ -632,6 +634,7 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
         an on-screen read's count showed one."""
         self.stopped_single_wall = None
         self._restored_channels.clear()
+        self._turned.clear()
 
     def judge_count(self, count: int, target: int) -> bool:
         """Judge an on-screen read's settled count (the comment above
@@ -1203,6 +1206,11 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
         current = after.inputs() if after is not None else {}
         for ch, channel in before.inputs().items():
             enabled = current[ch].enabled if ch in current else None
+            was, now = (
+                getattr(s, "inverted", None) for s in (channel, current.get(ch))
+            )
+            if was is None or was != now:
+                self._turned.add(ch)
             if (
                 ch in before.channels
                 and channel.enabled is not True

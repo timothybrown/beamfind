@@ -1344,11 +1344,13 @@ class _ScreenRead:
     the same worker context, shortening its deadline only inside that marker.
     """
 
-    # For a family whose record doesn't say all of the settings it was made with.
+    # For a family whose record doesn't say all of the settings it was made with, and whether
+    # the count shows that none was changed since.
     reads_screen = True
 
-    def __init__(self, ctx: SequenceContext):
+    def __init__(self, ctx: SequenceContext, unchanged: bool):
         self.ctx = ctx
+        self.unchanged = unchanged
 
     def __getattr__(self, name):
         return getattr(self.ctx, name)
@@ -1388,7 +1390,9 @@ def _fetch(
     """Transfer and stage each channel, then the digital lines all at once."""
     waves = _Waves()
     suspects = []
-    transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
+    transfer = ctx
+    if plan.screen_target is not None:
+        transfer = _ScreenRead(ctx, plan.expected > 0 and not driver.zeroes_count)
 
     def check(what: str, seconds: float) -> None:
         _check_record(driver, ctx, plan.expected)

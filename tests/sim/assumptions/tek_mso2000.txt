@@ -530,8 +530,15 @@ the first four just over the slowest the bench saw (0.13 to 0.28 s for a WFMOutp
 query, 0.03 to 0.28 s for the compositions); the bench took 10 to 30 ms for most other
 replies, and up to 0.17 s. Not yet settled on the bench.
 
-Units and Invert: CH<x>:YUNits? gives the unit in quotes and CH<x>:INVert? gives 0 or 1
-(programmer manual pp. 2-101 and 2-110). In another unit all of a channel's numbers and
-its record's preamble are in it. With Invert on the record's points are turned over, and
-the trigger still goes by the signal as it comes in. The bench has shown the two answers'
-form, "V" and 0 (2026-12-29), but no other unit and no Invert. Not yet settled on the bench.
+Units: CH<x>:YUNits? gives the unit in quotes, "V" or "A" (programmer manual p. 2-110).
+Choosing Current at the panel changes that word alone: the scale, the offset, the gain and
+the trigger level keep their numbers, now in amps, and a new record's preamble has YUNIT
+"A". Settled on the bench (2026-12-29).
+
+Invert: CH<x>:INVert? gives 0 or 1 (programmer manual p. 2-101). With it on, a new record's
+points are turned over, and the trigger still goes by the true signal. A change of it on a
+stopped scope sets the count to 0, and the record keeps the sign it was made with, though
+the screen shows it turned (1017 before and 0 after). Settled on the bench (2026-12-29).
+
+A change of the unit: guess: it sets the count to 0, as Invert does. Not yet settled on the
+bench.

@@ -2257,7 +2257,9 @@ def test_the_hook_takes_model_and_firmware_from_the_environment(
 SETTLED_BY = {
     "Identity:": "2026-12-13 12:52Z",
     "Other models:": None,
-    "Units and Invert:": None,
+    "Units:": "2026-12-29",
+    "Invert:": "2026-12-29",
+    "A change of the unit:": None,
     "Reply spellings:": "2026-12-13 12:52Z",
     "Headers on:": None,
     "Recognition:": None,

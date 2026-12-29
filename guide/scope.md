@@ -24,7 +24,7 @@ Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divid
 
 **A channel that's set to amps is read in amps.** You choose that at the scope, with Current under Probe Setup (user manual 077-0724-00, p. 82). `scope_status` then says `unit: "A"`, and gives `scale_per_div`, `offset` and the trigger's `level` in amps in place of `volts_per_div`, `offset_v` and `level_v`. `scope_configure` sets these three and `probe_ratio` in volts alone, so it refuses them for such a channel. Set them at the scope, or in amps with `command_set`, such as `CH1:SCAle 0.5`. A recording is kept in amps and says so. One in any other unit is refused.
 
-**With Invert on, a recording's values have the opposite sign of the signal.** They stay as the scope gives them, and a note says so. For a recording that's read from the screen the note says that the sign isn't known, since Invert may have been changed since.
+**With Invert on, a new recording's values have the opposite sign of the signal, and the trigger still works on the true signal.** On the bench a trigger at 2.48 V, rising, worked although no value of the recording was above 0.08 V. A note says so, and the values stay as the scope gives them. **Changing Invert afterwards turns the picture on the screen, but not the recording's values.** So if you read a recording from the screen and something may have been changed since, `inverted` is null, and a note says why.
 
 The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a [lease](safety.md#sharing-the-bench-leases-and-the-front-panel) and restores it only on request.
 

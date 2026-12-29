@@ -6,7 +6,7 @@ import test_server as srv
 from scope.bench import scope_bench  # noqa: F401 - bench fixture
 
 from beamfind.capture_tools import _load_waveform
-from beamfind.scope.captures import SIGN_UNKNOWN
+from beamfind.instruments._tek_scope import MAYBE_TURNED
 from beamfind.sim.tek_mso2000 import Signal
 
 pytestmark = pytest.mark.anyio
@@ -108,23 +108,36 @@ async def test_a_restore_tells_the_unit_that_it_left(bench):
         assert "is inverted" not in text and "warning" not in text
 
 
-@pytest.mark.parametrize("record", ["new", "on_screen"])
-async def test_an_inverted_channels_sign_is_said(bench, record):
-    """From the screen, what's set now needn't be what the recording was made with."""
-    async with bench() as (client, sim, _tap, app, _clock):
+@pytest.mark.parametrize(
+    ("since", "inverted", "said"),
+    [
+        ("new", True, "CH1 is inverted at the scope"),
+        ("read again", True, "CH1 is inverted at the scope"),
+        ("switched off", None, MAYBE_TURNED),
+        ("restored", None, MAYBE_TURNED),  # which keeps the count
+    ],
+)
+async def test_an_inverted_channels_sign_is_said(bench, since, inverted, said):
+    """The points keep the sign that they were recorded with, and a change of Invert sets the
+    acquisition count to 0 (bench, 2026-12-29)."""
+    async with bench() as (client, sim, _tap, app, clock):
+        at_the_panel(sim)
+        out, _ = await call(client, "scope_setup_snapshot")
+        setup = out.structured_content["setup"]["id"]
         at_the_panel(sim, INVert="ON")
-        new = {"channels": ["CH1"], "if_no_trigger": "force"}
-        out, text = await call(client, "scope_capture", **new)
-        if record == "on_screen":
+        take = {"channels": ["CH1"], "if_no_trigger": "force"}
+        if since != "new":
+            sim.press_single()
+            clock.sleep(4)
+            take = {"channels": ["CH1"], "record": "on_screen"}
+        if since == "switched off":
             sim.turn("CH1:INVert", "OFF")
-            args = {"channels": ["CH1"], "record": record}
-            out, text = await call(client, "scope_capture", **args)
+        if since == "restored":
+            await call(client, "scope_setup_restore", setup_id=setup)
+        out, text = await call(client, "scope_capture", **take)
+        assert ("acquisition count reads 0" in text) is (since == "switched off")
         mean, settings = kept(app, out)
         assert mean == pytest.approx(-1.5, abs=0.05)
-        inverted, said = {
-            "new": (True, "CH1 is inverted at the scope"),
-            "on_screen": (None, SIGN_UNKNOWN),
-        }[record]
         assert settings["inverted"] is inverted and text.count(said) == 1
 
 
