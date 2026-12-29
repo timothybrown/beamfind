@@ -557,6 +557,8 @@ What a family has to keep to:
   as unread, and blocks a turn-on.
 - **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
   it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
+- **One switch for several outputs** is `one_switch = True`. Then one `read_output` counts for all of them, a
+  turn-on has to name them all and gives them to `send_on` in one call, and a stop of one stops them all.
 - **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
   everything that can energize unless `energizing` is true. Always let an OFF pass.
 - **Every command names its output.** If one acts on whichever output is selected at the panel, as the

@@ -21,10 +21,10 @@ def voltage_left(output: str, volts: float) -> str:
 def about_the_setting(volts: float, setting: float | None) -> str:
     """What to add if that's within 5% of what the output was set to, as last read
     back: a switch that says off and hasn't opened would show that voltage."""
-    if setting is None or setting < OFF_VOLTS:
+    if setting is None or abs(setting) < OFF_VOLTS:
         return ""
     # The nanovolt keeps exactly 5% in, whatever rounding does.
-    if abs(volts - setting) > 0.05 * setting + 1e-9:
+    if abs(volts - setting) > 0.05 * abs(setting) + 1e-9:
         return ""
     return (
         " This is about the voltage it was set to, so check at the terminals that it's"
@@ -32,11 +32,17 @@ def about_the_setting(volts: float, setting: float | None) -> str:
     )
 
 
-def voltage_line(output: str, volts: float | None, setting: float | None) -> str | None:
-    """What to say of an output that reads off, or None if its terminals are dead."""
+def voltage_line(
+    output: str,
+    volts: float | None,
+    setting: float | None,
+    least: float = OFF_VOLTS,
+) -> str | None:
+    """What to say of an output that reads off, or None if its terminals have less than
+    ``least``, which counts as dead."""
     if volts is None:
         return voltage_unread(output)
-    if abs(volts) < OFF_VOLTS:
+    if abs(volts) < least:
         return None
     return voltage_left(output, volts) + about_the_setting(volts, setting)
 

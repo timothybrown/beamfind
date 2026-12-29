@@ -53,7 +53,9 @@ class Shutoff(NamedTuple):
 
 class Rated(NamedTuple):
     """What an output is rated for, the steps that its settings go in, its shutoffs on
-    volts and amps that have a level, and the lowest amps it can be set to."""
+    volts and amps that have a level, and the lowest amps it can be set to. With ``negative``
+    its volts lie below zero, and every setting and limit of them is given without the minus
+    sign. What it measures keeps its sign."""
 
     volts: float
     amps: float
@@ -61,6 +63,11 @@ class Rated(NamedTuple):
     amps_step: Decimal
     shutoffs: Mapping[str, Shutoff]
     lowest_amps: Decimal = Decimal(0)
+    negative: bool = False
+
+    def signed(self, volts: float | None) -> float | None:
+        """A setting as it is at the terminals."""
+        return -volts if self.negative and volts else volts
 
 
 # The functions below take a ``Rated``, or just the volts and amps of one.

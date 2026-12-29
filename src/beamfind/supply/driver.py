@@ -1,13 +1,14 @@
 """The supply class: its tools, the order of what they send, and every turn-off. A family
 supplies the commands (``SupplyHooks``).
 
-Each output has one switch, and somebody can press its key at any moment. So a reading
-covers every output or leaves the others unknown, and off is only what read off."""
+Each output has one switch, or all share one (``one_switch``), and somebody can press its
+key at any moment. So a reading covers every output or leaves the others unknown, and off is
+only what read off."""
 
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import replace
 from decimal import Decimal
 from itertools import chain
@@ -155,21 +156,9 @@ def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[s
     return [f"{what} {words[live]}" for what, live in found.items() if live != "off"]
 
 
-def _limited(
-    found: Mapping[str, Measured | OutputStatus],
-    set_to: Mapping[str, tuple[float | None, float | None]],
-) -> list[str]:
-    """A line for each output that says it's in constant current."""
-    lines = (
-        at_limit_line(output, now.regulation, now.volts, *set_to[output])
-        for output, now in found.items()
-    )
-    return [line for line in lines if line]
-
-
 @equipment_class
 class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
-    """A bench supply with a switch for each output.
+    """A bench supply with a switch for each output, or one for all (``one_switch``).
 
     After a lost reply the worker opens the link again for a stop and asks who it is
     (``InstrumentWorker._reopens``), so this class has no recovery of its own."""
@@ -279,7 +268,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         names = listed([SHUTOFFS[quantity][0] for quantity in which])
         line = f"Beamfind can't set or read the supply's {names}, since {why}."
         keys = [] if self.keys_return is None else [self.keys_return]
-        return [*keys, *([line] if which else [])]
+        below = [o for o in self.unit.limits if self.row and self.rated(o).negative]
+        signs = [
+            f"{output}'s volts are given without their minus sign: 12 means -12 V."
+            for output in below
+        ]
+        return [*keys, *([line] if which else []), *signs]
 
     def _cap_problem(
         self, output: str, quantity: Quantity, policy: ChannelPolicy
@@ -492,14 +486,29 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """Take back what they read, by name, or an off would count if the link goes."""
         self._record(ctx, dict.fromkeys(self.unit.limits, "unknown"))
 
+    def _alike(self, output: str) -> list[str]:
+        """The outputs that share this one's switch, and itself."""
+        return [*self.unit.limits] if self.one_switch else [output]
+
     def _read_one(self, ctx: SequenceContext, output: str) -> OutputState:
         """An output that reads on counts from here, even if the link goes next."""
         live = self.read_output(ctx, output)
-        ctx.unit.read_outputs({output: live})
+        ctx.unit.read_outputs(dict.fromkeys(self._alike(output), live))
         return live
 
+    def _each(
+        self, ctx: SequenceContext, outputs: Sequence[str]
+    ) -> Iterator[tuple[str, OutputState]]:
+        """Each of these with its state, read right before it's given. One switch is asked
+        once, at the first, or a key pressed in between would give two answers for it."""
+        live = None
+        for output in outputs:
+            if live is None or not self.one_switch:
+                live = self._read_one(ctx, output)
+            yield output, live
+
     def _read_outputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
-        readings = {output: self._read_one(ctx, output) for output in self.unit.limits}
+        readings = dict(self._each(ctx, [*self.unit.limits]))
         self._record(ctx, readings)
         if self._set_up != ctx.unit.generation:
             text = self._in_remote()
@@ -561,7 +570,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         movers = setup = None
         change = None if after is None else self._proposed_change(after)
         with self._reading(ctx, "status"):
-            outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
+            outputs = {
+                output: self._output_status(ctx, output, live)
+                for output, live in self._each(ctx, [*self.unit.limits])
+            }
             if full:
                 movers = _lines(self.movers(ctx, list(outputs)), MOVES)
                 setup = self.connected(ctx).setup
@@ -574,12 +586,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             output: line
             for output, found in outputs.items()
             if found.output == "off"
-            and (line := voltage_line(output, found.volts, found.volts_set))
+            and (line := self._voltage_line(output, found.volts, found.volts_set))
         }
         self._record(ctx, {o: found.output for o, found in outputs.items()}, left)
         unsure = self._unsure({o: found.output for o, found in outputs.items()})
         set_to = {o: (found.volts_set, found.amps_set) for o, found in outputs.items()}
-        limited = _limited(outputs, set_to)
+        limited = self._limited(outputs, set_to)
         frozen = [ctx.frozen_notice] if ctx.frozen_notice else []
         return SupplyStatus(
             model=identity.row.idn_model,
@@ -605,8 +617,28 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         ]
         return [line for line in found if line]
 
-    def _output_status(self, ctx: SequenceContext, output: str) -> OutputStatus:
-        live = self._read_one(ctx, output)
+    def _limited(
+        self,
+        found: Mapping[str, Measured | OutputStatus],
+        set_to: Mapping[str, tuple[float | None, float | None]],
+    ) -> list[str]:
+        """A line for each output that says it's in constant current."""
+        lines = []
+        for output, now in found.items():
+            volts, amps = set_to[output]
+            volts = self.rated(output).signed(volts)
+            lines.append(at_limit_line(output, now.regulation, now.volts, volts, amps))
+        return [line for line in lines if line]
+
+    def _voltage_line(
+        self, output: str, volts: float | None, volts_set: float | None
+    ) -> str | None:
+        volts_set = self.rated(output).signed(volts_set)
+        return voltage_line(output, volts, volts_set, self.off_volts)
+
+    def _output_status(
+        self, ctx: SequenceContext, output: str, live: OutputState
+    ) -> OutputStatus:
         volts_set, amps_set = self.read_setpoints(ctx, output)
         measured = self.read_measured(ctx, output, live == "on")
         return OutputStatus(
@@ -723,7 +755,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         live = self._read_one(ctx, output)
         if live != live_in(ctx.unit.snapshot, output):
             # Somebody has used the panel, so what the others read is out of date too.
-            self._record(ctx, {output: live})
+            self._record(ctx, dict.fromkeys(self._alike(output), live))
         return live
 
     def _require_off(self, ctx: SequenceContext, output: str) -> None:
@@ -751,6 +783,20 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             raise ToolError(
                 f"Name one or more of {listed(self.unit.limits)}, each once.",
                 unit=self.unit.name,
+            )
+        return found
+
+    def _going_on(self, names: Sequence[str]) -> list[str]:
+        """The outputs of a turn-on. One switch turns on every output, so all are named."""
+        found = self._named(names)
+        others = [o for o in self.unit.limits if o not in found]
+        if self.one_switch and others:
+            raise ToolError(
+                f"{self.unit.name} has one switch for all its outputs, so"
+                f" {listed(others)} would come on too.",
+                unit=self.unit.name,
+                next_step=f"Name {listed(self.unit.limits)}. Set those you don't need to"
+                " 0 V first.",
             )
         return found
 
@@ -871,6 +917,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 [*port, *self._standing_lines()],
                 untested=ctx.unit.identity.unconfirmed,
                 can_fail=self.can_fail,
+                one_switch=self.one_switch,
             ),
         }
 
@@ -903,7 +950,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """Preview turning on one or more of the supply's outputs, and change nothing.
         Copy arguments exactly to output_on. If there are none, blocked gives the first
         reason."""
-        channels, timer_s = self._named(args.channels), args.timer_s
+        channels, timer_s = self._going_on(args.channels), args.timer_s
         if timer_s is None:
             timer_s = max(
                 MIN_TIMER_S, float(self.unit.timer_default_s or DEFAULT_TIMER_S)
@@ -1023,22 +1070,22 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         try:
             for one in found:
                 self._set_shutoffs(ctx, one, cleared)
-            for one in approved:
-                live = self._read_one(ctx, one.output)
+            for one, (_, live) in zip(approved, self._each(ctx, outputs)):
                 now = self._read_ready(ctx, one.output).unlike(one)
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
                     raise ToolError(f"{one.output} isn't as you approved it.{also}")
-            for output in outputs:
+            for each in [outputs] if self.one_switch else [[o] for o in outputs]:
                 if stopped := change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S):
                     break
                 self._withdraw(ctx)  # or an off would count if the link goes now
                 with self._energizing(ctx), ctx.optional_io(sent):
-                    self.send_on(ctx, [output])
+                    self.send_on(ctx, each)
         except NOT_SENT as error:
             stopped = self._why(error)
         if sent:
-            return self._read_after(ctx, change, approved, len(sent), stopped)
+            on = len(outputs) if self.one_switch else len(sent)
+            return self._read_after(ctx, change, approved, on, stopped)
         what = f"Beamfind sent no ON. {stopped}"
         if any(one.after != one.trips for one in found):
             what += " The supply's own shutoffs may be set by now."
@@ -1143,7 +1190,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             notes=[
                 *notes,
                 *wrong,
-                *_limited(measured, set_to),
+                *self._limited(measured, set_to),
                 *self._unsure(readings),
             ],
         )
@@ -1196,7 +1243,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         one that tripped if the notes say so. Beamfind starts any timer before that and
         tries to turn the outputs off at the deadline, or when the service stops. Check
         the notes: they say first if only some of them came on."""
-        outputs = self._named(args.channels)
+        outputs = self._going_on(args.channels)
         return await self._submit(
             call, "output_on", lambda ctx: self._output_on(ctx, args, outputs)
         )
@@ -1262,8 +1309,19 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 error = ToolError(f"{what}. {stopped}", unit=unit, next_step=way)
                 return FailedRaise(error)
             result = self._read_after(ctx, change, [after])
-            result.notes.extend(notes)
+            result.notes.extend([*notes, *self._sooner(output)])
             return result
+
+    def _sooner(self, output: str) -> list[str]:
+        """After a live change: whose timer turns this output off before its own does."""
+        timers = filter(None, map(self.timer.earliest, self._alike(output)))
+        first = min(timers, key=lambda timer: timer.deadline, default=None)
+        if first is None or first.channel == output:
+            return []
+        when = _clock_text(first.deadline_wall)
+        return [
+            f"{first.channel}'s timer ends first, at {when}, and turns all outputs off."
+        ]
 
     @tool(
         name="set_live",
@@ -1458,7 +1516,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     ) -> OutputState:
         """The timer's own turn-off (``ChannelTurnOff``). After a lost reply it does the
         same as ever, whatever ``emergency`` says: before it runs, the worker has opened
-        the link again and asked who is there."""
+        the link again and asked who is there. With one switch it ends the timers of the
+        others too."""
         return self._turn_off(ctx, [channel], sending).outputs[channel]
 
     def _clean_stop(self, ctx: SequenceContext) -> bool:
@@ -1494,18 +1553,17 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
         ``sending`` marks each OFF of the timer's own stop, whose item ends the timer
         itself. That stop asks no more than it must, since another output's may wait."""
-        everything, stopped = list(self.unit.limits), named
+        everything, own = list(self.unit.limits), named if sending else []
+        named = stopped = everything if self.one_switch else named
         notes: list[str] = []
         marks: dict[str, OffMark] = {}
 
         def send_off(outputs: list[str]) -> dict[str, OutputState]:
             self._withdraw(ctx)
-            if sending is not None:
-                with sending():
-                    self.send_off(ctx, outputs)
-            else:
-                if self.timer is not None:
-                    marks.update({o: self.timer.before_off(o) for o in outputs})
+            if self.timer is not None and (sending is None or self.one_switch):
+                others = [output for output in outputs if output not in own]
+                marks.update({o: self.timer.before_off(o) for o in others})
+            with sending() if sending is not None else nullcontext():
                 self.send_off(ctx, outputs)
             return self._read_outputs(ctx)
 
@@ -1570,7 +1628,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             with suppress(TurnOffFirst), ctx.optional_io([]):
                 for output in [o for o, live in readings.items() if live == "off"]:
                     volts = self.read_measured(ctx, output, False).volts
-                    if line := voltage_line(output, volts, None):
+                    if line := self._voltage_line(output, volts, None):
                         voltages[output] = line
                 again = [
                     f"{line} can turn an output on again by itself. Stop it at the panel"
@@ -1578,8 +1636,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                     for line in _lines(self.restarters(ctx), TURNS_ON)
                 ]
                 error = self.read_error(ctx)
-                for output in readings:
-                    readings[output] = self._read_one(ctx, output)
+                for output, live in self._each(ctx, [*readings]):
+                    readings[output] = live
                 seen = again if error is None else [*again, error]
             self._unanswered = self._odd is not None
         if seen is None:
@@ -1609,6 +1667,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         def stop(ctx: SequenceContext, named: list[str] | None) -> SafeReport:
             named = named or list(self.unit.limits)
             report = self._turn_off(ctx, named)
+            if unasked:
+                report.notes.append(
+                    "One switch turns all outputs off, so this stop was for"
+                    f" {listed(unasked)} too."
+                )
             if left := [o for o in named if report.outputs[o] != "off"]:
                 read = ", ".join(f"{o} reads {report.outputs[o]}" for o in left)
                 # Each with a way out.
@@ -1617,6 +1680,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 report.notes.append(f"{read} after this turn-off.{way}")
             return report
 
+        channels, known = args.channels, [o.casefold() for o in self.unit.limits]
+        asked = [name.strip().casefold() for name in channels or ()]
+        unasked = []
+        if self.one_switch and {*asked} & {*known}:  # from the moment it's accepted
+            unasked = [o for o in self.unit.limits if o.casefold() not in asked]
+            lacks = [n for n in channels if n.strip().casefold() not in known]
+            channels = [*lacks, *self.unit.limits] if lacks else None
         return await self.own_stop(
-            call, args.channels, self.unit.limits, stop, deadline_s=TURN_OFF_S
+            call, channels, self.unit.limits, stop, deadline_s=TURN_OFF_S
         )
