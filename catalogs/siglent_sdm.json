@@ -726,13 +726,12 @@
       "header": "[SENSe:]FREQuency:VOLTage:RANGe",
       "page": "79",
       "group": "SENSe:FREQuency and PERiod",
-      "description": "Reads the voltage range of frequency. Each model has its own ranges.",
+      "description": "Controls the voltage range of frequency. Each model has its own ranges.",
       "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
       "set": {
         "wire": "FREQuency:VOLTage:RANGe",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
         "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe"]}
       },
       "query": {
@@ -838,13 +837,12 @@
       "header": "[SENSe:]PERiod:VOLTage:RANGe",
       "page": "79",
       "group": "SENSe:FREQuency and PERiod",
-      "description": "Reads the voltage range of period. Each model has its own ranges.",
+      "description": "Controls the voltage range of period. Each model has its own ranges.",
       "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
       "set": {
         "wire": "PERiod:VOLTage:RANGe",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
         "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe"]}
       },
       "query": {

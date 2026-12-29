@@ -304,28 +304,36 @@ VOLTS = "F1R1W10STIW6STG"
 @pytest.mark.parametrize(
     ("asked", "settings", "unit"),
     [
-        ({"function": "VDC"}, VOLTS, "V"),
+        ({"function": "dc_volts"}, VOLTS, "V"),
         (
-            {"function": "VDC", "range": "100mV", "speed": 0.01},
+            {"function": "dc_volts", "range": 0.1, "speed": 0.01},
             "F1R2W0.01STIW4STG",
             "V",
         ),
-        ({"function": "VAC", "range": "1V", "speed": 0.1}, "F2FL1R3W0.1STIW5STG", "V"),
-        ({"function": "VACDC", "range": "1000V", "speed": 1}, "F3FL1R6W1STIW6STG", "V"),
-        ({"function": "OHMS_2WIRE", "range": "100ohm"}, "F4R2W10STIW6STG", "ohm"),
         (
-            {"function": "OHMS_4WIRE", "range": "1Gohm", "speed": 100},
+            {"function": "ac_volts", "range": 1, "speed": 0.1},
+            "F2FL1R3W0.1STIW5STG",
+            "V",
+        ),
+        (
+            {"function": "ac_dc_volts", "range": 1000, "speed": 1},
+            "F3FL1R6W1STIW6STG",
+            "V",
+        ),
+        ({"function": "ohms_2w", "range": 100}, "F4R2W10STIW6STG", "ohm"),
+        (
+            {"function": "ohms_4w", "range": 1e9, "speed": 100},
             "F5R9W100STIW6STG",
             "ohm",
         ),
-        ({"function": "VDC", "filter": True}, VOLTS.replace("F1", "F1FL1"), "V"),
-        ({"function": "VAC", "filter": False}, VOLTS.replace("F1", "F2"), "V"),
-        ({"function": "VDC", "autozero": False}, VOLTS, "V"),
-        ({"function": "OHMS_4WIRE", "filter": True}, None, "can't use its filter"),
-        ({"function": "VAC", "range": "100mV"}, None, "VAC has no range"),
-        ({"function": "VDC", "range": "1kohm"}, None, "VDC has no range"),
-        ({"function": "OHMS_2WIRE", "range": "R2"}, None, "has no range"),
-        ({"function": "VDC", "speed": 5}, None, "no speed of 5"),
+        ({"function": "dc_volts", "filter": True}, VOLTS.replace("F1", "F1FL1"), "V"),
+        ({"function": "ac_volts", "filter": False}, VOLTS.replace("F1", "F2"), "V"),
+        ({"function": "dc_volts", "autozero": False}, VOLTS, "V"),
+        ({"function": "ohms_4w", "filter": True}, None, "can't use its filter"),
+        ({"function": "ac_volts", "range": 0.1}, None, "ac_volts has no range"),
+        ({"function": "dc_volts", "range": 1e4}, None, "dc_volts has no range"),
+        ({"function": "ohms_2w", "range": 2}, None, "has no range"),
+        ({"function": "dc_volts", "speed": 5}, None, "no speed of 5"),
     ],
 )
 async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
@@ -344,9 +352,9 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         ordered = [first, message(settings, "T3", zero), b"SW1\n", b"T1\n"]
         assert b.meter.written == [first, quick(settings, zero), *ordered]
         assert ("Auto zero is off, and stays off" in text(result)) is not zero
-        off_in_ac = asked["function"] == "VAC" and asked.get("filter") is False
+        off_in_ac = asked["function"] == "ac_volts" and asked.get("filter") is False
         assert ("Below 400 Hz" in text(result)) is off_in_ac
-        in_ac = asked["function"] in ("VAC", "VACDC")
+        in_ac = asked["function"] in ("ac_volts", "ac_dc_volts")
         assert ("has compared AC volts" in text(result)) is in_ac
         said = result.structured_content
         assert said["readings"][0]["unit"] == said["unit"] == unit
@@ -408,7 +416,7 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 
         at_the_panel()
         b.meter.hear, b.meter.say = finishes_as_the_trigger_comes, after_the_first
-        asked = {"function": "VDC", "autozero": zero}
+        asked = {"function": "dc_volts", "autozero": zero}
         result = await b.call("dvm_measure", **asked, count=2)
         assert not result.is_error and orders, text(result)
         readings = result.structured_content["readings"]
@@ -438,7 +446,7 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
 ):
     """On each connection. In Hold, where it says nothing, SW1 asks for one."""
     async with bench(tmp_path) as b:
-        assert value(await b.call("dvm_measure", function="VDC")) == 1.234567
+        assert value(await b.call("dvm_measure", function="dc_volts")) == 1.234567
         b.server.hang_up()
         assert not (await b.call("dvm_status")).is_error  # connected again
         del b.meter.written[:]
@@ -451,7 +459,7 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
             return None if said is None else (0.0, said + b"\r\n", True)
 
         b.meter.say = speak
-        result = await b.call("dvm_measure", function="VDC")
+        result = await b.call("dvm_measure", function="dc_volts")
         assert result.is_error is (sent < 6)
         ordered = [message(VOLTS), message(VOLTS, "T3"), b"SW1\n", b"T1\n"]
         whole = [b"SW1\n", message(VOLTS), quick(VOLTS), *ordered]
@@ -498,7 +506,7 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
             b.meter.refuses = {b"R3"}
         if what == "another form":
             b.meter.spoils = b"\x00"
-        failed = await b.call("dvm_measure", function="VDC", range="1V")
+        failed = await b.call("dvm_measure", function="dc_volts", range=1)
         assert failed.is_error and says in text(failed)
         assert "1.23" not in text(failed) and "is overwritten" in text(failed)
         lost = what.startswith("a lost")
@@ -510,7 +518,7 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
             b.meter.panel(running=True)
         # What waited when a message came may be spoilt, and may come twice.
         assert value(await b.read("latest")) == 1.5
-        assert value(await b.call("dvm_measure", function="VDC")) == 1.5
+        assert value(await b.call("dvm_measure", function="dc_volts")) == 1.5
         assert b.state.generation == connection + lost
 
 
@@ -537,7 +545,7 @@ async def test_an_overload_may_come_at_once_and_a_number_may_not(
             return (orders[0][0], orders.pop(0)[1] + b"\r\n", True) if orders else None
 
         b.meter.say = speak
-        result = await b.call("dvm_measure", function="OHMS_2WIRE", range="1kohm")
+        result = await b.call("dvm_measure", function="ohms_2w", range=1e3)
         assert orders == []
         if isinstance(expected, str):
             assert result.is_error and expected in text(result)
@@ -553,7 +561,7 @@ async def test_each_measurement_says_which_terminals_it_is_from(tmp_path):
         assert (status["terminals"], status["terminals_read_at"]) == (None, None)
         for front, moved in ((True, ""), (False, "from front to rear"), (False, "")):
             b.meter.front = front
-            result = await b.call("dvm_measure", function="VDC", count=2)
+            result = await b.call("dvm_measure", function="dc_volts", count=2)
             side = "front" if front else "rear"
             said = result.structured_content
             assert said["terminals"] == side and f"{side} terminals" in text(result)
@@ -577,12 +585,12 @@ async def test_the_answer_and_a_reading_are_never_taken_for_each_other(tmp_path,
             return (0.0, (comes or b"0") + b"\r\n", True) if comes != b"" else None
 
         b.meter.say = speak
-        result = await b.call("dvm_measure", function="VDC")
+        result = await b.call("dvm_measure", function="dc_volts")
         assert value(result) == 1.234567
         assert result.structured_content["terminals"] is None
         assert "didn't say whether" in text(result)
         b.meter.say = say
-        again = await b.call("dvm_measure", function="VDC")
+        again = await b.call("dvm_measure", function="dc_volts")
         assert value(again) == 1.234567
         assert again.structured_content["terminals"] == "front"
 

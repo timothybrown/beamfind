@@ -9,8 +9,20 @@ from dataclasses import dataclass
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from beamfind.instruments.base import SUMMARY_MAX, ModelRow, ToolInput, ToolResult
+
+# What every multimeter calls its functions and its units, whatever the meter's own names.
+# ``ohms`` is for when the number of wires isn't known.
+FunctionWord = Literal[
+    *("dc_volts", "ac_volts", "ac_dc_volts", "dc_current", "ac_current"),
+    *("ac_dc_current", "ohms", "ohms_2w", "ohms_4w", "frequency", "period"),
+    *("continuity", "diode", "temperature", "capacitance", "dc_ratio"),
+]
+UnitWord = Literal[
+    *("V", "A", "ohm", "Hz", "s", "F", "dB", "dBm", "W", "V/V", "°C", "°F", "K"),
+]
 
 # One of a meter's displays. A family with channels later adds its own names.
 Display = Literal["primary", "secondary"]
@@ -36,11 +48,11 @@ class _Record(BaseModel):
 class Reading(_Record):
     """One value from one display, with what the meter was doing when it gave it.
 
-    ``function`` is the display's function as its command mnemonic (``VDC``),
-    ``unit`` the unit the reply carried (format 2) or the function implies, and
-    ``range_code`` the display's range as the family's table numbers it; each None
-    when unknown. ``range`` is that range as a number, from a family that gives it: in
-    the function's unit, or in volts for frequency and period. ``value`` is set exactly
+    ``function`` is the display's function, a multimeter's by ``FunctionWord``, and
+    ``unit`` the unit of its value, by ``UnitWord``. ``range`` is its range as a number in the
+    same unit, which frequency and period have none of, and ``range_code`` the same as the
+    family's table numbers it, which only Beamfind uses. Each is None when unknown.
+    ``value`` is set exactly
     when ``validity`` is ``"ok"``. ``read_at`` records the wall time when Beamfind
     received the reply. For ``no_data``, it marks when the read attempt ended or Beamfind
     skipped the sample.
@@ -51,7 +63,7 @@ class Reading(_Record):
     display: Display
     function: str | None
     unit: str | None
-    range_code: int | None
+    range_code: SkipJsonSchema[int | None] = Field(default=None, exclude=True)
     range: float | None = Field(default=None, exclude_if=lambda given: given is None)
     value: float | None = Field(allow_inf_nan=False)
     validity: Validity
@@ -77,6 +89,11 @@ class Reading(_Record):
 
 class StatusArgs(ToolInput):
     pass
+
+
+def shown(range: str | float | None) -> str:
+    """A range in a text: 2e+06 or auto."""
+    return f"{range:g}" if isinstance(range, float) else str(range)
 
 
 def _last_reading(reading: Reading) -> str:

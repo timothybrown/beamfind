@@ -7,21 +7,28 @@ profiles on its rows or without the tools of every meter never loads.
 """
 
 import re
+from typing import get_args
 
 import pytest
+from meter.conformance import meter_unit
 
 from beamfind.effects import Effect
 from beamfind.instruments import loader
+from beamfind.instruments._fluke45_types import WORDS as FLUKE_WORDS
 from beamfind.instruments._fluke45_types import ConfigureArgs
+from beamfind.instruments._keithley_x import KINDS
+from beamfind.instruments._scpi_meter import WORDS
 from beamfind.instruments.base import (
     ModelRow,
     check_driver,
     equipment_class,
     tool_effects,
 )
-from beamfind.instruments.fluke45 import Fluke45Family
+from beamfind.instruments.fluke45 import _UNITS, Fluke45Family
+from beamfind.instruments.hp3456a import _FUNCTIONS
+from beamfind.instruments.siglent_sdm import SiglentSDM
 from beamfind.meter.driver import MeterDriver, Multimeter
-from beamfind.meter.types import MeterModelRow
+from beamfind.meter.types import FunctionWord, MeterModelRow, UnitWord
 from beamfind.transports.serial import LineFraming
 from tests.conftest import NeverOpened
 
@@ -113,8 +120,32 @@ def test_no_meter_tool_asks_for_approval():
     assert not re.search(r"\bunits?\b", said, re.IGNORECASE)
 
 
+def test_every_multimeter_takes_and_gives_the_shared_words():
+    words, units = {*get_args(FunctionWord)}, {*get_args(UnitWord)}
+    kinds = [*KINDS.values(), *((w, unit) for w, (_, unit, _) in _FUNCTIONS.items())]
+    kinds += [(w, _UNITS.get(name, "Hz")) for name, w in FLUKE_WORDS.items()]
+    kinds += [(WORDS[name], f.unit or "K") for name, f in SiglentSDM.functions.items()]
+    assert {w for w, _ in kinds} | {*WORDS.values()} <= words
+    assert {unit for _, unit in kinds} <= units
+    meters = {
+        d for d in loader.load_drivers(None).values() if issubclass(d, Multimeter)
+    }
+    assert len(meters) == 8
+    for meter in meters:
+        for spec in meter(meter_unit(meter)).tool_specs("meter"):
+            asked = spec.input_model.model_json_schema()["properties"]
+            for name, field in asked.items():
+                forms = field.get("anyOf", [field])
+                if name == "function":
+                    [names] = [form["enum"] for form in forms if "enum" in form]
+                    assert {*names} <= words, meter
+                if name == "range":  # "auto" or a number, and mostly nothing
+                    kinds_of = {f.get("const", f.get("type")) for f in forms}
+                    assert {"auto", "number"} <= kinds_of <= {"auto", "number", "null"}
+
+
 def test_a_display_given_must_mean_something():
-    # The display names where a function goes; a range, autorange, rate or
+    # The display names where a function goes; a range, rate or
     # modifier acts on the primary, and clearing acts on the secondary.
     for args in (
         {"display": "secondary", "range": 3},
@@ -125,6 +156,6 @@ def test_a_display_given_must_mean_something():
         with pytest.raises(ValueError, match="display"):
             ConfigureArgs(**args)
     # What is meaningful still passes. The rate is the whole meter's.
-    ConfigureArgs(display="secondary", function="VDC", rate="F")
+    ConfigureArgs(display="secondary", function="dc_volts", rate="F")
     ConfigureArgs(clear_secondary=True, display="secondary")
     ConfigureArgs(range=3)

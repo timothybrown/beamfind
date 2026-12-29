@@ -2259,7 +2259,7 @@ SETTLED_BY = {
     "Other models:": None,
     "Units:": "2026-12-29",
     "Invert:": "2026-12-29",
-    "A change of the unit:": None,
+    "A change of the unit": "2026-12-29",
     "Reply spellings:": "2026-12-13 12:52Z",
     "Headers on:": None,
     "Recognition:": None,

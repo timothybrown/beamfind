@@ -19,7 +19,7 @@ On this page, "197" is the 197's interface manual (1973-901-01 Rev C), "197A" th
 **To measure current,** put the leads in series with the circuit.
 
 - **On a 197 or 175** you choose amps and the range with the buttons, since no command does. Then `dmm_measure` takes new readings. Leave `range` and `db` out. <!-- untested: keithley197-amps --> **On a 197A the red input jack also takes current up to 2 A** (197A p. 2-4), so with leads on a source, pressing **A** nearly shorts it.
-- **On a 195A with the Model 1950 option** ask for `{"function":"ADC"}` or `"AAC"`, with the lead in the AMPS jack. A change into, within or out of current moves relays there (195A pp. 7-12 to 7-14). It can open the circuit, for a moment or for good, and the result says so. <!-- untested: keithley195-current --> In `auto` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first. Beamfind sends the function first and alone. If the meter doesn't take it, the call ends there: it may lack the option.
+- **On a 195A with the Model 1950 option** ask for `{"function":"dc_current"}` or `"ac_current"`, with the lead in the AMPS jack. A change into, within or out of current moves relays there (195A pp. 7-12 to 7-14). It can open the circuit, for a moment or for good, and the result says so. <!-- untested: keithley195-current --> In `auto` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first. Beamfind sends the function first and alone. If the meter doesn't take it, the call ends there: it may lack the option.
 - **Take the leads out of the amps jack when you're done.** One that's left there can short what it touches.
 
 **Another program's device clear puts a 195A back into DC volts on the 1000 V range,** whatever it was measuring (195A p. 4-13). That moves relays, so it can open a circuit on its amps jack. Beamfind sends none.
@@ -43,18 +43,18 @@ Every instrument on the bus needs an address of its own, from 0 to 30. The [benc
 
 ## Take a reading
 
-**For a first one,** with the leads on a battery and the meter in DC volts, ask Claude for `dmm_status`, then `dmm_measure`, on a 195A with `{"function":"VDC"}`. Compare the number with the display.
+**For a first one,** with the leads on a battery and the meter in DC volts, ask Claude for `dmm_status`, then `dmm_measure`, on a 195A with `{"function":"dc_volts"}`. Compare the number with the display.
 
 | | 197 and 175 | 195 and 195A |
 |---|---|---|
-| **Function** | You choose it at the panel | `function`: `VDC` or `OHMS`, and with the 1950 option `VAC`, `ADC` or `AAC` |
-| **`range`** | `auto`, `200mV` to `1000V`, `200ohm` to `200kohm`, or `Mohm`, where the meter chooses 2, 20 or 200. Not in amps. Left out, it stays | `auto`, `20mV` to `1000V`, in AC `200mV` to `700V`, `20ohm` to `20Mohm`, or `20uA` to `2A`, in AC from `200uA`. Left out, it's `auto` |
+| **Function** | You choose it at the panel | `function`: `dc_volts` or `ohms`, and with the 1950 option `ac_volts`, `dc_current` or `ac_current`. The leads decide between 2 and 4 wires |
+| **`range`** | `"auto"`, or a number: 0.2, 2, 20, 200 or 1000 V (750 in AC), or 200 Ω to 200 kΩ (`2e5`) in decades. `2e6` is the button for megohms, where the meter chooses 2, 20 or 200. Not in amps. Left out, it stays | `"auto"`, or a number: 0.02 to 200 V in decades or 1000, in AC 0.2 to 200 or 700, 20 Ω to 20 MΩ (`2e7`), or 20 µA (`2e-5`) to 2 A, in AC from 200 µA. Left out, it's `"auto"` |
 | **Speed** | Fixed | `digits` (3.5, 4.5 or 5.5), `average` (up to 16 samples), and `filter`, the meter's own, which averages 64 of those |
-| **dB** | `db` | None |
+| **dB** | `db`. The result says if it's on | None |
 | **Baseline** | `rel` | `rel` |
 | **One call takes** | About 2 s, on a 175 up to 3 s | About 2 s. With `filter` up to 30 s, and the next call up to 9 s more |
 
-- **You see the range in use,** also `2Mohm`, `20Mohm` or `200Mohm` where you set `Mohm`. <!-- untested: keithley197-megohms --> A 197 doesn't tell whether AUTO is on, so neither `dmm_status` nor a result can. <!-- untested: keithley195-auto-digit -->
+- **You see the range in use,** also 2e7 or 2e8 where you set `2e6`. <!-- untested: keithley197-megohms --> A 197 doesn't tell whether AUTO is on, so neither `dmm_status` nor a result can. <!-- untested: keithley195-auto-digit -->
 - **What you set stays after the call.** On a 197 or 175 the range buttons then don't show the range. Switching the meter off and on goes back to them (197 p. 4-5). On a 195A every call overwrites the function, range, speed and filter that you had, and the result says which function, range and digits those were.
 - **`rel` true makes what's connected now the baseline,** so that call reads about 0, and later ones the difference. After an overload it's switched off again. Left out, REL or ZERO stays as you had it. <!-- untested: keithley-rel-baseline -->
 - **Leave the panel alone during a call.** Afterwards Beamfind asks the meter for its settings again. If the function, the range or REL isn't what it sent, no number is given. Other digits, averaging or filter on a 195A come as a note.

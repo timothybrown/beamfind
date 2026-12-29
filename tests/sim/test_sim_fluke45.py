@@ -1795,7 +1795,7 @@ SETTLED_BY = {
     "Emulation switch:": "2026-12-13 run 2",
     "Emulated DC current at S:": "2026-12-20",
     "Emulation guesses:": None,
-    "Current jacks:": "2026-12-13 run 3",
+    "Current jacks:": "2026-12-13 run 3 and 2026-12-29",
     "Current jack guesses:": None,
     "mA path:": None,
     "mA relay:": None,

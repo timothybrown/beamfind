@@ -64,6 +64,7 @@ from beamfind.meter.types import (
     ReadResult,
     StatusArgs,
     _last_reading,
+    shown,
 )
 from beamfind.sim.keithley_x import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
@@ -73,13 +74,11 @@ from beamfind.workers import SequenceContext
 _FUNCTIONS = ("DCV", "ACV", "OHM", "unknown (3)", "DCA", "ACA", "DCD", "ACD")
 # The ranges in the order of their codes, R0 to R5 (Table 4-4, p. 4-6). In current the
 # buttons alone choose them, and the word has 1 to 6.
-_VOLTS = ("auto", "200mV", "2V", "20V", "200V", "1000V")
+_VOLTS = ("auto", 0.2, 2.0, 20.0, 200.0, 1000.0)
+_AC_VOLTS = (*_VOLTS[:5], 750.0)
 # untested: keithley197-megohms
-_OHMS = (
-    *("auto", "200ohm", "2kohm", "20kohm", "200kohm"),
-    *("2Mohm", "20Mohm", "200Mohm"),
-)
-_AMPS = ("auto", "200uA", "2mA", "20mA", "200mA", "2A", "10A")
+_OHMS = ("auto", 200.0, 2e3, 2e4, 2e5, 2e6, 2e7, 2e8)
+_AMPS = ("auto", 2e-4, 2e-3, 0.02, 0.2, 2.0, 10.0)
 
 RANGE_IN_USE = "The one in use. The meter doesn't tell whether AUTO is on"
 RANGE_STAYS = (
@@ -92,27 +91,23 @@ STILL_RANGING = (
 )
 
 
-Range = Literal[
-    *("auto", "200mV", "2V", "20V", "200V", "1000V"),
-    *("200ohm", "2kohm", "20kohm", "200kohm", "Mohm"),
-]
-
-
-def _ranges(function: str) -> tuple[str, ...]:
+def _ranges(function: str) -> tuple[str | float, ...]:
     others = {"OHM": _OHMS, "DCA": _AMPS, "ACA": _AMPS}
+    others |= dict.fromkeys(("ACV", "ACD"), _AC_VOLTS)
     return others.get(function, _VOLTS if function in KINDS else ())
 
 
-def _choices(function: str) -> tuple[str, ...]:
+def _choices(function: str) -> tuple[str | float, ...]:
     """The ranges that can be set, in the order of their codes. R5 is all three for megohms."""
-    return (*_OHMS[:5], "Mohm") if function == "OHM" else _ranges(function)
+    return _ranges(function)[:6]
 
 
 class MeasureArgs(ToolInput):
-    range: Range | None = Field(
+    range: Literal["auto"] | float | None = Field(
         default=None,
-        description="Left out, it stays as it is. It has to go with the function at the"
-        " panel. 1000V is 750 V in AC. Mohm is 2, 20 or 200 Mohm, as the meter chooses",
+        description='"auto", or a range of the function at the panel: 0.2, 2, 20, 200 or 1000'
+        " V, 750 at the top in AC, or 200, 2e3, 2e4, 2e5 or 2e6 ohms. 2e6 can also be 2e7 or"
+        " 2e8, as the meter chooses. Left out, it stays as it is",
     )
     db: StrictBool | None = Field(
         default=None,
@@ -131,20 +126,25 @@ class MeasureResult(ReadResult):
     """Readings that Beamfind ordered."""
 
     function: str = Field(description="As it was chosen at the panel")
-    range: str = Field(description=RANGE_IN_USE)
+    range: float | str = Field(description=RANGE_IN_USE)
+    db: bool = Field(description="Whether the volts are in dB")
     relative: bool | None = Field(
         description="Whether REL was on, so that no value is the input's"
     )
 
     def summary(self) -> str:
-        what = f"{self.function}, range {self.range}, REL {on_off(self.relative)}."
+        what = (
+            f"{self.function}, range {shown(self.range)}, dB {on_off(self.db)}, REL"
+            f" {on_off(self.relative)}."
+        )
         return f"{what} {super().summary()}"[:SUMMARY_MAX]
 
 
 class StatusResult(MeterResult):
     model: str | None
     function: str = Field(description="As it's chosen at the panel")
-    range: str = Field(description=RANGE_IN_USE)
+    range: float | str = Field(description=RANGE_IN_USE)
+    db: bool = Field(description="Whether the volts are in dB")
     relative: bool | None = Field(description="Whether REL is on")
     trigger: str
     notice: str | None
@@ -152,8 +152,8 @@ class StatusResult(MeterResult):
 
     def summary(self) -> str:
         text = (
-            f"Keithley {self.model}: {self.function}, range {self.range},"
-            f" REL {on_off(self.relative)}, trigger {self.trigger}."
+            f"Keithley {self.model}: {self.function}, range {shown(self.range)}, dB"
+            f" {on_off(self.db)}, REL {on_off(self.relative)}, trigger {self.trigger}."
         )
         if self.last_reading is not None:
             text += _last_reading(self.last_reading)
@@ -237,7 +237,7 @@ class Keithley197(KeithleyX):
         if args.db not in (None, now.endswith("D")):  # it can change the range as well
             settings.append(f"D{args.db:d}")
             wanted = now[:2] + ("D" if args.db else "V")
-        megohms = args.range == "Mohm"
+        megohms = now == "OHM" and args.range == 2e6
         code = None  # any range fits but for a fixed one that was asked for
         if args.range is not None:
             index = _choices(now).index(args.range)
@@ -276,6 +276,7 @@ class Keithley197(KeithleyX):
             **dict(self._explained(taken)),
             function=KINDS[wanted][0],
             range=named(_ranges(wanted), after["range"]),
+            db=wanted.endswith("D"),
             relative=flag(after["relative"]),
         )
 
@@ -304,8 +305,8 @@ class Keithley197(KeithleyX):
         kind = "ohms" if now == "OHM" else "volts"
         if args.range not in (None, *_choices(now)):
             refuse(
-                f"The meter is in {kind}, and {args.range} isn't a range of {kind}.",
-                f"use {', '.join(_choices(now))}, or have the user choose the"
+                f"The meter is in {kind}, and {shown(args.range)} isn't a range of {kind}.",
+                f"use {', '.join(map(shown, _choices(now)))}, or have the user choose the"
                 " function at the panel",
             )
         if args.db and now == "OHM":
@@ -354,6 +355,7 @@ class Keithley197(KeithleyX):
                 model=identity.row.idn_model if identity else None,
                 function=KINDS.get(function, (function,))[0],
                 range=named(_ranges(function), word["range"]),
+                db=function in ("DCD", "ACD"),
                 relative=flag(word["relative"]),
                 trigger=named(TRIGGERS, word["trigger"]),
                 notice=self.untested(identity) if identity else None,

@@ -28,7 +28,8 @@ leaves current. Each such change says so (``noting_current``).
 **Which jack has the lead** shows in the range that comes with a reading in current. In
 autorange a DMM4020 takes one of the ranges of the jack in use (p. 3-14), so ``JACK_CODES``
 tells the 10 A jack from the others. It can't tell the mA jack from no lead. Nothing is sent
-for that. A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
+for that. Right after a change of function it has the top range of the jack, and never one
+that the old function left (bench 2026-12-29). A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
 
 What the tools take and give is in ``_fluke45_types.py``.
 
@@ -48,17 +49,17 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import ClassVar, Literal, get_args
+from typing import ClassVar, Literal
 
 from beamfind.catalog.model import Catalog, Form, for_unit, load_catalog
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._fluke45_types import (
+    WORDS,
     ConfigureArgs,
     ConfigureResult,
     DisplayState,
-    FunctionName,
     JackStatus,
     Lead,
     MeterConfiguration,
@@ -79,12 +80,15 @@ from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     Display,
+    FunctionWord,
     MeterModelRow,
     ReadArgs,
     Reading,
     StatusArgs,
+    UnitWord,
     Validity,
     WireMode,
+    shown,
 )
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports.base import (
@@ -108,6 +112,7 @@ from beamfind.workers import (
 DMM4020_PROFILE = "dmm4020"
 FLUKE45_PROFILE = "fluke45"
 PROFILES = frozenset({DMM4020_PROFILE, FLUKE45_PROFILE})
+EMULATING = "2.5 D2.0"  # a DMM4020's firmware, under a Fluke 45's name
 
 ROWS: tuple[MeterModelRow, ...] = (
     # The bench's own meter (2026-12-13).
@@ -126,7 +131,7 @@ ROWS: tuple[MeterModelRow, ...] = (
 )
 
 # The functions, by their mnemonics, and the secondary display's state without one.
-FUNCTIONS = frozenset(get_args(FunctionName))
+FUNCTIONS = frozenset(WORDS)
 CURRENT = frozenset({"ADC", "AAC", "AACDC"})
 OFF = "off"
 # The set commands that leave the functions, the range and the rate alone. Every other one
@@ -135,10 +140,10 @@ LEAVES_INPUT = frozenset(
     {"*ESE", "*OPC", "*SRE", "*TRG", "TRIGGER", "HOLD", "HOLDCLR", "HOLDTHRESH"}
     | {"DBREF", "COMP", "COMPCLR", "COMPHI", "COMPLO"}
 )
-# The range codes of the 10 A jack in DC and AC current (DMM4020 p. 4-22). Lower ones are the
-# mA jack's, and those the meter shows without a lead (bench 2026-12-13, run 3).
-# untested: fluke45-jack-acdc
-JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4)}
+# The range codes of the 10 A jack in current (DMM4020 p. 4-22). Lower ones are the mA jack's,
+# and those the meter shows without a lead (bench 2026-12-13, run 3, and for AC+DC
+# 2026-12-29).
+JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4), "AACDC": (3, 4)}
 
 # The catalog's predicates (``live_predicates``): the profile, and a Touch Hold
 # threshold beyond it.
@@ -893,11 +898,14 @@ class Fluke45Family(Multimeter):
         ):
             rel_base = _real(self._reply(ctx, "modifier.relset"))
         rate = self._reply(ctx, "rate")
+        rate = rate if rate in RATES else None
+        code = self._number(ctx, "range.query", {"n": 1})
         return MeterConfiguration(
             primary=DisplayState(
                 on=True,
                 function=primary,
-                range_code=self._number(ctx, "range.query", {"n": 1}),
+                range=_range(ctx.unit.identity, rate, primary, code),
+                range_code=code,
                 autorange=None if auto not in (0, 1) else auto == 1,
             ),
             secondary=(
@@ -907,7 +915,7 @@ class Fluke45Family(Multimeter):
                     on=None if secondary is None else True, function=secondary
                 )
             ),
-            rate=rate if rate in RATES else None,
+            rate=rate,
             trigger=trigger,
             modifiers=self._number(ctx, "modifier.query"),
             format=self._number(ctx, "format"),
@@ -981,11 +989,15 @@ class Fluke45Family(Multimeter):
         def known(code: int | None, low: int, high: int) -> int | None:
             return code if code is not None and low <= code <= high else None
 
-        primary = state.primary.model_copy(
-            update={"range_code": known(state.primary.range_code, 1, 7)}
-        )
+        def ranged(side: DisplayState, code: int | None) -> DisplayState:
+            top = _range(ctx.unit.identity, state.rate, side.function, code)
+            return side.model_copy(
+                update={"range_code": known(code, 1, 7), "range": top}
+            )
+
+        primary = ranged(state.primary, state.primary.range_code)
         code = self._secondary_range(ctx, state.secondary)
-        secondary = state.secondary.model_copy(update={"range_code": known(code, 1, 7)})
+        secondary = ranged(state.secondary, code)
         hold_max = FLUKE45_HOLD_MAX if ctx.unit.profile == FLUKE45_PROFILE else 4
         return state.model_copy(
             update={
@@ -1292,7 +1304,7 @@ class Fluke45Family(Multimeter):
             if side.function in CURRENT and validity != "no_data":
                 self._see_jack(ctx, state, side, read_at, may_be_old)
             if may_be_old or validity == "no_data" or side.range_code != prior_range:
-                side = side.model_copy(update={"range_code": None})
+                side = side.model_copy(update={"range_code": None, "range": None})
             why = None
             if display == "primary" and validity == "ok":
                 unit, why = _modified(state.modifiers, None, unit)
@@ -1302,8 +1314,9 @@ class Fluke45Family(Multimeter):
             readings.append(
                 Reading(
                     display=display,
-                    function=side.function,
-                    unit=unit,
+                    function=self._word(ctx, side.function),
+                    unit=_UNITS.get(unit or "", unit),
+                    range=None if unit in ("dBm", "W") else side.range,  # it's in volts
                     range_code=side.range_code,
                     value=value,
                     validity=validity,
@@ -1321,6 +1334,18 @@ class Fluke45Family(Multimeter):
             )
         self._sampled = _sampling_reference(before, state)
         return readings
+
+    def _word(self, ctx: SequenceContext, name: str | None) -> FunctionWord | None:
+        """The shared word for a function. How many wires ohms has can't be read. A Fluke 45
+        has two. Else it's what Beamfind sent last, if the panel was locked since."""
+        if name != "OHMS":
+            return WORDS.get(name or "")
+        held = ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back"
+        wires = self.wire_mode_as_sent if held else None
+        identity = ctx.unit.identity
+        if ctx.unit.profile == FLUKE45_PROFILE and identity is not None:
+            wires = None if identity.firmware == EMULATING else 2
+        return {2: "ohms_2w", 4: "ohms_4w", None: "ohms"}[wires]
 
     # Writes, errors and recovery
 
@@ -1571,11 +1596,11 @@ class Fluke45Family(Multimeter):
                 0
                 if args.function is not None
                 and args.display == "primary"
-                and args.function != displays.primary
+                and args.mnemonic != displays.primary
                 else before.modifiers
             )
             steps = self._configure_steps(
-                ctx, args, displays, ctx.unit.profile, modifiers, before.db_ref
+                ctx, args, displays, before.rate, modifiers, before.db_ref
             )
             depends = [step.text for step in steps if step.moves_input]
             if depends and not displays.known:
@@ -1603,6 +1628,13 @@ class Fluke45Family(Multimeter):
                 stopped = _not_in_effect(
                     steps, state, _answers(after_read), _displays(after_read)
                 )
+                top, now = args.range, after_read.primary.range
+                if stopped is None and top not in (None, "auto", now):
+                    # Its code is another range if the function brought another rate.
+                    stopped = (
+                        f"the range reads {shown(now)}, not {shown(top)}, at rate"
+                        f" {after_read.rate or 'unknown'}: give the rate too"
+                    )
         notes = [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
         if stopped is not None:
             notes.append(
@@ -1736,34 +1768,35 @@ class Fluke45Family(Multimeter):
         ctx: SequenceContext,
         args: ConfigureArgs,
         displays: Displays,
-        profile: str | None,
+        rate: str | None,
         modifiers: int | None,
         db_ref: int | None,
     ) -> list[_Step]:
         """The call's steps, in the fixed order: the function change (left out,
         with a note, when the display already has it), the wire mode, any DBCLR,
-        range or autorange, rate, the modifiers, the trigger. ``modifiers`` and
+        rate, range, the modifiers, the trigger. ``rate``, ``modifiers`` and
         ``db_ref`` are as read at the start (the modifiers 0 when a primary
         function change will clear them)."""
-        unit = self.unit.name
+        unit, profile = self.unit.name, ctx.unit.profile
         steps: list[_Step] = []
         wanted: tuple[Display, str] | None = None
-        if args.function is not None:
-            wanted = (args.display, args.function)
+        if args.mnemonic is not None:
+            wanted = (args.display, args.mnemonic)
         elif args.clear_secondary:
             wanted = ("secondary", OFF)
         if wanted is not None:
             display, function = wanted
             if getattr(displays, display) == function:
                 ctx.note(
-                    f"{unit}'s {display} display is already {function}, so no"
-                    " function change was sent"
+                    f"{unit}'s {display} display is already"
+                    f" {WORDS.get(function, function)}, so no function change was sent"
                 )
             else:
                 steps.append(self._function_step(display, function, profile))
         step = functools.partial(self._step, profile=profile)
-        if args.wires is not None:
-            steps.append(step("function.wires", {"n": args.wires}, None))
+        wires = {"ohms_2w": 2, "ohms_4w": 4}.get(args.function or "")
+        if wires and (wires, profile) != (2, FLUKE45_PROFILE):  # which has no others
+            steps.append(step("function.wires", {"n": wires}, None))
         # DBCLR also clears REL and MIN MAX (p. 4-19), which can restore autorange:
         # it goes before the range step, so nothing it resets is set earlier.
         clear, enter = self._db_switch(args, modifiers, db_ref)
@@ -1775,18 +1808,6 @@ class Fluke45Family(Multimeter):
                     {"MOD?": (DB | DBPOWER | FIXES_RANGE, 0)},
                 )
             )
-        if args.range is not None:
-            steps.append(
-                step(
-                    "range.set",
-                    {"code": args.range},
-                    {"AUTO?": 0, "RANGE1?": args.range},
-                )
-            )
-        elif args.autorange is True:
-            steps.append(step("range.auto", None, {"AUTO?": 1}))
-        elif args.autorange is False:
-            steps.append(step("range.fixed", None, {"AUTO?": 0}))
         if args.rate is not None:
             steps.append(
                 step(
@@ -1794,6 +1815,16 @@ class Fluke45Family(Multimeter):
                     {"speed": args.rate},
                     {"RATE?": args.rate},
                 )
+            )
+        if args.range == "auto":
+            steps.append(step("range.auto", None, {"AUTO?": 1}))
+        elif args.range is not None:
+            on = args.mnemonic if args.display == "primary" else None
+            code = self._range_code(
+                ctx, on or displays.primary, args.rate or rate, args.range
+            )
+            steps.append(
+                step("range.set", {"code": code}, {"AUTO?": 0, "RANGE1?": code})
             )
         # Compare before Touch Hold: COMP turns Touch Hold on, and COMPCLR
         # clears it (p. 4-24), so a hold asked for goes after them.
@@ -1867,6 +1898,38 @@ class Fluke45Family(Multimeter):
             wants = {"TRIGGER?": args.trigger}
             steps.append(step("trigger", {"type": args.trigger}, wants))
         return steps
+
+    def _range_code(
+        self, ctx: SequenceContext, function: str | None, rate: str | None, top: float
+    ) -> int:
+        """The code of a range of the primary display's function, or a refusal with
+        nothing sent."""
+        tops, word = (
+            _ranges(ctx.unit.identity, rate, function),
+            WORDS.get(function or ""),
+        )
+        if top in tops:
+            return tops.index(top) + 1
+        if tops:
+            what = f"{shown(top)} isn't a range of {word} at rate {rate}"
+            step = f"use {', '.join(map(shown, tops))}, or auto"
+        elif word is None:
+            what = "The primary display's function couldn't be read, so neither can its ranges"
+            step = f"check {self.unit.name}_status, then try again"
+        elif function in ("FREQ", "CONT", "DIODE"):
+            what = f"No range can be set for {word}"
+            step = "use auto" if function == "FREQ" else "leave range out"
+        else:
+            what = (
+                f"Beamfind doesn't know this meter's ranges for {word} at rate"
+                f" {rate or 'unknown'}"
+            )
+            step = "use auto"
+        raise ToolError(
+            f"{what}. No requested setting was sent.",
+            unit=self.unit.name,
+            next_step=step,
+        )
 
     def _db_switch(
         self, args: ConfigureArgs, modifiers: int | None, db_ref: int | None
@@ -1956,7 +2019,7 @@ class Fluke45Family(Multimeter):
         Both modes use timeout_s within a 60-second call.
         In current, a note says if the lead isn't in the jack that the bench file
         names. The number may then be 0 for want of a lead. jack says what the range
-        showed: "not checked" in a fixed range, in AC+DC current and on a Fluke 45.
+        showed: "not checked" in a fixed range and on a Fluke 45.
         Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""
         return await self._passive(
@@ -1971,18 +2034,17 @@ class Fluke45Family(Multimeter):
         Check the wiring first. Resistance, continuity and diode tests pass
         current through the circuit. Choose at most one function on one display or
         clear_secondary. A primary function change clears the secondary.
-        Next come wires for resistance, then DBCLR if you set db to off or
-        switch between dB and dB power. DBCLR also clears REL and MIN MAX
-        and can restore autorange. Then come range or autorange, rate, the
-        remaining modifiers and trigger (type 1, 2 or 3).
-        Current is ADC, AAC or AACDC. A change into, within or out of it can open
-        the circuit in the current jack, for a moment or for good, and the result
-        says so. A lead in a current jack shorts what it touches, so have the user
+        Next comes DBCLR if you set db to off or switch between dB and dB power.
+        DBCLR also clears REL and MIN MAX and can restore autorange. Then come rate,
+        range, the remaining modifiers and trigger (type 1, 2 or 3).
+        A change into, within or out of current can open the circuit in the current
+        jack, for a moment or for good, and the result says so. A lead in a current jack shorts what it touches, so have the user
         take it out before the leads go across a voltage. On a DMM4020 the mA jack
         takes 200 mA and the 10 A jack 10 A, and only the ranges of the jack with
         the lead can be set. On a Fluke 45 the mA jack takes 100 mA, and a fixed
-        range picks the jack: only 3 is the 10 A one. A DMM4020 in its Fluke 45
-        mode has DC ranges 1 and 2 on the mA jack, 3 and 4 on the 10 A jack.
+        range picks the jack: only 10 is the 10 A one. A DMM4020 in its Fluke 45
+        mode takes 0.02 and 0.2 A on the mA jack and 2 and 10 A on the 10 A jack, in DC
+        at rate S, and otherwise only "auto".
         Check sent, stopped and the settings read back before continuing."""
         return await self._submit(
             call, "configure", lambda ctx: self._configure(ctx, args)
@@ -2022,7 +2084,7 @@ def _merged(old: MeterConfiguration, new: MeterConfiguration) -> MeterConfigurat
     primary = new.primary.model_copy(
         update={
             name: kept(getattr(old.primary, name), getattr(new.primary, name))
-            for name in ("function", "range_code", "autorange")
+            for name in ("function", "range", "range_code", "autorange")
         }
     )
     return new.model_copy(
@@ -2056,15 +2118,17 @@ def _sampling_reference(
     """
     old, new = before.primary, observed.primary
     auto = new.autorange if old.autorange is None else old.autorange
-    fixed = old.range_code if old.autorange is False else None
-    if fixed is None and new.autorange is False:
-        fixed = new.range_code
+    paired = [
+        s for s in (old, new) if s.autorange is False and s.range_code is not None
+    ]
+    fixed = paired[0] if paired else DisplayState(on=True)
     return MeterConfiguration(
         primary=DisplayState(
             on=True,
             function=old.function or new.function,
             autorange=auto,
-            range_code=fixed,
+            range=fixed.range,
+            range_code=fixed.range_code,
         ),
         secondary=observed.secondary
         if before.secondary.on is None
@@ -2087,14 +2151,22 @@ def _differences(
         if before is not None and after is not None and before != after:
             found.append(f"{name} {before} -> {after}")
 
-    differ("function", old.primary.function, new.primary.function)
+    def word(function: str | None) -> str | None:
+        return WORDS.get(function or "", function)
+
+    def top(side: DisplayState) -> str | None:
+        return shown(side.range) if side.range else f"code {side.range_code}"
+
+    differ("function", word(old.primary.function), word(new.primary.function))
     if old.secondary.on is not None and new.secondary.on is not None:
-        before = old.secondary.function if old.secondary.on else "off"
-        after = new.secondary.function if new.secondary.on else "off"
+        before = word(old.secondary.function) if old.secondary.on else "off"
+        after = word(new.secondary.function) if new.secondary.on else "off"
         differ("secondary", before, after)
     differ("autorange", old.primary.autorange, new.primary.autorange)
     if old.primary.autorange is False and new.primary.autorange is False:
-        differ("range", old.primary.range_code, new.primary.range_code)
+        codes = old.primary.range_code, new.primary.range_code
+        if None not in codes and codes[0] != codes[1]:
+            differ("range", top(old.primary), top(new.primary))
     differ("rate", old.rate, new.rate)
     differ("trigger", old.trigger, new.trigger)
     differ("modifiers", old.modifiers, new.modifiers)
@@ -2182,6 +2254,63 @@ def _modified(
     return unit, " ".join(why) or None
 
 
+# What format 2 calls the units, and what a reading does.
+_UNITS: dict[str, UnitWord] = {
+    **dict.fromkeys(("VDC", "VAC", "VACDC"), "V"),
+    **dict.fromkeys(("ADC", "AAC", "AACDC"), "A"),
+    "OHMS": "ohm",
+    "HZ": "Hz",
+}
+
+# The ranges, from code 1 (DMM4020 p. 4-22, Fluke 45 p. 5-25). AC+DC has AC's.
+_DMM_RANGES = {
+    "VDC": (0.2, 2.0, 20.0, 200.0, 1000.0),
+    "VAC": (0.2, 2.0, 20.0, 200.0, 750.0),
+    "ADC": (2e-4, 2e-3, 0.02, 0.2, 2.0, 10.0),
+    "AAC": (0.02, 0.2, 2.0, 10.0),
+    "OHMS": (200.0, 2e3, 2e4, 2e5, 2e6, 2e7, 1e8),
+}
+_F45_RANGES_S = {
+    "VDC": (0.1, 1.0, 10.0, 100.0, 1000.0),
+    "VAC": (0.1, 1.0, 10.0, 100.0, 750.0),
+    "ADC": (0.01, 0.1, 10.0),
+    "AAC": (0.01, 0.1, 10.0),
+    "OHMS": (100.0, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8),
+}
+_F45_RANGES_M = {
+    "VDC": (0.3, 3.0, 30.0, 300.0, 1000.0),
+    "VAC": (0.3, 3.0, 30.0, 300.0, 750.0),
+    "ADC": (0.03, 0.1, 10.0),
+    "AAC": (0.03, 0.1, 10.0),
+    "OHMS": (300.0, 3e3, 3e4, 3e5, 3e6, 3e7, 3e8),
+}
+# DMM4020 in Fluke 45 mode, in DC at S (bench, 2026-12-20).
+_EMULATED_RANGES = (0.02, 0.2, 2.0, 10.0)
+
+
+def _ranges(
+    identity: Identity | None, rate: str | None, function: str | None
+) -> tuple[float, ...]:
+    """A function's ranges by their codes, or none where they aren't known."""
+    if identity is None or not isinstance(identity.row, MeterModelRow):
+        return ()
+    name = {"VACDC": "VAC", "AACDC": "AAC"}.get(function or "", function or "")
+    if identity.row.profile == DMM4020_PROFILE:
+        return _DMM_RANGES.get(name, ())
+    if rate is None or identity.row.profile != FLUKE45_PROFILE:
+        return ()
+    if identity.firmware == EMULATING:
+        return _EMULATED_RANGES if (function, rate) == ("ADC", "S") else ()
+    return (_F45_RANGES_S if rate == "S" else _F45_RANGES_M).get(name, ())
+
+
+def _range(
+    identity: Identity | None, rate: str | None, function: str | None, code: int | None
+) -> float | None:
+    tops = _ranges(identity, rate, function)
+    return tops[code - 1] if code and 1 <= code <= len(tops) else None
+
+
 # Powers of ten giving one count in base units, by range code from 1.
 # DMM4020 pp. 1-16 to 1-20, 4-22. Rates M and F lose one digit.
 _DMM_S = {
@@ -2225,7 +2354,7 @@ def _resolution(
             return 0.01 if function == "CONT" else 0.0001
         table, shift = _DMM_S, 0 if rate == "S" else 1
     elif profile == FLUKE45_PROFILE:
-        if identity.firmware == "2.5 D2.0" and function in CURRENT:
+        if identity.firmware == EMULATING and function in CURRENT:
             if rate != "S":
                 return None
             table, shift = _EMULATED_CURRENT_S, 0

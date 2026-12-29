@@ -107,28 +107,28 @@ METER_ACTIONS = (
     "reclaim",
 )
 METER_CONFIGURE = (
-    {"function": "ADC"},
-    {"function": "AAC"},
-    {"function": "AACDC"},
-    {"function": "VDC"},
-    {"function": "OHMS", "wires": 4},
-    {"display": "secondary", "function": "ADC"},
-    {"display": "secondary", "function": "VDC"},
+    {"function": "dc_current"},
+    {"function": "ac_current"},
+    {"function": "ac_dc_current"},
+    {"function": "dc_volts"},
+    {"function": "ohms_4w"},
+    {"display": "secondary", "function": "dc_current"},
+    {"display": "secondary", "function": "dc_volts"},
     {"clear_secondary": True},
     {"range": 2},
-    {"autorange": True},
+    {"range": "auto"},
     {"rate": "F"},
     {"rel": True},
     {"trigger": 2},
     {"trigger": 1},
 )
 METER_BACK = (
-    {"function": "VDC"},
-    {"function": "OHMS", "wires": 4},
-    {"display": "secondary", "function": "ADC"},
-    {"display": "secondary", "function": "AAC"},
+    {"function": "dc_volts"},
+    {"function": "ohms_4w"},
+    {"display": "secondary", "function": "dc_current"},
+    {"display": "secondary", "function": "ac_current"},
 )
-METER_RANGED = ({"range": 2}, {"autorange": True}, {"rate": "F"}, {"rel": True})
+METER_RANGED = ({"range": 2}, {"range": "auto"}, {"rate": "F"}, {"rel": True})
 METER_DIRECT = (
     "VDC",
     "OHMS",
@@ -1606,14 +1606,14 @@ class ScopeBench(RuleBasedStateMachine):
         self._meter_local()
         self.meter_sim.emulation_switch()
         self._meter_call("meter_status")
-        into = data.draw(st.sampled_from(["ADC", "AAC"]))
+        into = data.draw(st.sampled_from(["dc_current", "ac_current"]))
         self._meter_call("meter_configure", function=into)
         self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_RANGED)))
 
     def _meter_round_trip(self, data):
         # The everyday use: into current, then a change that leaves it or adds a
         # current secondary.
-        into = data.draw(st.sampled_from(["ADC", "AAC"]))
+        into = data.draw(st.sampled_from(["dc_current", "ac_current"]))
         self._meter_call("meter_configure", function=into)
         self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_BACK)))
 

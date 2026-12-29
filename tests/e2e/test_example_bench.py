@@ -48,7 +48,7 @@ async def test_the_example_bench_through_the_bridge(
 
             [reading] = (await ok(client, "meter_read", {}))["readings"]
             assert reading["acquisition"] == "fresh" and reading["validity"] == "ok"
-            assert (reading["value"], reading["unit"]) == (0.0, "VDC")
+            assert (reading["value"], reading["unit"]) == (0.0, "V")
 
     for unit, off, asked, reply in (
         ("afg", "OUTPut1 OFF", "OUTPut1?", "0"),

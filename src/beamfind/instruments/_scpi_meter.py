@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, field_serializer, model_validator
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -35,10 +35,12 @@ from beamfind.instruments.base import ToolError, ToolInput, status_identity
 from beamfind.meter.driver import MAY_HAVE_OPENED, Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
+    FunctionWord,
     MeterResult,
     ReadArgs,
     Reading,
     ReadResult,
+    UnitWord,
     Validity,
     _last_reading,
     _Record,
@@ -51,7 +53,8 @@ from beamfind.workers import TAKEN_BACK, SequenceContext
 class Function:
     """What Beamfind knows of a measuring function. ``ranges`` and ``null`` begin the
     catalog IDs of its range and null, where it has them, and ``speed`` says whether its
-    integration time can be set. ``takes`` are the ranges that can be chosen."""
+    integration time can be set. ``takes`` are the ranges that can be chosen beside
+    "auto"."""
 
     words: str
     unit: str | None
@@ -65,26 +68,24 @@ VOLTS = (0.1, 1.0, 10.0, 100.0, 1000.0)  # pp. 338 and 374
 OHMS = tuple(10.0**n for n in range(2, 9))  # p. 349
 # By their names in FUNC? (p. 309).
 FUNCTIONS = {
-    "VOLT": Function("DC volts", "V DC", "voltage.dc", "voltage.dc", True, VOLTS),
-    "VOLT:AC": Function("AC volts", "V AC", "voltage.ac", "voltage.ac", False, VOLTS),
+    "VOLT": Function("DC volts", "V", "voltage.dc", "voltage.dc", True, VOLTS),
+    "VOLT:AC": Function("AC volts", "V", "voltage.ac", "voltage.ac", False, VOLTS),
     "VOLT:RAT": Function("DC ratio", "V/V", "voltage.dc", None, True, VOLTS),
     "RES": Function("2-wire ohms", "ohm", "resistance", "resistance", True, OHMS),
     "FRES": Function("4-wire ohms", "ohm", "fresistance", "fresistance", True, OHMS),
-    "FREQ": Function("frequency", "Hz", "frequency", "frequency", False, VOLTS),
-    "PER": Function("period", "s", "period", "period", False, VOLTS),
+    "FREQ": Function("frequency", "Hz", "frequency", "frequency"),
+    "PER": Function("period", "s", "period", "period"),
     "TEMP": Function("temperature", None, None, "temperature"),
     "CONT": Function("continuity", "ohm"),
-    "DIOD": Function("diode test", "V DC"),
+    "DIOD": Function("diode test", "V"),
 }
 
 
 def amps(dc: tuple[float, ...], ac: tuple[float, ...]) -> dict[str, Function]:
     """The two functions for current, with a family's ranges."""
     return {
-        "CURR": Function("DC current", "A DC", "current.dc", "current.dc", True, dc),
-        "CURR:AC": Function(
-            "AC current", "A AC", "current.ac", "current.ac", False, ac
-        ),
+        "CURR": Function("DC current", "A", "current.dc", "current.dc", True, dc),
+        "CURR:AC": Function("AC current", "A", "current.ac", "current.ac", False, ac),
     }
 
 
@@ -101,6 +102,15 @@ SELECTS = {
     "continuity": "CONT",
     "diode": "DIOD",
 }
+# What each is called in results, those too that only the panel chooses.
+WORDS: dict[str | None, FunctionWord] = {
+    name: word for word, name in SELECTS.items()
+} | {
+    "VOLT:RAT": "dc_ratio",
+    "PER": "period",
+    "TEMP": "temperature",
+    "CAP": "capacitance",
+}
 # The resolution at each speed in power line cycles, as a part of the range (p. 453).
 _RESOLUTION = {0.02: 1e-4, 0.2: 1e-5, 1.0: 3e-6, 10.0: 1e-6, 100.0: 3e-7}
 _JUDGED = ("VOLT", "CURR", "RES", "FRES")
@@ -108,32 +118,54 @@ _TOO_FAR, _NO_DATA = 9.9e37, 9.91e37  # pp. 374 and 252
 _LONGEST_DELAY_S = 1.0  # beside a measurement's own time, within READ?'s 20 s
 _VALUE = re.compile(r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)(?: +(\S.*))?", re.IGNORECASE)
 
-# What the last reading's unit may be, in capitals and without blanks, by our own name for
-# it. The guides give only VDC (p. 252), and the rest are guesses at how it's spelled.
+# What the last reading's unit may be, in capitals and without blanks, by the function, the
+# unit of temperature or the scaling. The guides give only VDC (p. 252), and the rest are
+# guesses at how it's spelled.
 # untested: k34461a-last-unit
 # untested: sdm-last-unit
-_LAST_UNITS = {
-    "V DC": ("VDC", "V"),
-    "V AC": ("VAC", "V"),
-    "A DC": ("ADC", "A"),
-    "A AC": ("AAC", "A"),
-    "V/V": ("", "V/V"),
-    "ohm": ("OHM", "OHMS"),
-    "Hz": ("HZ",),
-    "s": ("S", "SEC"),
-    "F": ("F", "FAR", "FARAD"),
+_GIVEN = {
+    "VOLT": ("VDC", "V"),
+    "VOLT:AC": ("VAC", "V"),
+    "CURR": ("ADC", "A"),
+    "CURR:AC": ("AAC", "A"),
+    "VOLT:RAT": ("", "V/V"),
+    **dict.fromkeys(("RES", "FRES", "CONT"), ("OHM", "OHMS")),
+    "DIOD": ("VDC", "V"),
+    "FREQ": ("HZ",),
+    "PER": ("S", "SEC"),
+    "CAP": ("F", "FAR", "FARAD"),
     "°C": ("C", "CEL", "DEGC"),
     "°F": ("F", "FAR", "DEGF"),
     "K": ("K", "KEL"),
     "dB": ("DB",),
     "dBm": ("DBM",),
 }
+# And what those say while the function isn't known. F and FAR can be two things.
+_SAYS: dict[str, UnitWord] = {
+    **dict.fromkeys(("VDC", "VAC", "V"), "V"),
+    **dict.fromkeys(("ADC", "AAC", "A"), "A"),
+    "V/V": "V/V",
+    "OHM": "ohm",
+    "OHMS": "ohm",
+    "HZ": "Hz",
+    "S": "s",
+    "SEC": "s",
+    "FARAD": "F",
+    "C": "°C",
+    "CEL": "°C",
+    "DEGC": "°C",
+    "DEGF": "°F",
+    "K": "K",
+    "KEL": "K",
+    "DB": "dB",
+    "DBM": "dBm",
+}
 
 
 class Settings(_Record):
     """The meter's settings as last read. None is unknown."""
 
-    function: str | None = Field(description="As FUNC? names it, such as VOLT:AC")
+    function: str | None  # as FUNC? names it, and in a result by its word
     terminals: Literal["front", "rear"] | None
     amps_terminals: Literal["3A", "10A"] | None = None  # in current only
     # In the function's unit, or in volts for frequency and period.
@@ -151,6 +183,19 @@ class Settings(_Record):
     samples: float | None
     auto_delay: bool | None
     delay_s: float | None
+
+    @field_serializer("function")
+    def _word(self, name: str | None) -> FunctionWord | None:
+        return WORDS.get(name)
+
+    def gives(self) -> tuple[str, ...]:
+        """What the meter may call the unit of a reading now. Nothing fits if the scaling
+        couldn't be read."""
+        if self.scaling is None:
+            return ()
+        scaled = self.scaling if self.scaling != "off" else None
+        kind = self.unit if self.function == "TEMP" else self.function
+        return _GIVEN.get(scaled or kind or "", ())
 
 
 class StatusResult(MeterResult):
@@ -188,9 +233,9 @@ class ConfigureArgs(ToolInput):
     range: Literal["auto"] | float | None = Field(
         default=None,
         description=(
-            '"auto", or 0.1, 1, 10, 100 or 1000 V (for frequency too), or 100 to 1e8'
-            " ohms in decades. For current 1e-4, 0.001, 0.01, 0.1, 1 or 3 A on the 3 A"
-            ' jack, or 10 for the 10 A jack. "auto" takes the jack in the bench file'
+            '"auto", which is all that frequency takes, or 0.1, 1, 10, 100 or 1000 V, or'
+            " 100 to 1e8 ohms in decades. For current 1e-4, 0.001, 0.01, 0.1, 1 or 3 A on"
+            ' the 3 A jack, or 10 for the 10 A jack. "auto" takes the jack in the bench file'
         ),
     )
     nplc: float | None = Field(
@@ -240,13 +285,12 @@ def _differences(old: Settings, new: Settings) -> list[str]:
         return None not in (a, b) and a != b
 
     if differs("function"):
-        names = ["function"]
-    else:
-        names = [name for name in type(new).model_fields if differs(name)]
-        if old.autorange or new.autorange:
-            names = [name for name in names if name != "range"]
-        if old.auto_delay and new.auto_delay:  # it follows the range
-            names = [name for name in names if name != "delay_s"]
+        return [f"function {WORDS[old.function]} -> {WORDS[new.function]}"]
+    names = [name for name in type(new).model_fields if differs(name)]
+    if old.autorange or new.autorange:
+        names = [name for name in names if name != "range"]
+    if old.auto_delay and new.auto_delay:  # it follows the range
+        names = [name for name in names if name != "delay_s"]
     return [f"{name} {getattr(old, name)} -> {getattr(new, name)}" for name in names]
 
 
@@ -624,7 +668,7 @@ class ScpiMultimeter(Multimeter):
         now = self._seen = self._settings(ctx)
         changed = _differences(before, now)
         if now.function is None:
-            changed = [f"function {before.function} -> unknown"]
+            changed = [f"function {WORDS.get(before.function)} -> unknown"]
         if changed:
             raise ConfigurationChanged(
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
@@ -656,8 +700,9 @@ class ScpiMultimeter(Multimeter):
         if match is None or match[2]:
             ctx.poison(f"{reply!r} isn't one reading")
         now = self._unchanged(ctx, now)
-        reach = now.range
         ranges = self.functions[now.function or ""].takes
+        # In hertz, dB or dBm the range would be one of volts.
+        reach = now.range if ranges and now.scaling in ("off", None) else None
         judged = now.function in _JUDGED and now.scaling == "off"
         part = self.resolution.get(now.nplc or 0) if judged else None
         reading = self._reading(
@@ -683,7 +728,7 @@ class ScpiMultimeter(Multimeter):
             validity = "overload" if value > 0 else "underload"
         return Reading(
             display="primary",
-            function=now.function,
+            function=WORDS.get(now.function),
             value=value if validity == "ok" else None,
             validity=validity,
             modifiers=0 if now.scaling == "off" and now.null is False else None,
@@ -819,6 +864,8 @@ class ScpiMultimeter(Multimeter):
             raise self._unsent(f"Beamfind has no range to set for {kind.words}.")
         if wanted == "auto":
             return [(f"{kind.ranges}.range.auto", "ON")]
+        if not kind.takes:
+            raise self._unsent(f"The range for {kind.words} can only be auto.")
         if wanted not in kind.takes:
             known = listed((f"{r:g}" for r in kind.takes), "or")
             raise self._unsent(f"The range for {kind.words} can be auto, {known}.")
@@ -949,9 +996,8 @@ class TruevoltLike(ScpiMultimeter):
             ctx.poison(f"{reply!r} isn't one reading")
         given = (match[2] or "").upper().replace(" ", "")
         empty = math.isclose(float(match[1]), _NO_DATA, rel_tol=1e-6)
-        fits = set(_LAST_UNITS.get(now.unit or "", ()))
-        if now.function is None:  # so there's no unit to expect, only one to know
-            fits = {unit for units in _LAST_UNITS.values() for unit in units if unit}
+        # Without a function there's no unit to expect, only one to know.
+        fits = _SAYS if now.function is None else now.gives()
         if not empty and given not in fits:
             expected = (
                 f"a reading in {now.unit}, as its function and scaling would give now"
@@ -969,7 +1015,7 @@ class TruevoltLike(ScpiMultimeter):
         reading = self._reading(
             now,
             match[1],
-            unit=match[2],
+            unit=now.unit or _SAYS.get(given),
             range_code=None,
             read_at=read_at,
             acquisition="latest",

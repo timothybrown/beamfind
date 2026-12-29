@@ -1125,15 +1125,17 @@ async def check_resistance_continuity_and_diode_are_ordinary_settings(
     async with meter_rig(family, make_sim, tmp_path) as rig:
         _dmm4020(rig)
         count = len(rig.lines)
-        for function, extra in (("OHMS", {"wires": 4}), ("CONT", {}), ("DIODE", {})):
-            result = await rig.configure(function=function, **extra)
+        for word, function in (
+            *(("ohms_4w", "OHMS"), ("continuity", "CONT"), ("diode", "DIODE")),
+        ):
+            result = await rig.configure(function=word)
             assert result.stopped is None, result
             assert result.after.primary.function == function, result.after
         sent = rig.requested(rig.since(count))
         assert sent == ["OHMS", "WIRE4", "CONT", "DIODE"], sent
         assert rig.driver.wire_mode_as_sent == 4  # as last sent: it can't be read back
         # And back to volts.
-        result = await rig.configure(function="VDC")
+        result = await rig.configure(function="dc_volts")
         assert result.after.primary.function == "VDC"
 
 
@@ -1142,8 +1144,8 @@ async def check_configure_reports_before_and_after_read_back(
 ) -> None:
     async with meter_rig(family, make_sim, tmp_path) as rig:
         _dmm4020(rig)
-        result = await rig.configure(range=3, rate="F", trigger=2)
-        assert result.sent == ["RANGE 3", "RATE F", "TRIGGER 2"], result.sent
+        result = await rig.configure(range=20, rate="F", trigger=2)
+        assert result.sent == ["RATE F", "RANGE 3", "TRIGGER 2"], result.sent
         assert result.before.rate == "S" and result.before.trigger == 1
         assert result.before.primary.autorange is True
         assert result.after.rate == "F" and result.after.trigger == 2
@@ -1168,7 +1170,7 @@ async def check_configure_reports_before_and_after_read_back(
         # type 4) stops the whole call.
         count = len(rig.lines)
         with pytest.raises(ValueError, match="rear trigger"):
-            await rig.configure(function="OHMS", rate="M", trigger=4)
+            await rig.configure(function="ohms", rate="M", trigger=4)
         assert rig.requested(rig.since(count)) == [], rig.since(count)
 
 
@@ -1181,7 +1183,7 @@ async def check_an_unread_secondary_refuses_a_change_that_depends_on_it(
         rig.sim._secondary = lambda: "PERIOD"
         count = len(rig.lines)
         with pytest.raises(ToolError, match="couldn't be read") as caught:
-            await rig.configure(function="OHMS")
+            await rig.configure(function="ohms")
         assert "meter_status" in str(caught.value)
         assert rig.requested(rig.since(count)) == [], rig.since(count)
         # What doesn't depend on the displays still goes.

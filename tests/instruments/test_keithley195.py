@@ -13,75 +13,100 @@ pytestmark = pytest.mark.anyio
 @pytest.mark.parametrize(
     ("panel", "asked", "sent", "expected"),
     [
-        ({}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
+        ({}, {"function": "dc_volts"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
         (
             {"range": 3},
-            {"function": "VDC", "range": "2V", "digits": 4.5, "average": 16},
+            {"function": "dc_volts", "range": 2, "digits": 4.5, "average": 16},
             "F0R3S5P0B0G4T0X",
-            (1.5, "V", "2V"),
+            (1.5, "V", 2),
         ),
         (
             {"function": OHM, "range": 7},
-            {"function": "VAC", "range": "700V", "digits": 3.5},
+            {"function": "ac_volts", "range": 700, "digits": 3.5},
             "F1R6S0P0B0G4T0X",
-            (120, "V", "700V"),
+            (120, "V", 700),
         ),
         (
             {},
-            {"function": "OHMS", "average": 8},
+            {"function": "ohms", "average": 8},
             "F2R0S9P0B0G4T0X",
             (1e6, "ohm", "auto"),
         ),
-        ({"DCV": 2.5}, {"function": "VDC", "range": "2V"}, "F0R3S6P0B0G4T0X", None),
+        ({"DCV": 2.5}, {"function": "dc_volts", "range": 2}, "F0R3S6P0B0G4T0X", None),
         (
             {},
-            {"function": "VDC", "rel": True},
+            {"function": "dc_volts", "rel": True},
             "F0R0S6P0Z0B0G4T0X Z1X",
             (0, "V", "auto"),
         ),
-        ({"trigger": 0}, {"function": "VDC"}, "F0R0S6P0B0G4X", (1.5, "V", "auto")),
+        ({"trigger": 0}, {"function": "dc_volts"}, "F0R0S6P0B0G4X", (1.5, "V", "auto")),
         # In auto its word may have the range in use, as a 197A's has.
-        ({"range_in_use": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "2V")),
+        (
+            {"range_in_use": 1},
+            {"function": "dc_volts"},
+            "F0R0S6P0B0G4T0X",
+            (1.5, "V", 2),
+        ),
         # FILTER at the panel: one from before the call takes 4 s, and is still under way.
-        ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
+        (
+            {"filter": 1},
+            {"function": "dc_volts"},
+            "F0R0S6P0B0G4T0X",
+            (1.5, "V", "auto"),
+        ),
         # Into current the function goes alone, and then with all that's asked for.
         (
             {},
-            {"function": "ADC", "range": "2A"},
+            {"function": "dc_current", "range": 2},
             "F3X F3R6S6P0B0G4T0X",
-            (0.0123, "A", "2A"),
+            (0.0123, "A", 2),
         ),
         (
             {"ACA": 1.5e-4},
-            {"function": "AAC", "range": "200uA"},
+            {"function": "ac_current", "range": 2e-4},
             "F4X F4R2S6P0B0G4T0X",
-            (1.5e-4, "A", "200uA"),
+            (1.5e-4, "A", 2e-4),
         ),
         (
             {"function": DCA, "range": 2, "DCA": 1.5e-3},
-            {"function": "ADC", "range": "2mA"},
+            {"function": "dc_current", "range": 2e-3},
             "F3R3S6P0B0G4T0X",
-            (1.5e-3, "A", "2mA"),
+            (1.5e-3, "A", 2e-3),
         ),
         (
             {"function": DCA, "range": 3},
-            {"function": "ADC", "range": "2mA"},
+            {"function": "dc_current", "range": 2e-3},
             "F3R3S6P0B0G4T0X",
             None,
         ),
         # While it settles, one waits in the meter and the next one has begun already.
         (
             {"trigger": 0, "DCA": 5e-3},
-            {"function": "ADC", "range": "20mA"},
+            {"function": "dc_current", "range": 0.02},
             "F3X F3R4S6P0B0G4X",
-            (5e-3, "A", "20mA"),
+            (5e-3, "A", 0.02),
         ),
-        ({"function": DCA}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
-        ({}, {"function": "AAC", "range": "20uA"}, "", "20uA isn't a range of AAC"),
-        ({}, {"function": "VAC", "range": "20mV"}, "", "20mV isn't a range of VAC"),
+        (
+            {"function": DCA},
+            {"function": "dc_volts"},
+            "F0R0S6P0B0G4T0X",
+            (1.5, "V", "auto"),
+        ),
         (
             {},
-            {"function": "VDC", "digits": 3.5, "average": 2},
+            {"function": "ac_current", "range": 2e-5},
+            "",
+            "2e-05 isn't a range of ac_current",
+        ),
+        (
+            {},
+            {"function": "ac_volts", "range": 0.02},
+            "",
+            "0.02 isn't a range of ac_volts",
+        ),
+        (
+            {},
+            {"function": "dc_volts", "digits": 3.5, "average": 2},
             "",
             "3.5 digits and an average of 2",
         ),
@@ -117,8 +142,8 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         assert all(messages[messages.index(m) - 1] == "U0X" for m in sent.split())
         said = result.structured_content
         [reading] = said["readings"]
-        amps = asked["function"] == "ADC"
-        value, unit, now = expected or (None, *(("A", "2mA") if amps else ("V", "2V")))
+        amps = asked["function"] == "dc_current"
+        value, unit, now = expected or (None, *(("A", 2e-3) if amps else ("V", 2)))
         # Not if it was in that function and range before.
         moved = "F3X" in sent or "F4" in sent or panel.get("function") == DCA
         moved &= panel.get("range") != 3 or not amps
@@ -128,7 +153,7 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         assert (reading["unit"], said["range"]) == (unit, now)
         assert not reading["may_be_arbitrarily_old"] and b.meter.running
         assert said["digits"] == asked.get("digits", 5.5)
-        assert ("was in OHMS" in text(result)) is (panel.get("function") == OHM)
+        assert ("was in ohms" in text(result)) is (panel.get("function") == OHM)
 
 
 @pytest.mark.parametrize("why", ["temperature", "unreadable", "no option"])
@@ -142,7 +167,7 @@ async def test_where_the_function_is_not_the_one_asked_for_no_other_setting_goes
             digit = "6" if why == "temperature" else "x"
             b.meter.sends = [f"195A 6{digit}00002000100403=:".encode()]
         written = len(b.meter.written)
-        refused = await b.call("measure", function="ADC", range="20uA")
+        refused = await b.call("measure", function="dc_current", range=2e-5)
         assert refused.is_error and not refused.structured_content, text(refused)
         sent = [m for m in b.meter.written[written:] if m != b"U0X\n"]
         assert sent == ([] if b.meter.option else [b"F3X\n"])
@@ -167,13 +192,13 @@ async def test_a_slow_reading_is_waited_for_and_one_too_slow_for_a_call_is_refus
         own, put = takes_s == 1, b.meter._set
         b.meter._set = lambda letter, digit: own and letter == "P" or put(letter, digit)
         began, written = b.clock.monotonic(), len(b.meter.written)
-        result = await b.call("measure", function="VDC", count=9, **asked)
+        result = await b.call("measure", function="dc_volts", count=9, **asked)
         if takes_s is None:
             assert result.is_error and "15 s for each reading" in text(result)
             assert len(b.meter.written) == written
             # Another program's rate with the filter, and one is under way.
             b.meter.speed, b.meter.filter = 9, 1
-            result = await b.call("measure", function="VDC")
+            result = await b.call("measure", function="dc_volts")
             assert result.is_error and "about 58 s for each reading" in text(result)
             assert {*b.meter.written[written:]} == {b"U0X\n"}
             return

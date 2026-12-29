@@ -96,15 +96,15 @@ def test_which_names_and_lines_it_takes():
 @pytest.mark.parametrize(
     "function,name,limit,nplc,unit",
     [
-        ("dc_volts", "VOLT:DC", 1000, 10, "V DC"),
-        ("ac_volts", "VOLT:AC", 750, None, "V AC"),
-        ("dc_current", "CURR:DC", 1, 10, "A DC"),
-        ("ac_current", "CURR:AC", 1, None, "A AC"),
+        ("dc_volts", "VOLT:DC", 1000, 10, "V"),
+        ("ac_volts", "VOLT:AC", 750, None, "V"),
+        ("dc_current", "CURR:DC", 1, 10, "A"),
+        ("ac_current", "CURR:AC", 1, None, "A"),
         ("ohms_2w", "RES", 1e4, 0.01, "ohm"),
         ("ohms_4w", "FRES", 1e8, 0.1, "ohm"),
         ("frequency", "FREQ", None, None, "Hz"),
         ("continuity", "CONT", None, None, "ohm"),
-        ("diode", "DIOD", None, None, "V DC"),
+        ("diode", "DIOD", None, None, "V"),
     ],
 )
 async def test_each_function_is_the_one_asked_for(
@@ -116,7 +116,7 @@ async def test_each_function_is_the_one_asked_for(
         sim.signal[name], before, sim.rear = (
             0.5,
             dict(sim.values),
-            unit in ("V AC", "Hz"),
+            unit in ("V", "Hz"),
         )
         asked = {"range": limit, "nplc": nplc}
         asked = {k: v for k, v in asked.items() if v is not None}
@@ -130,7 +130,7 @@ async def test_each_function_is_the_one_asked_for(
         assert changed == {k: v for k, v in wanted.items() if v != before[k]}
         [reading] = (await rig.read()).readings
         assert (reading.unit, reading.value) == (unit, 0.5)
-        assert reading.range == (10 if function == "frequency" else limit)
+        assert reading.range == limit
         if nplc:
             part = {0.01: 1e-4, 0.1: 1e-5, 10: 1e-6}[nplc]
             settled = await rig.read(mode="settled")
@@ -272,14 +272,14 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
             "what the meter's filter does",
         ),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
-        ("DIOD", {}, 3.1, "overload", None, "V DC", "some blue LEDs"),
-        ("VOLT:DC", {"then": 0.05}, 5, "ok", 5, "V DC", ""),  # its range moves at once
-        ("VOLT:DC", {}, 1100, "overload", None, "V DC", "beyond the range"),
+        ("DIOD", {}, 3.1, "overload", None, "V", "some blue LEDs"),
+        ("VOLT:DC", {"then": 0.05}, 5, "ok", 5, "V", ""),  # its range moves at once
+        ("VOLT:DC", {}, 1100, "overload", None, "V", "beyond the range"),
         ("RES", {"REF_STAT": True, "REF": 0.5}, 9.5, "ok", 9, "ohm", "takes 0.5 off"),
         ("VOLT:DC", {DB: "DB", f"{DB}_DB_REF": 0.1}, 1, "ok", 20, "dB", "0.1 volts"),
         ("VOLT:AC", {AC: "DBM"}, 0.273861, "ok", 0, "dBm", "75.0 ohms, not in volts"),
         ("VOLT:DC", {DB: "?"}, 1, "ok", 1, None, "couldn't read"),
-        ("VOLT:DC", {"CALC_STAT": True}, 1, "ok", 1, "V DC", "shows another number"),
+        ("VOLT:DC", {"CALC_STAT": True}, 1, "ok", 1, "V", "shows another number"),
         ("FRES", {"FORM_ELEM": "READ,CHAN,UNIT"}, 7, "ok", 7, "ohm", ""),
         ("PER", {"FORM_ELEM": "READ,UNIT"}, 0.5, "ok", 0.5, "s", ""),
         ("TEMP", {"UNIT_TEMP": "K"}, 300, "ok", 300, "K", "probe set in the meter"),

@@ -60,10 +60,12 @@ from beamfind.instruments.base import (
 from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import take_readings
 from beamfind.meter.types import (
+    FunctionWord,
     MeterModelRow,
     ReadArgs,
     Reading,
     ReadResult,
+    UnitWord,
 )
 from beamfind.transports.base import (
     NothingHeard,
@@ -80,17 +82,18 @@ MAKER = "Keithley"
 ONE_S = 1.0
 LAST_S = 15.0
 
-# What the three letters say (p. 4-10): our name for the function, and the unit.
-KINDS = {
-    "DCV": ("VDC", "V"),
-    "ACV": ("VAC", "V"),
-    "OHM": ("OHMS", "ohm"),
-    "DCA": ("ADC", "A"),
-    "ACA": ("AAC", "A"),
-    "DCD": ("VDC_DB", "dB"),
-    "ACD": ("VAC_DB", "dB"),
-    "DEGC": ("TEMPERATURE", "°C"),  # a 195A's (its manual, p. 4-24)
-    "DEGF": ("TEMPERATURE", "°F"),
+# What the three letters say (p. 4-10): our name for the function, and the unit. The leads
+# decide between two and four wires for ohms.
+KINDS: dict[str, tuple[FunctionWord, UnitWord]] = {
+    "DCV": ("dc_volts", "V"),
+    "ACV": ("ac_volts", "V"),
+    "OHM": ("ohms", "ohm"),
+    "DCA": ("dc_current", "A"),
+    "ACA": ("ac_current", "A"),
+    "DCD": ("dc_volts", "dB"),
+    "ACD": ("ac_volts", "dB"),
+    "DEGC": ("temperature", "°C"),  # a 195A's (its manual, p. 4-24)
+    "DEGF": ("temperature", "°F"),
 }
 _READING = re.compile(r"([NZ])([A-Z]{3,4})([+-](?=[\d.]+E)\d*\.\d*E[+-]\d)")
 # untested: keithley-overflow

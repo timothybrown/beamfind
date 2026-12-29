@@ -16,7 +16,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, the declared jack and where the lead was last seen. The last reading is saved. This call takes no new sample. |
 | `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early. In current also `jack`. |
-| `meter_configure` | CONFIGURE | At most one function change, then wire mode, any `DBCLR`, range or autorange, rate, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
+| `meter_configure` | CONFIGURE | At most one function change, then any `DBCLR`, rate, range, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
 
 `meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, autorange may come back. Check the range on the meter even if the call stopped early.
 
@@ -35,7 +35,7 @@ The pages here are those of the *Truevolt Series Operating and Service Guide* (3
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with the display.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Period, temperature and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
@@ -62,7 +62,7 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Period and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. iii to v). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak. A sine reaches that peak at 707 V rms.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
@@ -116,21 +116,23 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 ## Take a reading
 
-For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
+For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"dc_volts","range":"auto"}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. **With REL on, a reading of 0 doesn't mean that the input is dead.** Each reading and `meter_status` say when REL, dB, MIN MAX or Touch Hold is on. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
-- Unknown settings can appear as null. For resistance, the wire mode is only the last mode Beamfind sent.
+- **`range` is `"auto"` or one of the meter's own ranges as a number,** in volts, amps or ohms. Another number is refused, and the refusal has the list. A DMM4020 and an 8808A have 0.2, 2, 20, 200 and 1000 V, 750 at the top in AC, and 200 Ω to 20 MΩ in decades and 100 MΩ (p. 4-22). **A Fluke 45's ranges depend on its rate** (p. 5-25): 0.1 to 100 V in decades at S and 0.3 to 300 V at M and F, for example. So give the rate in the same call. Frequency takes only `"auto"`.
+- **`ohms_2w` and `ohms_4w` set the number of wires too,** and `ohms` leaves it. The meter can't be asked for it. So a reading says it only while a session holds the meter since Beamfind set it, and otherwise `ohms`. A Fluke 45 has only two wires.
+- Unknown settings can appear as null.
 
 ## Measure current
 
-Measuring current is an ordinary setting: `meter_configure` with `{"function":"ADC"}`, `AAC` or `AACDC`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
+Measuring current is an ordinary setting: `meter_configure` with `{"function":"dc_current"}`, `"ac_current"` or `"ac_dc_current"`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
 
 - **How much each jack takes:** on a DMM4020 the mA jack takes 200 mA, behind a 440 mA fuse, and the 10 A jack 10 A, behind an 11 A fuse (pp. 2-5 and 3-13). On a Fluke 45 it's 100 mA and 10 A (p. 2-6). If you don't know the current, start with the 10 A jack.
 - **Treat a lead in a current jack as a short circuit,** whatever function the meter shows. Take it out before the leads go across a voltage.
 - **The circuit can open.** The meter is in series with it, so a change into, within or out of current can open it, for a moment or for good. The result says so. On our DMM4020 the circuit in the mA jack opened for about 4 ms each time the range passed between 2 mA and 20 mA. Autorange does that by itself too. If your circuit can't take that, switch it off first.
-- **Is the lead where the bench file has it?** On a DMM4020 or 8808A in autorange, a reading in DC or AC current shows whether the lead is in the 10 A jack. If that doesn't fit `current_jack`, the result says so. Check the leads then: a reading of 0 can also mean that there's no lead. Beamfind can't tell the mA jack from no lead. In a fixed range, in AC+DC current <!-- untested: fluke45-jack-acdc --> and on the Fluke 45 profile, `jack` is `not checked`. `meter_status` has what was last seen, and when. We've seen all this on a DMM4020. Nobody has tried it on an 8808A.
-- **Fixed ranges:** a DMM4020 takes only those of the jack with the lead (p. 3-14). That's 5 and 6 for the 10 A jack in DC current, and 3 and 4 in AC current (p. 4-22). It refuses the others, and the result says so. In its Fluke 45 mode a DMM4020 takes DC ranges 1 and 2 on the mA jack, and 3 and 4 on the 10 A jack (our bench, 2026-12-20). **On a Fluke 45 a fixed range picks the jack:** 3 is the 10 A one (pp. 2-5 and 5-25). In autorange it looks at both by itself.
+- **Is the lead where the bench file has it?** On a DMM4020 or 8808A in autorange, a reading in current shows whether the lead is in the 10 A jack. If that doesn't fit `current_jack`, the result says so. Check the leads then: a reading of 0 can also mean that there's no lead. Beamfind can't tell the mA jack from no lead. In a fixed range and on the Fluke 45 profile, `jack` is `not checked`. `meter_status` has what was last seen, and when. We've seen all this on a DMM4020. Nobody has tried it on an 8808A.
+- **Fixed ranges:** a DMM4020 takes only those of the jack with the lead (p. 3-14). That's 2 and 10 A for the 10 A jack, and 0.02 and 0.2 A for the mA jack, in DC also 200 µA and 2 mA (p. 4-22). It refuses the others, and the result says so. In its Fluke 45 mode a DMM4020 takes 0.02 and 0.2 A on the mA jack, and 2 and 10 A on the 10 A jack (our bench, 2026-12-20). Of that mode's ranges we know only those, in DC current at rate S. So for everything else Beamfind takes only `"auto"` there. **On a Fluke 45 a fixed range picks the jack:** 10 is the 10 A one, and 0.01 and 0.1, or 0.03 and 0.1 at M and F, are the mA one (pp. 2-5 and 5-25). In autorange it looks at both by itself.
 
 ## Panel access and power cycles
 
@@ -158,11 +160,11 @@ Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-1
 
 ### Measure with a unit
 
-For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"VDC","range":"10V"}`. It needs no approval, only that no other session holds the meter.
+For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"dc_volts","range":10}`. It needs no approval, only that no other session holds the meter.
 
 - **Check the wiring and the voltage first.** The most the input may see is 1000 V peak in DC volts, 1000 V peak or 700 V rms in AC and AC+DC volts, whichever is less (pp. 1-2, 1-3 and 3-5), and **350 V peak in ohms** (p. 1-4). In AC volts it's also at most 10⁸ V·Hz. The low terminal may be at most 200 V peak from the guard, and the guard 500 V peak from the case (pp. 1-2 and 1-3). These hold on every range. Choosing a range permits nothing.
 - **Ohms sends current through your circuit:** 1 mA on the two lowest ranges, less on the others, and up to 9.5 V with nothing connected (p. 1-4). Beamfind doesn't ask you first. Switch the circuit off and discharge it.
-- **Functions:** `VDC`, `VAC`, `VACDC` (both together, as one rms value), `OHMS_2WIRE` and `OHMS_4WIRE`. **Ranges:** `auto`, `100mV` (DC only), `1V`, `10V`, `100V` and `1000V`, or `100ohm` to `1Gohm`. **Speed:** 0.01, 0.1, 1, 10 or 100 power line cycles.
+- **Functions:** `dc_volts`, `ac_volts`, `ac_dc_volts` (both together, as one rms value), `ohms_2w` and `ohms_4w`. **Ranges:** `"auto"`, or as a number 0.1 (DC only), 1, 10, 100 and 1000 V, or 100 Ω to 1 GΩ (`1e9`) in decades. **Speed:** 0.01, 0.1, 1, 10 or 100 power line cycles.
 - **Filter:** on in AC and off otherwise, unless you say. In AC below 400 Hz, the mains included, a reading isn't accurate without it (p. 3-9). In DC it takes off noise at the power line's frequency, and adds up to 2 µV of error on the ranges to 10 V and 200 µV above (p. 1-3, with a misprint). The meter can't use it in ohms (p. 1-5).
 - **Auto zero:** on, unless you say. Off, the meter measures its own zero only when a setting changes, not with each reading (p. 3-8). **`dvm_measure` sends the settings for each reading, so there it makes little difference.** It counts for `dvm_read` afterwards: about twice as many readings (p. 3-12), and an input that isn't switched for each one, which suits circuits of high impedance (p. 3-8). While the temperature stays within 1 °C it adds up to 10 µV of error on the DC ranges to 10 V, 1 mV on the two above, and nothing in AC (pp. 1-3 and 1-4). In ohms see p. 1-5: with 4 wires a change of the leads isn't corrected any more.
 - **How long it takes:** about 1.4 s for each reading at 10 power line cycles and 5 s at 100, and with the filter 0.8 s more in AC and 0.65 s in DC (p. 3-11). Each call takes about 1 s more at its start, so that no measurement from before is still under way. <!-- untested: hp3456a-quick-first --> The first call on a connection first waits for one reading, up to 5 s. No new reading begins after 60 s.

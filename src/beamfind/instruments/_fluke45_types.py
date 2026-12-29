@@ -6,11 +6,13 @@ state wasn't read isn't "off", and a range that wasn't read isn't the lowest."""
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from beamfind.instruments.base import SUMMARY_MAX, ToolInput
 from beamfind.meter.types import (
     Display,
+    FunctionWord,
     MeterModelRow,
     MeterResult,
     Reading,
@@ -21,9 +23,23 @@ from beamfind.meter.types import (
 )
 from beamfind.workers import Health
 
-FunctionName = Literal[
-    "VDC", "VAC", "VACDC", "FREQ", "OHMS", "CONT", "DIODE", "ADC", "AAC", "AACDC"
-]
+# The meter's mnemonics, by the shared words that a call uses for them. In the settings a
+# function is its mnemonic, and in a result its word.
+MNEMONICS: dict[FunctionWord, str] = {
+    "dc_volts": "VDC",
+    "ac_volts": "VAC",
+    "ac_dc_volts": "VACDC",
+    "dc_current": "ADC",
+    "ac_current": "AAC",
+    "ac_dc_current": "AACDC",
+    "ohms": "OHMS",
+    "ohms_2w": "OHMS",
+    "ohms_4w": "OHMS",
+    "frequency": "FREQ",
+    "continuity": "CONT",
+    "diode": "DIODE",
+}
+WORDS = {name: word for word, name in reversed(MNEMONICS.items())}  # OHMS is ohms
 RateName = Literal["S", "M", "F"]
 # Where the range that came with a reading in current shows the lead.
 Lead = Literal["10A", "mA or no lead", "not checked"]
@@ -35,8 +51,13 @@ class DisplayState(_Record):
 
     on: bool | None
     function: str | None = None
-    range_code: int | None = None
+    range: float | None = None
+    range_code: SkipJsonSchema[int | None] = Field(default=None, exclude=True)
     autorange: bool | None = None
+
+    @field_serializer("function")
+    def _word(self, name: str | None) -> FunctionWord | None:
+        return WORDS.get(name or "")
 
     @model_validator(mode="after")
     def _off_has_nothing(self) -> Self:
@@ -112,11 +133,13 @@ class MeterStatus(MeterResult):
 
     def summary(self) -> str:
         config = self.configuration
-        secondary = "off" if config.secondary.on is False else config.secondary.function
+        secondary = WORDS.get(config.secondary.function or "")
+        if config.secondary.on is False:
+            secondary = "off"
         message = (
             f"Meter {self.model or 'model unknown'} ({self.health.value}, {self.remote})."
             f" Profile: {self.profile or 'unknown'}."
-            f" Primary: {config.primary.function or 'unknown'}."
+            f" Primary: {WORDS.get(config.primary.function or '', 'unknown')}."
             f" Secondary: {secondary or 'unknown'}."
             f" {self.jack.summary()}"
         )
@@ -147,17 +170,22 @@ class MeterReadResult(ReadResult):
 class ConfigureArgs(ToolInput):
     """meter_configure's settings, each optional. At most one function change: a
     ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
-    order: ``wires``, any ``DBCLR`` to clear or switch dB modes, ``range`` or
-    ``autorange``, ``rate``, the remaining modifiers, then ``trigger``."""
+    order: the wires of ohms, any ``DBCLR`` to clear or switch dB modes, ``rate``, on which
+    a Fluke 45's ranges depend, ``range``, the remaining modifiers, then ``trigger``."""
 
     display: Display = "primary"
-    function: FunctionName | None = None
-    clear_secondary: bool = False
-    wires: Literal[2, 4] | None = None
-    range: Annotated[int, Field(ge=1, le=7)] | None = Field(
-        default=None, description="Primary display range code"
+    function: Literal[*MNEMONICS] | None = Field(
+        default=None, description="ohms leaves the number of wires as it is"
     )
-    autorange: bool | None = None
+    clear_secondary: bool = False
+    range: Literal["auto"] | float | None = Field(
+        default=None,
+        description='The primary display\'s: "auto", which is all that frequency takes, or a'
+        " range of its function. On a DMM4020 or 8808A 0.2, 2, 20, 200 or 1000 V, 750 at the"
+        " top in AC, 2e-4 to 2 A in decades or 10 A, from 0.02 in AC, and 200 to 2e7 or 1e8"
+        " ohms. On a Fluke 45 at rate S 0.1 to 1000 V, 0.01, 0.1 or 10 A, and 100 to 1e8"
+        " ohms, and at M and F 0.3 to 300 or 1000 V, 0.03, 0.1 or 10 A, and 300 to 3e8 ohms",
+    )
     rate: RateName | None = Field(
         default=None, description="Measurement speed (S slow, M medium, F fast)"
     )
@@ -187,8 +215,6 @@ class ConfigureArgs(ToolInput):
                 "one function change per call: give a function or clear_secondary,"
                 " not both"
             )
-        if self.range is not None and self.autorange is not None:
-            raise ValueError("give range (which fixes it) or autorange, not both")
         if self.rel is not None and self.rel_base is not None:
             raise ValueError("give rel or rel_base (REL with that base), not both")
         if "display" in self.model_fields_set:
@@ -201,13 +227,17 @@ class ConfigureArgs(ToolInput):
             elif self.function is None:
                 raise ValueError(
                     "display names the display a function goes on, so it needs a"
-                    " function: a range, autorange, rate, modifier or trigger acts on"
+                    " function: a range, rate, modifier or trigger acts on"
                     " the primary display or the whole meter"
                 )
         given = self.model_dump(exclude={"display", "clear_secondary"})
         if self.clear_secondary or any(v is not None for v in given.values()):
             return self
         raise ValueError("say what to change: no setting was given")
+
+    @property
+    def mnemonic(self) -> str | None:
+        return MNEMONICS[self.function] if self.function else None
 
 
 class ConfigureResult(MeterResult):

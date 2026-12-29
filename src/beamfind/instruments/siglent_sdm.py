@@ -78,7 +78,7 @@ def _functions(
     ohms = tuple(low * 10**n for n in range(4)) + tuple(m * 1e6 for m in megohms)
     ac = (*volts, 750.0)
     takes = {"VOLT": (*volts, 1000.0), "RES": ohms, "FRES": ohms}
-    takes |= dict.fromkeys(("VOLT:AC", "FREQ", "PER"), ac)
+    takes["VOLT:AC"] = ac
     found = {
         name: replace(kind, takes=takes.get(name, ()))
         for name, kind in FUNCTIONS.items()
@@ -135,8 +135,8 @@ class SDMConfigureArgs(ConfigureArgs):
     range: Literal["auto"] | float | None = Field(
         default=None,
         description=(
-            '"auto", or a range of this model. In volts, for frequency too: 0.2, 2, 20,'
-            " 200 and 1000, or 750 at the top for AC volts and frequency. An SDM3045X has"
+            '"auto", which is all that frequency takes, or a range of this model. In volts:'
+            " 0.2, 2, 20, 200 and 1000, or 750 at the top for AC volts. An SDM3045X has"
             " 0.6, 6, 60 and 600 below that. In ohms: 200 to 1e8, or from 600 on an"
             " SDM3045X. In amps, DC: 2e-4, 0.002, 0.02, 0.2 or 2, or 6e-4, 0.006, 0.06,"
             " 0.6 or 6 on an SDM3045X. The two lowest aren't for AC"
