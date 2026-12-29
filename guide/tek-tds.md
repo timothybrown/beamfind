@@ -39,7 +39,8 @@ The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 
 - **A record is as long as its points.** There are 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen. The scope's Fit to Screen squeezes a long record onto the screen. Beamfind refuses a new recording while it's on. <!-- untested: tek-tds-fit-to-screen -->
 - **`position_div` goes from -5 to 5** (PM p. 2-74).
-- **With a current probe, amps are called volts.** Beamfind doesn't ask the scope for a channel's unit. So a channel that's set to amps shows its scale, its trigger level and its recordings in volts. The numbers are right.
+- **With a current probe that the scope recognizes, such as a TCP202, the status calls amps volts.** The scope has no question for a channel's unit. So the scale and the trigger level read as volts, with the right numbers, and a recording in amps is refused.
+- **With a current probe amplifier on a plain BNC, the scope shows volts.** For an AM 503B, set the channel to 50 Ω, DC coupling and 10 mV a division, and leave it there. Each 10 mV is then as many amps as the amplifier's CURRENT/DIVISION says (AM 503B and AM 5030 manual, 070-8766-05, pp. 1-7 and 2-10).
 - **A new scale moves the trigger level a little.** On the bench 248 mV became 238 mV. The result says so. Give the level in the same call or a later one.
 
 ## Fast signals

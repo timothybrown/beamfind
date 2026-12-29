@@ -292,6 +292,15 @@ class TerminatedChannel(ChannelSettings):
 
 
 @dataclass(frozen=True)
+class UnitChannel(ChannelSettings):
+    """A channel of a scope that says its ``unit``, such as "V" or "A", and whether it's
+    ``inverted``. In another unit than volts, what's named for volts is None."""
+
+    inverted: bool | None = None
+    unit: str | None = None
+
+
+@dataclass(frozen=True)
 class PlainChannel(ChannelSettings):
     """A channel with no offset, whose probe is what somebody set. ``unit`` is "V" or "A",
     as set too."""

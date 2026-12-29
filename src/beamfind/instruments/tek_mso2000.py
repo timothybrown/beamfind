@@ -88,6 +88,7 @@ from beamfind.instruments._tek_scope import (
     _SET_TRIGGER_MODE,
     _SLOPES,
     _TRIGGER_MODES,
+    INVERTED,
     SENTINELS,
     TekScope,
     _clean_text,
@@ -130,6 +131,7 @@ from beamfind.scope.types import (
     Timebase,
     TimebaseChange,
     TriggerSettings,
+    UnitChannel,
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.sim.tek_mso2000 import simulator as _simulator
@@ -424,6 +426,7 @@ class TekMSO2000Family(TekScope):
     set_bandwidth = _SET_BANDWIDTH
     trigger_types = _TRIGGER_TYPES
     set_edge = "EDGe"
+    channel_settings = UnitChannel
     vid = "0699"
     catalog_file = "tek_mso2000.json"
     stb_mode = StbMode.NONE
@@ -476,8 +479,17 @@ class TekMSO2000Family(TekScope):
         step = Decimal(1).scaleb(scale.adjusted() - 2)
         return Fraction(scale.quantize(step, rounding=ROUND_DOWN))
 
+    def _unit(self, ctx: SequenceContext, n: int) -> str | None:
+        """What channel ``n``'s numbers are in (Prog 2-110). The scope takes "Volts" too."""
+        unit = _unquoted(self._q(ctx, "channel.unit", n))
+        return "V" if unit and unit.upper() in ("V", "VOLTS") else unit
+
     def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
+        if inverted := _switch(self._q(ctx, "channel.invert", n)):
+            ctx.note(INVERTED.format(ch=f"CH{n}"), once=True)
         return {
+            "inverted": inverted,
+            "unit": self._unit(ctx, n),
             "probe_type": _unquoted(self._q(ctx, "channel.probe_type", n)),
             "bandwidth_limit": self._bandwidth(
                 ctx, self._q(ctx, "channel.bandwidth", n)
@@ -719,6 +731,12 @@ class TekMSO2000Family(TekScope):
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source != "line":
                 level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
+                if source.startswith("CH"):
+                    unit = self._unit(ctx, self._channel(ctx, source))
+                    if unit not in (None, "V") and level is not None:
+                        ctx.note(f"The trigger level is {level:g} {unit}.", once=True)
+                    if unit != "V":
+                        level = bounds = None
         holdoff_reply = ctx.query("trigger.holdoff")
         holdoff = _setting_number(holdoff_reply)
         trigger = TriggerSettings(
@@ -943,6 +961,7 @@ class TekMSO2000Family(TekScope):
         ctx.send("data.encoding", {"encoding": "RIBinary"})
         ctx.send("data.width", {"bytes": str(width)})
         ctx.send("data.start", {"point": 1})
+        inverted = _switch(self._q(ctx, "channel.invert", n))
         # 4. SELect just before each query that can go unanswered.
         self._still_on(ctx, ch, n, "its record length was read")
         reply = ctx.query("wfm.record")
@@ -1000,6 +1019,9 @@ class TekMSO2000Family(TekScope):
         # Filter frequency is optional metadata, independent of the codes.
         if _setting_number(preamble["FILTERFREQ"]) != filter_hz:
             filter_hz = None
+        if _upper(preamble["YUNIT"]) == '"A"':
+            ctx.note(f"{ch}'s recording is in amps, not in volts.")
+        preamble["INVERTED"] = self._say_sign(ctx, ch, inverted)
         return RawWaveform(ch, preamble, codes, width, filter_hz, mode=mode)
 
     def _whole_transfer(
@@ -1135,7 +1157,6 @@ class TekMSO2000Family(TekScope):
             "BN_FMT": "RI",
             "PT_FMT": "Y",
             "XUNIT": '"s"',
-            "YUNIT": '"V"',
             "PT_OFF": "0",
         }
         if width == 2:
@@ -1143,6 +1164,8 @@ class TekMSO2000Family(TekScope):
         for field, value in expected.items():
             if _upper(p.get(field, "")) != value.upper():
                 raise refuse(field, f"isn't {value}")
+        if _upper(p.get("YUNIT", "")) not in ('"V"', '"A"'):
+            raise refuse("YUNIT", 'isn\'t "V" or "A"')
         if _count(p.get("BYT_NR", "")) != width:
             raise refuse("BYT_NR", f"isn't {width}")
         points = _count(p.get("NR_PT", ""))
@@ -1183,10 +1206,10 @@ class TekMSO2000Family(TekScope):
         )
 
     def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
-        """``to_waveform`` takes volts alone. Whether the channel is inverted isn't
-        read."""
-        composition = _upper(raw.preamble["COMPOSITION"])
-        return SampleMeaning(_CLIP_RAILS[composition, raw.width], "V", None)
+        p = raw.preamble
+        rails = _CLIP_RAILS[_upper(p["COMPOSITION"]), raw.width]
+        inverted = {"1": True, "0": False}.get(p.get("INVERTED", ""))
+        return SampleMeaning(rails, _upper(p["YUNIT"]).strip('"'), inverted)
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
         return (
@@ -1479,6 +1502,9 @@ class TekMSO2000Family(TekScope):
         for ch, channel in after.channels.items():
             ratio = channel.exact_probe_ratio
             gain = None if ratio is None else float(1 / ratio)
+            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain, channel.reported_gain)
+            if getattr(channel, "unit", None) not in (None, "V"):
+                continue  # the status leaves the rest out, and gives it in a note
             compare(
                 f":{ch}:OFFS",
                 f"{ch} offset",
@@ -1493,7 +1519,6 @@ class TekMSO2000Family(TekScope):
                 channel.reported_scale,
                 " V/div",
             )
-            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain, channel.reported_gain)
             path = f":TRIG:A:LEV:{ch}"
             if path in targets:
                 if after.trigger.source == ch:

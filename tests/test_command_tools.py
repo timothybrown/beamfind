@@ -1220,7 +1220,7 @@ async def test_direct_scope_refusals_give_the_index_page(bench):
         mark = len(tap.received)
         for tool, command, page in (
             ("command_query", "MEASU:IMM:VAL?", "2-194"),
-            ("command_set", "CH1:INV ON", "2-101"),
+            ("command_set", "CH1:DESK 1E-9", "2-100"),
         ):
             result = await client.call_tool(tool, query("scope", command))
             assert result.is_error

@@ -267,6 +267,9 @@ class FakeCtx:
     def send(self, entry_id, args=None) -> None:
         self.sent.append(("send", entry_id, args))
 
+    def note(self, text: str, *, once: bool = False) -> None:
+        """What's said to the user isn't what these tests are about."""
+
     def poison(self, reason: str):
         """As the worker's: nothing more is sent, and AmbiguousIO is raised."""
         self.sent.append(("poison", reason, None))
@@ -411,6 +414,8 @@ CATALOG_ENTRIES_READ = (
     "channel.gain",
     "channel.probe_type",
     "channel.bandwidth",
+    "channel.invert",
+    "channel.unit",
     "horizontal.scale",
     "horizontal.delay_mode",
     "horizontal.delay",
@@ -473,6 +478,7 @@ def test_edge_settings_are_reported_only_for_an_edge_trigger(unit_config, type_r
         "trigger.slope": "RIS",
         "trigger.level": "250.0000E-3",
         "trigger.holdoff": "20.0000E-9",
+        "channel.unit": '"V"',
     }
     ctx = FakeCtx(replies)
     value = driver(unit_config).trigger_get(ctx)
@@ -745,6 +751,7 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
         "DATa:ENCdg RIBINARY",
         "DATa:WIDth 1",
         "DATa:STARt 1",
+        "CH1:INVert?",
         "SELect:CH1?",
         "WFMOutpre:RECOrdlength?",
         "SELect:CH1?",
@@ -1103,6 +1110,7 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, error, problem):
             "data.composition": "COMPOSITE_YT",
             "wfm.record": "100000",
             "wfm.filter": "200000000",
+            "channel.invert": "0",
         }
     )
     if error is None:
@@ -1297,7 +1305,7 @@ def test_a_composition_it_doesnt_read_is_refused(unit_config):
         ("PT_OFF", "1", "PT_OFF"),
         ("ENCDG", "ASC", "ENCDG"),
         ("BN_FMT", "RP", "BN_FMT"),
-        ("YUNIT", '"A"', "YUNIT"),
+        ("YUNIT", '"W"', "YUNIT"),
         ("NR_PT", "5", "NR_PT"),
     ],
 )

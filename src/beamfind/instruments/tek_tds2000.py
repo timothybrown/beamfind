@@ -47,7 +47,6 @@ from beamfind.instruments._tek_scope import (
 from beamfind.instruments._tek_tds import TekTDSScope, split_values
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.scope.base import unchanged
-from beamfind.scope.captures import SIGN_UNKNOWN
 from beamfind.scope.configure import check_models
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import (
@@ -508,16 +507,8 @@ class TekTDS2000(TekTDSScope):
                 command="WFMPre?",
                 next_step=f'Send CH{n}:YUNit "V" with command_set, and take a new record.',
             )
-        if getattr(ctx, "reads_screen", False):
-            inverted = None  # as it is now, which needn't be the record's
-        if inverted is None:
-            ctx.note(f"{ch}'s recording {SIGN_UNKNOWN}")
-        elif inverted:
-            ctx.note(
-                f"{ch} is inverted at the scope: its volts have the signal's opposite sign."
-            )
+        fields["INVERTED"] = self._say_sign(ctx, ch, inverted)
         self._say_worked_out(ctx, ch, step)
-        fields["INVERTED"] = {True: "1", False: "0"}.get(inverted, "?")
         return RawWaveform(ch, fields, codes, width, None, mode=mode)
 
     def _refuse_scan(self, ctx: SequenceContext, step: float | None) -> None:

@@ -291,6 +291,12 @@ def check_offset(
     if current is not None:
         # A new ratio cannot establish whether a scale read before that
         # change was possible at the old gain.
+        if (unit := getattr(current, "unit", "V")) not in (None, "V"):
+            raise ToolError(
+                f"{ch} is set to {unit}, and Beamfind sets an offset in volts alone",
+                unit=driver.unit.name,
+                next_step="Set the offset at the scope.",
+            )
         scale = scale or current.volts_per_div
         if current.exact_probe_ratio is None or scale is None:
             missing = "probe ratio" if current.exact_probe_ratio is None else "scale"

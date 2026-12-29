@@ -126,6 +126,7 @@ from beamfind.scope.types import (
     TriggerChange,
     TriggerSettings,
     TriggerState,
+    UnitChannel,
 )
 from beamfind.scope.watch import ArmView
 from beamfind.scope.waveform import Waveform, signed_rails, validity
@@ -1041,7 +1042,9 @@ class ScopeStatus(ToolResult):
     notices: list[str]
     running: bool | None
     trigger_state: TriggerState
-    channels: dict[str, ChannelSettings | TerminatedChannel | PlainChannel]
+    channels: dict[
+        str, ChannelSettings | UnitChannel | TerminatedChannel | PlainChannel
+    ]
     digital: DigitalSettings | None = Field(
         None, exclude_if=lambda value: value is None
     )

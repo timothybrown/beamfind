@@ -518,7 +518,7 @@ def test_the_learn_string_carries_the_labels_after_the_scales(scope):
     paths = resolve(learn)
     at = [paths.index(label) for label in LABELS]
     assert at == list(range(at[0], at[0] + 4))
-    assert paths[at[0] - 1] == ":CH4:SCA" and paths[at[-1] + 1] == ":TRIG:A:MOD"
+    assert paths[at[0] - 1] == ":CH4:YUN" and paths[at[-1] + 1] == ":TRIG:A:MOD"
     assert ':CH1:LAB "Vout 1?";:CH2:LAB "say ""hi""";:CH3:LAB "";:CH4:LAB "";' in learn
     assert paths.count(":CH1:LAB") == 1
 
@@ -2257,6 +2257,7 @@ def test_the_hook_takes_model_and_firmware_from_the_environment(
 SETTLED_BY = {
     "Identity:": "2026-12-13 12:52Z",
     "Other models:": None,
+    "Units and Invert:": None,
     "Reply spellings:": "2026-12-13 12:52Z",
     "Headers on:": None,
     "Recognition:": None,

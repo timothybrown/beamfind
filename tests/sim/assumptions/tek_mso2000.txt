@@ -529,3 +529,8 @@ WFMOutpre queries (0.29 s), DATa:COMPosition:AVAILable? (0.28 s) and WAVFrm? (pa
 the first four just over the slowest the bench saw (0.13 to 0.28 s for a WFMOutpre
 query, 0.03 to 0.28 s for the compositions); the bench took 10 to 30 ms for most other
 replies, and up to 0.17 s. Not yet settled on the bench.
+
+Units and Invert: CH<x>:YUNits? gives the unit in quotes and CH<x>:INVert? gives 0 or 1
+(programmer manual pp. 2-101 and 2-110). In another unit all of a channel's numbers and
+its record's preamble are in it. With Invert on the record's points are turned over, and
+the trigger still goes by the signal as it comes in. Not yet settled on the bench.

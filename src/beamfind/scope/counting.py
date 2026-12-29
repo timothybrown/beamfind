@@ -1332,8 +1332,9 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
     amps = {ch for ch, s in inputs.items() if getattr(s, "unit", None) == "A"}
     for ch, settings in inputs.items():
         for name, value in shown(settings).items():
-            volts = ch in amps and name in ("volts_per_div", "probe_ratio")
-            flat[f"{ch}.{name}"] = DOESNT_APPLY if volts else value
+            volts = name in ("volts_per_div", "offset_v", "probe_ratio")
+            none = ch in amps and volts and value is None
+            flat[f"{ch}.{name}"] = DOESNT_APPLY if none else value
     for name, part in (
         ("timebase", status.timebase),
         ("trigger", status.trigger),

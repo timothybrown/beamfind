@@ -233,6 +233,8 @@ class ChannelState:
     asked_level: float | None = None  # as last written, before the screen held it
     position: float = 0.0  # divisions above the centre graticule
     label: str = ""  # CH<x>:LABel's text, unquoted
+    inverted: bool = False
+    unit: str = "V"  # what every number of the channel is in
 
     def _tip_limit(self, volts: float, *, lower: bool = False) -> float:
         # Stay inside the decimal input limit even for a repeating quotient.
@@ -1776,7 +1778,7 @@ class SimMSO2000(SimDevice):
         points = max(0, min(self.data_stop, length) - self.data_start + 1)
         mode = "Sample" if acq_mode == "SAM" else "Average"
         wfid = (
-            f'"{ch.title()}, {state.coupling} coupling, {si(state.scale, "V")}/div,'
+            f'"{ch.title()}, {state.coupling} coupling, {si(state.scale, state.unit)}/div,'
             f' {si(tdiv, "s")}/div, {length} points, {mode} mode"'
         )
         fields = (
@@ -1792,7 +1794,7 @@ class SimMSO2000(SimDevice):
             nr3(2 * _half_record(tdiv, length) / length),
             nr3(delay - _half_record(tdiv, length)),
             "0",
-            '"V"',
+            _quoted(state.unit),
             nr3(state.scale / LEVELS_PER_DIV[width]),
             nr3(state.position * LEVELS_PER_DIV[width]),
             nr3(state.offset),
@@ -1890,9 +1892,12 @@ class SimMSO2000(SimDevice):
                 0.0, POST_DIVS * record.time_scale + record.delay
             )
         draw = random.Random(zlib.crc32(f"{self.seed}:{record.id}:{ch}".encode()))
+        signal, state = record.signals.get(ch, Signal()), record.settings[ch]
+        if state.inverted:
+            signal = replace(signal, amplitude_v=-signal.amplitude_v)
         return _waveform_codes(
-            record.signals.get(ch, Signal()),
-            record.settings[ch],
+            signal,
+            state,
             points=record.length,
             dt=dt,
             i0=-first / dt,
@@ -1943,8 +1948,10 @@ class SimMSO2000(SimDevice):
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
             ("OFFS", lambda s: saved(s.offset)),
+            ("INV", lambda s: int(s.inverted)),
             ("POS", lambda s: nr3(s.position)),
             ("SCA", lambda s: saved(s.scale)),
+            ("YUN", lambda s: _quoted(s.unit)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
         # After the scales, before the trigger (bench 2026-12-12's header order).
@@ -2336,6 +2343,22 @@ class SimMSO2000(SimDevice):
     def _label(self, call: Call) -> str:
         call.none()
         return _quoted(self.channels[call.channel].label)
+
+    def _set_invert(self, call: Call) -> None:
+        self.channels[call.channel].inverted = call.switch()
+        self._setting_changed()
+
+    def _invert(self, call: Call) -> str:
+        call.none()
+        return str(int(self.channels[call.channel].inverted))
+
+    def _set_unit(self, call: Call) -> None:
+        self.channels[call.channel].unit = self._label_text(call)
+        self._setting_changed()
+
+    def _unit(self, call: Call) -> str:
+        call.none()
+        return _quoted(self.channels[call.channel].unit)
 
     def _set_gain(self, call: Call) -> None:
         gain = call.number()

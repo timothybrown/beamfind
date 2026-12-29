@@ -799,6 +799,38 @@
       }
     },
     {
+      "id": "channel.invert",
+      "header": "CH<x>:INVert",
+      "page": "2-101",
+      "group": "Vertical",
+      "description": "Reads whether channel <x> is shown upside down.",
+      "pattern": "CH<x>:INVert",
+      "infixes": {"x": [1, 4]},
+      "query": {
+        "wire": "CH{x}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "NOT VERIFIED YET: put the bench run's date here"
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": "CH<x>:YUNits",
+      "page": "2-110",
+      "group": "Vertical",
+      "description": "Reads what channel <x>'s numbers are in, such as V or A.",
+      "pattern": "CH<x>:YUNits",
+      "infixes": {"x": [1, 4]},
+      "query": {
+        "wire": "CH{x}:YUNits?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "NOT VERIFIED YET: put the bench run's date here"
+      }
+    },
+    {
       "id": "horizontal.scale",
       "header": "HORizontal:SCAle",
       "page": "2-170",

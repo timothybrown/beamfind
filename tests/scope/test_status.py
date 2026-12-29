@@ -65,6 +65,8 @@ async def test_status_reads_every_section(bench):
             "probe_ratio": 10.0,
             "probe_type": "No Probe Detected",
             "bandwidth_limit": "20mhz",
+            "inverted": False,
+            "unit": "V",
         }
         assert status["timebase"] == {
             "seconds_per_div": 0.04,
@@ -554,7 +556,7 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         channel = status["channels"]["CH1"]
         assert "probe_ratio" in channel and "probe_gain" not in channel
         for name, reading in [
-            ("ChannelSettings", channel),
+            ("UnitChannel", channel),
             ("Timebase", status["timebase"]),
             ("TriggerSettings", status["trigger"]),
             ("AcquisitionSettings", status["acquisition"]),

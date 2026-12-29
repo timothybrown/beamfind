@@ -21,6 +21,7 @@ from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
 from beamfind.scope.base import unchanged
+from beamfind.scope.captures import SIGN_UNKNOWN
 from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
@@ -305,6 +306,9 @@ def _offset_basis(
     )
 
 
+INVERTED = "{ch} is inverted at the scope: a new recording's values have the signal's opposite sign."
+
+
 class TekScope(CountingScope):
     """What the families share. Each still has its capabilities, its settings that read or
     write another way, its transfer, its setups and its screenshot."""
@@ -543,6 +547,18 @@ class TekScope(CountingScope):
     def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
         """The fields of ``channel_settings`` that each family reads in its own way."""
 
+    def _say_sign(self, ctx: SequenceContext, ch: str, inverted: bool | None) -> str:
+        """Say what a reader of a recording has to know, for whoever reads it from the
+        screen too: ``inverted`` is as it's set now, which needn't be the record's. Gives
+        the word that the record's preamble keeps."""
+        if getattr(ctx, "reads_screen", False):
+            inverted = None
+        if inverted is None:
+            ctx.note(f"{ch}'s recording {SIGN_UNKNOWN}")
+        elif inverted:
+            ctx.note(INVERTED.format(ch=ch), once=True)
+        return {True: "1", False: "0", None: "?"}[inverted]
+
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
         gain_reply = self._q(ctx, self.gain_entry, n)
@@ -561,6 +577,20 @@ class TekScope(CountingScope):
                 limit = self.capabilities.offset_limit(None)
                 if limit is None or smallest * gain_bounds[0] > limit:
                     offset = None
+        rest = self._channel_rest(ctx, n)
+        if (unit := rest.get("unit", "V")) != "V":  # "V" too if the family doesn't ask
+            numbers = ", offset ".join(
+                "not read" if value is None else f"{value:g} {unit}{per}"
+                for value, per in ((scale, " a division"), (offset, ""))
+            )
+            ctx.note(
+                f"Couldn't read {ch}'s unit, so its scale, offset and trigger level are"
+                " left out."
+                if unit is None
+                else f"{ch} is set to {unit}, not to volts: {numbers}.",
+                once=True,
+            )
+            scale = offset = scale_bounds = offset_bounds = None
         return self.channel_settings(
             enabled=enabled,
             volts_per_div=scale,
@@ -571,7 +601,7 @@ class TekScope(CountingScope):
             gain_bounds=gain_bounds,
             scale_bounds=scale_bounds,
             offset_bounds=offset_bounds,
-            **self._channel_rest(ctx, n),
+            **rest,
         )
 
     def _probe_set(self, ctx: SequenceContext, n: int, ratio: float) -> None:

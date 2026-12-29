@@ -102,6 +102,8 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "channel.gain": ("CH{X}:PROBE:GAIN", "CH{X}:PROBE:GAIN?"),
     "channel.probe_type": (None, "CH{X}:PROBE:ID:TYPE?"),
     "channel.bandwidth": ("CH{X}:BANDWIDTH", "CH{X}:BANDWIDTH?"),
+    "channel.invert": (None, "CH{X}:INVERT?"),
+    "channel.unit": (None, "CH{X}:YUNITS?"),
     "horizontal.scale": ("HORIZONTAL:SCALE", "HORIZONTAL:SCALE?"),
     "horizontal.delay_mode": ("HORIZONTAL:DELAY:MODE", "HORIZONTAL:DELAY:MODE?"),
     "horizontal.delay": ("HORIZONTAL:DELAY:TIME", "HORIZONTAL:DELAY:TIME?"),
@@ -196,6 +198,8 @@ SPECIAL_REPLIES = {
 OPEN = {
     ("common.idn", "query"),
     ("data.encoding", "query"),
+    ("channel.invert", "query"),
+    ("channel.unit", "query"),
     *((entry_id, "query") for entry_id in DIGITAL_HORIZONTAL),
     *(
         (entry_id, kind)
@@ -699,8 +703,8 @@ def test_headers_not_in_the_catalog_are_refused(cat):
 @pytest.mark.parametrize(
     "text,page",
     [
-        (":ch2:inv?", "2-101"),
-        ("CH<x>:INVert", "2-101"),
+        (":ch2:desk?", "2-100"),
+        ("CH<x>:DESKew", "2-100"),
         ("DIAG:SEL:TEST?", "2-138"),
         ("MATH1:DEF?", "2-179"),
         ("MEASU:IMM:SOU1?", "2-189"),

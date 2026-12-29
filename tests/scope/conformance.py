@@ -200,6 +200,7 @@ import math
 import re
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import astuple
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1032,7 +1033,8 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
         with garbled(rig):
-            assert await rig.call("channel_get", ch) == ChannelSettings()
+            read = await rig.call("channel_get", ch)
+            assert isinstance(read, ChannelSettings) and set(astuple(read)) == {None}
             assert await rig.call("timebase_get") == Timebase()
             assert await rig.call("trigger_get") == TriggerSettings()
             assert await rig.call("acquisition_get") == AcquisitionSettings()
