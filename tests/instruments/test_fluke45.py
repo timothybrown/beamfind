@@ -1469,7 +1469,8 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         rig.sim.set_input("volts_dc", 0.97)
         rig.sim.set_input("volts_ac", 0.005)
-        rig.sim.turn("secondary", "VAC")
+        both = await rig.configure(display="secondary", function="VAC", rate="S")
+        assert both.sent == ["VAC2", "RATE S"]
         # Both displays leave their initial top ranges during the first read.
         primary, secondary = (await rig.read()).readings
         assert primary.value == 0.97 and secondary.value == 0.005
@@ -1685,6 +1686,9 @@ async def test_a_reading_in_current_says_if_the_lead_is_elsewhere(
             fixed = await rig.read()
             if display == "secondary":
                 assert fixed.jack == shown
+                # Both would have that range if the primary showed current too.
+                rig.sim._queries["FUNC1?"] = lambda t: "?"
+                assert (await rig.read()).jack == "not checked"
                 continue
             assert fixed.jack == "not checked" and " lead " not in " ".join(fixed.notes)
             assert (await rig.status()).jack == jack  # as last seen, and when

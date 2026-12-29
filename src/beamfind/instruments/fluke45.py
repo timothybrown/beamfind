@@ -1107,8 +1107,10 @@ class Fluke45Family(Multimeter):
         after a change of function, the range may be the old one's until then. A fixed
         range tells nothing, since the lead may have moved after it was set. The
         secondary has a range of its own only in another function than the primary's,
-        and that's an automatic one (DMM4020 p. 3-9)."""
-        auto = state.primary.autorange or side.function != state.primary.function
+        and that's an automatic one (DMM4020 p. 3-9). An unread primary may show the
+        same one."""
+        own = state.primary.function not in (None, side.function)
+        auto = state.primary.autorange or own
         codes = JACK_CODES.get(side.function or "")
         code = side.range_code
         native = ctx.unit.profile == DMM4020_PROFILE and not old
@@ -1979,7 +1981,8 @@ class Fluke45Family(Multimeter):
         take it out before the leads go across a voltage. On a DMM4020 the mA jack
         takes 200 mA and the 10 A jack 10 A, and only the ranges of the jack with
         the lead can be set. On a Fluke 45 the mA jack takes 100 mA, and a fixed
-        range picks the jack: only 3 is the 10 A one.
+        range picks the jack: only 3 is the 10 A one. A DMM4020 in its Fluke 45
+        mode has DC ranges 1 and 2 on the mA jack, 3 and 4 on the 10 A jack.
         Check sent, stopped and the settings read back before continuing."""
         return await self._submit(
             call, "configure", lambda ctx: self._configure(ctx, args)

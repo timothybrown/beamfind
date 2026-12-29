@@ -156,11 +156,12 @@ Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared
 - **If not:** **Stop**.
 - **Then:** ask the person to take the circuit apart and take every lead off the meter.
 
-**16. Take the panel back.** Ask the person to check that no lead is on the meter. `meter_configure(function="VDC", autorange=true)`, then `meter_status()`, whose `local_key` names the key that gives the panel back.
-- **Ask:** "Press **SHIFT** once (or the key that `local_key` names, if it's another), and none of the S keys: those can recall a saved setup. Then press the AC volts key. What does the display show?"
+**16. Take the panel back.** Ask the person to check that no lead is on the meter. `meter_configure(function="VDC", autorange=true)`, then `meter_status()`.
+- **Ask, with a DMM4020 or 8808A:** "Press **S1**, then **SHIFT**, and no other S key. Then press the AC volts key. What does the display show?" That's what worked on our DMM4020. S1 may recall setup 1, so other settings can change too: step 2 has what they were.
+- **Ask, with a Fluke 45:** "Press **SHIFT** once. Then press the AC volts key. What does the display show?"
 - **Then:** `meter_status()`. **Expect:** `remote` is `taken_back`, and the primary display is `VAC`.
 - **Then:** `meter_configure(function="VDC")`. **Expect:** **Refused**, naming `bench_reclaim`.
-- **If not:** if the refused call changed the meter, **Stop**. Otherwise **Note it**.
+- **If not:** if the refused call changed the meter, **Stop**. Otherwise **Note it**. If the panel stays locked, `bench_release(instruments=["meter"])` gives it back: go on with step 18.
 
 **17. Give control back. Prompt.** `bench_reclaim(instruments=["meter"])`, then `meter_configure(function="VDC", autorange=true)`
 - **Before the call, ask:** "This prompt lets Beamfind change the meter again. Are you finished at the panel?"
