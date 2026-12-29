@@ -2554,7 +2554,8 @@ def _check_against_instrument(
         return _check_accepted(driver, identity) if adding else []
     if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
-        if entry.link and (same := filed_by_serial(app, cls, identity.serial)):
+        known = entry.link and not cls.known_by_its_cable  # else by its name alone
+        if known and (same := filed_by_serial(app, cls, identity.serial)):
             raise ToolError(f"{UNCHANGED} It's `{same}`, so first remove that entry.")
         return _check_accepted(driver, identity) if adding else []
 

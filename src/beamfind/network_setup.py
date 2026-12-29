@@ -355,6 +355,11 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
         return answer("identified", **known)
     notes += _may_be_filed(app, asked) if args.link is None else []
+    if cls.known_by_its_cable and (name := filed_by_serial(app, cls, identity.serial)):
+        notes.append(
+            f"The bench file has `{name}` on a serial cable, and it gives the same name. If"
+            f" this is that {cls.instrument_label}, remove `{name}` before you add this one."
+        )
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
     return answer(
@@ -394,6 +399,8 @@ def _same_instrument(
         return (entry.gateway_serial, entry.link) == (serial, link)
 
     there = next((n for n, u in app.file_config.units.items() if same(u)), None)
+    if cls.known_by_its_cable:  # another one can have the same name
+        return there
     return there or filed_by_serial(app, cls, identity.serial)
 
 
