@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import anyio
 import pytest
 
-from beamfind import daemon, setup_record, setup_tools
+from beamfind import setup_record, setup_tools
 from beamfind.config import LINE_FIELDS, UnitConfig
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import IdentifyPortArgs
@@ -410,15 +410,6 @@ FAMILIES = {
     "keithley2000": (SimLine2000, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
     "hp_e3631a": (SimLineE3631A, REMOTE, RAISES, "limits unconfirmed", ()),
 }
-# A driver that isn't offered yet.
-HIDDEN = """
-from beamfind.instruments._hp_e3631a import HPE3631A
-
-
-class Offered(HPE3631A):
-    model = "hp_e3631a"
-    identity_sequence = HPE3631A.identity_sequence
-"""
 
 
 def no_number(sim):
@@ -518,9 +509,6 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
     other = other if change is no_number else []
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
     path = bench(tmp_path, *other)
-    if driver == "hp_e3631a":
-        (path.parent / daemon.DRIVERS_FOLDER).mkdir()
-        (path.parent / daemon.DRIVERS_FOLDER / "offered.py").write_text(HIDDEN)
     async with served(path) as (app, client):
         app.scan_root = cables.root
         line = UNUSUAL if change is unusual else {}

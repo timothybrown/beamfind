@@ -1,6 +1,6 @@
 # Using the supply
 
-**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md). There are pages for the [HP and Agilent 66xx](hp66xx.md), the [Korad KA3005P](korad-ka3005p.md), the [OWON SPE](owon-spe.md) and the [Siglent SPD3303X](siglent-spd3303x.md), too.
+**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md). There are pages for the [HP and Agilent 66xx](hp66xx.md), the [HP E3631A](hp-e3631a.md), the [Korad KA3005P](korad-ka3005p.md), the [OWON SPE](owon-spe.md) and the [Siglent SPD3303X](siglent-spd3303x.md), too.
 
 ## Read this first
 

@@ -68,7 +68,7 @@ It exits 0 when nothing is left to fix. Run `beamfind` itself without `sudo`: th
 
 It works at once, also for an instrument that's plugged in already. You don't need a new group, a new login or a reboot. To read the rule first, run `beamfind udev-rule`.
 
-**A meter, a load, or a Korad or OWON supply** has a serial port, `/dev/ttyUSBn` or `/dev/ttyACMn`. Beamfind can't tell what's on a cable, so the rule covers one only if you name it with `--cable`. `doctor` shows the line for each cable the service can't open. The rule finds the cable by its USB IDs and its USB serial number, so it still works if the port's number changes. A cable without a serial number is found by the USB port it's in, so keep it there. Another program, such as `brltty`, must not be using it.
+**A meter, a load, or a Korad, OWON or E3631A supply** has a serial port, `/dev/ttyUSBn` or `/dev/ttyACMn`. Beamfind can't tell what's on a cable, so the rule covers one only if you name it with `--cable`. `doctor` shows the line for each cable the service can't open. The rule finds the cable by its USB IDs and its USB serial number, so it still works if the port's number changes. A cable without a serial number is found by the USB port it's in, so keep it there. Another program, such as `brltty`, must not be using it.
 
 A later `beamfind udev-rule` keeps the cables in the rule you've installed. The file says how to drop one.
 
@@ -155,6 +155,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 | Rigol DG1000Z | Its [network port or USB](rigol-dg1000z.md#connect-it). Find its two Output keys and its Help key |
 | Rigol DP800 | USB, if you can. [What to switch off at its panel](rigol-dp800.md#before-the-first-turn-on) |
 | HP or Agilent 66xx | GPIB. Under its **Address** key, `LANG` has to say `SCPI`. [What to watch with a battery](hp66xx.md#with-a-battery-on-it) |
+| HP E3631A | A USB-serial cable and a null modem that crosses DTR and DSR too, for this supply alone, or GPIB. Choose which under its **I/O Config** key. Switch it off and on once, with nothing connected. [The steps](hp-e3631a.md#connect-it), and [what never to connect](hp-e3631a.md#before-you-connect-something) |
 | Korad KA3005P and its kin | Its USB cable, or a USB-serial cable to its RS-232 port, for this supply alone. Tell Claude which one it is. Keep its power button in reach |
 | OWON SPE | Its USB cable. Tell Claude that it's there: the scan shows only a USB-serial chip that many things have. [Two things to switch off at its panel](owon-spe.md#read-this-first) |
 | Siglent SPD3303X, SPD3303X-E | USB. [What to watch with a battery](siglent-spd3303x.md#with-a-battery) |

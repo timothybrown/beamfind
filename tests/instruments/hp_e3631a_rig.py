@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from hp_e3631a_log import E3631ALineLog, E3631ALog
 
 from beamfind import app as app_module
-from beamfind.instruments._hp_e3631a import HPE3631A
+from beamfind.instruments.hp_e3631a import HPE3631A
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.hp_e3631a import NAMES, SimE3631A, SimLineE3631A
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway

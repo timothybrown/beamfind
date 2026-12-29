@@ -424,12 +424,12 @@ def test_no_text_promises_power_up_off(unit_config):
 
 def guide_passages() -> list[str]:
     """The paragraphs and list items of the README and every guide page, each joined
-    into one string. Not the HP 66xx's page: its own Output On/Off key needs Local first,
-    and its display says Dis."""
+    into one string. Not the pages of the HP 66xx and the E3631A: their Output On/Off key
+    needs Local first, and the display of the first says Dis."""
     root = Path(__file__).resolve().parents[2]
     lines: list[str] = []
     for page in [root / "README.md", *sorted((root / "guide").glob("*.md"))]:
-        if page.name == "hp66xx.md":
+        if page.name in ("hp66xx.md", "hp-e3631a.md"):
             continue
         lines += [*page.read_text(encoding="utf-8").splitlines(), ""]
     passages: list[str] = []

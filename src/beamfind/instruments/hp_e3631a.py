@@ -1,7 +1,7 @@
 """HP's and Agilent's E3631A triple supply, on a GPIB bus or a serial line.
 
 Nobody on the project owns one. Everything is from its User's Guide, E3631-90002, edition
-10, whose pages are cited here. The file's underscore keeps the driver from being offered.
+10, whose pages are cited here.
 
 **One switch turns P6V, P25V and N25V on and off** (p. 96). The supply has no over-voltage
 or over-current shutoff, only the current limits.
@@ -104,6 +104,7 @@ class HPE3631A(SeparateSwitchSupply):
     vid = None
     catalog_file = "hp_e3631a.json"
     family_label = "HP E3631A"
+    bench_sheet = "hp-e3631a"
     checked_text = None
     untested_sentence = "Stay within reach of its power switch."
     # untested: e3631a-read-back

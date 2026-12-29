@@ -189,6 +189,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | `MainSwitchSupply` | `keithley2230.py` | Its own sequences, remote mode, output checks and protection |
 | `SeparateSwitchSupply` | `rigol_dp800.py` | The plain case |
 | | `hp66xx.py` | Behind a network adapter |
+| | `hp_e3631a.py` | One switch for all outputs (`one_switch`), an output with negative volts, and two links: behind a network adapter, or a serial line where it's known by its cable and may have to be put in remote first |
 | | `korad_ka.py` | A serial line, and known by its cable (`known_by_its_cable`): a stop sends its OFF before it asks who's there |
 | | `siglent_spd.py` | A USB link that keeps pauses, and an output that nothing can read: a stop of all others sends that one its OFF too |
 | | `owon_spe.py` | A serial line that ends each answer with a line feed. It gives a serial number, so it's asked who it is once on each connection |
@@ -576,9 +577,10 @@ of another table. One with other commands or replies also needs a log, as below.
 supplies that lack each of these things, and an `Adapter` for one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
-checks name three. For `korad_ka.py`, `hp66xx.py`, `siglent_spd.py` and `owon_spe.py` the supply check judges every
+checks name three. Nor is `hp_e3631a.py`, whose three outputs share one switch. For these two kinds, `korad_ka.py`,
+`hp66xx.py`, `hp_e3631a.py`, `siglent_spd.py` and `owon_spe.py`, the supply check judges every
 test and a random play over all tools instead, from a log that writes what went over the line down in
-the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
+the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/hp_e3631a_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
 `supply_served` in `tests/instruments/korad_rig.py`.
 
 ### Share what the output classes share
