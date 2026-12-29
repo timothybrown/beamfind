@@ -1,0 +1,1342 @@
+{
+  "model": "siglent_sds1000xe",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SDS PG EN02E",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read a recording <unit>_capture. C1 to C4 are CH1 to CH4. Use the short names, as in C1:VDIV?. The commands are from Siglent's guide, and we have tried none on a real scope.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN",
+      "page": "21",
+      "group": "COMMON (*)",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "*IDN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "header",
+      "header": "COMM_HEADER|CHDR",
+      "page": "24",
+      "group": "COMM_HEADER",
+      "description": "How answers look: with the command's short name in front and units behind (SHORT, as it comes), with the long name (LONG), or as bare values (OFF).",
+      "pattern": "CHDR",
+      "set": {
+        "wire": "CHDR",
+        "effect": "CONFIGURE",
+        "refused": "never sent because it stays, and other programs count on the form of the answers. Beamfind reads all three"
+      },
+      "query": {
+        "wire": "CHDR?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "CHDR?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.stop",
+      "header": "STOP",
+      "page": "29",
+      "group": "ACQUIRE",
+      "description": "Stops the scope, as its Run/Stop key does.",
+      "pattern": "STOP",
+      "set": {
+        "wire": "STOP",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to stop the scope",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "STOP"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.mode",
+      "header": "TRIG_MODE|TRMD",
+      "page": "187",
+      "group": "TRIGGER",
+      "description": "The trigger's mode: AUTO, NORM for normal, or SINGLE. Each starts a stopped scope. The guide has only these three answers. By owners' reports a stopped scope answers STOP, and a SINGLE sent to one that already waits ends the wait.",
+      "pattern": "TRMD",
+      "set": {
+        "wire": "TRMD",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "AUTO",
+              "NORM",
+              "SINGLE"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure for auto or normal, <unit>_capture or <unit>_arm for a Single, and <unit>_capture with if_no_trigger to end the wait. A Single on its own could replace a recording that somebody is reading",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRMD"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRMD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRMD?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.status",
+      "header": "SAMPLE_STATUS|SAST",
+      "page": "34",
+      "group": "ACQUIRE",
+      "description": "What the scope is doing, in its own words, such as Stop, Ready or Trig'd. The guide has no list of them.",
+      "pattern": "SAST",
+      "query": {
+        "wire": "SAST?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "SAST?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.depth",
+      "header": "MEMORY_SIZE|MSIZ",
+      "page": "33",
+      "group": "ACQUIRE",
+      "description": "The most points that a channel's recording may have: 14K to 14M with one channel of each pair on, and 7K to 7M with both. By owners' reports a stopped scope ignores a new one.",
+      "pattern": "MSIZ",
+      "set": {
+        "wire": "MSIZ",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "points",
+            "type": "enum",
+            "values": [
+              "7K",
+              "70K",
+              "700K",
+              "7M",
+              "14K",
+              "140K",
+              "1.4M",
+              "14M"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "MSIZ"
+          ]
+        }
+      },
+      "query": {
+        "wire": "MSIZ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "MSIZ?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.type",
+      "header": "ACQUIRE_WAY|ACQW",
+      "page": "30",
+      "group": "ACQUIRE",
+      "description": "How the scope makes its points: SAMPLING, PEAK_DETECT, AVERAGE with its number, or HIGH_RES. By an owner's report a stopped scope ignores a new one.",
+      "pattern": "ACQW",
+      "set": {
+        "wire": "ACQW",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "type",
+            "type": "enum",
+            "values": [
+              "SAMPLING",
+              "PEAK_DETECT",
+              "HIGH_RES"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "ACQW"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "ACQW?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.averages",
+      "header": "AVERAGE_ACQUIRE|AVGA",
+      "page": "32",
+      "group": "ACQUIRE",
+      "description": "How many recordings an average takes.",
+      "pattern": "AVGA",
+      "query": {
+        "wire": "AVGA?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "AVGA?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.rate",
+      "header": "SAMPLE_RATE|SARA",
+      "page": "35",
+      "group": "ACQUIRE",
+      "description": "The sample rate of the analog channels, in samples a second.",
+      "pattern": "SARA",
+      "query": {
+        "wire": "SARA?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "SARA?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.points",
+      "header": "SAMPLE_NUM|SANU",
+      "page": "36",
+      "group": "ACQUIRE",
+      "description": "How many points a recording has.",
+      "pattern": "SANU",
+      "query": {
+        "wire": "SANU?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "refused": "never sent because the scope doesn't answer it in this form, by owners' reports, and a lost answer costs the connection. <unit>_status gives the record length"
+      }
+    },
+    {
+      "id": "acquire.xy",
+      "header": "XY_DISPLAY|XYDS",
+      "page": "38",
+      "group": "ACQUIRE",
+      "description": "Whether the screen shows one channel against another (XY).",
+      "pattern": "XYDS",
+      "query": {
+        "wire": "XYDS?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "XYDS?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "history",
+      "header": "HISTORY_MODE|HSMD",
+      "page": "90",
+      "group": "HISTORY",
+      "description": "Whether the history mode is on, which shows older recordings.",
+      "pattern": "HSMD",
+      "set": {
+        "wire": "HSMD",
+        "effect": "CONFIGURE",
+        "refused": "never sent because it stops the scope and shows older recordings"
+      },
+      "query": {
+        "wire": "HSMD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "HSMD?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": "<channel>:VOLT_DIV|VDIV",
+      "page": "49",
+      "group": "CHANNEL",
+      "description": "The channel's volts per division, 500 uV to 10 V times the probe's ratio.",
+      "pattern": "C<n>:VDIV",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:VDIV",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts_per_div",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:VDIV",
+            "C2:VDIV",
+            "C3:VDIV",
+            "C4:VDIV"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:VDIV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:VDIV?",
+            "C2:VDIV?",
+            "C3:VDIV?",
+            "C4:VDIV?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": "<channel>:OFFSET|OFST",
+      "page": "45",
+      "group": "CHANNEL",
+      "description": "The channel's vertical offset, in its unit. The range depends on the scale and the probe's ratio, and the scope takes the nearest that it can.",
+      "pattern": "C<n>:OFST",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:OFST",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:OFST",
+            "C2:OFST",
+            "C3:OFST",
+            "C4:OFST"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:OFST?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:OFST?",
+            "C2:OFST?",
+            "C3:OFST?",
+            "C4:OFST?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": "<channel>:COUPLING|CPL",
+      "page": "44",
+      "group": "CHANNEL",
+      "description": "The channel's coupling with its input resistance: D1M for DC, A1M for AC, or GND. These scopes have 1 megohm alone.",
+      "pattern": "C<n>:CPL",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:CPL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "A1M",
+              "D1M",
+              "GND"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:CPL",
+            "C2:CPL",
+            "C3:CPL",
+            "C4:CPL"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:CPL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:CPL?",
+            "C2:CPL?",
+            "C3:CPL?",
+            "C4:CPL?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": "<channel>:ATTENUATION|ATTN",
+      "page": "42",
+      "group": "CHANNEL",
+      "description": "The probe's ratio, 10 for a 10X probe. It changes the scale too.",
+      "pattern": "C<n>:ATTN",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:ATTN",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "ratio",
+            "type": "number",
+            "min": 0.1,
+            "max": 10000
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:ATTN",
+            "C2:ATTN",
+            "C3:ATTN",
+            "C4:ATTN"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:ATTN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:ATTN?",
+            "C2:ATTN?",
+            "C3:ATTN?",
+            "C4:ATTN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.switch",
+      "header": "<trace>:TRACE|TRA",
+      "page": "47",
+      "group": "CHANNEL",
+      "description": "Whether the channel is on.",
+      "pattern": "C<n>:TRA",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:TRA",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRA",
+            "C2:TRA",
+            "C3:TRA",
+            "C4:TRA"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:TRA?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRA?",
+            "C2:TRA?",
+            "C3:TRA?",
+            "C4:TRA?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": "<channel>:UNIT",
+      "page": "48",
+      "group": "CHANNEL",
+      "description": "The channel's unit, V or A.",
+      "pattern": "C<n>:UNIT",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "C{n}:UNIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:UNIT?",
+            "C2:UNIT?",
+            "C3:UNIT?",
+            "C4:UNIT?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": "<trace>:INVERTSET|INVS",
+      "page": "50",
+      "group": "CHANNEL",
+      "description": "Whether the channel is turned over.",
+      "pattern": "C<n>:INVS",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "C{n}:INVS?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:INVS?",
+            "C2:INVS?",
+            "C3:INVS?",
+            "C4:INVS?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": "BANDWIDTH_LIMIT|BWL",
+      "page": "43",
+      "group": "CHANNEL",
+      "description": "The 20 MHz limit of each channel, ON or OFF. The answer names every channel with its own.",
+      "pattern": "BWL",
+      "set": {
+        "wire": "BWL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "channel",
+            "type": "enum",
+            "values": [
+              "C1",
+              "C2",
+              "C3",
+              "C4"
+            ]
+          },
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "BWL"
+          ]
+        }
+      },
+      "query": {
+        "wire": "BWL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "BWL?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "timebase.scale",
+      "header": "TIME_DIV|TDIV",
+      "page": "173",
+      "group": "TIMEBASE",
+      "description": "The time per division in seconds, 1 ns to 100 s in steps of 1, 2 and 5.",
+      "pattern": "TDIV",
+      "set": {
+        "wire": "TDIV",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "min": 1e-09,
+            "max": 100,
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TDIV"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TDIV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TDIV?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "timebase.delay",
+      "header": "TRIG_DELAY|TRDL",
+      "page": "174",
+      "group": "TIMEBASE",
+      "description": "The time between the trigger and the middle of the screen, in seconds. The range depends on the time per division. Which way it counts isn't sure: owners have found it the other way round than the guide says.",
+      "pattern": "TRDL",
+      "set": {
+        "wire": "TRDL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRDL"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRDL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRDL?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.select",
+      "header": "TRIG_SELECT|TRSE",
+      "page": "190",
+      "group": "TRIGGER",
+      "description": "The trigger's type, source and what goes with them, such as an edge's holdoff (HT and HV). By an owner's report a time with a unit is taken for seconds, so Beamfind sends seconds without one.",
+      "pattern": "TRSE",
+      "set": {
+        "wire": "TRSE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "type",
+            "type": "enum",
+            "values": [
+              "EDGE"
+            ]
+          },
+          {
+            "name": "sr",
+            "type": "enum",
+            "values": [
+              "SR"
+            ]
+          },
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "C1",
+              "C2",
+              "C3",
+              "C4",
+              "EX",
+              "EX5",
+              "LINE"
+            ]
+          },
+          {
+            "name": "ht",
+            "type": "enum",
+            "values": [
+              "HT"
+            ],
+            "optional": true
+          },
+          {
+            "name": "hold",
+            "type": "enum",
+            "values": [
+              "TI",
+              "OFF"
+            ],
+            "optional": true
+          },
+          {
+            "name": "hv",
+            "type": "enum",
+            "values": [
+              "HV"
+            ],
+            "optional": true
+          },
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "min": 8e-08,
+            "max": 1.5,
+            "nr3": true,
+            "optional": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRSE"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRSE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "TRSE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.level",
+      "header": "<trig_source>:TRIG_LEVEL|TRLV",
+      "page": "185",
+      "group": "TRIGGER",
+      "description": "The trigger's level on this channel, in its unit. It goes 4.5 divisions up and down, and the scope takes the nearest that it can.",
+      "pattern": "C<n>:TRLV",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:TRLV",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRLV",
+            "C2:TRLV",
+            "C3:TRLV",
+            "C4:TRLV"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:TRLV?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRLV?",
+            "C2:TRLV?",
+            "C3:TRLV?",
+            "C4:TRLV?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.slope",
+      "header": "<trig_source>:TRIG_SLOPE|TRSL",
+      "page": "194",
+      "group": "TRIGGER",
+      "description": "The edge that triggers on this channel: POS for rising, NEG for falling, WINDOW for both.",
+      "pattern": "C<n>:TRSL",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "C{n}:TRSL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "slope",
+            "type": "enum",
+            "values": [
+              "POS",
+              "NEG",
+              "WINDOW"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRSL",
+            "C2:TRSL",
+            "C3:TRSL",
+            "C4:TRSL"
+          ]
+        }
+      },
+      "query": {
+        "wire": "C{n}:TRSL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRSL?",
+            "C2:TRSL?",
+            "C3:TRSL?",
+            "C4:TRSL?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": "<trig_source>:TRIG_COUPLING|TRCP",
+      "page": "184",
+      "group": "TRIGGER",
+      "description": "The trigger's coupling on this channel: AC, DC, HFREJ or LFREJ.",
+      "pattern": "C<n>:TRCP",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "C{n}:TRCP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:TRCP?",
+            "C2:TRCP?",
+            "C3:TRCP?",
+            "C4:TRCP?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "waveform.setup",
+      "header": "WAVEFORM_SETUP|WFSU",
+      "page": "255",
+      "group": "WAVEFORM",
+      "description": "Which points the next read gives: every so many (SP), how many (NP) and from which on (FP). All zeros give every point, as after a power-on. It stays set, also for other programs.",
+      "pattern": "WFSU",
+      "set": {
+        "wire": "WFSU",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "sp",
+            "type": "enum",
+            "values": [
+              "SP"
+            ]
+          },
+          {
+            "name": "every",
+            "type": "int",
+            "min": 0,
+            "max": 14000000
+          },
+          {
+            "name": "np",
+            "type": "enum",
+            "values": [
+              "NP"
+            ]
+          },
+          {
+            "name": "points",
+            "type": "int",
+            "min": 0,
+            "max": 14000000
+          },
+          {
+            "name": "fp",
+            "type": "enum",
+            "values": [
+              "FP"
+            ]
+          },
+          {
+            "name": "first",
+            "type": "int",
+            "min": 0,
+            "max": 14000000
+          }
+        ],
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "WFSU"
+          ]
+        }
+      },
+      "query": {
+        "wire": "WFSU?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "deadline_s": 2.0,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "WFSU?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": "<trace>:WAVEFORM|WF",
+      "page": "247",
+      "group": "WAVEFORM",
+      "description": "A channel's recording, one byte a point, in a block with a few words in front and two line feeds behind.",
+      "pattern": "C<n>:WF",
+      "infixes": {
+        "n": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "C{n}:WF?",
+        "effect": "PASSIVE",
+        "args": [
+          {
+            "name": "section",
+            "type": "enum",
+            "values": [
+              "DAT2"
+            ]
+          }
+        ],
+        "reply": "binary",
+        "deadline_s": 60.0,
+        "max_bytes": 1250100,
+        "internal": "to read a recording, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "C1:WF? DAT2",
+            "C2:WF? DAT2",
+            "C3:WF? DAT2",
+            "C4:WF? DAT2"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.image",
+      "header": "SCREEN_DUMP|SCDP",
+      "page": "143",
+      "group": "PRINT",
+      "description": "The screen as a bitmap, without a length in front.",
+      "pattern": "SCDP",
+      "query": {
+        "wire": "SCDP",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "deadline_s": 30.0,
+        "max_bytes": 2000000,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "sds1000xe": [
+            "SCDP"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "22",
+      "group": "COMMON (*)",
+      "description": "Answers once the scope has nothing left to do.",
+      "pattern": "*OPC",
+      "refused": "never sent because it holds the link until the scope is done, which can be as long as it waits for a trigger"
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "22",
+      "group": "COMMON (*)",
+      "description": "Puts every setting back, as the Default key does.",
+      "pattern": "*RST",
+      "refused": "never sent because it changes every setting at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "autoset",
+      "header": "AUTO_SETUP|ASET",
+      "page": "40",
+      "group": "AUTOSET",
+      "description": "Lets the scope choose its scales, time and trigger by itself.",
+      "pattern": "ASET",
+      "refused": "never sent because it changes every setting at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "acquire.arm",
+      "header": "ARM_ACQUISITION|ARM",
+      "page": "28",
+      "group": "ACQUIRE",
+      "description": "Starts a new recording.",
+      "pattern": "ARM",
+      "refused": "never sent because it replaces the recording on the screen. For a new one, use <unit>_capture or <unit>_arm"
+    },
+    {
+      "id": "clear",
+      "header": ":ACQuire:CSWeep|ACQ:CSW",
+      "page": "31",
+      "group": "ACQUIRE",
+      "description": "Clears what the screen has gathered.",
+      "pattern": "ACQuire:CSWeep",
+      "refused": "never sent because it clears what somebody may be looking at"
+    },
+    {
+      "id": "setup.recall",
+      "header": "*RCL",
+      "page": "145",
+      "group": "RECALL",
+      "description": "Loads one of the setups kept in the scope.",
+      "pattern": "*RCL",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "setup.recall_file",
+      "header": "RECALL_PANEL|RCPN",
+      "page": "146",
+      "group": "RECALL",
+      "description": "Loads a setup from a stick.",
+      "pattern": "RCPN",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "setup.save",
+      "header": "*SAV",
+      "page": "158",
+      "group": "SAVE",
+      "description": "Keeps the settings in one of the scope's places.",
+      "pattern": "*SAV",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "setup.save_file",
+      "header": "STORE_PANEL|STPN",
+      "page": "161",
+      "group": "SAVE",
+      "description": "Writes a setup to a stick.",
+      "pattern": "STPN",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "reference.save",
+      "header": "REF_SAVE|REFSA",
+      "page": "154",
+      "group": "REFERENCE",
+      "description": "Keeps a trace as a reference.",
+      "pattern": "REFSA",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "csv",
+      "header": "CSV_SAVE|CSVS",
+      "page": "277",
+      "group": "SAVE",
+      "description": "How a recording is written to a file.",
+      "pattern": "CSVS",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "setup.panel",
+      "header": "PANEL_SETUP|PNSU",
+      "page": "159",
+      "group": "SAVE",
+      "description": "All settings as one block.",
+      "pattern": "PNSU",
+      "refused": "never sent because sending a setup back spoiled many settings of an owner's scope, and reading it takes over ten seconds"
+    },
+    {
+      "id": "network",
+      "header": "COMM_NET|CONET",
+      "page": "169",
+      "group": "SYSTEM",
+      "description": "The scope's network address.",
+      "pattern": "CONET",
+      "refused": "never sent because it can cut the link. Set the network at the scope's panel"
+    },
+    {
+      "id": "calibrate",
+      "header": "*CAL",
+      "page": "167",
+      "group": "SYSTEM",
+      "description": "Starts the scope's calibration.",
+      "pattern": "*CAL",
+      "refused": "never sent because a calibration needs every input free. Start it at the scope"
+    },
+    {
+      "id": "education",
+      "header": "EduMode|EMOD",
+      "page": "171",
+      "group": "SYSTEM",
+      "description": "Takes keys away at the panel.",
+      "pattern": "EMOD",
+      "refused": "never sent because it takes keys away from whoever is at the scope"
+    },
+    {
+      "id": "passfail",
+      "header": "PF_ENABLE|PFEN",
+      "page": "135",
+      "group": "PASS/FAIL",
+      "description": "Switches the pass/fail test on.",
+      "pattern": "PFEN",
+      "refused": "never sent because a pass/fail test pulses the connector on the rear"
+    },
+    {
+      "id": "passfail.run",
+      "header": "PF_OPERATION|PFOP",
+      "page": "137",
+      "group": "PASS/FAIL",
+      "description": "Starts or stops the pass/fail test.",
+      "pattern": "PFOP",
+      "refused": "never sent because a pass/fail test pulses the connector on the rear"
+    },
+    {
+      "id": "mask.load",
+      "header": ":MTESt:MASK:LOAD|MTES:MASK:LOAD",
+      "page": "140",
+      "group": "PASS/FAIL",
+      "description": "Loads a mask for the pass/fail test.",
+      "pattern": "MTESt:MASK:LOAD",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "mask.save",
+      "header": ":MTESt:MASK:SAVE|MTES:MASK:SAVE",
+      "page": "141",
+      "group": "PASS/FAIL",
+      "description": "Writes a mask.",
+      "pattern": "MTESt:MASK:SAVE",
+      "refused": "never sent because it writes or loads files or setups, in the scope or on a stick"
+    },
+    {
+      "id": "generator.wave",
+      "header": "<channel>:BaSic_WaVe",
+      "page": "267",
+      "group": "WGEN",
+      "description": "The generator module's waveform and levels.",
+      "pattern": "C<n>:BSWV",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    },
+    {
+      "id": "generator.output",
+      "header": "<channel>:OUTPut",
+      "page": "269",
+      "group": "WGEN",
+      "description": "Switches the generator module's output.",
+      "pattern": "C<n>:OUTPut",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    },
+    {
+      "id": "generator.arbitrary",
+      "header": "<channel>:ARbWaVe",
+      "page": "265",
+      "group": "WGEN",
+      "description": "The generator module's stored waveforms.",
+      "pattern": "C<n>:ARWV",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    },
+    {
+      "id": "generator.sync",
+      "header": "<channel>:SYNC",
+      "page": "270",
+      "group": "WGEN",
+      "description": "The generator module's sync signal.",
+      "pattern": "C<n>:SYNC",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    },
+    {
+      "id": "generator.protection",
+      "header": "VOLTPRT",
+      "page": "271",
+      "group": "WGEN",
+      "description": "The generator module's protection.",
+      "pattern": "VOLTPRT",
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    },
+    {
+      "id": "generator.builtin",
+      "header": "WAVEGENERATOR|WGEN",
+      "page": "261",
+      "group": "WGEN",
+      "description": "The built-in generator of other models.",
+      "pattern": "WGEN",
+      "refused": "never sent because it works Siglent's generator module, which lets power out"
+    }
+  ]
+}

@@ -1,0 +1,967 @@
+[
+  {
+    "header": "*IDN",
+    "group": "COMMON (*)",
+    "page": "21"
+  },
+  {
+    "header": "*OPC",
+    "group": "COMMON (*)",
+    "page": "22"
+  },
+  {
+    "header": "*RST",
+    "group": "COMMON (*)",
+    "page": "22"
+  },
+  {
+    "header": "COMM_HEADER|CHDR",
+    "group": "COMM_HEADER",
+    "page": "24"
+  },
+  {
+    "header": ":FORMat:DATA|FORM:DATA",
+    "group": "COMM_HEADER",
+    "page": "25"
+  },
+  {
+    "header": "ARM_ACQUISITION|ARM",
+    "group": "ACQUIRE",
+    "page": "28"
+  },
+  {
+    "header": "STOP",
+    "group": "ACQUIRE",
+    "page": "29"
+  },
+  {
+    "header": "ACQUIRE_WAY|ACQW",
+    "group": "ACQUIRE",
+    "page": "30"
+  },
+  {
+    "header": ":ACQuire:CSWeep|ACQ:CSW",
+    "group": "ACQUIRE",
+    "page": "31"
+  },
+  {
+    "header": "AVERAGE_ACQUIRE|AVGA",
+    "group": "ACQUIRE",
+    "page": "32"
+  },
+  {
+    "header": "MEMORY_SIZE|MSIZ",
+    "group": "ACQUIRE",
+    "page": "33"
+  },
+  {
+    "header": "SAMPLE_STATUS|SAST",
+    "group": "ACQUIRE",
+    "page": "34"
+  },
+  {
+    "header": "SAMPLE_RATE|SARA",
+    "group": "ACQUIRE",
+    "page": "35"
+  },
+  {
+    "header": "SAMPLE_NUM|SANU",
+    "group": "ACQUIRE",
+    "page": "36"
+  },
+  {
+    "header": "SINXX_SAMPLE|SXSA",
+    "group": "ACQUIRE",
+    "page": "37"
+  },
+  {
+    "header": "XY_DISPLAY|XYDS",
+    "group": "ACQUIRE",
+    "page": "38"
+  },
+  {
+    "header": "AUTO_SETUP|ASET",
+    "group": "AUTOSET",
+    "page": "40"
+  },
+  {
+    "header": "<channel>:ATTENUATION|ATTN",
+    "group": "CHANNEL",
+    "page": "42"
+  },
+  {
+    "header": "BANDWIDTH_LIMIT|BWL",
+    "group": "CHANNEL",
+    "page": "43"
+  },
+  {
+    "header": "<channel>:COUPLING|CPL",
+    "group": "CHANNEL",
+    "page": "44"
+  },
+  {
+    "header": "<channel>:OFFSET|OFST",
+    "group": "CHANNEL",
+    "page": "45"
+  },
+  {
+    "header": "<trace>:SKEW",
+    "group": "CHANNEL",
+    "page": "46"
+  },
+  {
+    "header": "<trace>:TRACE|TRA",
+    "group": "CHANNEL",
+    "page": "47"
+  },
+  {
+    "header": "<channel>:UNIT",
+    "group": "CHANNEL",
+    "page": "48"
+  },
+  {
+    "header": "<channel>:VOLT_DIV|VDIV",
+    "group": "CHANNEL",
+    "page": "49"
+  },
+  {
+    "header": "<trace>:INVERTSET|INVS",
+    "group": "CHANNEL",
+    "page": "50"
+  },
+  {
+    "header": "CURSOR_MEASURE|CRMS",
+    "group": "CURSOR",
+    "page": "52"
+  },
+  {
+    "header": "<trace>:CURSOR_SET|CRST",
+    "group": "CURSOR",
+    "page": "54"
+  },
+  {
+    "header": "CURSOR_TYPE|CRTY",
+    "group": "CURSOR",
+    "page": "56"
+  },
+  {
+    "header": "<trace>:CURSOR_VALUE|CRVA",
+    "group": "CURSOR",
+    "page": "57"
+  },
+  {
+    "header": "DCST",
+    "group": "DECODE",
+    "page": "60"
+  },
+  {
+    "header": "DCPA",
+    "group": "DECODE",
+    "page": "61"
+  },
+  {
+    "header": "B<n>:DCIC",
+    "group": "DECODE",
+    "page": "62"
+  },
+  {
+    "header": "B<n>:DCSP",
+    "group": "DECODE",
+    "page": "64"
+  },
+  {
+    "header": "B<n>:DCUT",
+    "group": "DECODE",
+    "page": "66"
+  },
+  {
+    "header": "B<n>:DCCN",
+    "group": "DECODE",
+    "page": "68"
+  },
+  {
+    "header": "B<n>:DCLN",
+    "group": "DECODE",
+    "page": "70"
+  },
+  {
+    "header": "<digital>:DIGITAL_CHANNEL|DGCH",
+    "group": "DIGITAL",
+    "page": "72"
+  },
+  {
+    "header": "DIGITAL_STATE|DGST",
+    "group": "DIGITAL",
+    "page": "73"
+  },
+  {
+    "header": "<group>:DIGITAL_THR|DGTH",
+    "group": "DIGITAL",
+    "page": "74"
+  },
+  {
+    "header": "DI:SWITCH|DI:SW",
+    "group": "DIGITAL",
+    "page": "76"
+  },
+  {
+    "header": "<digital>:TRACE|TRA",
+    "group": "DIGITAL",
+    "page": "77"
+  },
+  {
+    "header": "<group>:THRESHOLD_MODE|TSM",
+    "group": "DIGITAL",
+    "page": "78"
+  },
+  {
+    "header": "<group>:CUSTOM|CUS",
+    "group": "DIGITAL",
+    "page": "79"
+  },
+  {
+    "header": "DOT_JOIN|DTJN",
+    "group": "DISPLAY",
+    "page": "82"
+  },
+  {
+    "header": "GRID_DISPLAY|GRDS",
+    "group": "DISPLAY",
+    "page": "83"
+  },
+  {
+    "header": "INTENSITY|INTS",
+    "group": "DISPLAY",
+    "page": "84"
+  },
+  {
+    "header": "MENU",
+    "group": "DISPLAY",
+    "page": "85"
+  },
+  {
+    "header": "PERSIST_SETUP|PESU",
+    "group": "DISPLAY",
+    "page": "86"
+  },
+  {
+    "header": "FRAME_SET|FRAM",
+    "group": "HISTORY",
+    "page": "88"
+  },
+  {
+    "header": "FRAME_TIME|FTIM",
+    "group": "HISTORY",
+    "page": "89"
+  },
+  {
+    "header": "HISTORY_MODE|HSMD",
+    "group": "HISTORY",
+    "page": "90"
+  },
+  {
+    "header": "HISTORY_LIST|HSLST",
+    "group": "HISTORY",
+    "page": "91"
+  },
+  {
+    "header": "DEFINE|DEF",
+    "group": "MATH",
+    "page": "93"
+  },
+  {
+    "header": "MATH:INVERTSET|INVS",
+    "group": "MATH",
+    "page": "94"
+  },
+  {
+    "header": "MATH_VERT_DIV|MTVD",
+    "group": "MATH",
+    "page": "95"
+  },
+  {
+    "header": "MATH_VERT_POS|MTVP",
+    "group": "MATH",
+    "page": "97"
+  },
+  {
+    "header": "FFT_CENTER|FFTC",
+    "group": "MATH",
+    "page": "98"
+  },
+  {
+    "header": "FFT_FULLSCREEN|FFTF",
+    "group": "MATH",
+    "page": "100"
+  },
+  {
+    "header": "FFT_POSITION|FFTP",
+    "group": "MATH",
+    "page": "101"
+  },
+  {
+    "header": "FFT_SCALE|FFTS",
+    "group": "MATH",
+    "page": "103"
+  },
+  {
+    "header": "FFT_TDIV|FFTT",
+    "group": "MATH",
+    "page": "105"
+  },
+  {
+    "header": "FFT_UNIT|FFTU",
+    "group": "MATH",
+    "page": "106"
+  },
+  {
+    "header": "FFT_WINDOW|FFTW",
+    "group": "MATH",
+    "page": "107"
+  },
+  {
+    "header": "CYMOMETER|CYMT",
+    "group": "MEASURE",
+    "page": "109"
+  },
+  {
+    "header": "CYMT_HW",
+    "group": "MEASURE",
+    "page": "111"
+  },
+  {
+    "header": "MEASURE_DELAY|MEAD",
+    "group": "MEASURE",
+    "page": "113"
+  },
+  {
+    "header": "PARAMETER_CUSTOM|PACU",
+    "group": "MEASURE",
+    "page": "115"
+  },
+  {
+    "header": "PARAMETER_VALUE|PAVA",
+    "group": "MEASURE",
+    "page": "118"
+  },
+  {
+    "header": "PASTAT",
+    "group": "MEASURE",
+    "page": "123"
+  },
+  {
+    "header": "MEASURE_CLEAR|MEACL",
+    "group": "MEASURE",
+    "page": "125"
+  },
+  {
+    "header": "MEASURE_GATE_SWITCH|MEGS",
+    "group": "MEASURE",
+    "page": "126"
+  },
+  {
+    "header": "MEASURE_GATEA|MEGA",
+    "group": "MEASURE",
+    "page": "127"
+  },
+  {
+    "header": "MEASURE_GATEB|MEGB",
+    "group": "MEASURE",
+    "page": "128"
+  },
+  {
+    "header": "PARAMETER_CLR|PACL",
+    "group": "PASS/FAIL",
+    "page": "130"
+  },
+  {
+    "header": "PF_BUFFER|PFBF",
+    "group": "PASS/FAIL",
+    "page": "131"
+  },
+  {
+    "header": "PF_CREATEM|PFCM",
+    "group": "PASS/FAIL",
+    "page": "132"
+  },
+  {
+    "header": "PF_DATADIS|PFDD",
+    "group": "PASS/FAIL",
+    "page": "133"
+  },
+  {
+    "header": "PF_DISPLAY|PFDS",
+    "group": "PASS/FAIL",
+    "page": "134"
+  },
+  {
+    "header": "PF_ENABLE|PFEN",
+    "group": "PASS/FAIL",
+    "page": "135"
+  },
+  {
+    "header": "PF_FAIL_STOP|PFFS",
+    "group": "PASS/FAIL",
+    "page": "136"
+  },
+  {
+    "header": "PF_OPERATION|PFOP",
+    "group": "PASS/FAIL",
+    "page": "137"
+  },
+  {
+    "header": "PF_SOURCE|PFSC",
+    "group": "PASS/FAIL",
+    "page": "138"
+  },
+  {
+    "header": "PF_SET|PFST",
+    "group": "PASS/FAIL",
+    "page": "139"
+  },
+  {
+    "header": ":MTESt:MASK:LOAD|MTES:MASK:LOAD",
+    "group": "PASS/FAIL",
+    "page": "140"
+  },
+  {
+    "header": ":MTESt:MASK:SAVE|MTES:MASK:SAVE",
+    "group": "PASS/FAIL",
+    "page": "141"
+  },
+  {
+    "header": "SCREEN_DUMP|SCDP",
+    "group": "PRINT",
+    "page": "143"
+  },
+  {
+    "header": "*RCL",
+    "group": "RECALL",
+    "page": "145"
+  },
+  {
+    "header": "RECALL_PANEL|RCPN",
+    "group": "RECALL",
+    "page": "146"
+  },
+  {
+    "header": "REF_CLOSE|REFCL",
+    "group": "REFERENCE",
+    "page": "149"
+  },
+  {
+    "header": "REF_DISPLAY|REFDS",
+    "group": "REFERENCE",
+    "page": "150"
+  },
+  {
+    "header": "REF_LOCATION|REFLA",
+    "group": "REFERENCE",
+    "page": "151"
+  },
+  {
+    "header": "REF_POSITION|REFPO",
+    "group": "REFERENCE",
+    "page": "152"
+  },
+  {
+    "header": "REF_SAVE|REFSA",
+    "group": "REFERENCE",
+    "page": "154"
+  },
+  {
+    "header": "REF_SCALE|REFSC",
+    "group": "REFERENCE",
+    "page": "155"
+  },
+  {
+    "header": "REF_SOURCE|REFSR",
+    "group": "REFERENCE",
+    "page": "156"
+  },
+  {
+    "header": "*SAV",
+    "group": "SAVE",
+    "page": "158"
+  },
+  {
+    "header": "PANEL_SETUP|PNSU",
+    "group": "SAVE",
+    "page": "159"
+  },
+  {
+    "header": "STORE_PANEL|STPN",
+    "group": "SAVE",
+    "page": "161"
+  },
+  {
+    "header": "INR",
+    "group": "STATUS",
+    "page": "164"
+  },
+  {
+    "header": "*CAL",
+    "group": "SYSTEM",
+    "page": "167"
+  },
+  {
+    "header": "BUZZER|BUZZ",
+    "group": "SYSTEM",
+    "page": "168"
+  },
+  {
+    "header": "COMM_NET|CONET",
+    "group": "SYSTEM",
+    "page": "169"
+  },
+  {
+    "header": "SCREEN_SAVE|SCSV",
+    "group": "SYSTEM",
+    "page": "170"
+  },
+  {
+    "header": "EduMode|EMOD",
+    "group": "SYSTEM",
+    "page": "171"
+  },
+  {
+    "header": "TIME_DIV|TDIV",
+    "group": "TIMEBASE",
+    "page": "173"
+  },
+  {
+    "header": "TRIG_DELAY|TRDL",
+    "group": "TIMEBASE",
+    "page": "174"
+  },
+  {
+    "header": ":TIMebase:DELay|TIM:DEL",
+    "group": "TIMEBASE",
+    "page": "176"
+  },
+  {
+    "header": "HOR_MAGNIFY|HMAG",
+    "group": "TIMEBASE",
+    "page": "178"
+  },
+  {
+    "header": "HOR_POSITION|HPOS",
+    "group": "TIMEBASE",
+    "page": "180"
+  },
+  {
+    "header": "SET50",
+    "group": "TRIGGER",
+    "page": "183"
+  },
+  {
+    "header": "<trig_source>:TRIG_COUPLING|TRCP",
+    "group": "TRIGGER",
+    "page": "184"
+  },
+  {
+    "header": "<trig_source>:TRIG_LEVEL|TRLV",
+    "group": "TRIGGER",
+    "page": "185"
+  },
+  {
+    "header": "<trig_source>:TRIG_LEVEL2|TRLV2",
+    "group": "TRIGGER",
+    "page": "186"
+  },
+  {
+    "header": "TRIG_MODE|TRMD",
+    "group": "TRIGGER",
+    "page": "187"
+  },
+  {
+    "header": "TRIG_PATTERN|TRPA",
+    "group": "TRIGGER",
+    "page": "189"
+  },
+  {
+    "header": "TRIG_SELECT|TRSE",
+    "group": "TRIGGER",
+    "page": "190"
+  },
+  {
+    "header": "<trig_source>:TRIG_SLOPE|TRSL",
+    "group": "TRIGGER",
+    "page": "194"
+  },
+  {
+    "header": "TRIG_WINDOW|TRWI",
+    "group": "TRIGGER",
+    "page": "195"
+  },
+  {
+    "header": "TRIIC:SCL",
+    "group": "SERIAL TRIGGER",
+    "page": "199"
+  },
+  {
+    "header": "TRIIC:SDA",
+    "group": "SERIAL TRIGGER",
+    "page": "200"
+  },
+  {
+    "header": "TRIIC:CON",
+    "group": "SERIAL TRIGGER",
+    "page": "201"
+  },
+  {
+    "header": "TRIIC:ADDR",
+    "group": "SERIAL TRIGGER",
+    "page": "202"
+  },
+  {
+    "header": "TRIIC:DATA",
+    "group": "SERIAL TRIGGER",
+    "page": "203"
+  },
+  {
+    "header": "TRIIC:DAT2",
+    "group": "SERIAL TRIGGER",
+    "page": "204"
+  },
+  {
+    "header": "TRIIC:QUAL",
+    "group": "SERIAL TRIGGER",
+    "page": "204"
+  },
+  {
+    "header": "TRIIC:RW",
+    "group": "SERIAL TRIGGER",
+    "page": "206"
+  },
+  {
+    "header": "TRIIC:ALEN",
+    "group": "SERIAL TRIGGER",
+    "page": "207"
+  },
+  {
+    "header": "TRIIC:DLEN",
+    "group": "SERIAL TRIGGER",
+    "page": "208"
+  },
+  {
+    "header": "TRSPI:CLK",
+    "group": "SERIAL TRIGGER",
+    "page": "209"
+  },
+  {
+    "header": "TRSPI:CLK:EDGE",
+    "group": "SERIAL TRIGGER",
+    "page": "210"
+  },
+  {
+    "header": "TRSPI:CLK:TIM",
+    "group": "SERIAL TRIGGER",
+    "page": "211"
+  },
+  {
+    "header": "TRSPI:MOSI",
+    "group": "SERIAL TRIGGER",
+    "page": "212"
+  },
+  {
+    "header": "TRSPI:MISO",
+    "group": "SERIAL TRIGGER",
+    "page": "213"
+  },
+  {
+    "header": "TRSPI:CSTP",
+    "group": "SERIAL TRIGGER",
+    "page": "214"
+  },
+  {
+    "header": "TRSPI:CS",
+    "group": "SERIAL TRIGGER",
+    "page": "215"
+  },
+  {
+    "header": "TRSPI:NCS",
+    "group": "SERIAL TRIGGER",
+    "page": "216"
+  },
+  {
+    "header": "TRSPI:TRTY",
+    "group": "SERIAL TRIGGER",
+    "page": "217"
+  },
+  {
+    "header": "TRSPI:DATA",
+    "group": "SERIAL TRIGGER",
+    "page": "218"
+  },
+  {
+    "header": "TRSPI:DLEN",
+    "group": "SERIAL TRIGGER",
+    "page": "219"
+  },
+  {
+    "header": "TRSPI:BIT",
+    "group": "SERIAL TRIGGER",
+    "page": "220"
+  },
+  {
+    "header": "TRUART:RX",
+    "group": "SERIAL TRIGGER",
+    "page": "221"
+  },
+  {
+    "header": "TRUART:TX",
+    "group": "SERIAL TRIGGER",
+    "page": "222"
+  },
+  {
+    "header": "TRUART:TRTY",
+    "group": "SERIAL TRIGGER",
+    "page": "223"
+  },
+  {
+    "header": "TRUART:CON",
+    "group": "SERIAL TRIGGER",
+    "page": "224"
+  },
+  {
+    "header": "TRUART:QUAL",
+    "group": "SERIAL TRIGGER",
+    "page": "225"
+  },
+  {
+    "header": "TRUART:DATA",
+    "group": "SERIAL TRIGGER",
+    "page": "226"
+  },
+  {
+    "header": "TRUART:BAUD",
+    "group": "SERIAL TRIGGER",
+    "page": "227"
+  },
+  {
+    "header": "TRUART:DLEN",
+    "group": "SERIAL TRIGGER",
+    "page": "228"
+  },
+  {
+    "header": "TRUART:PAR",
+    "group": "SERIAL TRIGGER",
+    "page": "229"
+  },
+  {
+    "header": "TRUART:POL",
+    "group": "SERIAL TRIGGER",
+    "page": "230"
+  },
+  {
+    "header": "TRUART:STOP",
+    "group": "SERIAL TRIGGER",
+    "page": "231"
+  },
+  {
+    "header": "TRUART:BIT",
+    "group": "SERIAL TRIGGER",
+    "page": "232"
+  },
+  {
+    "header": "TRCAN:CANH",
+    "group": "SERIAL TRIGGER",
+    "page": "233"
+  },
+  {
+    "header": "TRCAN:CON",
+    "group": "SERIAL TRIGGER",
+    "page": "234"
+  },
+  {
+    "header": "TRCAN:ID",
+    "group": "SERIAL TRIGGER",
+    "page": "235"
+  },
+  {
+    "header": "TRCAN:IDL",
+    "group": "SERIAL TRIGGER",
+    "page": "236"
+  },
+  {
+    "header": "TRCAN:DATA",
+    "group": "SERIAL TRIGGER",
+    "page": "237"
+  },
+  {
+    "header": "TRCAN:DAT2",
+    "group": "SERIAL TRIGGER",
+    "page": "238"
+  },
+  {
+    "header": "TRCAN:BAUD",
+    "group": "SERIAL TRIGGER",
+    "page": "239"
+  },
+  {
+    "header": "TRLIN:SRC",
+    "group": "SERIAL TRIGGER",
+    "page": "240"
+  },
+  {
+    "header": "TRLIN:CON",
+    "group": "SERIAL TRIGGER",
+    "page": "241"
+  },
+  {
+    "header": "TRLIN:ID",
+    "group": "SERIAL TRIGGER",
+    "page": "242"
+  },
+  {
+    "header": "TRLIN:DATA",
+    "group": "SERIAL TRIGGER",
+    "page": "243"
+  },
+  {
+    "header": "TRLIN:DAT2",
+    "group": "SERIAL TRIGGER",
+    "page": "244"
+  },
+  {
+    "header": "TRLIN:BAUD",
+    "group": "SERIAL TRIGGER",
+    "page": "245"
+  },
+  {
+    "header": "<trace>:WAVEFORM|WF",
+    "group": "WAVEFORM",
+    "page": "247"
+  },
+  {
+    "header": "WAVEFORM_SETUP|WFSU",
+    "group": "WAVEFORM",
+    "page": "255"
+  },
+  {
+    "header": "ARBWAVE|ARWV",
+    "group": "WGEN",
+    "page": "258"
+  },
+  {
+    "header": "PRODUCT|PROD",
+    "group": "WGEN",
+    "page": "259"
+  },
+  {
+    "header": "STORELIST|STL",
+    "group": "WGEN",
+    "page": "260"
+  },
+  {
+    "header": "WAVEGENERATOR|WGEN",
+    "group": "WGEN",
+    "page": "261"
+  },
+  {
+    "header": "WAVE_PARA|WVPR",
+    "group": "WGEN",
+    "page": "263"
+  },
+  {
+    "header": "<channel>:ARbWaVe",
+    "group": "WGEN",
+    "page": "265"
+  },
+  {
+    "header": "<channel>:BaSic_WaVe",
+    "group": "WGEN",
+    "page": "267"
+  },
+  {
+    "header": "<channel>:OUTPut",
+    "group": "WGEN",
+    "page": "269"
+  },
+  {
+    "header": "<channel>:SYNC",
+    "group": "WGEN",
+    "page": "270"
+  },
+  {
+    "header": "VOLTPRT",
+    "group": "WGEN",
+    "page": "271"
+  },
+  {
+    "header": "AUTO_CALIBRATE|ACAL",
+    "group": "Obsolete",
+    "page": "273"
+  },
+  {
+    "header": "AUTO_TYPESET|AUTTS",
+    "group": "Obsolete",
+    "page": "274"
+  },
+  {
+    "header": "COUNTER|COUN",
+    "group": "Obsolete",
+    "page": "275"
+  },
+  {
+    "header": "CURSOR_AUTO|CRAU",
+    "group": "Obsolete",
+    "page": "276"
+  },
+  {
+    "header": "CSV_SAVE|CSVS",
+    "group": "SAVE",
+    "page": "277"
+  },
+  {
+    "header": "DATE",
+    "group": "Obsolete",
+    "page": "280"
+  },
+  {
+    "header": "FFT_ZOOM|FFTZ",
+    "group": "Obsolete",
+    "page": "281"
+  },
+  {
+    "header": "<channel>:FILTER|FILT",
+    "group": "Obsolete",
+    "page": "282"
+  },
+  {
+    "header": "<channel>:FILT_SET|FILTS",
+    "group": "Obsolete",
+    "page": "283"
+  },
+  {
+    "header": "PEAK_DETECT|PDET",
+    "group": "Obsolete",
+    "page": "285"
+  },
+  {
+    "header": "PF_CONTROL|PFCT",
+    "group": "Obsolete",
+    "page": "286"
+  },
+  {
+    "header": "PERSIST|PERS",
+    "group": "Obsolete",
+    "page": "288"
+  },
+  {
+    "header": "<memory>:RECALL|REC",
+    "group": "Obsolete",
+    "page": "289"
+  },
+  {
+    "header": "REF_SET|REFS",
+    "group": "Obsolete",
+    "page": "290"
+  },
+  {
+    "header": "<trace>:VERT_POSITION|VPOS",
+    "group": "Obsolete",
+    "page": "292"
+  }
+]

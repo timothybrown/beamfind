@@ -128,12 +128,16 @@ _NODE = re.compile(rf"(\[)?[: ]?({_SECOND_WORD})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
 # U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.
-_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}")
+# Or SCDP, a Siglent scope's question for its screen, which has no question mark.
+_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}|SCDP")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0"), with one
 # capital after them ("P25V"), and then parts in capitals and digits after underscores
 # ("COMPOSITE_YT"), which both forms keep; or they are digits alone ("100000") or with one
-# capital after them ("20M").
-_VALUE = re.compile(r"[A-Z]+[a-z]*(?:[0-9]+[A-Z]?)?(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
+# capital after them ("20M", "1.4M").
+_VALUE = re.compile(
+    r"[A-Z]+[a-z]*(?:[0-9]+[A-Z]?)?(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?"
+    r"|[0-9]+\.[0-9]+[A-Z]"
+)
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 # Printable ASCII without spaces, but for the one before a second word.
@@ -507,7 +511,8 @@ class Entry(_Model):
 
     @property
     def unmarked_question(self) -> bool:
-        """Whether its query has no '?', as from before SCPI (Keithley's ``U0X``)."""
+        """Whether its query has no '?', as from before SCPI (Keithley's ``U0X``, or
+        ``SCDP`` for a Siglent scope's screen)."""
         return self.query is not None and "?" not in self.query.wire
 
     @model_validator(mode="after")
