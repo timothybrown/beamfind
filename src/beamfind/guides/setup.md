@@ -506,8 +506,9 @@ the network or the bus, so ask the user for:
     pp. 66 to 68). For its RS-232 port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
-  - An HP 3478A shows it after the blue SHIFT key and then SRQ, or as it's switched on, which
-    puts all its settings back: 23 from the factory. It's set with small switches at the back.
+  - An HP 3478A shows it after LOCAL, then the blue SHIFT key and then SRQ: 23 from the
+    factory. LOCAL comes first, since SHIFT is locked in remote. The address is set
+    with small switches at the back.
   - A Keithley 197, 197A, 175 or 175A has it on small switches at the back, marked 1, 2, 4, 8
     and 16, which add up: 20 from the factory, or 24 on a 175. The last one has to be at
     ADDRESSABLE. It reads them only as it's switched on, and it has to run on line power. A
@@ -544,9 +545,11 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - **An HP 3478A is heard only while it measures by itself.** Before the call, have the user
-  press LOCAL, then INT TRIG, and check that its CAL ENABLE switch is off.
-- For an HP 34401A or a Keithley 2000, `wiring` needs `volts`, `current` and `vm_comp`, and for
-  an HP 3478A `volts` and `current`: see the end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+  check that its CAL ENABLE switch is off. Then ask what's wired to the Voltmeter Complete
+  connector at its back: each measurement gives a pulse there, which can make a scanner
+  switch. Only then do they press LOCAL and INT TRIG.
+- For an HP 34401A, an HP 3478A or a Keithley 2000, `wiring` needs `volts`, `current` and
+  `vm_comp`: see the end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. For an HP 3488A see "Relay switch". All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply, an E3631A and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -651,7 +654,8 @@ For an HP 3478A (`hp3478a`), once "Behind a network adapter" has found it:
 - **Have the user check that the CAL ENABLE switch at the front is off,** before the first call:
   its slot upright is on. It protects the calibration. While a program of theirs reads or
   restores the calibration, Beamfind mustn't use the meter.
-- `wiring` needs `volts` and `current`. There's no `current_jack`. Have the user look at the A
+- `wiring` needs `volts`, `current` and `vm_comp`, which is the Voltmeter Complete connector at
+  the back. There's no `current_jack`. Have the user look at the A
   terminal, and put what's there in `current`. **It probably conducts to LO in every function,**
   so a lead left there may short what it touches.
 - **Any call puts the meter in remote,** and only its LOCAL key, pressed without the blue SHIFT

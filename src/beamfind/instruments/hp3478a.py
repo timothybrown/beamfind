@@ -13,7 +13,8 @@ of the five can be a line feed, so they're read with ``query``, which leaves the
 On each connection the meter gets no setting before an answer that fits a 3478A (``_ask``).
 
 **A reading is a number and nothing else** (SM 3-13). Its unit is that of the settings before it,
-and it counts only if ``B`` has the same ones right after it.
+and it counts only if ``B`` has the same ones right after it. In autorange its range is told by
+its own point and exponent, since the next measurement may be in another one by then.
 
 **``measure`` orders each reading:**
 
@@ -22,7 +23,7 @@ and it counts only if ``B`` has the same ones right after it.
    for a range that the function lacks, the meter takes the nearest without a word (p. 59);
 2. ``T3``, by itself, since a setting behind it would drop the measurement. In hold only this
    brings a reading, so if it's lost, none comes;
-3. ``B`` again, and at the end ``T1``, so that the meter goes on by itself.
+3. ``B`` again, and at the end ``T1`` and a last ``B``: does the meter go on by itself?
 
 ``read`` sends no setting. It drops one reading, which may have begun before the call.
 
@@ -112,7 +113,7 @@ _DIGITS = (5.5, 4.5, 3.5)  # by the lowest two bits of the first byte, from 1
 # Six digits with the point after the first, second or third, and the exponent. The transport
 # has taken off the LF. An overload has 9 there, whatever its digits (SM 3-13).
 # untested: hp3478a-overload
-_READING = re.compile(rb"([+-](?=[\d.]{7}E)\d{1,3}\.\d{3,5}E(?:-3|\+[0369]))\r")
+_READING = re.compile(rb"([+-](?=[\d.]{7}E)(\d{1,3})\.\d{3,5}E(-3|\+[0369]))\r")
 
 IN_DOUBT = (
     "The meter says that its calibration is in doubt, so its readings may be wrong. Its"
@@ -140,8 +141,8 @@ AGAIN = (
     " locked but for LOCAL."
 )
 IN_HOLD = (
-    "Beamfind couldn't tell the meter to measure by itself again, so it may wait in hold, where"
-    f" its display stands still. The user can {TO_THE_PANEL}."
+    "Beamfind couldn't make sure that the meter measures by itself again, so it may wait in"
+    f" hold, where its display stands still. The user can {TO_THE_PANEL}."
 )
 EXTENDED = (
     "In extended ohms the meter has about 10 megohms of its own across the input, so this isn't"
@@ -278,7 +279,8 @@ class MeasureArgs(ToolInput):
     autozero: StrictBool | None = Field(
         default=None,
         description="False: the meter measures its own zero only when a setting changes, so"
-        " DC and ohms are faster and less accurate",
+        " DC and ohms are faster and less accurate. In ohms_4w it then keeps the zero of the old"
+        " leads: after a change of leads use True",
     )
     count: int = Field(default=1, strict=True, ge=0, description=NEW_READINGS)
 
@@ -339,14 +341,14 @@ class HP3478A(Multimeter):
         " bench file has the adapter's address and the meter's. The adapter must answer *IDN?"
         " by itself. The next call opens the connection again"
     )
-    wiring_keys = frozenset({"volts", "current"})
+    wiring_keys = frozenset({"volts", "current", "vm_comp"})
     first_listen = FirstListen(
         SETUP_S,
         _own_reading,
         _instead,
         "Have the user check that the meter is on and its GPIB cable is in. In hold, or while it"
         f" waits for SGL TRIG, it sends nothing: they {TO_THE_PANEL}, and you call again."
-        " Switching it on shows its GPIB address too, but puts all its settings back.",
+        " After that, SHIFT and then SRQ show its GPIB address.",
     )
 
     # The connection on which its status has had a 3478A's form.
@@ -415,8 +417,8 @@ class HP3478A(Multimeter):
         self._last = said.settings
         return said
 
-    def _hear(self, ctx: SequenceContext) -> float | None:
-        """The meter's next reading, or None for an overload."""
+    def _hear(self, ctx: SequenceContext) -> tuple[float | None, float | None]:
+        """The meter's next reading and its range (SM 3-13), or twice None for an overload."""
         try:
             reply = ctx.listen(ReplyContract(ReplyKind.LINE, deadline_s=WAIT_S))
         except NothingHeard as silent:
@@ -432,7 +434,9 @@ class HP3478A(Multimeter):
                 f"What {self.unit.link} sent isn't one reading of a 3478A.",
                 f"{CHECK}, then call again. bench_log has the reply",
             )
-        return None if found[1].endswith(b"9") else float(found[1])
+        if found[1].endswith(b"9"):
+            return None, None
+        return float(found[1]), float(f"3e{int(found[3]) + len(found[2]) - 1}")
 
     def read_sample(
         self,
@@ -446,12 +450,21 @@ class HP3478A(Multimeter):
         assert expected is not None
         if expected.trigger == "hold":
             ctx.send_codes(["code.t3"])
-        elif index == 1:
-            # untested: hp3478a-first-dropped
-            self._hear(ctx)
-        value, read_at = self._hear(ctx), wall()
-        now, terminals, *_ = self._ask(ctx)
+        try:
+            if expected.trigger != "hold" and index == 1:
+                # untested: hp3478a-first-dropped
+                self._hear(ctx)
+            (value, span), read_at = self._hear(ctx), wall()
+            now, terminals, *_ = self._ask(ctx)
+        except ToolError as odd:
+            if index == 1:
+                raise
+            raise ConfigurationChanged(odd.what) from odd  # those before it stand
         function = _BY_WORD[expected.function]
+        if not now.autorange:
+            span = now.range
+        elif span is None:  # autorange goes up to its highest one first
+            span = max(function.by_range())
         if changed := expected.differences(now):
             self._throw_away(
                 ctx,
@@ -466,15 +479,15 @@ class HP3478A(Multimeter):
                 ctx,
                 index,
                 "The meter measured its rear terminals, which have none for current.",
-                "have the user press the Front/Rear switch so that it's out, for the front"
-                " terminals, then call again",
+                "have the user switch the circuit off, leave only the leads on A and INPUT LO,"
+                " and press the Front/Rear switch so that it's out, then call again",
             )
         extended = function.word == "extended_ohms"  # none of the shared words
         reading = HPReading(
             display="primary",
             function="ohms_2w" if extended else function.word,
             unit=function.unit,
-            range=now.range,
+            range=span,
             value=value,
             validity="overload" if value is None else "ok",
             read_at=read_at,
@@ -549,14 +562,14 @@ class HP3478A(Multimeter):
             to["autozero"] = args.autozero
         return codes, asked, now.model_copy(update=to)
 
-    def _run_again(self, ctx: SequenceContext) -> bool:
-        """Let the meter measure by itself again, whatever went wrong."""
-        sent = False
-        with suppress(TransportError), ctx.cleanup():
+    def _run_again(self, ctx: SequenceContext) -> None:
+        """Let the meter measure by itself again, whatever went wrong. A code can get lost
+        without a word, so it's asked whether it does."""
+        runs = False
+        with suppress(TransportError, ToolError), ctx.cleanup():
             ctx.send_codes(["code.t1"])
-            sent = True
-        ctx.note(AGAIN if sent else IN_HOLD)
-        return sent
+            runs = self._ask(ctx).settings.trigger == "internal"
+        ctx.note(AGAIN if runs else IN_HOLD)
 
     def _measure(
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
@@ -564,7 +577,6 @@ class HP3478A(Multimeter):
         with ctx.report_writes_on_error(), self.changing(ctx):
             before = self._ask(ctx).settings
             codes, asked, wanted = self._wanted(ctx, before, args)
-            runs = False
             try:
                 ctx.send_codes([f"code.{code.lower()}" for code in codes])
                 # untested: hp3478a-b-in-hold
@@ -578,8 +590,8 @@ class HP3478A(Multimeter):
                     taken = dict(self._take(ctx, args.count, wanted, wall))
             finally:
                 if ctx.wrote:
-                    runs = self._run_again(ctx)
-        if "autorange" in wrong:
+                    self._run_again(ctx)
+        if {"function", "autorange"} & {*wrong}:  # a code means another range there
             asked.pop("range", None)
         after = self._last
         assert after is not None
@@ -590,7 +602,7 @@ class HP3478A(Multimeter):
             ],
             stopped=stopped,
             before=before,
-            after=after.model_copy(update={"trigger": "internal"}) if runs else after,
+            after=after,
         )
 
     # The tools
@@ -606,8 +618,9 @@ class HP3478A(Multimeter):
         circuit off and discharge it first: the meter sends up to 1 mA through it, and has up
         to 6.5 V with nothing connected.
         Current goes through the A terminal at the front, in series: at most 3 A, from a source
-        of less than 250 V, behind a 3 A fuse. A probably conducts to LO in every function,
-        so a lead there would short a voltage: take it out before you measure one.
+        of less than 250 V, behind a 3 A fuse. Have the circuit switched off first, and every
+        lead but those on A and INPUT LO taken off. A probably conducts to LO in every
+        function, so a lead there would short a voltage: take it out before you measure one.
         This overwrites what the user set at the panel. If a setting didn't take, stopped says
         so and nothing is read. Nobody should use the panel during the call: a reading during
         which a setting changed isn't given. Afterwards the meter measures by itself in these

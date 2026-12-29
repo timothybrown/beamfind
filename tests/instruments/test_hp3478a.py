@@ -26,7 +26,7 @@ link = "{LINK}"
 gateway_serial = "{SERIAL}"
 unconfirmed = true
 wiring_date = 2026-12-29
-wiring = {{ volts = "supply CH1", current = "nothing" }}
+wiring = {{ volts = "supply CH1", current = "nothing", vm_comp = "nothing" }}
 """
 
 
@@ -137,7 +137,7 @@ async def test_an_order_is_read_back_and_gives_its_unit(
             return
         order = [b"B\n", f"T4{codes}\n".encode(), b"B\n"]
         taken = [b"T3\n", b"B\n"] if value else []
-        assert b.meter.written == [*order, *taken, b"T1\n"], text(result)
+        assert b.meter.written == [*order, *taken, b"T1\n", b"B\n"], text(result)
         said = result.structured_content
         got = [(r["value"], r["unit"], r["range"]) for r in said["readings"]]
         assert got == ([(value, unit, span)] if value else [])
@@ -154,7 +154,8 @@ async def test_an_order_is_read_back_and_gives_its_unit(
             b.meter.loses = {lost.encode()}
             said = (await b.call("measure", **asked)).structured_content
             assert said["readings"] == [] and " and not " in said["stopped"], lost
-        assert b.meter.written[-1] == b"T1\n"
+            if lost[0] in "FR":  # a range code means another range in another function
+                assert "range" not in " ".join(said["sent"]), lost
 
 
 CHANGED = "settings changed during the measurement: "
@@ -207,6 +208,15 @@ EVENTS = [
     (at(b"T3\n", 2, sees(25.0)), "measure", VOLTS, [1.23456, 25.0, 25.0], ""),
     (at(None, 4, sees(2.5)), "read", {}, [2.5] * 3, ""),  # after the dropped one
     (at(b"B\n", 3, press("F2")), "read", {}, [1.23456], f"{CHANGED}function"),
+    (
+        at(b"B\n", 3, has(range=1)),
+        "read",
+        {},
+        [1.23456] * 3,
+        "",
+    ),  # already the next one's
+    (at(b"B\n", 3, has(loses={b"B"})), "read", {}, [1.23456], "isn't the status of a"),
+    (has(loses={b"T1"}), "measure", ON_3_V, [1.23456] * 3, "may wait in hold"),
     (press("T2"), "read", {}, None, "LOCAL, then INT TRIG"),
     # What the meter says of a reading
     (sees(-9.0), "measure", ON_3_V | {"digits": 5.5}, OVER * 3, "overload"),
@@ -233,8 +243,8 @@ async def test_no_reading_is_old_or_in_other_settings_and_each_says_what_it_shou
         event(b.meter)
         result = await b.call(tool, count=3, **asked)
         assert says in text(result) and result.is_error is (values is None)
-        assert tool == "read" or b.meter.written[-1] == b"T1\n"
-        b.meter.before = lambda message: None
+        assert tool == "read" or b.meter.written[-2:] == [b"T1\n", b"B\n"]
+        b.meter.before, b.meter.loses = lambda message: None, set()
         if tool == "read":
             assert {*b.meter.written} == {b"B\n"}
         kept = (await b.call("status")).structured_content["last_reading"]
@@ -243,4 +253,11 @@ async def test_no_reading_is_old_or_in_other_settings_and_each_says_what_it_shou
             return
         said = result.structured_content
         assert [r["value"] for r in said["readings"]] == values
+        for r in said["readings"]:
+            assert r["range"] == (
+                0.3 if r["unit"] == "A" else 30 if (r["value"] or 0) > 3 else 3
+            )
+        if tool == "measure":
+            held = "may wait in hold" in says
+            assert said["after"]["trigger"] == ("hold" if held else "internal")
         assert kept == said["readings"][-1] and said["partial"] is (len(values) < 3)
