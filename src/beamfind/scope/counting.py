@@ -95,6 +95,7 @@ from beamfind.scope.driver import (
 from beamfind.scope.kept import SetupInfo, SetupScope
 from beamfind.scope.setups import SetupRecord
 from beamfind.scope.types import (
+    IN_UNIT,
     DigitalSamples,
     LearnCheck,
     Line,
@@ -1329,11 +1330,13 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
     has no volts either. Unread values stay unknown."""
     flat: dict[str, object] = {}
     inputs = status.inputs()
-    amps = {ch for ch, s in inputs.items() if getattr(s, "unit", None) == "A"}
+    units = {ch: getattr(settings, "unit", None) for ch, settings in inputs.items()}
+    amps = {ch for ch, unit in units.items() if unit not in (None, "V")}
     for ch, settings in inputs.items():
         for name, value in shown(settings).items():
-            volts = name in ("volts_per_div", "offset_v", "probe_ratio")
-            none = ch in amps and volts and value is None
+            # Each of these is there in volts or in another unit.
+            none = units[ch] is not None and name in IN_UNIT and value is None
+            none &= (name in ("scale_per_div", "offset")) is (ch not in amps)
             flat[f"{ch}.{name}"] = DOESNT_APPLY if none else value
     for name, part in (
         ("timebase", status.timebase),
@@ -1354,6 +1357,8 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
             and status.trigger.level_v is None
         ):
             flat["trigger.level_v"] = DOESNT_APPLY
+    for f in ("level", "level_unit"):
+        flat.setdefault(f"trigger.{f}", DOESNT_APPLY)
     if status.digital is not None:
         kind = status.trigger.type
         if kind not in ("pattern", "state"):

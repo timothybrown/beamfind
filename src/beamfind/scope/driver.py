@@ -102,6 +102,7 @@ from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import ConfigureOut
 from beamfind.scope.setups import SETUP_SEQUENCE_S
 from beamfind.scope.types import (
+    IN_UNIT,
     TRIGGER_STATES,
     AcquisitionChange,
     AcquisitionSettings,
@@ -127,6 +128,7 @@ from beamfind.scope.types import (
     TriggerSettings,
     TriggerState,
     UnitChannel,
+    UnitTrigger,
 )
 from beamfind.scope.watch import ArmView
 from beamfind.scope.waveform import Waveform, signed_rails, validity
@@ -521,6 +523,10 @@ class DigitalScope(ScopeDriver):
         """Write only the fields ``change`` gives, then return the settings read
         back (the scope rounds and clamps)."""
 
+    def channel_unit(self, ctx: SequenceContext, ch: str) -> str | None:
+        """What ``ch``'s numbers are in. None: not read."""
+        return "V"
+
     def scale_for_offset(self, rendered: str) -> Fraction:
         """Tip V/div for offset preflight after any known scale truncation."""
         return Fraction(rendered)
@@ -909,6 +915,8 @@ class DigitalScope(ScopeDriver):
         settings["rails"] = list(meaning.clipped)
         settings["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
         # Over what the channel is set to now: these are the record's.
+        if settings.get("unit", meaning.unit) != meaning.unit:
+            settings |= dict.fromkeys(settings.keys() & IN_UNIT)
         if meaning.unit != "V" or "unit" in settings:
             settings["unit"] = meaning.unit
         if meaning.inverted is not None or "inverted" in settings:
@@ -1021,6 +1029,7 @@ _SCOPE_HOOKS = frozenset(
     {
         *DigitalScope.__abstractmethods__,
         *RECORD_HOOKS,
+        "channel_unit",
         "level_channel",
         "require_probe_ratio",
         "scale_for_offset",
@@ -1049,7 +1058,7 @@ class ScopeStatus(ToolResult):
         None, exclude_if=lambda value: value is None
     )
     timebase: Timebase | PlacedTimebase
-    trigger: TriggerSettings | HeldTrigger | LogicSettings
+    trigger: TriggerSettings | UnitTrigger | HeldTrigger | LogicSettings
     acquisition: AcquisitionSettings
     last_capture_id: str | None
     saved_setup_id: str | None

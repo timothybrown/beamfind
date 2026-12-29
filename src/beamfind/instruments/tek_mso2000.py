@@ -88,7 +88,6 @@ from beamfind.instruments._tek_scope import (
     _SET_TRIGGER_MODE,
     _SLOPES,
     _TRIGGER_MODES,
-    INVERTED,
     SENTINELS,
     TekScope,
     _clean_text,
@@ -132,6 +131,7 @@ from beamfind.scope.types import (
     TimebaseChange,
     TriggerSettings,
     UnitChannel,
+    UnitTrigger,
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.sim.tek_mso2000 import simulator as _simulator
@@ -479,17 +479,15 @@ class TekMSO2000Family(TekScope):
         step = Decimal(1).scaleb(scale.adjusted() - 2)
         return Fraction(scale.quantize(step, rounding=ROUND_DOWN))
 
-    def _unit(self, ctx: SequenceContext, n: int) -> str | None:
-        """What channel ``n``'s numbers are in (Prog 2-110). The scope takes "Volts" too."""
-        unit = _unquoted(self._q(ctx, "channel.unit", n))
+    def channel_unit(self, ctx: SequenceContext, ch: str) -> str | None:
+        """Prog 2-110. The scope takes "Volts" too."""
+        unit = _unquoted(self._q(ctx, "channel.unit", self._channel(ctx, ch)))
         return "V" if unit and unit.upper() in ("V", "VOLTS") else unit
 
     def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
-        if inverted := _switch(self._q(ctx, "channel.invert", n)):
-            ctx.note(INVERTED.format(ch=f"CH{n}"), once=True)
         return {
-            "inverted": inverted,
-            "unit": self._unit(ctx, n),
+            "inverted": _switch(self._q(ctx, "channel.invert", n)),
+            "unit": self.channel_unit(ctx, f"CH{n}"),
             "probe_type": _unquoted(self._q(ctx, "channel.probe_type", n)),
             "bandwidth_limit": self._bandwidth(
                 ctx, self._q(ctx, "channel.bandwidth", n)
@@ -726,25 +724,25 @@ class TekMSO2000Family(TekScope):
         if verify is not None:
             self._verify_logic("type", kind, "logic", reply=type_reply)
         source = slope = level = bounds = None
+        unit: str | None = "V"
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source != "line":
                 level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
                 if source.startswith("CH"):
-                    unit = self._unit(ctx, self._channel(ctx, source))
-                    if unit not in (None, "V") and level is not None:
-                        ctx.note(f"The trigger level is {level:g} {unit}.", once=True)
-                    if unit != "V":
-                        level = bounds = None
+                    unit = self.channel_unit(ctx, source)
         holdoff_reply = ctx.query("trigger.holdoff")
         holdoff = _setting_number(holdoff_reply)
-        trigger = TriggerSettings(
+        settings, at = TriggerSettings, {"level_v": level}
+        if unit != "V":
+            settings, at = UnitTrigger, {"level": level, "level_unit": unit}
+        trigger = settings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
             source=source,
             slope=slope,
-            level_v=level,
+            **at,
             level_bounds=bounds,
             # Prog 2-315.
             holdoff_s=holdoff
@@ -1446,7 +1444,7 @@ class TekMSO2000Family(TekScope):
         targets = dict(check.targets)
         sent = []
         for ch, channel in after.channels.items():
-            saved, read = targets.get(f":{ch}:OFFS"), channel.offset_v
+            saved, (_, read, _) = targets.get(f":{ch}:OFFS"), channel.numbers
             if saved is None or read is None:
                 continue
             if _reads_as(saved, read, channel.reported_offset):
@@ -1503,31 +1501,28 @@ class TekMSO2000Family(TekScope):
             ratio = channel.exact_probe_ratio
             gain = None if ratio is None else float(1 / ratio)
             compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain, channel.reported_gain)
-            if getattr(channel, "unit", None) not in (None, "V"):
-                continue  # the status leaves the rest out, and gives it in a note
+            scale, offset, unit = channel.numbers
+            unit = "" if unit is None else f" {unit}"
             compare(
-                f":{ch}:OFFS",
-                f"{ch} offset",
-                channel.offset_v,
-                channel.reported_offset,
-                " V",
+                f":{ch}:OFFS", f"{ch} offset", offset, channel.reported_offset, unit
             )
             compare(
                 f":{ch}:SCA",
                 f"{ch} scale",
-                channel.volts_per_div,
+                scale,
                 channel.reported_scale,
-                " V/div",
+                f"{unit}/div",
             )
             path = f":TRIG:A:LEV:{ch}"
             if path in targets:
                 if after.trigger.source == ch:
-                    level, bounds = after.trigger.level_v, after.trigger.reported_level
+                    level, _ = after.trigger.reading
+                    bounds = after.trigger.reported_level
                 else:
                     level, bounds = _read_setting(
                         self._q(ctx, "trigger.level", self._channel(ctx, ch))
                     )
-                compare(path, f"{ch} trigger level", level, bounds, " V")
+                compare(path, f"{ch} trigger level", level, bounds, unit)
         # A restore keeps a state trigger's clock (bench, 2026-12-22), though the
         # setup sets the clock line's input after it. Warn only if the clock reads
         # back different: the panel can clear it (User p. 68).

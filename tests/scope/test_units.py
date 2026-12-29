@@ -36,27 +36,76 @@ def kept(app, out):
 async def test_amps_are_never_called_volts(bench):
     async with bench() as (client, sim, _tap, app, _clock):
         at_the_panel(sim, SCAle="0.5", YUNits='"A"')
-        out, text = await call(client, "scope_status")
-        ch1 = out.structured_content["channels"]["CH1"]
-        volts = ch1["volts_per_div"], ch1["offset_v"]
-        assert (ch1["unit"], *volts) == ("A", None, None)
-        assert out.structured_content["trigger"]["level_v"] is None
-        assert "CH1 is set to A, not to volts: 0.5 A a division, offset 0 A" in text
-        assert "The trigger level is 0 A" in text
-        change = {"channels": {"CH1": {"offset_v": 0.1}}}
-        out, text = await call(client, "scope_configure", **change)
-        assert out.is_error and "sets an offset in volts alone" in text
+        sim.turn("TRIGger:A:LEVel:CH1", "1.2")
+        out, _ = await call(client, "scope_status")
+        ch1, trigger = (out.structured_content[k] for k in ("channels", "trigger"))
+        ch1 = ch1["CH1"]
+        volts = ch1["volts_per_div"], ch1["offset_v"], ch1["probe_ratio"]
+        assert (ch1["unit"], *volts) == ("A", None, None, None)
+        assert (ch1["scale_per_div"], ch1["offset"]) == (0.5, 0)
+        level = {k: trigger[k] for k in ("level", "level_unit", "level_v")}
+        assert level == {"level": 1.2, "level_unit": "A", "level_v": None}
         out, text = await call(
             client, "scope_capture", channels=["CH1"], if_no_trigger="force"
         )
         mean, settings = kept(app, out)
         assert mean == pytest.approx(1.5, abs=0.05) and settings["unit"] == "A"
         assert "CH1's recording is in amps, not in volts" in text
-        # A setup that was saved in amps comes back without a false warning.
+        record = app.capture_store.get(out.structured_content["capture_id"])
+        assert level.items() <= record.settings["trigger"].items()
+        # The recording stays in amps, whatever the channel is set to by now.
+        sim.turn("CH1:YUNits", '"V"')
+        screen = {"channels": ["CH1"], "record": "on_screen"}
+        out, text = await call(client, "scope_capture", **screen)
+        _, settings = kept(app, out)
+        now = {settings[k] for k in ("volts_per_div", "offset_v", "probe_ratio")}
+        assert (settings["unit"], now) == ("A", {None})
+
+
+async def test_volts_asked_of_a_channel_in_amps_are_refused_before_a_write(bench):
+    """The scope would take them for amps."""
+    async with bench() as (client, sim, tap, _app, _clock):
+        at_the_panel(sim, SCAle="1", YUNits='"A"')
+        ch2 = {"CH2": {"volts_per_div": 0.1}}
+        for change in (
+            {"channels": ch2 | {"CH1": {"volts_per_div": 0.2}}},
+            {"channels": ch2 | {"CH1": {"offset_v": 0.1}}},
+            {"channels": ch2 | {"CH1": {"probe_ratio": 10}}},
+            {"channels": ch2, "trigger": {"level_v": 0.3}},
+            {"channels": ch2, "trigger": {"source": "CH1", "level_v": 0.3}},
+        ):
+            out, text = await call(client, "scope_configure", **change)
+            assert (
+                out.is_error and "CH1 is set to A" in text and "CH1:SCAle 0.5" in text
+            )
+        assert not [
+            w for w in tap.received if w.startswith(("CH", "TRIG")) and " " in w
+        ]
+        # What isn't in volts is set as ever, and so is the scope's own command.
+        sim.turn("TRIGger:A:LEVel:CH1", "3")
+        out, text = await call(
+            client, "scope_configure", channels={"CH1": {"position_div": 4}}
+        )
+        assert "CH1's trigger level changed from 3 A to 0.92 A" in text
+        own = {"instrument": "scope", "command": "CH1:SCAle 0.5"}
+        out, text = await call(client, "command_set", **own)
+        assert not out.is_error and sim.channels["CH1"].scale == 0.5, text
+
+
+async def test_a_restore_tells_the_unit_that_it_left(bench):
+    async with bench() as (client, sim, _tap, _app, _clock):
+        at_the_panel(sim, SCAle="0.5")
         out, _ = await call(client, "scope_setup_snapshot")
         setup = out.structured_content["setup"]["id"]
+        at_the_panel(sim, INVert="ON", YUNits='"A"')
         out, text = await call(client, "scope_setup_restore", setup_id=setup)
-        assert not out.is_error and "Restore warning" not in text
+        said = {c.pop("setting"): c for c in out.structured_content["changed"]}
+        none = "doesn't apply"
+        assert said["CH1.unit"] == {"before": "A", "after": "V"}
+        assert said["CH1.volts_per_div"] == {"before": none, "after": 0.5}
+        assert said["CH1.scale_per_div"] == {"before": 0.5, "after": none}
+        assert said["trigger.level"] == {"before": 0, "after": none}
+        assert "is inverted" not in text and "warning" not in text
 
 
 @pytest.mark.parametrize("record", ["new", "on_screen"])
@@ -79,16 +128,15 @@ async def test_an_inverted_channels_sign_is_said(bench, record):
         assert settings["inverted"] is inverted and text.count(said) == 1
 
 
-@pytest.mark.parametrize(
-    ("reply", "said"),
-    [(b'"W"\n', "CH1 is set to W, not to volts"), (b"?\n", "Couldn't read CH1's unit")],
-)
-async def test_another_unit_or_none_leaves_the_volts_out(bench, reply, said):
+@pytest.mark.parametrize(("reply", "unit"), [(b'"W"\n', "W"), (b"?\n", None)])
+async def test_another_unit_or_none_leaves_the_volts_out(bench, reply, unit):
     async with bench() as (client, sim, tap, _app, _clock):
         at_the_panel(sim)
         tap.rewrite = lambda wire: (lambda _: reply) if wire == "CH1:YUNits?" else None
-        out, text = await call(client, "scope_status")
+        out, _ = await call(client, "scope_status")
         status = out.structured_content
-        assert status["channels"]["CH1"]["volts_per_div"] is None and said in text
-        assert status["trigger"]["level_v"] is None
+        ch1, trigger = status["channels"]["CH1"], status["trigger"]
+        assert (ch1["unit"], ch1["volts_per_div"]) == (unit, None)
+        assert (trigger["level_unit"], trigger["level_v"]) == (unit, None)
+        assert ch1["scale_per_div"] and "scale_per_div" not in status["channels"]["CH2"]
         assert status["channels"]["CH2"]["volts_per_div"] is not None

@@ -21,7 +21,7 @@ from pydantic import (
 
 from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
-from beamfind.scope.base import ImpedanceIn
+from beamfind.scope.base import ImpedanceIn, unchanged
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionMode,
@@ -291,12 +291,6 @@ def check_offset(
     if current is not None:
         # A new ratio cannot establish whether a scale read before that
         # change was possible at the old gain.
-        if (unit := getattr(current, "unit", "V")) not in (None, "V"):
-            raise ToolError(
-                f"{ch} is set to {unit}, and Beamfind sets an offset in volts alone",
-                unit=driver.unit.name,
-                next_step="Set the offset at the scope.",
-            )
         scale = scale or current.volts_per_div
         if current.exact_probe_ratio is None or scale is None:
             missing = "probe ratio" if current.exact_probe_ratio is None else "scale"
@@ -535,12 +529,25 @@ def check_request(
         check_offset(driver, ch, change)
 
 
+def _check_volts(driver: CountingScope, ctx: SequenceContext, ch: str) -> None:
+    """Refuse volts for a channel that would take them for amps."""
+    if (unit := driver.channel_unit(ctx, ch)) not in (None, "V"):
+        raise ToolError(
+            f"{ch} is set to {unit}, and would take volts for {unit}; {unchanged(ctx)}",
+            unit=driver.unit.name,
+            next_step=f"set it at the scope, or in {unit} with the scope's own command and"
+            f' command_set, such as "{ch}:SCAle 0.5"',
+        )
+
+
 def _check_live(
     driver: CountingScope, ctx: SequenceContext, args: ConfigureIn
 ) -> str | None:
     """Check every dependency before writing even the first channel."""
     for ch, change in args.channels.items():
         ratio, scale = change.probe_ratio, change.volts_per_div
+        if (ratio, scale, change.offset_v) != (None, None, None):
+            _check_volts(driver, ctx, ch)
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
         if change.offset_v is not None and (ratio is None or scale is None):
@@ -548,6 +555,8 @@ def _check_live(
     source = args.trigger.source
     if args.trigger.level_v is not None and source is None:
         source = driver.level_channel(ctx)
+    if args.trigger.level_v is not None and source.startswith("CH"):
+        _check_volts(driver, ctx, source)
     return source
 
 
@@ -602,16 +611,17 @@ def apply_changes(
                 f"{ch}'s volts per division: {now}. At 50 ohms the scope lowers a larger scale"
                 " by itself, and it stays there."
             )
-    if before is not None and before.source in moved and before.level_v is not None:
-        level = driver.trigger_get(ctx).level_v
-        name, was = f"{before.source}'s trigger level", f"{before.level_v:g} V"
+    old, unit = before.reading if before is not None else (None, "")
+    if before is not None and before.source in moved and old is not None:
+        level, _ = driver.trigger_get(ctx).reading
+        name, was = f"{before.source}'s trigger level", f"{old:g} {unit}"
         if level is None:
             result.notes.append(
                 f"{name} was {was}, and couldn't be read after these settings."
             )
-        elif level != before.level_v:
+        elif level != old:
             result.notes.append(
-                f"{name} changed from {was} to {level:g} V with these settings. The"
+                f"{name} changed from {was} to {level:g} {unit} with these settings. The"
                 " scope rounds it and keeps it on the screen."
             )
 
@@ -678,10 +688,10 @@ def apply_changes(
             before is not None
             and read.source in moved
             and read.source != before.source
-            and read.level_v is not None
+            and (now := read.reading)[0] is not None
         ):
             result.notes.append(
-                f"{read.source}'s trigger level is {read.level_v:g} V after the move."
+                f"{read.source}'s trigger level is {now[0]:g} {now[1]} after the move."
             )
         if level_pod:
             result.notes.append(

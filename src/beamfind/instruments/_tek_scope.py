@@ -577,20 +577,6 @@ class TekScope(CountingScope):
                 limit = self.capabilities.offset_limit(None)
                 if limit is None or smallest * gain_bounds[0] > limit:
                     offset = None
-        rest = self._channel_rest(ctx, n)
-        if (unit := rest.get("unit", "V")) != "V":  # "V" too if the family doesn't ask
-            numbers = ", offset ".join(
-                "not read" if value is None else f"{value:g} {unit}{per}"
-                for value, per in ((scale, " a division"), (offset, ""))
-            )
-            ctx.note(
-                f"Couldn't read {ch}'s unit, so its scale, offset and trigger level are"
-                " left out."
-                if unit is None
-                else f"{ch} is set to {unit}, not to volts: {numbers}.",
-                once=True,
-            )
-            scale = offset = scale_bounds = offset_bounds = None
         return self.channel_settings(
             enabled=enabled,
             volts_per_div=scale,
@@ -601,7 +587,7 @@ class TekScope(CountingScope):
             gain_bounds=gain_bounds,
             scale_bounds=scale_bounds,
             offset_bounds=offset_bounds,
-            **rest,
+            **self._channel_rest(ctx, n),
         )
 
     def _probe_set(self, ctx: SequenceContext, n: int, ratio: float) -> None:

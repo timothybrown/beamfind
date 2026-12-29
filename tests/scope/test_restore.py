@@ -1093,6 +1093,7 @@ async def test_restore_reports_edge_applicability_on_each_side(bench, before, af
     [
         ("sent", 1, 1.5, 1),  # bench 2026-12-22
         ("sent", 0.5, 20, 2),  # bench 2026-12-19
+        ("sent in amps", 1, 1.5, 1),
         ("too late", 1, 1.5, 1),
         ("offset unread", 1, 1.5, 1),
         ("scale unread", 1, 1.5, 1),  # so the offset's limit isn't known
@@ -1105,6 +1106,8 @@ async def test_a_clipped_offset_is_sent_once_more_or_warned_of(
     async with bench() as (client, sim, tap, _app, _clock):
         for setting, value in (("PRO:GAIN", gain), ("SCA", 1), ("OFFS", offset)):
             sim.turn(f"CH2:{setting}", str(value))
+        if case == "sent in amps":
+            sim.turn("CH2:YUN", '"A"')
         target = await snapshot(client)
         tap.received.clear()
         if case == "too late":
@@ -1120,7 +1123,7 @@ async def test_a_clipped_offset_is_sent_once_more_or_warned_of(
             return (lambda _: reply) if restoring and text == query else None
 
         tap.rewrite = rewrite
-        sent = (f"CH2:OFFSet {offset:.6E}",) if case == "sent" else ()
+        sent = (f"CH2:OFFSet {offset:.6E}",) if case.startswith("sent") else ()
         out = await restored(client, target, offsets=sent)
         assert sim.channels["CH2"].offset == (offset if sent else clipped)
         notes = [n for n in out["notes"] if "CH2" in n and "offset" in n]
@@ -1147,9 +1150,10 @@ async def test_matching_restore_checks_every_level_without_warning(bench):
             assert after.count(f"TRIGger:A:LEVel:{ch}?") == 1
 
 
-async def test_restore_compares_each_setting_with_the_saved_target(bench):
+@pytest.mark.parametrize("unit", ["V", "A"])
+async def test_restore_compares_each_setting_with_the_saved_target(bench, unit):
     async with bench() as (client, sim, tap, _app, _clock):
-        sim.trigger_source = "CH1"
+        sim.trigger_source, sim.channels["CH1"].unit = "CH1", unit
         target = await snapshot(client)
 
         def changed(cmd):
@@ -1163,8 +1167,8 @@ async def test_restore_compares_each_setting_with_the_saved_target(bench):
         out = await restored(client, target)
         for setting, saved, readback in [
             ("CH1 gain", "1", "0.5"),
-            ("CH1 scale", "0.5 V/div", "2 V/div"),
-            ("CH1 trigger level", "0 V", "0.4 V"),
+            ("CH1 scale", f"0.5 {unit}/div", f"2 {unit}/div"),
+            ("CH1 trigger level", f"0 {unit}", f"0.4 {unit}"),
             ("CH3 trigger level", "1.44 V", "1.2 V"),
         ]:
             [warning] = [n for n in out["notes"] if setting in n]

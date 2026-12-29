@@ -150,6 +150,8 @@ _CHANNEL = {
     "enabled": "flag",
     "volts_per_div": "positive",
     "offset_v": "number",
+    "scale_per_div": "positive",
+    "offset": "number",
     "position_div": "number",
     "coupling": "word",
     "probe_ratio": "positive",
@@ -280,6 +282,15 @@ class ChannelSettings:
     def exact_probe_ratio(self) -> Fraction | None:
         return self._exact_ratio
 
+    @property
+    def numbers(self) -> tuple[float | None, float | None, str | None]:
+        """The scale, the offset and the unit that both are in."""
+        return self.volts_per_div, self.offset_v, "V"
+
+
+# Left out of a result while it's None.
+_IfGiven = Annotated[float | None, Field(exclude_if=lambda value: value is None)]
+
 
 @dataclass(frozen=True)
 class TerminatedChannel(ChannelSettings):
@@ -294,10 +305,30 @@ class TerminatedChannel(ChannelSettings):
 @dataclass(frozen=True)
 class UnitChannel(ChannelSettings):
     """A channel of a scope that says its ``unit``, such as "V" or "A", and whether it's
-    ``inverted``. In another unit than volts, what's named for volts is None."""
+    ``inverted``. In another unit than volts, or one that wasn't read, the scale and the
+    offset are ``scale_per_div`` and ``offset``, and what's named for volts is None."""
 
     inverted: bool | None = None
     unit: str | None = None
+    scale_per_div: _IfGiven = None
+    offset: _IfGiven = None
+
+    def __post_init__(self, *readings: Any) -> None:
+        super().__post_init__(*readings)
+        if self.unit != "V":
+            for volts, own in (
+                ("volts_per_div", "scale_per_div"),
+                ("offset_v", "offset"),
+            ):
+                if (value := getattr(self, volts)) is not None:
+                    object.__setattr__(self, own, value)
+                    object.__setattr__(self, volts, None)
+            object.__setattr__(self, "probe_ratio", None)
+
+    @property
+    def numbers(self) -> tuple[float | None, float | None, str | None]:
+        own = self.scale_per_div, self.offset, self.unit
+        return super().numbers if self.unit == "V" else own
 
 
 @dataclass(frozen=True)
@@ -397,6 +428,10 @@ class PlacedTimebase(Timebase):
     delay_on: Annotated[bool | None, Field(exclude=True)] = None
 
 
+# A channel's settings that count in its unit.
+IN_UNIT = {"volts_per_div", "offset_v", "probe_ratio", "scale_per_div", "offset"}
+
+
 def shown(settings: Any) -> dict[str, Any]:
     """Settings by name, without those that this kind of scope hasn't got. One that
     couldn't be read is there as None."""
@@ -446,6 +481,8 @@ _TRIGGER = {
     "source": "word",
     "slope": "word",
     "level_v": "number",
+    "level": "number",
+    "level_unit": "word",
     "holdoff_s": "duration",
     "holdoff_by": "word",
     "expected_source": "word",
@@ -478,6 +515,24 @@ class TriggerSettings:
     @property
     def reported_level(self) -> Bounds | None:
         return self._level_bounds
+
+    @property
+    def reading(self) -> tuple[float | None, str]:
+        """The level, and its unit in words."""
+        return self.level_v, "V"
+
+
+@dataclass(frozen=True)
+class UnitTrigger(TriggerSettings):
+    """The edge trigger on a channel in another unit than volts, or one that wasn't read.
+    ``level`` is in ``level_unit``, and ``level_v`` is None."""
+
+    level: float | None = None
+    level_unit: str | None = None
+
+    @property
+    def reading(self) -> tuple[float | None, str]:
+        return self.level, self.level_unit or "in a unit that wasn't read"
 
 
 @dataclass(frozen=True)

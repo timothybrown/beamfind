@@ -669,6 +669,8 @@ async def test_the_arm_keeps_the_lines_it_was_asked_for(bench):
         ("fetch", "D9:LABel?", b"?", None),
         ("fetch", "TRIGger:A:EDGE:SLOpe?", b"?", "couldn't read the trigger's slope"),
         ("arm", "TRIGger:A:EDGE:SLOpe?", b"?", None),
+        ("fetch", "CH4:SCAle?", b"2.0", "CH4's scale_per_div changed since the arm"),
+        ("fetch", "CH4:OFFSet?", b"0.1", "CH4's offset changed since the arm"),
     ],
 )
 async def test_a_line_or_trigger_changed_while_armed_refuses_the_fetch(
@@ -678,8 +680,9 @@ async def test_a_line_or_trigger_changed_while_armed_refuses_the_fetch(
     # Neither does a trigger setting that wasn't read at the arm.
     async with bench() as r:
         call = "arm"
+        r.sim.channels["CH4"].unit = "A"
         r.reply(query, reply, when=lambda: call == at)
-        await arm_lines(r, "D0", "D9")
+        await arm_lines(r, "D0", "D9", "CH4")
         call = "fetch"
         await tool(r, "scope_fetch", refusal=refusal)
         assert (WAVE in r.sent) == (refusal is None)
