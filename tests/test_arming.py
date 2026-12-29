@@ -1,5 +1,5 @@
 """Arming (Task 17; Design 9.2): a grant approved once, covering named channels within
-a value envelope for at most 60 minutes."""
+a value envelope for at most 60 minutes, or until its session ends."""
 
 import json
 import math
@@ -11,6 +11,7 @@ from conftest import FakeClock
 from beamfind.arming import MAX_MINUTES, SUPERSEDED, Arming, Grant, Superseded
 from beamfind.config import ChannelLimit
 from beamfind.journal import public_id
+from beamfind.words import UNTIL_SESSION_ENDS
 
 A = "tok-a-6f1c2d"
 B = "tok-b-93e0aa"
@@ -90,6 +91,25 @@ def test_minutes_below_one_or_not_a_number_rejected(arming, minutes):
     with pytest.raises(ValueError):
         arm(arming, minutes=minutes)
     assert arming.active(A) is None
+
+
+@pytest.mark.parametrize("end", ["bench_safe", "the session ends"])
+def test_a_grant_until_the_session_ends_lasts_until_something_ends_it(
+    arming, clock, end
+):
+    grant = arm(arming, minutes=UNTIL_SESSION_ENDS)
+    clock.now += 24 * 3600
+
+    def covers(timer_s):
+        stated = values(5.0, 0.5)
+        return arming.covers(grant.id, A, "supply", 1, stated, timer_s=timer_s)
+
+    assert covers(60_000) is None
+    assert "never allowed under an arming grant" in covers("none")
+    [shown] = arming.snapshot()
+    assert shown["seconds_left"] is None
+    arming.revoke_all(end) if end == "bench_safe" else arming.revoke_session(A)
+    assert covers(60) == NO_GRANT and arming.active(A) is None
 
 
 # The envelope and generations

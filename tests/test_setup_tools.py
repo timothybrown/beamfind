@@ -838,7 +838,8 @@ async def test_restart_refused_when_not_activated(tmp_path):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "busy", ["lease", "its own lease", "grant", "output", "quarantined"]
+    "busy",
+    ["lease", "its own lease", "grant", "its own grant", "output", "quarantined"],
 )
 async def test_restart_refused_while_busy(tmp_path, busy):
     app = from_file(write_bench(tmp_path))
@@ -862,6 +863,9 @@ async def test_restart_refused_while_busy(tmp_path, busy):
         elif busy == "grant":
             await call_as(other, theirs, "bench_arm", ARM, results, "busy")
             reason = f"for {ARM['label']} ({other.public_id})"
+        elif busy == "its own grant":
+            await call_as(me, client, "bench_arm", ARM, results, "busy")
+            reason = f"for {ARM['label']} ({me.public_id})"
         elif busy == "quarantined":
             await quarantine(app, client)
             reason = "supply: health quarantined"
@@ -874,7 +878,8 @@ async def test_restart_refused_while_busy(tmp_path, busy):
         assert refused.is_error
         assert text(refused).startswith("Beamfind can't restart now: ")
         assert reason in text(refused)
-        assert ("bench_release" in text(refused)) == (busy == "its own lease")
+        assert ("bench_release" in text(refused)) == busy.startswith("its own")
+        assert ("end_approval" in text(refused)) == (busy == "its own grant")
         stays_up(app, stop)
 
 

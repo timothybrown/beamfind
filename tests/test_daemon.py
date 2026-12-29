@@ -49,6 +49,7 @@ from beamfind.config import load_bench
 from beamfind.connection import CONTROL_KEY
 from beamfind.effects import Effect
 from beamfind.journal import AUDIT, INTENTS, Journal, JournalError
+from beamfind.words import UNTIL_SESSION_ENDS
 from beamfind.workers import STOPPED_DURING_CALL, Health
 
 pytestmark = pytest.mark.anyio
@@ -1566,7 +1567,8 @@ async def test_idle_sees_a_grant(bench_app, short_socket_path):
     async with serving(app, short_socket_path):
         await settle(app)
         async with client(short_socket_path, "arming") as c:
-            armed = await c.call_tool("bench_arm", ARM)
+            forever = ARM | {"minutes": UNTIL_SESSION_ENDS}
+            armed = await c.call_tool("bench_arm", forever)
             assert not armed.is_error, text(armed)
             answer = await control(short_socket_path, "drain_if_idle")
         assert not app.draining

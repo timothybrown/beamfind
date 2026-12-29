@@ -151,6 +151,7 @@ from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
+from beamfind.words import time_left
 from beamfind.workers import OWN_ITEM_S, Authority, Health
 
 # Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
@@ -919,7 +920,7 @@ def busy_reasons(
     for grant in app.arming.snapshot():
         reasons.append(
             f"arming grant {grant['id']} for {grant['label']} ({grant['session_id']}),"
-            f" {grant['seconds_left']:.0f} s left"
+            f" {time_left(grant['seconds_left'])}"
         )
     for name in sorted(app.workers):
         snapshot = fresh.get(name) if fresh else None

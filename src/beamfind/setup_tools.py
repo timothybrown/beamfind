@@ -3321,14 +3321,16 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     edit stands whatever happens here."""
     app = call.app
     answer: dict[str, Any] = {"restarting": False, "reasons": [CHECK_FAILED]}
-    held: list[str] = []
+    release = ""
     try:
         if app.restart is None:
             answer["reasons"] = [NOT_ACTIVATED]
         else:
             answer = await app.restart(session=call.session, own_call=EDIT_TOOL)
         if not answer["restarting"]:
-            held = await _held_by(app, call.session.public_id, answer["reasons"])
+            me = call.session.public_id
+            if release := await _to_give_back(app, me, answer["reasons"]):
+                release = f" {release}"
     except Exception:
         log.exception("%s: the edit is saved, but its restart check failed", EDIT_TOOL)
     unit = done.unit
@@ -3352,9 +3354,6 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
         f"{unread}"
     )
     done.reasons = answer["reasons"]
-    release = (
-        f" This session holds {', '.join(held)}: call bench_release." if held else ""
-    )
     done.next = (
         "Tell the user what reasons lists, and wait until it has ended."
         f"{release} Then call bench_restart."
@@ -3449,18 +3448,29 @@ async def _bench_restart(call: CallContext, args: NoArgs) -> RestartResult:
 
 
 async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
-    """The refusal listing every reason, and, if one is a lease the caller holds,
-    that bench_release ends it."""
-    held = await _held_by(app, me, reasons)
+    """The refusal listing every reason, and, if one is a lease or a grant of the
+    caller's, how bench_release ends it."""
+    release = await _to_give_back(app, me, reasons)
     return ToolError(
         f"Beamfind can't restart now: {'; '.join(reasons)}",
-        next_step=(
-            f"This session holds {', '.join(held)}. Call bench_release,"
-            " then try bench_restart again."
-            if held
-            else None
-        ),
+        next_step=f"{release} Then try bench_restart again." if release else None,
     )
+
+
+async def _to_give_back(app: App, me: str, reasons: list[str]) -> str:
+    """What bench_release has to end for the caller: its leases and its grant among
+    ``reasons``, or nothing."""
+    said = []
+    if held := await _held_by(app, me, reasons):
+        said.append(f"This session holds {', '.join(held)}: call bench_release.")
+    mine = [g["id"] for g in app.arming.snapshot() if g["session_id"] == me]
+    if any(r.startswith(f"arming grant {i} ") for r in reasons for i in mine):
+        said.append(
+            "This session has an arming grant. Only once its whole test is over, call"
+            " bench_release with end_approval=true, naming any instrument. During a"
+            " test, tell the user before you give it up."
+        )
+    return " ".join(said)
 
 
 async def _held_by(app: App, me: str, reasons: list[str]) -> list[str]:
@@ -3645,7 +3655,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " to turn it on or change it since. The result names each one. Checking"
                 " takes the panel of a load that nobody holds for"
                 " under a second, which can cancel an edit there. Use bench_release to"
-                " give back any instrument this session holds. The service stops and"
+                " give back any instrument this session holds, and with end_approval to"
+                " end its arming grant, but only once its whole test is over: during a"
+                " test, tell the user first. The service stops and"
                 " closes its connections to the instruments. When it starts again,"
                 " it reconnects to each instrument in the bench file, checks its"
                 " identity and applies the file's settings, including approved limits."

@@ -12,7 +12,7 @@ from typing import Any, ClassVar, NoReturn
 import anyio.to_thread
 
 from beamfind.approval_text import checked_text_problem
-from beamfind.arming import LevelRange, outside_limits
+from beamfind.arming import NO_TIMER_UNDER_GRANT, LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.cover import Cover, CoverBook
@@ -122,8 +122,8 @@ TIMER_GONE = ("the timer's deadline passed", "the service timer stopped")
 # The last of a grant's notes: what bounds an armed output's time on, and what its
 # turn-off depends on, kept short.
 GRANT_TIMER_NOTE = (
-    "Each armed turn-on or live change sets a timer due by the grant's"
-    " expiry. Turning off needs Beamfind running, the computer awake and {} connected."
+    "Each armed turn-on or live change sets a timer, due by the grant's expiry if it"
+    " has one. Turning off needs Beamfind running, the computer awake and {} connected."
 )
 
 
@@ -1775,7 +1775,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self, call: CallContext
     ) -> tuple[dict[str, Levels], float] | None:
         """This session's grant on this generator, if one is in force: its ranges
-        and its seconds left."""
+        and its seconds left, infinite with no time limit."""
         arming = getattr(call.app, "arming", None)
         session = call.authority.session
         grant = arming.active(session) if arming is not None and session else None
@@ -1798,13 +1798,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> float | str:
         """The timer a preview proposes: the one asked for, or the default; under
         this session's grant, no longer than its seconds left less a slack, and
-        none when the slack leaves no whole second."""
+        none when the slack leaves no whole second. A grant with no time limit changes
+        nothing."""
         proposed: float | str = (
             self.unit.timer_default_s or DEFAULT_TIMER_S if timer_s is None else timer_s
         )
         if grant is None:
             return proposed
         left = grant[1]
+        if left == math.inf:
+            if proposed == "none":
+                notes.append(NO_TIMER_UNDER_GRANT)
+            return proposed
         cap = math.floor(left - GRANT_SLACK_S)
         if cap < 1:
             unit = self.unit.name

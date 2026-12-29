@@ -654,9 +654,10 @@ class ToolSpec:
     the user approves in Claude Code's prompt each time). It never changes the mark.
     ``targets`` gives the units a call writes, so the server can check their leases.
     ``on_invalid``, if set, runs when the server's argument validation refuses a call
-    (the handler never runs), with the caller's session, and returns a sentence the
-    error ends with: bench_arm's ends the session's earlier grant, since the user
-    approved the call in Claude Code's prompt before the server saw it (ruling R41).
+    (the handler never runs), with the caller's session and the arguments as they came,
+    and returns a sentence the error ends with, or None: bench_arm's ends the session's
+    earlier grant, since the user approved the call in Claude Code's prompt before the
+    server saw it (ruling R41), and bench_release's ends the grant it gives up.
 
     Every tool is one of these, a driver's or built in, so what holds for all of
     them is checked here and nowhere else, its models' schemas included.
@@ -673,7 +674,7 @@ class ToolSpec:
     handler: Callable[[CallContext, BaseModel], Awaitable[ToolResult]]
     unit: str | None
     targets: Callable[[BaseModel], list[str]]
-    on_invalid: Callable[[SessionInfo], str] | None = None
+    on_invalid: Callable[[SessionInfo, dict], str | None] | None = None
     armable: bool = False
 
     def __post_init__(self) -> None:

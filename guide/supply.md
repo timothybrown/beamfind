@@ -36,10 +36,10 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_report` | PASSIVE | Put together the report of a [bench sheet](../bench-sheets/README.md), with the serial numbers and names it knows blanked, and a link to the form on GitHub. Sends nothing |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
-| `bench_release` | CONFIGURE | Give them back, and hand the panel back |
+| `bench_release` | CONFIGURE | Give them back, and hand the panel back. With `end_approval`, also end this session's grant |
 | `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips meters and relay switches |
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed an instrument's local key |
-| `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
+| `bench_arm` | ENERGIZE, marked | Grant an envelope of values until the session ends, or for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
 | `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics for each analog channel (with `preview=true`, the signal's outline too), and its digital lines' statistics, first 16 changes and file paths |
@@ -121,17 +121,17 @@ A grant must cover every enabled channel, those at 0 V too, or the turn-on is re
 
 ```text
 bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
-bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes=30, label="load sweep")
+bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes="until the session ends", label="load sweep")
 supply_configure(channels={"CH1": {"volts": 3.3, "amps": 0.2, "enabled": true}})
 supply_preview_output_on(channels=["CH1"])
 bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.2}}, "timer_s": 600})
 ```
 
-`bench_arm` prompts once. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.
+`bench_arm` prompts once. Give `minutes` a number from 1 to 60 instead if you want the grant to end by itself. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.
 
-`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant and at least 600 seconds must remain on it at commit. A grant never allows `timer_s` set to `"none"`.
+`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant. If it has a time limit, at least 600 seconds must remain on it at commit. A grant never allows `timer_s` set to `"none"`.
 
-**Turning the outputs off, or releasing the supply, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn them on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Verify that every output reads off, then release the supply as above.
+**Turning the outputs off, or releasing the supply, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn them on again without asking. When you've finished, and before you touch the wiring, turn the outputs off and call `bench_release(instruments=["supply"], end_approval=true)`: it ends this session's grant and releases the supply. If another session may have a grant too, or you aren't sure, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop, whoever uses it. Verify that every output reads off.
 
 ## Limitations
 

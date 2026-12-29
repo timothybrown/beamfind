@@ -66,9 +66,9 @@ If CH1 is already on without cover, or you need a different range, use `afg_prev
 
 ## Grant a range for repeated calls
 
-Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview. For `bench_arm`, put that range under `afg` in `envelope` and copy `grant_notes` into `notes`. Check the signed range, load, Trigger Out and timer warning before approving. Preview again under the grant. Use `bench_armed_call` with `afg_output_on` or `afg_set_live` and the preview's arguments. The entire envelope must fit the grant. The timer must fit the time left. Under an active grant the preview sets aside 30 seconds for the intervening calls.
+Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview. For `bench_arm`, put that range under `afg` in `envelope` and copy `grant_notes` into `notes`. Check the signed range, load, Trigger Out and timer warning before approving. Preview again under the grant. Use `bench_armed_call` with `afg_output_on` or `afg_set_live` and the preview's arguments. The entire envelope must fit the grant. If the grant has a time limit, the timer must fit the time left, and the preview sets aside 30 seconds for the intervening calls.
 
-**Turning CH1 off, or releasing the generator, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn it on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Check that CH1 reads off, treat Trigger Out as live, and then release the generator.
+**Turning CH1 off, or releasing the generator, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn it on again without asking. When you've finished, and before you touch the wiring, turn CH1 off and call `bench_release(instruments=["afg"], end_approval=true)`: it ends this session's grant and releases the generator. If another session may have a grant too, or you aren't sure, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop, whoever uses it. Check that CH1 reads off, and treat Trigger Out as live.
 
 ## The generator timer
 

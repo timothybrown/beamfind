@@ -21,7 +21,9 @@ offers, beside each unit's own tools.
   changes only at the unit's next call.
 - **bench_log** (PASSIVE): the newest audit records.
 - **bench_reserve** and **bench_release** (CONFIGURE) go through ``App.lease_call``,
-  off the event loop.
+  off the event loop. A release ends no grant, unless ``end_approval`` asks for it:
+  then the session's own ends first, so it has ended even if the release is refused,
+  by the server's argument validation too (its ``on_invalid``).
 - **bench_reclaim** (ENERGIZE, so the user approves each call in Claude Code's
   prompt, and marked from its first release; Task 32) ends the takeovers the user
   made at units' panels: it saves the change (``LeaseManager.reclaim``; nothing is
@@ -71,6 +73,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from heapq import merge
 from operator import itemgetter
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -84,11 +87,12 @@ from pydantic import (
     GetPydanticSchema,
     StringConstraints,
     Tag,
+    TypeAdapter,
     ValidationError,
     field_validator,
 )
 
-from beamfind.approval_text import checked_text_problem
+from beamfind.approval_text import checked_text_problem, normalize_checked_text
 from beamfind.arming import (
     MAX_MINUTES,
     MIN_MINUTES,
@@ -97,6 +101,7 @@ from beamfind.arming import (
     NO_TIMER_UNDER_GRANT,
     LevelRange,
     Superseded,
+    length_s,
     outside_limits,
 )
 from beamfind.config import ChannelLimit
@@ -125,7 +130,7 @@ from beamfind.leases import (
 )
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
-from beamfind.words import clock_or_date, listed
+from beamfind.words import UNTIL_SESSION_ENDS, clock_or_date, listed
 from beamfind.workers import (
     APPROVED_WAIT_S,
     NO_GRANT,
@@ -315,7 +320,9 @@ class GrantInfo(BaseModel):
     session_id: str = Field(description="The granted session's public ID")
     label: str
     envelope: dict[str, dict[str, GrantBound]]
-    seconds_left: float
+    seconds_left: float | None = Field(
+        description="null when it lasts until the session ends"
+    )
     shown: dict[str, list[str]] = Field(
         default_factory=dict,
         exclude_if=_empty,
@@ -600,6 +607,14 @@ class ReleaseArgs(ToolInput):
     instruments: list[str] = Field(
         min_length=1, description="The instruments to release"
     )
+    end_approval: bool = Field(
+        default=False,
+        description=(
+            "Also give up this session's whole approval from bench_arm, whichever"
+            " instruments are named. Set it when the whole test is over, or before the"
+            " user rewires, not between tests"
+        ),
+    )
 
     @field_validator("instruments")
     @classmethod
@@ -612,6 +627,12 @@ class ReleaseResult(ToolResult):
         description="The instruments this session's lease ended on"
     )
     leases: list[LeaseInfo] = Field(description="Holds still on those instruments")
+    approval_ended: bool = Field(
+        description=(
+            "True if end_approval ended an approval of this session. False if it had"
+            " none in force or end_approval wasn't set. No output was turned off"
+        )
+    )
 
 
 class ReclaimArgs(ToolInput):
@@ -681,17 +702,24 @@ class ArmArgs(ToolInput):
             " For a supply or a load give maximum volts and amps."
         )
     )
-    minutes: float = Field(
-        strict=True,
-        allow_inf_nan=False,
-        description=f"How long it lasts, {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes",
+    minutes: (
+        Annotated[float, Field(strict=True, allow_inf_nan=False)]
+        | Literal[UNTIL_SESSION_ENDS]
+    ) = Field(
+        description=(
+            f'How long it lasts. For a test give "{UNTIL_SESSION_ENDS}", so it doesn\'t'
+            f" run out partway. If the user wants an end, give {MIN_MINUTES:g} to"
+            f" {MAX_MINUTES:g} minutes"
+        ),
     )
     label: Label
     notes: list[str] | None = Field(
         default=None,
         description=(
             "For a generator or a load, copy grant_notes exactly and in order from"
-            " its preview with grant supplied. Omit notes for supplies alone."
+            " its preview with grant supplied. With several instruments, keep each"
+            " one's lines together, the instruments in any order. Omit notes for"
+            " supplies alone."
         ),
     )
 
@@ -703,9 +731,13 @@ class ArmResult(ToolResult):
     generations: dict[str, int] = Field(
         description="The connection number for each instrument when Beamfind identified it"
     )
-    minutes: float
-    seconds_left: float
-    expires_at: float = Field(description="Unix time")
+    minutes: float | Literal[UNTIL_SESSION_ENDS]
+    seconds_left: float | None = Field(
+        description="null when it lasts until the session ends"
+    )
+    expires_at: float | None = Field(
+        description="Unix time, null when it lasts until the session ends"
+    )
     shown: dict[str, list[str]] = Field(
         default_factory=dict,
         exclude_if=_empty,
@@ -1174,7 +1206,42 @@ async def _bench_reserve(call: CallContext, args: ReserveArgs) -> ReserveResult:
     )
 
 
+APPROVAL_ENDED = "This session's approval has ended all the same, if it had one"
+
+
+def _give_up(app: App, session: SessionInfo) -> bool:
+    """End the session's grant for bench_release: whether one was in force."""
+    return app.arming.revoke_session(session.token, "given up with bench_release")
+
+
+def _release_refused(app: App) -> Callable[[SessionInfo, dict], str | None]:
+    """bench_release's ``on_invalid``: a call that gives the approval up does so even
+    if its other arguments are refused."""
+
+    def end_the_approval(session: SessionInfo, arguments: dict) -> str | None:
+        with suppress(ValidationError):  # read as ReleaseArgs reads it
+            if TypeAdapter(bool).validate_python(arguments.get("end_approval", False)):
+                _give_up(app, session)
+                return APPROVAL_ENDED
+        return None
+
+    return end_the_approval
+
+
 async def _bench_release(call: CallContext, args: ReleaseArgs) -> ReleaseResult:
+    # First, so nothing that refuses the release leaves the approval standing.
+    ended = args.end_approval and _give_up(call.app, call.session)
+    try:
+        return await _release(call, args, ended)
+    except Exception as e:
+        if args.end_approval:
+            e.add_note(APPROVAL_ENDED)
+        raise
+
+
+async def _release(
+    call: CallContext, args: ReleaseArgs, approval_ended: bool
+) -> ReleaseResult:
     app = call.app
     assert app.leases is not None
     units = list(args.instruments)
@@ -1195,6 +1262,7 @@ async def _bench_release(call: CallContext, args: ReleaseArgs) -> ReleaseResult:
     return ReleaseResult(
         released=sorted((mine(before) - mine(after)) & set(units)),
         leases=[LeaseInfo.model_validate(e) for e in after if e["unit"] in units],
+        approval_ended=approval_ended,
     )
 
 
@@ -1515,7 +1583,7 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
 def _envelope_problems(
     app: App,
     envelope: dict[str, dict[str, ChannelLimit | LevelRange]],
-    minutes: float,
+    minutes: float | str,
     taken_back: dict[str, dict],
 ) -> list[str]:
     """Everything in the request the bench file doesn't allow, each channel's
@@ -1528,15 +1596,10 @@ def _envelope_problems(
     problems = []
     if not app.arming.counts_sleep:
         problems.append(NO_SLEEP_CLOCK)
-    if not (
-        isinstance(minutes, (int, float))
-        and not isinstance(minutes, bool)
-        and math.isfinite(minutes)
-        and MIN_MINUTES <= minutes <= MAX_MINUTES
-    ):
-        problems.append(
-            f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes, not {minutes!r}"
-        )
+    try:
+        length_s(minutes)
+    except ValueError as e:
+        problems.append(str(e))
     if not envelope:
         problems.append("the envelope must name at least one instrument")
     for unit, channels in envelope.items():
@@ -1617,19 +1680,21 @@ def _notes_problem(
     notes: list[str] | None,
 ) -> str | None:
     """Why ``notes`` aren't the grant's notes, or None. Each instrument's driver
-    gives its lines for its part of the envelope (``grant_notes``), in the order of
-    the instruments' names; the given notes must be exactly those, compared after
-    NFKC with a minus sign read as a hyphen. A grant whose drivers give none needs
-    none, and one that can't use such a grant says why. Run once the envelope has no
-    other problem."""
+    gives its lines for its part of the envelope (``grant_notes``); the given notes must
+    be exactly those, each instrument's together and in their own order, the instruments
+    in any order, compared after NFKC with a minus sign read as a hyphen. A grant whose
+    drivers give none needs none, and one that can't use such a grant says why. Run once
+    the envelope has no other problem."""
     try:
-        expected = [
-            line
-            for unit in sorted(envelope)
-            for line in app.drivers[unit].grant_notes(envelope[unit])
-        ]
+        each = [app.drivers[u].grant_notes(envelope[u]) for u in sorted(envelope)]
     except ToolError as error:
         return error.what.rstrip(".")
+    # The instruments in the order the notes begin them: one they don't begin comes last.
+    given = [normalize_checked_text(line) for line in notes or []]
+    begun = {line: at for at, line in reversed(list(enumerate(given)))}
+    blocks = [lines for lines in each if lines]
+    blocks.sort(key=lambda b: begun.get(normalize_checked_text(b[0]), len(given)))
+    expected = [line for lines in blocks for line in lines]
     mismatch = (
         "Copy grant_notes from the instrument's preview. The user must see these"
         f" lines in this order in the prompt: {json.dumps(expected, ensure_ascii=False)}"
@@ -1668,12 +1733,12 @@ def _taken_back_problem(unit: str, record: dict) -> str:
 ENDED = "this session's earlier grant, if it had one, has ended"
 
 
-def _arm_refused(app: App) -> Callable[[SessionInfo], str]:
+def _arm_refused(app: App) -> Callable[[SessionInfo, dict], str]:
     """bench_arm's ``on_invalid``: the user approved the call in Claude Code's prompt
     before the server's argument validation refused it, so it still ends the
     session's earlier grant (ruling R41)."""
 
-    def end_the_earlier_grant(session: SessionInfo) -> str:
+    def end_the_earlier_grant(session: SessionInfo, arguments: dict) -> str:
         app.arming.revoke_session(session.token)
         return f"Nothing was granted, and {ENDED}"
 
@@ -1827,6 +1892,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     # can't land between the grant and the result that carries its ID. A takeover
     # recorded after the grant ends it in on_taken_back.
     left = grant.expires_monotonic - app.monotonic()
+    seconds_left = None if left == math.inf else left
     # Public fields only: the Grant itself holds the session's token.
     result = ArmResult(
         grant_id=grant.id,
@@ -1834,8 +1900,8 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         envelope=grant.envelope,
         generations=dict(grant.generations),
         minutes=args.minutes,
-        seconds_left=left,
-        expires_at=app.wall() + left,
+        seconds_left=seconds_left,
+        expires_at=None if seconds_left is None else app.wall() + seconds_left,
         shown=grant.shown,
     )
     result.notes[:0] = _connection_notes(app, generations)
@@ -1976,7 +2042,7 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         *,
         always_load: bool = False,
         targets: Callable[[BaseModel], list[str]] = _nothing,
-        on_invalid: Callable[[SessionInfo], str] | None = None,
+        on_invalid: Callable[[SessionInfo, dict], str | None] | None = None,
     ) -> ToolSpec:
         return ToolSpec(
             name=name,
@@ -2056,11 +2122,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             "Release instruments",
             "Give up this session's hold on the named instruments so other sessions can use them."
             " This includes reservations and automatic holds after writes."
-            " Other sessions keep their holds.",
+            " Other sessions keep their holds."
+            " It turns no output off. An approval from bench_arm stays, so release"
+            " freely between tests. When the whole test is over, or before the user"
+            " rewires, set end_approval: it ends this session's whole approval, even"
+            " if the release itself is refused. Another session's approval stays. A"
+            " call already under way can still finish, within the bounds and with the"
+            " timer that the user approved, so check that everything reads off.",
             _bench_release,
             ReleaseArgs,
             ReleaseResult,
             Effect.CONFIGURE,
+            on_invalid=_release_refused(app),
         ),
         spec(
             "bench_reclaim",
@@ -2107,20 +2180,23 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             "Approve repeated output changes without further prompts",
             "Let this session turn on or change supply or generator outputs or a load's input"
             " without asking again."
-            " Approval covers only the channels and limits shown for 1 to 60 minutes."
+            " Approval covers only the channels and limits shown, until the session"
+            " ends or for 1 to 60 minutes. Before a test, ask once for everything it"
+            " will turn on, while the user is there."
             " For a generator, approve the low and high voltages"
             " at the declared load. For a supply or a load, approve maximum volts"
             " and amps. For a generator or a load, copy the grant notes from its"
             " preview. Stay within the bench limits. This session can then use"
             " bench_armed_call within those bounds without another prompt."
-            " At approval the grant allows timer_s up to the number of seconds"
-            " it has left. The grant's time keeps running while the lab"
-            " machine sleeps."
+            ' Each armed call needs a timer_s of its own ("none" is refused). With a'
+            " time limit, the grant allows timer_s up to the number of seconds it has"
+            " left, and its time keeps running while the lab machine sleeps."
             " A new bench_arm ends this session's grant first, even"
             " if refused, unless a load hasn't been identified yet."
-            " The grant also ends on expiry, bench_safe, session end or service"
-            " restart, when a covered instrument reconnects, and when a call or a"
-            " timer finds that one can't be reached or was set aside after a fault."
+            " The grant also ends on expiry, bench_safe, bench_release with"
+            " end_approval, session end or service restart, when a covered instrument"
+            " reconnects, and when a call or a timer finds that one can't be reached or"
+            " was set aside after a fault."
             " Returns the grant ID and expiry.",
             _bench_arm,
             ArmArgs,
@@ -2142,8 +2218,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " requested and the value the supply will hold. For a load the shutoff"
             " settings must fit the grant. One that shut itself off is refused until the"
             " user switches it off and on at its power switch. Beamfind checks the"
-            " grant again before sending the change. At approval timer_s must fit"
-            ' the remaining time ("none" is refused). Returns the tool name,'
+            " grant again before sending the change. timer_s must then fit any time"
+            ' the grant has left ("none" is refused). Returns the tool name,'
             " grant ID and the tool's own result.",
             _bench_armed_call,
             ArmedCallArgs,

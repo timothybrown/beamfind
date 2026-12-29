@@ -440,11 +440,11 @@ def grant_notes(
         f"{name}: its own shutoff can take {trip_time}.",
         f"{name}: current can go higher before then, so limit it at the source.",
         (
-            f"{name}: every turn-on under this grant needs a timer that ends by the"
-            " grant's expiry."
+            f"{name}: every turn-on under this grant needs a timer, which ends by the"
+            " grant's expiry if it has one."
         ),
         (
-            f"{name}: {INPUT} can stay on past expiry if Beamfind fails, the computer"
+            f"{name}: {INPUT} can stay on past its timer if Beamfind fails, the computer"
             " sleeps or USB disconnects."
         ),
     ]
