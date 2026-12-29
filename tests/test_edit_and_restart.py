@@ -36,6 +36,7 @@ SAVED = (
         ("a hold", "supply: held by the tests' sweep"),
         ("its own hold", "supply: held by the tests' sweep"),
         ("a grant", "for a grant for the tests"),
+        ("its own grant", "for a grant for the tests"),
         ("an output on", "supply: CH1 on"),
         ("a timer", "afg CH1's timer is pending until"),
         ("another call", "a supply_status call is in progress"),
@@ -74,6 +75,8 @@ async def test_an_edit_on_a_busy_bench_is_saved_and_says_what_to_finish(
             await call_as(me, client, "bench_reserve", RESERVE, results, busy)
         elif busy == "a grant":
             await call_as(other, theirs, "bench_arm", ARM, results, busy)
+        elif busy == "its own grant":
+            await call_as(me, client, "bench_arm", ARM, results, busy)
         elif busy == "an output on":
             bench.press_on("supply")
         elif busy == "a timer":
@@ -105,7 +108,8 @@ async def test_an_edit_on_a_busy_bench_is_saved_and_says_what_to_finish(
             assert busy != "a hold" or len(done["reasons"]) > 1  # every one of them
             assert "unreached" not in done  # what wasn't checked isn't "none"
             assert "Then call bench_restart" in done["next"]
-            assert ("bench_release" in done["next"]) == (busy == "its own hold")
+            assert ("bench_release" in done["next"]) == busy.startswith("its own")
+            assert ("end_approval" in done["next"]) == (busy == "its own grant")
             assert "supply2" in load_bench(path).units
             waiting = [f"supply2 added (op {done['op_id']})"]
             assert done["waiting_for_restart"] == app.waiting_for_restart == waiting

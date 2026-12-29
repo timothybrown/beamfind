@@ -1398,12 +1398,16 @@ async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(
     assert refused.is_error and "no arming grant in force" in text(refused)
 
 
-@pytest.mark.parametrize("instruments", [["nosuch"], []])
-async def test_a_refused_release_still_gives_the_approval_up(app, session, instruments):
+@pytest.mark.parametrize(
+    "instruments, end_approval", [(["nosuch"], True), ([], True), ([], "true")]
+)
+async def test_a_refused_release_still_gives_the_approval_up(
+    app, session, instruments, end_approval
+):
     other = new_session("session B")
     await open_connection(app, other)
     ask = {"envelope": CH1_GRANT, "minutes": UNTIL_SESSION_ENDS, "label": "a test"}
-    release = {"instruments": instruments, "end_approval": True}
+    release = {"instruments": instruments, "end_approval": end_approval}
     results: dict = {}
     async with connected(app, "legacy", session) as c:
         await call_as(other, c, "bench_arm", ask, results, "theirs")

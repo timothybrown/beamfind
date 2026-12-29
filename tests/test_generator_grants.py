@@ -526,7 +526,7 @@ async def test_bench_arm_refuses_a_load_that_changes_under_nfkc(bench, load, cha
     assert app.arming.active(session.token) is None
 
 
-async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
+async def test_bench_arm_needs_the_generator_notes_and_names_them(bench, monkeypatch):
     app, session = bench
     envelope = {"afg": {"CH1": RANGE}}
     for notes in (None, [], NOTES[:2], [NOTES[1], NOTES[0], NOTES[2]], [*NOTES, "x"]):
@@ -555,6 +555,19 @@ async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
     mixed = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
     granted = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
     assert not granted.is_error, text(granted)
+    # With notes from both, either comes first, but each one's lines stay together.
+    more = ["supply: one", "supply: two"]
+    monkeypatch.setattr(app.drivers["supply"], "grant_notes", lambda _: more)
+    for notes, taken in (
+        ([*NOTES, *more], True),
+        ([*more, *NOTES], True),
+        ([more[0], *NOTES, more[1]], False),
+        ([*reversed(more), *NOTES], False),
+        ([*more, *NOTES[:2]], False),
+        (more, False),
+    ):
+        armed = await call(app, session, "bench_arm", arm_args(mixed, notes))
+        assert armed.is_error != taken, notes
 
 
 @pytest.mark.parametrize("after", ["limits", "notices"])

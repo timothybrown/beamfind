@@ -95,6 +95,11 @@ don't send it again. Explain `reasons`, wait, and follow `next`. If no edit aske
 restart, give step 6's warnings, release what this session holds, and call
 `bench_restart` when the bench is idle. If it's refused, explain why and wait.
 
+This session's own approval from `bench_arm` keeps the bench busy too, even if the
+session holds nothing. Once the whole test is over, end it: call `bench_release` with
+`end_approval` set to true, and name any instrument. During a test, tell the user before
+you give it up.
+
 Tell the user about any `unreached` instrument: its outputs may be on. Check
 `bench_status`. In each session, the user types `/mcp`, picks `beamfind` and chooses
 **Reconnect** to see new tools.

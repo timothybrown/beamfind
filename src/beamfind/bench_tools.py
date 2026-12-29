@@ -73,6 +73,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from heapq import merge
 from operator import itemgetter
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -86,11 +87,12 @@ from pydantic import (
     GetPydanticSchema,
     StringConstraints,
     Tag,
+    TypeAdapter,
     ValidationError,
     field_validator,
 )
 
-from beamfind.approval_text import checked_text_problem
+from beamfind.approval_text import checked_text_problem, normalize_checked_text
 from beamfind.arming import (
     MAX_MINUTES,
     MIN_MINUTES,
@@ -715,7 +717,9 @@ class ArmArgs(ToolInput):
         default=None,
         description=(
             "For a generator or a load, copy grant_notes exactly and in order from"
-            " its preview with grant supplied. Omit notes for supplies alone."
+            " its preview with grant supplied. With several instruments, keep each"
+            " one's lines together, the instruments in any order. Omit notes for"
+            " supplies alone."
         ),
     )
 
@@ -1215,10 +1219,11 @@ def _release_refused(app: App) -> Callable[[SessionInfo, dict], str | None]:
     if its other arguments are refused."""
 
     def end_the_approval(session: SessionInfo, arguments: dict) -> str | None:
-        if arguments.get("end_approval") is not True:
-            return None
-        _give_up(app, session)
-        return APPROVAL_ENDED
+        with suppress(ValidationError):  # read as ReleaseArgs reads it
+            if TypeAdapter(bool).validate_python(arguments.get("end_approval", False)):
+                _give_up(app, session)
+                return APPROVAL_ENDED
+        return None
 
     return end_the_approval
 
@@ -1675,19 +1680,21 @@ def _notes_problem(
     notes: list[str] | None,
 ) -> str | None:
     """Why ``notes`` aren't the grant's notes, or None. Each instrument's driver
-    gives its lines for its part of the envelope (``grant_notes``), in the order of
-    the instruments' names; the given notes must be exactly those, compared after
-    NFKC with a minus sign read as a hyphen. A grant whose drivers give none needs
-    none, and one that can't use such a grant says why. Run once the envelope has no
-    other problem."""
+    gives its lines for its part of the envelope (``grant_notes``); the given notes must
+    be exactly those, each instrument's together and in their own order, the instruments
+    in any order, compared after NFKC with a minus sign read as a hyphen. A grant whose
+    drivers give none needs none, and one that can't use such a grant says why. Run once
+    the envelope has no other problem."""
     try:
-        expected = [
-            line
-            for unit in sorted(envelope)
-            for line in app.drivers[unit].grant_notes(envelope[unit])
-        ]
+        each = [app.drivers[u].grant_notes(envelope[u]) for u in sorted(envelope)]
     except ToolError as error:
         return error.what.rstrip(".")
+    # The instruments in the order the notes begin them: one they don't begin comes last.
+    given = [normalize_checked_text(line) for line in notes or []]
+    begun = {line: at for at, line in reversed(list(enumerate(given)))}
+    blocks = [lines for lines in each if lines]
+    blocks.sort(key=lambda b: begun.get(normalize_checked_text(b[0]), len(given)))
+    expected = [line for lines in blocks for line in lines]
     mismatch = (
         "Copy grant_notes from the instrument's preview. The user must see these"
         f" lines in this order in the prompt: {json.dumps(expected, ensure_ascii=False)}"
@@ -2119,7 +2126,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " It turns no output off. An approval from bench_arm stays, so release"
             " freely between tests. When the whole test is over, or before the user"
             " rewires, set end_approval: it ends this session's whole approval, even"
-            " if the release itself is refused. Another session's approval stays.",
+            " if the release itself is refused. Another session's approval stays. A"
+            " call already under way can still finish, within the bounds and with the"
+            " timer that the user approved, so check that everything reads off.",
             _bench_release,
             ReleaseArgs,
             ReleaseResult,
