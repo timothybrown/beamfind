@@ -4,8 +4,7 @@ The manual is the User's Guide (34401-90004, Edition 10). Nobody has checked any
 bench. ``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/hp34401a.txt``) says what is the
 manual's and what's a guess. ``Sim34401A`` sits at a link of ``SimGateway``, behind a
 pretend adapter, and ``SimLine34401A`` at the far end of a ``SimSerialPort``.
-
-``touched`` is what a circuit in the amps jack would have noticed, as in the 34461A's."""
+"""
 
 import math
 import threading
@@ -101,7 +100,6 @@ class Sim34401A:
         self.counted: list[float] = []  # by min-max
         self.errors: deque[str] = deque()
         self.received: list[str] = []
-        self.touched: list[str] = []
         self.garbled: dict[str, str] = {}
         self.late: dict[str, float] = {}
         self._waits = False  # null or dB, for its first reading
@@ -213,8 +211,6 @@ class Sim34401A:
             raise self._refuse(514, "Command allowed only with RS-232")
         if header != "FUNC" and header not in self.settings:
             raise self._refuse(-113, "Undefined header")
-        if self.current or "CURR" in (header[:4], name[:4]):
-            self.touched.append(text)
         if header != "FUNC":
             self._store(header, argument.strip().upper())
         elif name not in self.functions or argument[:1] not in ("'", '"'):
@@ -309,8 +305,6 @@ class Sim34401A:
         return own + (self._delay() if values["TRIG:DEL:AUTO"] else values["TRIG:DEL"])
 
     def _read(self, text: str) -> str:
-        if self.current:
-            self.touched.append(text)
         values = self.values
         if values["TRIG:SOUR"] == "BUS":
             raise self._refuse(-214, "Trigger deadlock")
@@ -438,9 +432,7 @@ class SimLine34401A(Sim34401A):
         if header not in ("SYST:LOC", "SYST:REM"):
             super()._set(header, argument, text)
             return
-        was, self.remote = self.remote, header == "SYST:REM"
-        if self.current and was and not self.remote:  # the panel measures again
-            self.touched.append(text)
+        self.remote = header == "SYST:REM"
 
 
 def sim_adapter(

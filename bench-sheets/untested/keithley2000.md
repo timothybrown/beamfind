@@ -44,9 +44,16 @@
 - **What settles it:** The sheet, step 11.
 - **If it turns out fine:** Take `_TOPS` out, or keep the one that came.
 
+## k2000-current
+
+- **What we do:** Beamfind measures current by the manual's commands and ranges. After each change into, within or out of current the result says that this may have opened the circuit in the AMPS jack. With INPUTS at the rear it takes no reading in current.
+- **What isn't known:** Whether the readings are right, and whether any change opens the circuit. One relay does switch the shunt between the 10 mA range and the others.
+- **What settles it:** The sheet, step 14, for the readings. No step yet for the circuit: that takes a scope on one made for it.
+- **If it turns out fine:** Take out this entry once the readings are confirmed. If no change opens the circuit, take the note off for this meter: `_send` in `_scpi_meter.py`.
+
 ## k2000-amps-jack
 
-- **What we do:** The status says that a lead in the amps jack probably conducts to the front LO in every function. Beamfind has no command that selects current, and sends nothing but questions while the meter is in current.
+- **What we do:** The status says that a lead in the amps jack probably conducts to the front LO in every function, and the page asks for the lead to come out before you measure voltage.
 - **What isn't known:** Whether that's so. It comes from a circuit diagram that owners drew. Keithley's own book has none.
 - **What settles it:** The sheet, step 15.
 - **If it turns out fine:** Take "probably" out of `jack_conducts`.

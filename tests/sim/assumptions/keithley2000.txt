@@ -54,8 +54,10 @@ channels gives -241 and no answer. With a channel closed, 4-wire ohms closes its
 Not yet settled on the bench.
 untested: k2000-card-partner
 
-Amps jack: guess: anything that chooses or leaves a current function, or sets anything in one,
-disturbs the circuit in the jack. Not yet settled on the bench.
+Amps jack: it works only with INPUTS at the front (p. 2-22), and guess: at the rear a reading in
+current is 0. What a change does to the circuit in the jack isn't simulated. Not yet settled on
+the bench.
+untested: k2000-current
 
 Remote: every message over GPIB puts the meter in remote, and only the LOCAL key gives the panel
 back (p. 4-18), with every setting as it was (guess). Not yet settled on the bench.

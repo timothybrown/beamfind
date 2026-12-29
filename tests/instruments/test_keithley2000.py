@@ -1,6 +1,6 @@
 """Keithley's 2000, whose driver was written from its manual, over its simulator, behind a
-pretend adapter or on a serial line. The guard that keeps it out of current is the 34461A's
-too, and tested there."""
+pretend adapter or on a serial line. The guard against a function that can't be read is the
+34461A's too, and tested there."""
 
 from types import SimpleNamespace
 
@@ -98,6 +98,8 @@ def test_which_names_and_lines_it_takes():
     [
         ("dc_volts", "VOLT:DC", 1000, 10, "V DC"),
         ("ac_volts", "VOLT:AC", 750, None, "V AC"),
+        ("dc_current", "CURR:DC", 1, 10, "A DC"),
+        ("ac_current", "CURR:AC", 1, None, "A AC"),
         ("ohms_2w", "RES", 1e4, 0.01, "ohm"),
         ("ohms_4w", "FRES", 1e8, 0.1, "ohm"),
         ("frequency", "FREQ", None, None, "Hz"),
@@ -111,7 +113,11 @@ async def test_each_function_is_the_one_asked_for(
     """With a range and a speed of its own, and nothing else set."""
     async with rig_for(tmp_path) as rig:
         sim = rig.sim
-        sim.signal[name], before, sim.rear = 0.5, dict(sim.values), nplc is None
+        sim.signal[name], before, sim.rear = (
+            0.5,
+            dict(sim.values),
+            unit in ("V AC", "Hz"),
+        )
         asked = {"range": limit, "nplc": nplc}
         asked = {k: v for k, v in asked.items() if v is not None}
         done = await configure(rig, function=function, **asked)
@@ -132,6 +138,9 @@ async def test_each_function_is_the_one_asked_for(
         if function == "frequency":
             await rig.set("FREQ:APER 0.5")
             assert sim.values["FREQ:APER"] == 0.5
+        if function == "ac_current":
+            with pytest.raises(ToolError, match="can be auto, 1 or 3. No setting"):
+                await configure(rig, range=0.1)
         if limit:
             auto = await configure(rig, range="auto")
             assert auto.stopped is None and sim.values[f"{name}:RANG:AUTO"]
@@ -150,6 +159,8 @@ async def test_each_function_is_the_one_asked_for(
         ("VOLT:DC", {"AVER:TCON": "REP", "AVER:COUN": 7}),
         ("VOLT:DC", {"AVER:TCON": "?"}),  # not read, and it's the moving one
         ("VOLT:AC", {"DET:BAND": 3.0}),
+        ("CURR:DC", {}),
+        ("CURR:AC", {"DET:BAND": 3.0}),
         ("RES", {"RANG": 1e8, "RANG:AUTO": False}),
         ("FRES", {"AVER:TCON": "REP", "AVER:COUN": 100}),
         ("TEMP", {"NPLC": 10.0}),
@@ -193,8 +204,13 @@ async def test_a_reading_holds_nothing_from_before_the_call(
             "immediate",
         ),
         ({"VOLT_DC_AVER_COUN": 100, "VOLT_DC_NPLC": 10.0}, "too long", "AVERage"),
+        (
+            {"function": "CURR:AC", "CURR_AC_DET_BAND": 3.0, "CURR_AC_AVER_COUN": 30},
+            "too long",
+            "AVERage",
+        ),
         ({"VOLT_DC_AVER_STAT": "?"}, r"the filter \(unknown", "AVERage"),
-        ({"function": "CURR:DC"}, "in DC current", "at the meter"),
+        ({"function": "CURR:DC", "rear": True}, "only at the front", "Front/Rear"),
     ],
 )
 async def test_where_no_new_reading_can_come_none_is_asked_for(
@@ -205,7 +221,8 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         sim = rig.sim
         sim.signal["VOLT:DC"] = 5.0
         rig.clock.sleep(5)
-        sim.panel(**values)
+        sim.rear = values.get("rear", False)
+        sim.panel(**{k: v for k, v in values.items() if k != "rear"})
         assert LOCAL in rig.worker.state.connection_notes
         with pytest.raises(ToolError, match=says) as refused:
             await rig.read()
@@ -335,7 +352,7 @@ async def test_no_relay_moves(tmp_path, state):
         status = await rig.status()
         assert ("Beamfind takes no reading" in notes(status)) is scans
         assert ("has channels closed" in notes(status)) is not scans
-        assert not sim.moved and not sim.touched and sim.function == "VOLT:DC"
+        assert not sim.moved and sim.function == "VOLT:DC"
         # The user ends it, and another function is fine again.
         sim.scan, sim.closed, sim.garbled = "NONE", {11}, {}
         sim.panel(TRIG_SOUR="IMM")

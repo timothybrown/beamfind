@@ -42,8 +42,8 @@ Time: a measurement takes its integration time at 50 Hz, twice that with autozer
 and 217), and four times that for 4-wire ohms (guess), AC its filter's delay, and frequency
 1 s and the gate time (p. 81). Not yet settled on the bench.
 
-Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
-sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
+Amps jack: guess: current is measured the same on either side. What a change does to the
+circuit in the jack isn't simulated. Not yet settled on the bench.
 untested: hp34401a-current
 
 Remote: guess: every message over GPIB puts the meter in remote. SYSTem:LOCal, REMote and

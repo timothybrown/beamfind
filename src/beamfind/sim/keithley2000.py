@@ -6,8 +6,7 @@ manual's and what's a guess. ``Sim2000`` takes its link, its errors and its sett
 simulated 34401A. Unlike that one it measures by itself all the time, and so a reading may
 be older than the question for it.
 
-``moved`` is each command that could work a relay of the scanner card, and ``touched`` what a
-circuit in the amps jack would have noticed."""
+``moved`` is each command that could work a relay of the scanner card."""
 
 import math
 import time
@@ -74,6 +73,7 @@ SETTINGS: dict[str, tuple[Any, tuple]] = {
     **_volts("DC"),
     **_volts("AC"),
     "VOLT:AC:DET:BAND": (30.0, _BANDS),
+    "CURR:AC:DET:BAND": (30.0, _BANDS),
     "UNIT:TEMP": ("C", ("C", "F", "K")),
     "TEMP:TCO:TYPE": ("J", ("J", "K", "T")),
     "DIOD:CURR:RANG": (1e-3, (1e-5, 1e-4, 1e-3)),
@@ -198,6 +198,8 @@ class Sim2000(Sim34401A):
         """What's at the input now, or an overflow (pp. 3-3 and A-2)."""
         function, values = self.function, self.values
         value = self.signal[function]
+        if self.current and self.rear:  # the AMPS jack is at the front (p. 2-22)
+            value = 0.0
         most = {"CONT": 1200.0, "DIOD": 10.0}.get(function, math.inf)
         if function == "DIOD" and values["DIOD:CURR:RANG"] == 1e-3:
             most = 3.0

@@ -583,10 +583,10 @@ found it:
   Beamfind can't read it: ask the user to report that.
 - `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
   **Have the user take every lead out of the AMPS jack,** which probably conducts to the front LO
-  in every function. Put what stays there in `current`.
+  in every function. Put what stays there in `current`. In current it measures only with
+  INPUTS at the front.
 - **The rear TRIGGER LINK connector gives a pulse after each measurement,** and that's the
   `vm_comp`: ask what's connected to it.
-- Beamfind never selects current on it, as with the 34461A.
 - **If it has a scanner card,** its relays are the user's. During a scan Beamfind gives only the
   status, and while a channel is closed it doesn't change the function.
 - Over GPIB the question put the meter in remote, and only its LOCAL key gives the panel back.

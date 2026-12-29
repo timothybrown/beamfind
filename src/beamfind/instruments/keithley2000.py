@@ -1,9 +1,12 @@
 """Keithley's 2000 multimeter behind a network adapter or on a serial cable, from its manual.
 
-The pages are those of the User's Manual (2000-900-01 Rev. F). ``ScpiMultimeter`` keeps it
-out of current: one relay picks the shunt that a circuit in its amps jack runs through
-(p. 2-15 of the Repair Manual, 2000-902-01 Rev. B). The 2010 and the 2015 aren't supported:
-their manuals have more functions and ranges, and the 2015 an output.
+The pages are those of the User's Manual (2000-900-01 Rev. F). The 2010 and the 2015 aren't
+supported: their manuals have more functions and ranges, and the 2015 an output.
+
+**Current goes through the AMPS jack, which works only with INPUTS at the front** (p. 2-22).
+At the rear no reading in current is taken, since it could only be 0. One relay picks the
+shunt that the circuit there runs through (p. 2-15 of the Repair Manual, 2000-902-01 Rev. B),
+so the result of a change in current says that it may have opened the circuit.
 
 **From the factory the meter measures all the time, by itself** (p. 2-14), and so any reading
 may be older than the call. ``READ?`` gives an error then, and maybe an old one (p. 5-5), so
@@ -43,6 +46,7 @@ from beamfind.instruments._scpi_meter import (
     StatusResult,
     _number,
     _switch,
+    amps,
 )
 from beamfind.instruments.base import (
     CallContext,
@@ -124,12 +128,14 @@ class K2000ConfigureArgs(ConfigureArgs):
         default=None,
         description=(
             '"auto", or 0.1, 1, 10, 100 or 1000 V for DC volts, with 750 V as the highest'
-            " for AC volts, or 100 to 1e8 ohms in decades"
+            " for AC volts, 0.01, 0.1, 1 or 3 A for DC current, 1 or 3 A for AC current, or"
+            " 100 to 1e8 ohms in decades"
         ),
     )
     nplc: float | None = Field(
         default=None,
-        description="Power line cycles for DC volts and ohms: 0.01, 0.1, 1 or 10",
+        description="Power line cycles for DC volts, DC current and ohms: 0.01, 0.1, 1 or"
+        " 10",
     )
     trigger: Literal["immediate"] | None = Field(
         default=None,
@@ -181,6 +187,8 @@ class Keithley2000(ScpiMultimeter):
         "FREQ": replace(FUNCTIONS["FREQ"], ranges=None, takes=()),
         "PER": replace(FUNCTIONS["PER"], ranges=None, takes=()),
         "TEMP": FUNCTIONS["TEMP"],
+        # untested: k2000-current
+        **amps((0.01, 0.1, 1.0, 3.0), (1.0, 3.0)),  # pp. A-2 and A-3
     }
     spelled: ClassVar[Mapping[str, str]] = {"VOLT": "VOLT:DC", "CURR": "CURR:DC"}
     resolution: ClassVar[Mapping[float, float | None]] = {  # pp. A-2 and A-3
@@ -347,8 +355,9 @@ class Keithley2000(ScpiMultimeter):
         the delays on p. 3-9."""
         name = now.function
         delay = 0.0 if now.auto_delay else now.delay_s or 0.0
-        if name == "VOLT:AC":
-            lowest = _number(ctx.query("voltage.ac.bandwidth")) or 0
+        if name in ("VOLT:AC", "CURR:AC"):
+            kind = self.functions[name]
+            lowest = _number(ctx.query(f"{kind.ranges}.bandwidth")) or 0
             return delay + (2.0 if lowest < 30 else 0.8 if lowest < 300 else 0.5)
         if name in ("FREQ", "PER"):
             gate = _number(ctx.query(f"{self.functions[name].null}.gate"))
@@ -380,6 +389,11 @@ class Keithley2000(ScpiMultimeter):
 
     def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
         return {"amps_terminals": "3A"}  # the only ones
+
+    def _no_jack(self, now: Settings) -> str | None:
+        if now.terminals == "rear":
+            return "the AMPS jack works only at the front, and INPUTS is at the rear"
+        return None
 
     def _reads_as(self, reply: str, sent: str | float) -> bool:
         if sent == _TOPS[0]:
@@ -562,8 +576,7 @@ class Keithley2000(ScpiMultimeter):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> K2000Status:
         """Read the meter's function, terminals, range, trigger, filter, rel, dB and scan, and
-        show Beamfind's last reading. It works in a current function and during a scan too,
-        and changes nothing.
+        show Beamfind's last reading. It works during a scan too, and changes nothing.
         Like every call over GPIB, it puts the meter in remote until the user presses its
         LOCAL key. It goes on measuring. Over RS-232 the panel stays in use.
         The meter can't say where the leads are. Check the wiring with the user. Null means
@@ -575,13 +588,13 @@ class Keithley2000(ScpiMultimeter):
         """Take one or more readings in the function that the meter is in.
         "fresh" gives one that began after this call. The meter measures all the time, so
         Beamfind first throws away what may be older, also in its filter, which can take
-        some seconds. "settled" (DC volts and ohms only) looks for three readings within
-        three steps of the meter's resolution on one range. "burst" takes count readings,
+        some seconds. "settled" (DC volts, DC current and ohms only) looks for three readings
+        within three steps of the meter's resolution on one range. "burst" takes count readings,
         with statistics. Both use timeout_s within a 60-second call.
         "latest" is refused, since that reading's age isn't known: the status tool has
         Beamfind's last one.
-        In a current function, during a scan, or if the function can't be read, nothing is
-        read. Nor is it if the meter waits for a trigger or hold is on.
+        During a scan, or if the function can't be read, nothing is read. Nor is it if the
+        meter waits for a trigger or hold is on, or in current with INPUTS at the rear.
         Resistance, continuity and diode tests pass up to about 1 mA through the circuit.
         A reading isn't given if the settings changed while it was taken.
         Check validity, partial, reason and notes before using a value."""
@@ -610,11 +623,12 @@ class Keithley2000(ScpiMultimeter):
         Before hazardous voltages, go through the meter's input limits with the user: at
         most 1000 V peak from HI to LO, 750 V RMS in AC, with at most 400 V DC in an AC
         range, and 500 V peak from LO to earth. No range is a permission.
-        A change of function may disturb a circuit on the amps jack, whatever the meter
-        measures. If something is connected there, ask the user first.
-        It never selects current, and refuses every change while the meter is in current or
-        scans. While a channel of a scanner card is closed, it changes no function. The user
-        does those things at the panel.
+        Current goes through the AMPS jack at the front, in series: at most 3 A, from no
+        more than 250 V. A lead left there probably shorts what it touches in every function.
+        A change into, within or out of current can open that circuit. If something is
+        connected there, ask the user first.
+        It refuses every change during a scan. While a channel of a scanner card is closed,
+        it changes no function. The user does those things at the panel.
         Each function keeps its own range, speed, filter and rel. Frequency has a voltage
         range that's never automatic, 10 V from the factory: command_set changes it.
         Check sent, stopped and the settings read back."""

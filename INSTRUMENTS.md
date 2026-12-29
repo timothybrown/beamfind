@@ -337,12 +337,12 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| Keithley 2000 | A USB-serial cable and a straight cable to its RS-232 port | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| Keithley 2000 | A USB-serial cable and a straight cable to its RS-232 port | Volts, amps, ohms, frequency, continuity and diodes, from its manual | — |
 | The same over GPIB | A GPIB adapter | The same | — |
 
 **Not tested yet.** [Its page](guide/keithley-2000.md), and its [bench sheet](bench-sheets/meter-2000.md). We aren't sure yet whether a real one knows the command that asks for a new reading. If it doesn't, a reading ends with an error and gives no number. <!-- untested: k2000-fresh -->
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting goes out and no reading is taken.
+- **Current:** up to 3 A, on the AMPS jack at the front. A change in current can open the circuit there, and the result says so. <!-- untested: k2000-current -->
 - **A lead in the AMPS jack probably conducts to the front LO in every function.** Take it out before you measure voltage. <!-- untested: k2000-amps-jack -->
 - **A fresh reading takes a second or more,** since Beamfind first throws away what's older than the call, also in the meter's filter. <!-- untested: k2000-filter-count -->
 - **Over GPIB only the LOCAL key gives the panel back.** Over RS-232 it stays in use.

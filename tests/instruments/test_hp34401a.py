@@ -423,4 +423,4 @@ async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
         rig.hold, start = "free", len(rig.lines)
         rig.worker.request_hand_back()
         await rig.settle()
-        assert rig.since(start) == [] and sim.remote and sim.touched == []
+        assert rig.since(start) == [] and sim.remote
