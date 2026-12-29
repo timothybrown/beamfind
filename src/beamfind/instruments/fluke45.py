@@ -28,7 +28,8 @@ leaves current. Each such change says so (``noting_current``).
 **Which jack has the lead** shows in the range that comes with a reading in current. In
 autorange a DMM4020 takes one of the ranges of the jack in use (p. 3-14), so ``JACK_CODES``
 tells the 10 A jack from the others. It can't tell the mA jack from no lead. Nothing is sent
-for that. A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
+for that. Right after a change of function it has the top range of the jack, and never one
+that the old function left (bench 2026-12-29). A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
 
 What the tools take and give is in ``_fluke45_types.py``.
 
@@ -139,10 +140,10 @@ LEAVES_INPUT = frozenset(
     {"*ESE", "*OPC", "*SRE", "*TRG", "TRIGGER", "HOLD", "HOLDCLR", "HOLDTHRESH"}
     | {"DBREF", "COMP", "COMPCLR", "COMPHI", "COMPLO"}
 )
-# The range codes of the 10 A jack in DC and AC current (DMM4020 p. 4-22). Lower ones are the
-# mA jack's, and those the meter shows without a lead (bench 2026-12-13, run 3).
-# untested: fluke45-jack-acdc
-JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4)}
+# The range codes of the 10 A jack in current (DMM4020 p. 4-22). Lower ones are the mA jack's,
+# and those the meter shows without a lead (bench 2026-12-13, run 3, and for AC+DC
+# 2026-12-29).
+JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4), "AACDC": (3, 4)}
 
 # The catalog's predicates (``live_predicates``): the profile, and a Touch Hold
 # threshold beyond it.
@@ -2018,7 +2019,7 @@ class Fluke45Family(Multimeter):
         Both modes use timeout_s within a 60-second call.
         In current, a note says if the lead isn't in the jack that the bench file
         names. The number may then be 0 for want of a lead. jack says what the range
-        showed: "not checked" in a fixed range, in AC+DC current and on a Fluke 45.
+        showed: "not checked" in a fixed range and on a Fluke 45.
         Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""
         return await self._passive(

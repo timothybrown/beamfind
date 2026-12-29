@@ -124,7 +124,7 @@ settled on the bench.
 
 Range codes: RANGE takes the codes of the manual's range table (p. 4-22): 1 to 5 in
 volts, 1 to 7 in ohms, 1 to 6 in DC current, and 1 to 4 in AC current and frequency,
-with AC+DC taking its quantity's AC codes (a guess); in current, only those the current
+with AC+DC taking its quantity's AC codes (a guess for volts); in current, only those the current
 jack allows. RANGE fixes the range (RANGE 1, then AUTO? read 0 in run 3), FIXED keeps
 the present one, and AUTO autoranges again. While REL or MIN MAX is on, AUTO is refused
 (p. 4-21), and so is RANGE (a guess). RATE takes S, M or F in either case (p. 4-22),
@@ -326,19 +326,20 @@ jack, RANGE 5 and 6 were refused and RANGE 1 accepted; with neither jack used, R
 was refused and RANGE 1 accepted. In AC current with the lead in the 10 A jack, RANGE 3
 was accepted and RANGE 1 refused, and autorange read 4 just after selection; in the mA
 jack RANGE 3 and 4 were refused, and autorange read 2. A refused range changed nothing.
-An ADC secondary read RANGE2? 5 in the 10 A jack. Settled on the bench (2026-12-13 run
-3).
+An ADC secondary read RANGE2? 5 in the 10 A jack. AC+DC current read 4 and then 3 in the
+10 A jack, and 2 and then 1 in the mA jack and without a lead. DC current, right after volts,
+read 6 and then 5 in the 10 A jack, and without a lead 4, also after volts in range 5.
+Settled on the bench (2026-12-13 run 3 and 2026-12-29).
 
 Current jack guesses: in the 10 A jack the sim accepts DC codes 5 and 6 and AC codes 3
 and 4, and otherwise DC codes 1 to 4 and AC codes 1 and 2, as the manual has it (p.
-3-14), each code the bench didn't try included; AC+DC current follows AC. Autorange
+3-14), each code the bench didn't try included. Autorange
 picks the lowest of those ranges that holds the value, so 2 A (DC 5, AC 3) at small
 currents in the 10 A jack, and the secondary display keeps to the same ranges. Moving
 the lead leaves a fixed range as it is, and readings follow the inputs whatever the
 jack. For the range of a held reading after the lead moves, the sim guesses by reading
 the held sample again through the jack in use now. A new sim has no lead in either jack.
 Not yet settled on the bench.
-untested: fluke45-jack-acdc
 
 mA path: the mA jack's current path is closed only while a display is in a current
 function: leaving the last one with the lead in the mA jack opens it, and entering one

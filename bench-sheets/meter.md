@@ -145,9 +145,9 @@ Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared
 - **If not:** for 0 A, check the clips and the meter's fuse. If a note says that the lead is somewhere else, and it isn't, **Note it**: the check is wrong for this meter.
 
 **14. Without a lead.** Skip this step with a Fluke 45.
-- **Ask:** "Take the black lead off the battery." Wait for a yes. `meter_configure(function="ac_dc_current")`, then `meter_read()` and `meter_status()`. Write down `range` of the primary display. <!-- untested: fluke45-jack-acdc -->
-- **Then ask:** "Take the red lead out of its jack." Wait for a yes, make both calls again, and write down `range` again. Then `meter_configure(function="dc_current")` and `meter_read()`.
-- **Expect, with `10A` declared:** the last reading comes with a note that the lead isn't in the 10 A jack. With `mA` declared there's no note, since Beamfind can't tell that jack from no lead.
+- **Ask:** "Take the black lead off the battery." Wait for a yes. `meter_configure(function="ac_dc_current")`, then `meter_read()`. **Expect:** `jack` says the same as in step 13.
+- **Then ask:** "Take the red lead out of its jack." Wait for a yes, and `meter_read()` again. Then `meter_configure(function="dc_current")` and `meter_read()`.
+- **Expect, with `10A` declared:** the last two readings come with a note that the lead isn't in the 10 A jack. With `mA` declared there's no note, since Beamfind can't tell that jack from no lead.
 - **If not:** **Note it**.
 
 **15. Leave current.** Ask the person to check that the black lead is off the battery, and wait for a yes. `meter_configure(function="dc_volts", range="auto")`

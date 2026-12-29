@@ -1731,6 +1731,7 @@ async def test_a_reading_in_current_says_if_the_lead_is_elsewhere(
     for display, function in (
         ("primary", "dc_current"),
         ("primary", "ac_current"),
+        ("primary", "ac_dc_current"),
         ("secondary", "dc_current"),
     ):
         async with meter_rig(FAMILY, make_sim, tmp_path, unit=unit) as rig:

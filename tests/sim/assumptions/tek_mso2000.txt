@@ -540,5 +540,5 @@ points are turned over, and the trigger still goes by the true signal. A change 
 stopped scope sets the count to 0, and the record keeps the sign it was made with, though
 the screen shows it turned (1017 before and 0 after). Settled on the bench (2026-12-29).
 
-A change of the unit: guess: it sets the count to 0, as Invert does. Not yet settled on the
-bench.
+A change of the unit sets the count to 0, as Invert does (31 before and 0 after). Settled on the
+bench (2026-12-29).
