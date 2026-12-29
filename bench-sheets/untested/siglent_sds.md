@@ -110,6 +110,6 @@
 ## sds2000-bits
 
 - **What we do:** Before each read Beamfind asks a 2000X Plus whether it samples with 8 or 10 bits. At 8 it reads one byte a point, else two. If the scope says that a division has fewer than 256 codes, they're taken for codes of one byte.
-- **What isn't known:** What the scope says beside the points at 8 bits, and whether the volts are right in both. Another program reads it this way.
-- **What settles it:** The sheet, step 26.
+- **What isn't known:** What the scope says beside the points at 8 bits, and whether the volts are right in both. Another program reads it this way. Nor what a recording gives once the bits were changed after it: Beamfind leaves out points that can't have 10 bits, but a signal cut off throughout, or one read at 8 bits that was taken at 10, could pass with wrong or coarse volts. That program's authors say that a stopped scope doesn't take such a change.
+- **What settles it:** The sheet, step 26, and there: does the scope take the change while it's stopped?
 - **If it turns out fine:** Take the sentence off the page.

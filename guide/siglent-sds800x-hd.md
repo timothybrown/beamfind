@@ -45,11 +45,11 @@ Older firmware speaks another language, so Beamfind refuses it and says so. Sigl
 
 ## The 2000X's own generator
 
-**Beamfind doesn't switch it off, and neither does `bench_safe`.** An SDS2000X HD or Plus can have a generator, on the WaveGen connector on its back, with up to ±3 V. Whether it's on, Beamfind can't see. `bench_safe` names it under `cannot_switch`, and `scope_status` under `outputs`. **To stop it, press Wave Gen at the scope and switch Output off.** The key is lit while the output is on. <!-- untested: sds2000-wavegen -->
+**Beamfind doesn't switch it off, and neither does `bench_safe`.** An SDS2000X HD or Plus can have a generator, on the WaveGen connector on its back, with up to ±3 V. Whether it's on, Beamfind can't see. `bench_safe` names it under `cannot_switch`, and `scope_status` under `outputs`. **To stop it, open Wave Gen at the scope and switch its output off.** The key is lit while the output is on. <!-- untested: sds2000-wavegen -->
 
 ## 8 or 10 bits on a 2000X Plus
 
-You choose that at the scope, and Beamfind reads what it's set to. It never changes it, since 10 bits cut the bandwidth to about 100 MHz (data sheet EN01D). Compare the first volts with the screen in each. <!-- untested: sds2000-bits -->
+You choose that at the scope, and Beamfind reads what it's set to. It never changes it, since 10 bits cut the bandwidth to about 100 MHz (data sheet EN01D). **After a change, take a new recording** before you read one: we don't know what an older one gives then. Compare the first volts with the screen in each. <!-- untested: sds2000-bits -->
 
 ## Two settings that Beamfind changes by itself
 
