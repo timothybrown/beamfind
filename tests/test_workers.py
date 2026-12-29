@@ -12,7 +12,7 @@ import logging
 import math
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -2881,6 +2881,9 @@ class MeterDriver(FakeDriver):
 
     def before_direct(self, ctx, parsed) -> None:
         pass
+
+    def around_direct(self, ctx, parsed):
+        return nullcontext()
 
 
 class SpiedSerial(SerialTransport):

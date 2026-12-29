@@ -2,12 +2,12 @@
 
 [How to use this list](README.md). "The sheet" is [meter.md](../meter.md). Our own DMM4020 with firmware 2.5 D2.0 has settled the rest. Nobody has tried a Fluke 8808A or a real Fluke 45.
 
-## fluke45-probe-acdc
+## fluke45-jack-acdc
 
-- **What we do:** Every change into or out of combined AC+DC current asks for approval, also with the lead in the 10 A jack. For DC and AC current alone Beamfind checks the jack instead.
-- **What isn't known:** Whether that check works in AC+DC current: whether the meter takes the 2 A range there only with the lead in the 10 A jack. For DC and AC current our DMM4020 has shown it.
-- **What settles it:** No step yet. It takes `RANGE` in AC+DC current with the lead in each jack in turn.
-- **If it turns out fine:** Give `PROBE_RANGE` a line for it, and let `effects.py` treat it like DC and AC current. Then the page's sentence and what the tools say of it change.
+- **What we do:** In combined AC+DC current Beamfind doesn't say which jack has the lead: `jack` is `not checked`. In DC or AC current alone it goes by the range that comes with a reading.
+- **What isn't known:** Whether the range shows the jack in AC+DC current too: codes 3 and 4 with the lead in the 10 A jack, 1 and 2 otherwise. For DC and AC current our DMM4020 has shown it.
+- **What settles it:** The sheet, step 14.
+- **If it turns out fine:** Give `JACK_CODES` a line for it. Then the page's sentence and what the tools say of it change.
 
 ## fluke45-two-queries
 

@@ -58,7 +58,8 @@ rendered (``catalog.scpi.render``), never the text as typed.
   (``driver.check_limits``: caps installed at connect are never assumed); for
   command_live the commit, which journals the intent before anything energizing is
   sent; ``driver.before_direct`` (the supply forgets the selection it confirmed,
-  which APPLy moves); the command; the instrument's errors; a snapshot again
+  which APPLy moves); the command, inside ``driver.around_direct``; the
+  instrument's errors; a snapshot again
   (``after``); ``end_write``. Every check reads the instrument in the same
   sequence, just before the send. command_live is never armed (``bench_armed_call``
   refuses it), so its commit has no envelope to check. Each direct command's
@@ -835,7 +836,8 @@ def _set_sequence(
             else:
                 ctx.check_cancelled()
             driver.before_direct(ctx, parsed)
-            reply = _direct(ctx, unit, parsed, sent)
+            with driver.around_direct(ctx, parsed):
+                reply = _direct(ctx, unit, parsed, sent)
             errors = driver.collect_errors(ctx)
             after = _after(ctx, driver, parsed, sent)
             if live:

@@ -6,12 +6,12 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** the Tektronix DMM4020, Fluke 8808A and Fluke 45 [listed as supported](../INSTRUMENTS.md#meters), over RS-232.
 
-**What it proves:** Beamfind reads your meter correctly, its settings and readings match the display, and it changes the current path only when you approve. The full sheet also covers a panel you take back, a pulled cable and a power cycle.
+**What it proves:** Beamfind reads your meter correctly, and its settings and readings match the display. The full sheet also covers a small current, a panel you take back, a pulled cable and a power cycle.
 
 | | Parts | Time | Approval prompts |
 |---|---|---|---:|
 | **Short version** | 1 to 3 | About 10 minutes | None |
-| **Full sheet** | 1 to 5 | About 30 minutes | 3 |
+| **Full sheet** | 1 to 5 | About 30 minutes | 1 |
 
 The short version is worth sending by itself. It never measures current.
 
@@ -22,7 +22,7 @@ A meter has no off switch that Beamfind can use, so the leads are your protectio
 - **Take every lead off the meter now,** and take the meter out of any circuit.
 - Never put leads in both current jacks.
 - Never put a current lead straight across a battery or a supply. It is close to a short circuit.
-- Resistance, continuity and diode tests push a small current through whatever the leads touch, **without an approval prompt**. In this sheet they touch only each other or a loose resistor.
+- **No setting of the meter asks for your approval,** current included. Resistance, continuity and diode tests push a small current through whatever the leads touch. In this sheet they touch only each other or a loose resistor.
 
 ## What you need
 
@@ -83,7 +83,6 @@ The first reading after a change of function can take about 5 seconds.
 - **If not:** find out who holds it, and wait.
 
 **5. DC volts.** `meter_configure(function="VDC", autorange=true)`
-- If step 2 showed a current function, don't make this call. Leaving current needs `meter_current_path`, as in step 14.
 - **Expect:** `after` shows `VDC` on the primary display with autorange on, and `stopped` is null.
 - **Ask:** "Does the display show DC volts with autorange? Is there a remote mark on the display?"
 - **If not:** **Note it**.
@@ -126,57 +125,34 @@ The first reading after a change of function can take about 5 seconds.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
 
-## Part 4: the current path and the panel
+## Part 4: current and the panel
 
 Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared` from step 2.
 
 - **`10A` or `mA`:** use exactly that jack.
 - **`none`,** or the wrong jack: skip to step 16. To do these steps another day, change `current_jack` and `wiring_date` with `bench_file_edit`, which has its own prompt, then call `bench_restart`. Claude Code may need `/mcp` afterwards.
-- **A mismatch in `jack.mismatch`:** skip to step 16, and check your leads against the bench file.
 
 **12. Wire a small circuit, with one end open.**
 - **Ask:** "Move the red lead from the volts input to the current jack your bench file names. Leave the black lead in common. Connect battery plus to the resistor, and the other end of the resistor to the red lead. Leave the black lead loose for now. Is there a resistor between the battery and the meter?"
 - **Expect:** a clear yes. The current will be about 15 mA with 100 Ω.
 - **If not:** don't go on until there is.
 
-**13. Enter current. Prompt.** Call `meter_status()` first, and take `jack` and `profile` from it.
-
-```text
-meter_current_path(
-    function="ADC",
-    expect={"primary": "VDC", "secondary": "off"},
-    current_path="enters",
-    jack="<10A or mA>",
-    wiring_mismatch=false,
-    profile="<dmm4020 or fluke45>")
-```
-
-- **Before the call, tell the person what each value means:**
-  - `function`: the meter will measure DC current.
-  - `expect`: what the displays show now. The main one is on DC volts, and the second one is off.
-  - `current_path`: this change starts a current measurement, so it can close a circuit.
-  - `jack`: the current jack that your bench file names.
-  - `wiring_mismatch`: false means Beamfind has no record of a lead in the wrong jack. It doesn't mean Beamfind can see your wiring.
-  - `profile`: which set of commands Beamfind uses for this meter.
-- **Then ask:** "Does the prompt match that? Is the red lead in that jack, and the black lead still loose? Is anything unclear?"
-- **Expect:** `after` shows `ADC` and `stopped` is null. On a DMM4020 or 8808A with `10A` declared, `probe` says `10A`.
-- **Then ask:** "Connect the black lead to battery minus, and tell me when it's on." Wait for a yes. `meter_read(mode="settled", timeout_s=20)`. **Expect:** about 0.015 A.
+**13. Measure it.** `meter_configure(function="ADC", autorange=true)`
+- **Before the call, ask:** "There's no prompt for this one: the meter goes to DC current. Is the red lead in the jack that your bench file names, and the black lead still loose?" Wait for a yes.
+- **Expect:** `after` shows `ADC`, `stopped` is null, and a note says that this may have opened the circuit.
+- **Then ask:** "Connect the black lead to battery minus, and tell me when it's on." Wait for a yes. `meter_read(mode="settled", timeout_s=20)`. **Expect:** about 0.015 A. On a DMM4020 or 8808A `jack` says `10A` for the 10 A jack and `mA or no lead` for the mA jack, and no note speaks of the lead. On a Fluke 45 it says `not checked`.
 - **Ask:** "What does the display show, and in what unit?"
-- **If not:**
-  - 0 A: check the clips and the meter's fuse.
-  - A mismatch from the probe: **Stop**. The lead isn't in the jack that the bench file names.
-  - Anything else: **Note it**.
+- **If not:** for 0 A, check the clips and the meter's fuse. If a note says that the lead is somewhere else, and it isn't, **Note it**: the check is wrong for this meter.
 
-**14. Leave current. Prompt.** Ask the person to take the black lead off the battery first, and wait for a yes. Then the same call as step 13, with `function="VDC"`, `expect={"primary": "ADC", "secondary": "off"}` and `current_path="leaves"`.
-- **Before the call, ask:** "The prompt should say that the meter leaves current measurement. Is that what you see?"
-- **Expect:** `after` shows `VDC` and `stopped` is null.
+**14. Without a lead.** Skip this step with a Fluke 45.
+- **Ask:** "Take the black lead off the battery." Wait for a yes. `meter_configure(function="AACDC")`, then `meter_read()` and `meter_status()`. Write down `range_code` of the primary display. <!-- untested: fluke45-jack-acdc -->
+- **Then ask:** "Take the red lead out of its jack." Wait for a yes, make both calls again, and write down `range_code` again. Then `meter_configure(function="ADC")` and `meter_read()`.
+- **Expect, with `10A` declared:** the last reading comes with a note that the lead isn't in the 10 A jack. With `mA` declared there's no note, since Beamfind can't tell that jack from no lead.
+- **If not:** **Note it**.
+
+**15. Leave current.** Ask the person to check that the black lead is off the battery, and wait for a yes. `meter_configure(function="VDC", autorange=true)`
+- **Expect:** `after` shows `VDC`, `stopped` is null, and the same note as in step 13.
 - **Ask:** "Is the display back on DC volts?"
-- **If not:** **Stop**.
-
-**15. Without a prompt, where that's allowed.** The black lead stays off the battery. `meter_configure(function="ADC")`
-- **Expect, with a DMM4020 or 8808A and `10A` declared:** it works, and `probes` says `10A`. Then `meter_configure(function="VDC")` works too, after another probe.
-- **Expect, with a Fluke 45 or `mA` declared:** **Refused**, naming `meter_current_path`. The meter stays on DC volts.
-- **Ask:** "Which function does the display show now?" It should end on DC volts.
 - **If not:** **Stop**.
 - **Then:** ask the person to take the circuit apart and take every lead off the meter.
 

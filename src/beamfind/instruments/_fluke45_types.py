@@ -8,12 +8,13 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from beamfind.instruments.base import ToolInput
+from beamfind.instruments.base import SUMMARY_MAX, ToolInput
 from beamfind.meter.types import (
     Display,
     MeterModelRow,
     MeterResult,
     Reading,
+    ReadResult,
     WireMode,
     _last_reading,
     _Record,
@@ -24,6 +25,8 @@ FunctionName = Literal[
     "VDC", "VAC", "VACDC", "FREQ", "OHMS", "CONT", "DIODE", "ADC", "AAC", "AACDC"
 ]
 RateName = Literal["S", "M", "F"]
+# Where the range that came with a reading in current shows the lead.
+Lead = Literal["10A", "mA or no lead", "not checked"]
 
 
 class DisplayState(_Record):
@@ -70,9 +73,22 @@ class MeterConfiguration(_Record):
 
 
 class JackStatus(_Record):
-    """Where the bench file has the current lead."""
+    """Where the bench file has the current lead, and where the last reading in current
+    that could show it had it. A lead can move with no trace."""
 
     declared: str | None
+    seen: Lead = Field(
+        default="not checked",
+        description="By the range of a reading in current, in autorange on a DMM4020 or"
+        " 8808A. Beamfind can't tell the mA jack from no lead",
+    )
+    seen_at: float | None = None
+
+    def summary(self) -> str:
+        text = f"Current jack: {self.declared or 'unknown'} in the bench file, "
+        if self.seen_at is None:
+            return text + "not checked."
+        return text + f"last seen: {self.seen}, at Unix time {self.seen_at}."
 
 
 class MeterStatus(MeterResult):
@@ -102,7 +118,7 @@ class MeterStatus(MeterResult):
             f" Profile: {self.profile or 'unknown'}."
             f" Primary: {config.primary.function or 'unknown'}."
             f" Secondary: {secondary or 'unknown'}."
-            f" Declared jack: {self.jack.declared or 'unknown'}."
+            f" {self.jack.summary()}"
         )
         if self.remote_reason:
             message += f" {self.remote_reason}"
@@ -116,6 +132,16 @@ class MeterStatus(MeterResult):
         if self.notice and self.notice not in self.notes:
             message += f" {self.notice}"
         return self._summary(message)
+
+
+class MeterReadResult(ReadResult):
+    """``jack`` is for a reading in current: where its range shows the lead."""
+
+    jack: Lead | None = Field(default=None, exclude_if=lambda seen: seen is None)
+
+    def summary(self) -> str:
+        jack = f"Current jack: {self.jack}. " if self.jack else ""
+        return f"{jack}{super().summary()}"[:SUMMARY_MAX]
 
 
 class ConfigureArgs(ToolInput):

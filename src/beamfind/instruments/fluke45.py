@@ -20,7 +20,15 @@ prompt (F45 p. 5-20).
 ``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
 sends first.
 
-**Current is an ordinary setting,** by ``configure`` and by direct commands.
+**Current is an ordinary setting,** by ``configure`` and by direct commands. The meter's
+current input is in series with a circuit, which a change can open: for about 4 ms as the
+range crosses the relay between 2 mA and 20 mA (bench 2026-12-13), or for good when it
+leaves current. Each such change says so (``noting_current``).
+
+**Which jack has the lead** shows in the range that comes with a reading in current. In
+autorange a DMM4020 takes one of the ranges of the jack in use (p. 3-14), so ``JACK_CODES``
+tells the 10 A jack from the others. It can't tell the mA jack from no lead. Nothing is sent
+for that. A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
 
 What the tools take and give is in ``_fluke45_types.py``.
 
@@ -38,6 +46,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import ClassVar, Literal, get_args
 
@@ -51,7 +60,9 @@ from beamfind.instruments._fluke45_types import (
     DisplayState,
     FunctionName,
     JackStatus,
+    Lead,
     MeterConfiguration,
+    MeterReadResult,
     MeterStatus,
 )
 from beamfind.instruments.base import (
@@ -71,7 +82,6 @@ from beamfind.meter.types import (
     MeterModelRow,
     ReadArgs,
     Reading,
-    ReadResult,
     StatusArgs,
     Validity,
     WireMode,
@@ -120,11 +130,15 @@ FUNCTIONS = frozenset(get_args(FunctionName))
 CURRENT = frozenset({"ADC", "AAC", "AACDC"})
 OFF = "off"
 # The set commands that leave the functions, the range and the rate alone. Every other one
-# depends on what the displays show.
+# depends on what the displays show, and in current it can open the circuit.
 LEAVES_INPUT = frozenset(
     {"*ESE", "*OPC", "*SRE", "*TRG", "TRIGGER", "HOLD", "HOLDCLR", "HOLDTHRESH"}
     | {"DBREF", "COMP", "COMPCLR", "COMPHI", "COMPLO"}
 )
+# The range codes of the 10 A jack in DC and AC current (DMM4020 p. 4-22). Lower ones are the
+# mA jack's, and those the meter shows without a lead (bench 2026-12-13, run 3).
+# untested: fluke45-jack-acdc
+JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4)}
 
 # The catalog's predicates (``live_predicates``): the profile, and a Touch Hold
 # threshold beyond it.
@@ -188,6 +202,9 @@ GONE_STEPS = (
 # What a sequence is, for its start (``Fluke45Family._start``).
 type SequenceKind = Literal["read", "setting", "approved", "hand_back"]
 
+CHECK_JACK = (
+    "Check the leads. If they're right, correct current_jack with bench_file_edit."
+)
 RANGE_TABLE_SENTENCE = (
     "Range names come from the Fluke 45 manual's table, and a meter emulating a"
     " Fluke 45 may number its ranges its own way (p. 5-25)."
@@ -271,7 +288,8 @@ class Fluke45Family(Multimeter):
         " during a call. No meter tool asks for approval. Resistance, continuity and"
         " diode tests pass current through the circuit. A change into, within or out of"
         " current can open it. A lead in a current jack shorts what it touches. Use"
-        " _status before _configure. After a power cycle, check the settings again."
+        " _status before _configure. Stop if a result says that the lead isn't in the"
+        " jack that the bench file names. After a power cycle, check the settings again."
     )
     checked_text = "a DMM4020 on firmware 2.5 D2.0"
     absent_next_step = (
@@ -312,6 +330,10 @@ class Fluke45Family(Multimeter):
         # Only a wire selection that the meter took sets this: no query tells two-wire
         # from four-wire resistance.
         self.wire_mode_as_sent: WireMode | None = None
+        # Where the last reading in current that could show it had the lead, and what
+        # this call's readings showed (None: none in current).
+        self._jack_seen: tuple[Lead, float] | None = None
+        self._jack_now: Lead | None = None
         # The session's state, on the worker's thread (see ``_start``).
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
@@ -339,6 +361,7 @@ class Fluke45Family(Multimeter):
         super().forget()
         self.remembered = MeterConfiguration()
         self.wire_mode_as_sent = None
+        self._jack_seen = None
 
     # Identity
 
@@ -474,6 +497,15 @@ class Fluke45Family(Multimeter):
                     and threshold > FLUKE45_HOLD_MAX
                 )
         return found
+
+    def around_direct(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> AbstractContextManager[None]:
+        """A display that couldn't be read counts as current here: it may be."""
+        name, read = parsed.form.wire.split("{")[0], self._last_read
+        shown = _displays(read or MeterConfiguration())
+        involved = name in CURRENT or shown.current or not shown.known
+        return self.noting_current(ctx, name not in LEAVES_INPUT and bool(involved))
 
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
@@ -1032,6 +1064,10 @@ class Fluke45Family(Multimeter):
             self.wire_mode_as_sent = None
         elif remote == "unknown":
             reason = "The meter cannot report whether it is still in remote."
+        jack = JackStatus(declared=self.unit.current_jack)
+        if self._jack_seen is not None:
+            seen, seen_at = self._jack_seen
+            jack = jack.model_copy(update={"seen": seen, "seen_at": seen_at})
         return MeterStatus(
             model=identity.row.idn_model if identity else None,
             firmware=identity.firmware if identity else None,
@@ -1045,12 +1081,61 @@ class Fluke45Family(Multimeter):
             remote_reason=reason,
             configuration=configuration,
             wire_mode_as_sent=self.wire_mode_as_sent,
-            jack=JackStatus(declared=self.unit.current_jack),
+            jack=jack,
             esr=esr,
             local_key=local_key,
             last_reading=self.last_sample[0] if self.last_sample else None,
             last_secondary=self.last_sample[1] if len(self.last_sample) == 2 else None,
         )
+
+    def _read(
+        self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]
+    ) -> MeterReadResult:
+        self._jack_now = None
+        taken = take_readings(self, ctx, args, wall)
+        return MeterReadResult(**dict(taken), jack=self._jack_now)
+
+    def _see_jack(
+        self,
+        ctx: SequenceContext,
+        state: MeterConfiguration,
+        side: DisplayState,
+        at: float,
+        old: bool,
+    ) -> None:
+        """Which jack has the lead, by the range that came with a new reading in current:
+        after a change of function, the range may be the old one's until then. A fixed
+        range tells nothing, since the lead may have moved after it was set. The
+        secondary has a range of its own only in another function than the primary's,
+        and that's an automatic one (DMM4020 p. 3-9)."""
+        auto = state.primary.autorange or side.function != state.primary.function
+        codes = JACK_CODES.get(side.function or "")
+        code = side.range_code
+        native = ctx.unit.profile == DMM4020_PROFILE and not old
+        if not (native and auto and codes and code and code <= max(codes)):
+            self._jack_now = self._jack_now or "not checked"
+            return
+        self._jack_now = seen = "10A" if code in codes else "mA or no lead"
+        self._jack_seen = seen, at
+        declared = self.unit.current_jack
+        what = None
+        if seen == "10A" and declared != "10A":
+            what = (
+                "The current lead is in the 10 A jack, and the bench file says otherwise"
+                f" (current_jack = {declared})."
+            )
+        elif seen != "10A" and declared == "10A":
+            what = (
+                "The current lead isn't in the 10 A jack, where the bench file has it: it's"
+                " in the mA jack or in neither."
+            )
+        elif seen != "10A" and declared == "none":
+            what = (
+                "The bench file has no lead in a current jack, so this may measure"
+                " nothing."
+            )
+        if what:
+            ctx.note(f"{what} {CHECK_JACK}", once=True)
 
     def _changed_during_read(self, ctx: SequenceContext, changed: list[str]) -> None:
         if not changed:
@@ -1202,6 +1287,8 @@ class Fluke45Family(Multimeter):
                     break
                 values.append((None, None, "no_data"))
             value, unit, validity = values[n]
+            if side.function in CURRENT and validity != "no_data":
+                self._see_jack(ctx, state, side, read_at, may_be_old)
             if may_be_old or validity == "no_data" or side.range_code != prior_range:
                 side = side.model_copy(update={"range_code": None})
             why = None
@@ -1539,8 +1626,10 @@ class Fluke45Family(Multimeter):
         the call stops. The last step needs no check of its own: the call's one reading
         at the end comes right after it."""
         expected = step.after(state)
+        current = step.moves_input and bool(state.current or expected.current)
         try:
-            ctx.send(step.entry, step.args)
+            with self.noting_current(ctx, current):
+                ctx.send(step.entry, step.args)
         except InstrumentRefused as refused:
             if refused.prompt == "!>" and not refused.lines:
                 self._expected_bits |= EXECUTION_ERROR
@@ -1845,13 +1934,14 @@ class Fluke45Family(Multimeter):
         This takes no new measurement and does not put the meter in remote.
         read_at records when Beamfind received the reply. For no_data, it
         marks when the read attempt ended or Beamfind skipped the sample.
-        Check the declared jack against the wiring.
+        Check the declared jack against the wiring. jack.seen is where a past
+        reading in current had the lead, which can have moved since.
         Wire mode is the last setting Beamfind sent.
         Null means unknown or unavailable."""
         return await self._passive(call, "status", self._status)
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
-    async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
+    async def read(self, call: CallContext, args: ReadArgs) -> MeterReadResult:
         """Request one or more readings from the meter, current included.
         "fresh" requests a new measurement. "latest" returns the displayed value,
         which can be arbitrarily old in trigger types 2 to 5. Touch Hold and
@@ -1862,10 +1952,13 @@ class Fluke45Family(Multimeter):
         range. In "burst" mode, count sets the number of fresh samples.
         Statistics are reported by display.
         Both modes use timeout_s within a 60-second call.
+        In current, a note says if the lead isn't in the jack that the bench file
+        names. The number may then be 0 for want of a lead. jack says what the range
+        showed: "not checked" in a fixed range, in AC+DC current and on a Fluke 45.
         Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""
         return await self._passive(
-            call, "read", lambda ctx: take_readings(self, ctx, args, call.app.wall)
+            call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
 
     @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
@@ -1881,7 +1974,8 @@ class Fluke45Family(Multimeter):
         and can restore autorange. Then come range or autorange, rate, the
         remaining modifiers and trigger (type 1, 2 or 3).
         Current is ADC, AAC or AACDC. A change into, within or out of it can open
-        the circuit in the current jack, for a moment or for good. A lead in a current jack shorts what it touches, so have the user
+        the circuit in the current jack, for a moment or for good, and the result
+        says so. A lead in a current jack shorts what it touches, so have the user
         take it out before the leads go across a voltage. On a DMM4020 the mA jack
         takes 200 mA and the 10 A jack 10 A, and only the ranges of the jack with
         the lead can be set. On a Fluke 45 the mA jack takes 100 mA, and a fixed
@@ -2171,6 +2265,11 @@ class Displays:
     @property
     def known(self) -> bool:
         return self.primary in FUNCTIONS and self.secondary in FUNCTIONS | {OFF}
+
+    @property
+    def current(self) -> bool:
+        """Whether either is in a current function."""
+        return self.primary in CURRENT or self.secondary in CURRENT
 
 
 @dataclass(frozen=True)

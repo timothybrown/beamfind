@@ -46,7 +46,7 @@ import time
 import typing
 from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as field_of
 from functools import partial
@@ -1747,6 +1747,14 @@ class Driver:
         forget what the driver tracks that the command may change, so that
         ``end_write`` doesn't rely on it if the sequence fails before reading it
         again. It sends nothing. The base tracks nothing."""
+
+    def around_direct(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> AbstractContextManager[None]:
+        """What the direct set form is sent in, right after ``before_direct``: for a note
+        that has to stand once the command went, however the call goes on. The base adds
+        nothing."""
+        return nullcontext()
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """Just before a write of the caller's goes out: the worker calls it for

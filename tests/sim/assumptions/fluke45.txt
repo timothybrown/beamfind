@@ -338,7 +338,7 @@ the lead leaves a fixed range as it is, and readings follow the inputs whatever 
 jack. For the range of a held reading after the lead moves, the sim guesses by reading
 the held sample again through the jack in use now. A new sim has no lead in either jack.
 Not yet settled on the bench.
-untested: fluke45-probe-acdc
+untested: fluke45-jack-acdc
 
 mA path: the mA jack's current path is closed only while a display is in a current
 function: leaving the last one with the lead in the mA jack opens it, and entering one

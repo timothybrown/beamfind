@@ -1,7 +1,7 @@
 """What every meter is held to and what they share.
 
     MeterDriver       no outputs, a reading, and the frame of a call
-    ├─ Multimeter     volts, ohms and mostly current, with its jack
+    ├─ Multimeter     volts, ohms and mostly current: its jack, and the note on it
     └─ Counter        frequency and time
 
 A family has tools of its own, ``status`` and ``read`` at least.
@@ -32,9 +32,13 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.meter.types import MeterModelRow, Reading
+from beamfind.transports.base import AmbiguousIO, ContractViolation, DeviceGone
 from beamfind.workers import SequenceContext
 
 TOOLS: Final = {"status": Effect.PASSIVE, "read": Effect.PASSIVE}
+MAY_HAVE_OPENED = (
+    "This may have opened the circuit in the amps jack, for a moment or for good."
+)
 
 
 @equipment_class
@@ -179,7 +183,8 @@ class MeterDriver(Driver, metaclass=ABCMeta):
 @equipment_class
 class Multimeter(MeterDriver, metaclass=ABCMeta):
     """A meter for volts, ohms and mostly current. Measuring current is an ordinary
-    setting.
+    setting, but its input is in series with what the lead is wired to. So a change can
+    open that circuit, and the call says so (``noting_current``).
 
     If the bench file has to say where the current lead is, ``current_jacks`` has the
     words that its ``current_jack`` may take."""
@@ -216,6 +221,21 @@ class Multimeter(MeterDriver, metaclass=ABCMeta):
             raise ConfigError(
                 f"{where}: current_jack is {unit.current_jack!r}; use one of {words}"
             )
+
+    @contextmanager
+    def noting_current(self, ctx: SequenceContext, involved: bool) -> Iterator[None]:
+        """Around the sending of one setting. If current is ``involved``, before it or
+        after, the call says right away that the circuit may have opened, so the note is
+        there however the call goes on. Also if the answer was lost, since the meter may
+        have done it. Not if the meter refused it."""
+        try:
+            yield
+        except AmbiguousIO, ContractViolation, DeviceGone:
+            if involved:
+                ctx.note(MAY_HAVE_OPENED, once=True)
+            raise
+        if involved:
+            ctx.note(MAY_HAVE_OPENED, once=True)
 
 
 @equipment_class

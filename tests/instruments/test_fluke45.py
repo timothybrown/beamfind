@@ -1585,6 +1585,8 @@ async def test_physical_fluke45_keeps_its_current_resolution(tmp_path):
         rig.sim.move_lead("10A")
         for function in ("ADC", "AAC"):
             rig.sim.turn("function", function)
+            # Here autorange looks at both inputs, so it doesn't tell where the lead is.
+            assert (await rig.read()).jack == "not checked"
             rig.sim.turn("range", 3)
             for rate, count in (("S", 1e-4), ("M", 1e-3), ("F", 1e-2)):
                 rig.sim.turn("rate", rate)
@@ -1637,6 +1639,104 @@ async def test_a_fresh_reading_in_trigger_4_or_5_is_refused_naming_latest(
 # --- Current ---------------------------------------------------------------------------
 
 
+IN_10A = "is in the 10 A jack, and the bench file says otherwise"
+NOT_IN_10A = "isn't in the 10 A jack, where the bench file has it"
+NOWHERE = "so this may measure nothing"
+
+
+@pytest.mark.parametrize(
+    ("declared", "lead", "said"),
+    [
+        ("10A", "10A", None),
+        ("10A", "mA", NOT_IN_10A),
+        ("10A", "none", NOT_IN_10A),
+        ("mA", "10A", IN_10A),
+        ("mA", "none", None),  # it can't be told from the mA jack
+        ("none", "10A", IN_10A),
+        ("none", "none", NOWHERE),
+    ],
+)
+async def test_a_reading_in_current_says_if_the_lead_is_elsewhere(
+    tmp_path, declared, lead, said
+):
+    unit = meter_unit(FAMILY, current_jack=declared)
+    shown = "10A" if lead == "10A" else "mA or no lead"
+    for display, function in (
+        ("primary", "ADC"),
+        ("primary", "AAC"),
+        ("secondary", "ADC"),
+    ):
+        async with meter_rig(FAMILY, make_sim, tmp_path, unit=unit) as rig:
+            rig.sim.move_lead(lead)
+            assert (await rig.status()).jack.seen_at is None
+            changed = await rig.configure(display=display, function=function)
+            assert changed.stopped is None and "lead" not in " ".join(changed.notes)
+            count = len(rig.lines)
+            burst = await rig.read(mode="burst", count=2)
+            assert not _setters(rig.since(count))  # it's told by the range alone
+            told = [note for note in burst.notes if " lead " in note]
+            assert burst.jack == shown and len(told) == bool(said), told
+            assert not said or said in told[0], told
+            jack = (await rig.status()).jack
+            assert (jack.declared, jack.seen) == (declared, shown)
+            assert jack.seen_at == burst.readings[-1].read_at
+            # A fixed range is the primary's alone. In one the lead can have moved since.
+            await rig.configure(autorange=False)
+            fixed = await rig.read()
+            if display == "secondary":
+                assert fixed.jack == shown
+                continue
+            assert fixed.jack == "not checked" and " lead " not in " ".join(fixed.notes)
+            assert (await rig.status()).jack == jack  # as last seen, and when
+
+
+MAY_OPEN = (
+    "This may have opened the circuit in the amps jack, for a moment or for good."
+)
+
+
+@pytest.mark.parametrize(
+    ("displays", "text", "args", "said"),
+    [
+        (("VDC", None), "ADC", {"function": "ADC"}, True),
+        (("ADC", None), "VDC", {"function": "VDC"}, True),
+        (("ADC", None), "RANGE 1", {"range": 1}, True),
+        (("VDC", "ADC"), "CLR2", {"clear_secondary": True}, True),
+        (("VDC", "ADC"), "OHMS", {"function": "OHMS"}, True),  # clears it too
+        (("ADC", None), "VDC2", {"display": "secondary", "function": "VDC"}, True),
+        (("ADC", None), "TRIGGER 2", {"trigger": 2}, False),
+        (("VDC", None), "OHMS", {"function": "OHMS"}, False),
+    ],
+)
+async def test_a_change_in_current_says_that_the_circuit_may_be_open(
+    tmp_path, displays, text, args, said
+):
+    # Nothing is lost, or the answer to the command itself, or to the line after it.
+    for way, lost in itertools.product(("set", "configure"), (None, 0, 1)):
+        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+            rig.sim.move_lead("mA")
+            rig.sim.turn("function", displays[0])
+            rig.sim.turn("secondary", displays[1])
+            send = rig.sim._send
+
+            def answer(due, data, rig=rig, send=send, lost=lost):
+                since = rig.lines[rig.lines.index(text) :] if text in rig.lines else []
+                if lost is None or len(since) != lost + 1:
+                    return send(due, data)
+                if b">" in data:  # its prompt, once
+                    rig.sim._send = send
+
+            rig.sim._send = answer
+            call = rig.set(text) if way == "set" else rig.configure(**args)
+            if lost is None:
+                notes = (await call).notes
+            else:
+                with pytest.raises(AmbiguousIO) as caught:
+                    await call
+                notes = caught.value.__notes__
+            assert text in rig.lines and notes.count(MAY_OPEN) == said, (way, lost)
+
+
 @pytest.mark.parametrize(
     ("model", "text", "args"),
     [
@@ -1665,7 +1765,7 @@ async def test_a_refused_setting_changed_nothing(tmp_path):
         rig.sim.turn("secondary", "AAC")
         result = await rig.configure(display="secondary", function="FREQ")
         assert result.stopped and "refused FREQ2" in result.stopped
-        assert result.sent == []
+        assert result.sent == [] and MAY_OPEN not in result.notes
         assert result.summary().startswith(
             "Beamfind stopped changing the meter. Requested settings accepted: none."
         )
