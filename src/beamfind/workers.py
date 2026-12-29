@@ -1300,13 +1300,23 @@ class SequenceContext:
         self._check_verified(form, text, entry_id)
         return self._read(entry_id, text, form, deadline_s, args)
 
+    @property
+    def asked_for(self) -> bool:
+        """Whether somebody made this call, or it's a stop. Else Beamfind acts by itself."""
+        return self.authority.session is not None or self.authority.route == "safe"
+
     def listen(self, contract: ReplyContract) -> bytes:
         """The next message of an instrument that sends one unasked, on a transport that
         can ``listen``. Nothing is sent to it, so no catalog entry stands for this. The
         rest is as for a query: nothing before an accepted identity, the deadlines, the
         faults, and one line in the audit log, which says that Beamfind listened. One that
-        has nothing to say in time is no fault (``NothingHeard``)."""
-        if not (self._worker._identified and self.unit.identity is not None):
+        has nothing to say in time is no fault (``NothingHeard``).
+
+        While the worker asks who it is and got an answer that it didn't accept, a driver may
+        listen on, since that can be an old one. What comes then is judged as the answer."""
+        worker = self._worker
+        named = worker._identified and self.unit.identity is not None
+        if not (named or (self._worker_io and worker._refused_reply is not None)):
             raise Refused(
                 f"Beamfind didn't listen to {self.unit.name}: its identity hasn't been"
                 " checked on this connection"
@@ -1327,6 +1337,8 @@ class SequenceContext:
         self._sends_returned += 1
         self._in_flight = None
         self._audit(LISTENED, heard, [])
+        if not named:
+            self._query_reply(IDN_ENTRY, heard)
         return heard
 
     def prove_adapter(self) -> None:
@@ -1838,6 +1850,10 @@ class SequenceContext:
         # question behind it finds out who it is (``_know_who``). Its form is the ON's too,
         # which the driver's ``check_wire`` refuses in a stop. No setting goes out.
         by_cable = self._ask_after and self._worker._by_cable
+        # What puts it in remote may go in front of that OFF, or between two questions.
+        between = self._worker_io and self.asked_for
+        if form is self._worker._remote and (by_cable or between):
+            return
         asks = kind == "query" and self._set_sent
         if by_cable and (form.effect in MARKED_EFFECTS or asks):
             return
@@ -2198,6 +2214,9 @@ class InstrumentWorker:
         self.draining = False
         self._driver = driver
         self._by_cable = getattr(driver, "known_by_its_cable", False)
+        sequence = getattr(driver, "identity_sequence", None)
+        remote = None if sequence is None else sequence.remote
+        self._remote = None if remote is None else catalog.entry(remote).set
         self._open_transport = open_transport
         self._device_lock = device_lock
         self._catalog = catalog

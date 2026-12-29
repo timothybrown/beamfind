@@ -438,6 +438,9 @@ class IdentitySequence:
        ``again_if_silent``, if no whole reply came. Between the two there's only silence,
        so that is for a link whose clear sends nothing (a serial line without a clear
        byte);
+       ``remote`` is the catalog entry that puts it in remote, for one that may not answer
+       before. It goes out in that silence, but never when Beamfind connects by itself. In
+       a stop of one that's known by its cable it may also go out in front of the OFF;
        ``twice`` asks once more at setup alone, also after an answer, and both have to be
        the same: for one that may answer only once after each power-up;
     3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
@@ -454,6 +457,7 @@ class IdentitySequence:
     in_words: str = field_of(default="", compare=False)  # it sends nothing
     again_after: tuple[type[ContractViolation], ...] = ()
     again_if_silent: bool = False
+    remote: str | None = None
     twice: bool = False
     error_list: str | None = None
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
@@ -1546,13 +1550,17 @@ class Driver:
         ``*IDN?`` (``check_identity``), and return its identity. Nothing is written
         to it before this passes (Design 5.2)."""
 
+        kind = kind_of(self.unit, type(self))
+        sequence = sequence_over(self.identity_sequence, kind)
+
         def quiet() -> None:
             ctx.clear()
             ctx._ambiguous = None  # dealt with, so a later fault is named by its own
+            if sequence.remote is not None and ctx.asked_for:
+                with ctx.framing():
+                    ctx.send(sequence.remote)
 
-        ask = partial(ctx.query, IDN_ENTRY)
-        kind = kind_of(self.unit, type(self))
-        reply = ask_identity(sequence_over(self.identity_sequence, kind), ask, quiet)
+        reply = ask_identity(sequence, partial(ctx.query, IDN_ENTRY), quiet)
         return self.check_identity(reply)
 
     @classmethod
@@ -2263,6 +2271,8 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             "give again_if_silent only over a serial line with no clear_byte, where"
             " nothing but silence comes between the two questions"
         )
+    if sequence.remote is not None and not sequence.again_if_silent:
+        problems.append("give remote only with again_if_silent")
     if sequence.question != IDENTITY and kinds_of(cls) not in (
         ("adapter",),
         ("serial",),
@@ -2294,7 +2304,8 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     # Setup can't ask over a network, and a connection there sends *IDN? alone.
     networked = cls.first_listen is not None
     sequence, silent = declared_sequence(cls), IdentitySequence(again_if_silent=True)
-    alone = _asks_once(sequence) or sequence in (silent, replace(silent, twice=True))
+    asks = None if sequence is None else replace(sequence, remote=None)
+    alone = _asks_once(asks) or asks in (silent, replace(silent, twice=True))
     if not networked and not alone:
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
     others = {getattr(row, "profile", None) for row in cls.models if row not in rows}

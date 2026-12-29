@@ -133,6 +133,7 @@ def turn_on_notes(
     *,
     untested: bool,
     can_fail: Sequence[str] = ("USB",),
+    one_switch: bool = False,
 ) -> list[str]:
     """The lines a turn-on of these outputs, in this order, is approved with.
     ``can_fail`` is what lies between them and the computer (``CAN_FAIL``)."""
@@ -173,16 +174,20 @@ def turn_on_notes(
                     f"{one.output}'s {SHUTOFFS[quantity][0]} has tripped. Yes clears it."
                     " Do you know why it tripped?"
                 )
-    if many:
+    if one_switch:
+        tripped.append(
+            "One switch: all of them come on, and any stop turns all of them off."
+        )
+    elif many:
         tripped.append("If one doesn't come on, the others stay on without it.")
     comes = "comes on"
     last = []
     for one in found:
         last.append(
-            f"{one.output} {comes} at {shown(one.volts)} V, limited to"
-            f" {shown(one.amps)} A."
+            f"{one.output} {comes} at {shown(rated(one.output).signed(one.volts))} V,"
+            f" limited to {shown(one.amps)} A."
         )
-        comes = f"{words.follows},"
+        comes = comes if one_switch else f"{words.follows},"
     return [*notes, *at_once, *tripped, " ".join(last)]
 
 

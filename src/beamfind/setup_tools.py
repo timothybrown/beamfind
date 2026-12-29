@@ -120,6 +120,7 @@ from beamfind.benchfile import (
     set_wiring,
     unit_tables,
 )
+from beamfind.catalog.model import load_catalog
 from beamfind.config import (
     BAUD_RATES,
     ENTRY_KINDS,
@@ -1396,7 +1397,13 @@ def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
         asks += f", {sequence.in_words}"
     if sequence.again_after:
         asks += ", and once more only if another message garbles the reply"
-    if sequence.again_if_silent:
+    if sequence.remote is not None:
+        remote = load_catalog(cls.catalog_path()).entry(sequence.remote).set.wire
+        asks += (
+            f". If no whole reply comes, {remote}, which puts it in remote and changes no"
+            f" output, and {sequence.question} once more"
+        )
+    elif sequence.again_if_silent:
         asks += ", and once more only if no whole reply comes"
     if sequence.error_list is not None:
         asks += ". Then it reads the instrument's error list, which empties it"
@@ -2547,7 +2554,8 @@ def _check_against_instrument(
         return _check_accepted(driver, identity) if adding else []
     if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
-        if entry.link and (same := filed_by_serial(app, cls, identity.serial)):
+        known = entry.link and not cls.known_by_its_cable  # else by its name alone
+        if known and (same := filed_by_serial(app, cls, identity.serial)):
             raise ToolError(f"{UNCHANGED} It's `{same}`, so first remove that entry.")
         return _check_accepted(driver, identity) if adding else []
 

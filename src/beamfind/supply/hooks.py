@@ -1,9 +1,9 @@
 """What a family supplies to the supply class: its commands and its replies' meaning.
 
-The class sees one switch for each output. A value that wasn't read is None or unknown,
-never a default. For every reply of the wrong form the family calls the class's
-``misread`` with the command as it was sent, since such a reply may belong to another
-question."""
+The class sees one switch for each output, or with ``one_switch`` one for all. A value that
+wasn't read is None or unknown, never a default. For every reply of the wrong form the
+family calls the class's ``misread`` with the command as it was sent, since such a reply may
+belong to another question."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -12,6 +12,7 @@ from typing import ClassVar, NamedTuple
 from beamfind.instruments.base import OutputState
 from beamfind.supply.limits import Rated
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
+from beamfind.supply.voltage import OFF_VOLTS
 from beamfind.workers import SequenceContext
 
 
@@ -34,6 +35,12 @@ class Lacking(NamedTuple):
 
 
 class SupplyHooks(ABC):
+    # Whether one switch turns every output on and off. Then one ``read_output`` counts for
+    # all, a turn-on has to name them all and gives them to ``send_on`` in one call, and a
+    # stop of one stops them all.
+    one_switch: ClassVar[bool] = False
+    # From this much on, either way, an output that's off is reported with its voltage.
+    off_volts: ClassVar[float] = OFF_VOLTS
     words: ClassVar[SupplyWords | None] = None  # every family gives its own
     # Shutoffs that can be read but have no level of their own: their ``Trip.level`` is
     # None. ``Rated.shutoffs`` leaves out these and the next.

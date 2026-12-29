@@ -38,6 +38,7 @@ CH3 = "nothing"
 - **OWON supply.** An [OWON SPE](owon-spe.md) has `driver = "owon_spe"` and needs `unconfirmed = true`. It has the cable and line fields of a meter, with `usb_port` in place of `usb_serial`, since its USB chip gives no number: 115200 baud, 8 data bits, no parity, 1 stop bit, no flow control. Its limits are for `CH1`, and can ask for both of its [shutoffs](owon-spe.md#its-two-shutoffs).
 - **Siglent supply.** A [Siglent SPD3303X or SPD3303X-E](siglent-spd3303x.md) has `driver = "siglent_spd"`, `usb_serial` and `instrument_serial`, and needs `unconfirmed = true`. Its limits are `volts` and `amps` for `CH1` and `CH2`. Leave CH3 out of them, and say in `wiring` what's on it, since a stop sends it an OFF too.
 - **HP or Agilent 66xx supply.** It's [behind a network adapter](#an-instrument-behind-a-network-adapter), with `limits` and `wiring` for its one output, `CH1`. **With a battery on it, leave `supply_volts_cap` out:** [its page](hp66xx.md#with-a-battery-on-it) says why.
+- **HP E3631A supply.** It's on a serial cable or behind a network adapter, and has [an entry of its own kind](#an-hp-e3631a) for each. Its outputs are `P6V`, `P25V` and `N25V`.
 - **Supply channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
 - **Combined outputs.** Both Keithley layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
 - **Supply high-voltage line.** Each supply row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](supply.md#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
@@ -276,7 +277,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter, Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes, and the [HP 3488A](hp3488a.md) relay switch. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md) and [E3631A supply](hp-e3631a.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter, Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes, and the [HP 3488A](hp3488a.md) relay switch. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -336,6 +337,52 @@ vm_comp = "nothing"
 
 **For a [Keithley 2000](keithley-2000.md#on-a-serial-cable) on its RS-232 port** the entry is the same but for these: `driver = "keithley2000"`, the meter's own serial number as `instrument_serial`, always `data_bits = 8`, `parity = "none"` and `stop_bits = 1`, and the `baud` that SHIFT, RS232 shows at the meter, 4800 from the factory. <!-- untested: k2000-cable -->
 
+## An HP E3631A
+
+It has three outputs on one switch, so all three need limits and wiring. This one is on a [serial cable](hp-e3631a.md#connect-it):
+
+```toml
+[units.psu]
+driver = "hp_e3631a"
+usb_port = "1-2"                # the USB port the cable is plugged in to
+usb_vid = "0403"
+usb_pid = "6001"
+instrument_serial = "HEWLETT-PACKARD/E3631A/2.1-5.0-1.0"   # its name, since it gives no serial number
+baud = 9600                     # as under its I/O Config key
+data_bits = 8                   # 7 if its parity is even or odd
+parity = "none"
+stop_bits = 2                   # always
+flow_control = "none"
+unconfirmed = true              # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-29
+
+[units.psu.limits]
+P6V = { volts = 5.5, amps = 1 }
+P25V = { volts = 12.5, amps = 0.5 }
+N25V = { volts = 12.5, amps = 0.5 }     # down to -12.5 V, given without the minus sign
+
+[units.psu.wiring]
+P6V = "the board's 5 V input"
+P25V = "the board's +12 V input"
+N25V = "the board's -12 V input"
+```
+
+Behind a [network adapter](#an-instrument-behind-a-network-adapter) it has the same limits and wiring, and these in place of the cable's fields:
+
+```toml
+[units.psu]
+driver = "hp_e3631a"
+address = "192.0.2.10"                # the adapter's own IPv4 address, not a name
+link = "gpib0,5"                      # bus 0, and the address set on the supply
+gateway_serial = "0123456789ABCDEF"   # the adapter's serial number, third in its *IDN? reply
+unconfirmed = true                    # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-29
+```
+
+- **On a serial cable it always takes `usb_port`,** never `usb_serial`. The cable has to stay in that port.
+- **Only one with that name can be in the file on a serial cable.** The name ends with the firmware, so take it from `bench_identify_port`. Behind an adapter you can have more than one.
+- **It takes no `supply_volts_cap` or `supply_amps_cap`,** since it has no shutoffs.
+
 ## Optional limits and voltage caps
 
 This section is about the Keithley.
@@ -354,7 +401,7 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
 - **Wiring, a relay switch's parts, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
 - **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. Removal reads the outputs once more, so keep the instrument connected and switched on. If you took its panel back, approve `bench_reclaim` first. An instrument that can't be read has to be [removed by hand](#editing-the-file-by-hand), unless Beamfind never controlled it (below). A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change the USB serial, cable IDs or driver, or the serial of an instrument that Beamfind has identified, remove the instrument and add it again. Beamfind may have to restart in between, and says so.
 - **To add a USB instrument**, plug it in and switch it on first. Beamfind checks the new entry against the instrument's own `*IDN?` reply, with the check that every connection makes, and refuses it if they differ. If the instrument hasn't answered since it was plugged in, the approved add asks it once, as `bench_identify` does. For an AFG2021 that also reads and empties its error list, and the result gives the errors. An instrument that gave no full answer can't be added until its USB cable has been unplugged and plugged in again. If it hasn't answered and setup can't ask through its driver, the entry is written unchecked, and the result says so.
-- **To add a meter, a load, or a Korad or OWON supply on a serial cable,** or move a load to another USB port, switch it on and approve `bench_identify_port` first. The edit never opens a serial port. It needs the answer that the instrument gave on that cable since it was plugged in, through the same driver and line settings, and refuses an entry that differs. A later try with no answer takes the earlier one away. If the edit is refused, it gives the call to make. A driver of your own that declares no identity sequence is written unchecked, and the result says so.
+- **To add a meter, a load, or a Korad, OWON or E3631A supply on a serial cable,** or move a load to another USB port, switch it on and approve `bench_identify_port` first. The edit never opens a serial port. It needs the answer that the instrument gave on that cable since it was plugged in, through the same driver and line settings, and refuses an entry that differs. A later try with no answer takes the earlier one away. If the edit is refused, it gives the call to make. A driver of your own that declares no identity sequence is written unchecked, and the result says so.
 - **To add an instrument on its own network port or behind an adapter,** or change its `address` or `link`, approve `bench_identify_network` first. The edit itself opens no connection. It needs what that call heard there since Beamfind started, and refuses an entry with another serial number, the instrument's or its adapter's.
 - **To correct an instrument serial that was wrong from the start**, approve a `bench_file_edit` with the old and new `instrument_serial`. To drop the entry instead, approve a removal with `without_reading_outputs: true`. The prompt shows both serials, or that setting. Beamfind goes ahead only if its records show that it never controlled the instrument, and otherwise says what speaks against that. The edit doesn't read the outputs, so they could be on. Look at the instrument. If Beamfind refuses and can't read the instrument either, check that its outputs are off and [edit the file by hand](#editing-the-file-by-hand).
 

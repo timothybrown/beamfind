@@ -430,7 +430,7 @@ class App:
             driver = cls(unit, sleep=sleep)
             # Two of them can have the same name, and on their USB side the same number. With
             # only those, the "off" of one could pass for the other's.
-            if cls.known_by_its_cable and unit.usb_port is None:
+            if driver.known_by_its_cable and unit.usb_port is None:
                 raise ConfigError(
                     f"instrument {name} needs usb_port, the USB port that its cable is in, in"
                     " place of usb_serial: that number can be the same on another one"
@@ -442,7 +442,7 @@ class App:
                     cable = unit.usb_serial.strip(), unit.usb_port, unit.address
                     own += (unit.usb_vid, unit.usb_pid, *cable)
                 first = entries.setdefault(own, name)
-                if first != name and cls.known_by_its_cable and "/" in serial:
+                if first != name and driver.known_by_its_cable and "/" in serial:
                     raise ConfigError(
                         f"{name} and {first} would have the same name, {serial}: these"
                         " supplies give no serial number, so Beamfind couldn't tell their"
@@ -2008,6 +2008,14 @@ def _check_question(cls: type[Driver], catalog: Catalog) -> None:
             f"{cls.__qualname__} asks an instrument who it is with"
             f" {cls.identity_question()}, and its catalog's {IDN_ENTRY} is {wire}"
         )
+    if (sequence := cls.identity_sequence) and sequence.remote is not None:
+        entry = next((e for e in catalog.entries if e.id == sequence.remote), None)
+        form = None if entry is None else entry.set
+        if form is None or form.args or form.effect is not Effect.CONFIGURE:
+            raise TypeError(
+                f"{cls.__qualname__} sends {sequence.remote} before it knows who's there, so"
+                " that has to be a CONFIGURE set without arguments in its catalog"
+            )
 
 
 def _check_framing(cls: type[Driver], catalog: Catalog) -> None:

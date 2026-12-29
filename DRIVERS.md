@@ -189,6 +189,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | `MainSwitchSupply` | `keithley2230.py` | Its own sequences, remote mode, output checks and protection |
 | `SeparateSwitchSupply` | `rigol_dp800.py` | The plain case |
 | | `hp66xx.py` | Behind a network adapter |
+| | `hp_e3631a.py` | One switch for all outputs (`one_switch`), an output with negative volts, and two links: behind a network adapter, or a serial line where it's known by its cable and may have to be put in remote first |
 | | `korad_ka.py` | A serial line, and known by its cable (`known_by_its_cable`): a stop sends its OFF before it asks who's there |
 | | `siglent_spd.py` | A USB link that keeps pauses, and an output that nothing can read: a stop of all others sends that one its OFF too |
 | | `owon_spe.py` | A serial line that ends each answer with a line feed. It gives a serial number, so it's asked who it is once on each connection |
@@ -558,6 +559,8 @@ What a family has to keep to:
   as unread, and blocks a turn-on.
 - **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
   it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
+- **One switch for several outputs** is `one_switch = True`. Then one `read_output` counts for all of them, a
+  turn-on has to name them all and gives them to `send_on` in one call, and a stop of one stops them all.
 - **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
   everything that can energize unless `energizing` is true. Always let an OFF pass.
 - **Every command names its output.** If one acts on whichever output is selected at the panel, as the
@@ -575,9 +578,10 @@ of another table. One with other commands or replies also needs a log, as below.
 supplies that lack each of these things, and an `Adapter` for one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
-checks name three. For `korad_ka.py`, `hp66xx.py`, `siglent_spd.py` and `owon_spe.py` the supply check judges every
+checks name three. Nor is `hp_e3631a.py`, whose three outputs share one switch. For these two kinds, `korad_ka.py`,
+`hp66xx.py`, `hp_e3631a.py`, `siglent_spd.py` and `owon_spe.py`, the supply check judges every
 test and a random play over all tools instead, from a log that writes what went over the line down in
-the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
+the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/hp_e3631a_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
 `supply_served` in `tests/instruments/korad_rig.py`.
 
 ### Share what the output classes share
@@ -753,6 +757,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
   shortens the wait, also behind stray bytes. No form there can have a `block` or `binary` reply, and none on any
   other link `count` or `quiet`.
+  **For one that may not answer before it's in remote,** `IdentitySequence(again_if_silent=True, remote="…")` names
+  the catalog entry that puts it there. It goes out after a silent `*IDN?` in a call that somebody made. With
+  `known_by_its_cable` a stop may also send it in front of its OFF.
   **The link can't tell a stray byte from a one-byte answer.** So never take an output for off on one such answer:
   ask twice, and something else besides.
 

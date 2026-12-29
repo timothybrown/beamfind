@@ -62,6 +62,24 @@ The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Under the Address key, `LANG` has to say `SCPI`. **Not supported:** the 66312A, the older 6632A to 6634A, the 664xA and 665xA, and the serial port of any of them.
 
 
+### HP E3631A (`hp_e3631a` driver)
+
+**Not tested yet.** [Its page](guide/hp-e3631a.md) says why to switch it off and on once at setup, and what never to connect. [Bench sheet](bench-sheets/hp-e3631a.md). It connects by RS-232 through a USB-serial cable, or through a GPIB adapter.
+
+| Output | Volts | Amps | Steps |
+|---|---|---|---|
+| `P6V` | 0 to 6 V | 5 A | 0.5 mV, 0.5 mA |
+| `P25V` | 0 to 25 V | 1 A | 1.5 mV, 0.1 mA |
+| `N25V` | 0 to -25 V, given without the minus sign | 1 A | 1.5 mV, 0.1 mA |
+
+The ratings and steps come from its User's Guide, E3631-90002 (pp. 186 and 187), <!-- untested: e3631a-read-back --> and so do its commands. No firmware has been checked on a bench. Beamfind takes one by HP, Agilent or Keysight. <!-- untested: e3631a-maker -->
+
+- **One switch turns all three outputs on and off.** A turn-on has to name all three, and any stop turns all three off.
+- **It has no over-voltage and no over-current shutoff.** Only the current limit protects the circuit.
+- **It gives no serial number.** So on a serial cable, only one of the same maker and firmware can be in the bench file.
+- **Not supported:** the E3632A, E3633A, E3634A and E3640A to E3649A, 300 and 600 baud, tracking, triggers, and storing or recalling its settings.
+
+
 ### Korad KA (`korad_ka` driver)
 
 **Not tested yet.** [Its page](guide/korad-ka3005p.md) says why to look at its OUT light or a meter after a turn-off. [Bench sheet](bench-sheets/korad-ka3005p.md). It connects by its USB port, or by RS-232 through a USB-serial cable, at 9600 baud.

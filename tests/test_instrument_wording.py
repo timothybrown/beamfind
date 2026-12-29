@@ -57,6 +57,7 @@ async def test_instrument_wording(tmp_path):
         "tek_tds2000",
         "hp34401a",
         "hp66xx",
+        "hp_e3631a",
         "rigol_ds1000z",
         "korad_ka",
         "owon_spe",

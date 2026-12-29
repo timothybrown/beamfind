@@ -1,0 +1,725 @@
+{
+ "model": "hp_e3631a",
+ "dialect": "scpi",
+ "queries_require_verification": true,
+ "guide": "E3631-90002",
+ "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. One switch turns all three outputs on and off. The commands are from the User's Guide, and none has been tried on a real supply.",
+ "entries": [
+  {
+   "id": "common.idn",
+   "header": "*IDN?",
+   "page": "104",
+   "group": "System-Related Commands",
+   "description": "Reads four fields: the maker, the model, a 0 where others have a serial number, and three firmware numbers: the main processor's, the interface's and the panel's.",
+   "pattern": "*IDN",
+   "query": {
+    "wire": "*IDN?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "*IDN?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.error",
+   "header": "SYSTem:ERRor?",
+   "page": "103",
+   "group": "System-Related Commands",
+   "description": "Reads a number and a text from the error list, the oldest first, and takes that error off it. +0 means that it's empty. It keeps twenty.",
+   "pattern": "SYSTem:ERRor",
+   "query": {
+    "wire": "SYSTem:ERRor?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "internal": "reading takes the error off the list, so only Beamfind reads it: use <unit>_status",
+    "manual_by_profile": {
+     "e3631a": [
+      "SYSTem:ERRor?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.state",
+   "header": "OUTPut[:STATe]",
+   "page": "96",
+   "group": "Output On/Off and Tracking Commands",
+   "description": "Turns all three outputs on or off, and tells which it is. There's one switch, and none for a single output. Off means less than 0.6 V the wrong way round with nothing connected, and less than 60 mA into a short.",
+   "pattern": "OUTPut[:STATe]",
+   "set": {
+    "wire": "OUTPut",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
+    "manual_by_profile": {
+     "e3631a": [
+      "OUTPut"
+     ]
+    }
+   },
+   "query": {
+    "wire": "OUTPut?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "OUTPut?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.track",
+   "header": "OUTPut:TRACk[:STATe]",
+   "page": "96",
+   "group": "Output On/Off and Tracking Commands",
+   "description": "Whether P25V and N25V track each other. Turning it on gives N25V the volts of P25V, and from then on a change of one changes the other too.",
+   "pattern": "OUTPut:TRACk[:STATe]",
+   "set": {
+    "wire": "OUTPut:TRACk",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "refused": "never sent because with tracking on, a change of one 25 V output changes the other too. Hold the panel's Track key for a second"
+   },
+   "query": {
+    "wire": "OUTPut:TRACk?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "OUTPut:TRACk?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "instrument.select",
+   "header": "INSTrument[:SELect]",
+   "page": "93",
+   "group": "Output Selection Commands",
+   "description": "Which output the next setting is for: P6V, P25V or N25V.",
+   "pattern": "INSTrument[:SELect]",
+   "set": {
+    "wire": "INSTrument",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "output",
+      "type": "channel",
+      "values": [
+       "P6V",
+       "P25V",
+       "N25V"
+      ]
+     }
+    ],
+    "internal": "Beamfind selects an output itself, right before each setting: use <unit>_configure, or <unit>_set_live while the output is on",
+    "manual_by_profile": {
+     "e3631a": [
+      "INSTrument"
+     ]
+    }
+   },
+   "query": {
+    "wire": "INSTrument?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "INSTrument?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.voltage",
+   "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+   "page": "97",
+   "group": "Output Setting Commands",
+   "description": "The voltage setpoint in volts. It's for the selected output: INSTrument? says which. P6V takes 0 to 6.18, P25V 0 to 25.75 and N25V 0 to -25.75, so N25V's are negative (p. 91). With tracking on, the other 25 V output's changes too (p. 96).",
+   "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+   "set": {
+    "wire": "VOLTage",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": -25.75,
+      "max": 25.75,
+      "safety": true
+     }
+    ],
+    "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+    "manual_by_profile": {
+     "e3631a": [
+      "VOLTage"
+     ]
+    }
+   },
+   "query": {
+    "wire": "VOLTage?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "VOLTage?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.current",
+   "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+   "page": "96",
+   "group": "Output Setting Commands",
+   "description": "The current limit in amps. It's for the selected output: INSTrument? says which. P6V takes up to 5.15, the other two up to 1.03 (p. 91).",
+   "pattern": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+   "set": {
+    "wire": "CURRent",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "amps",
+      "type": "number",
+      "unit": "A",
+      "min": 0,
+      "max": 5.15,
+      "safety": true
+     }
+    ],
+    "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+    "manual_by_profile": {
+     "e3631a": [
+      "CURRent"
+     ]
+    }
+   },
+   "query": {
+    "wire": "CURRent?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "CURRent?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.voltage.triggered",
+   "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+   "page": "98",
+   "group": "Output Setting Commands",
+   "description": "The volts that a trigger would set, or the present setpoint if none are stored. It's for the selected output: INSTrument? says which. P6V takes 0 to 6.18, P25V 0 to 25.75 and N25V 0 to -25.75, so N25V's are negative (p. 91).",
+   "pattern": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+   "set": {
+    "wire": "VOLTage:TRIGgered",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": -25.75,
+      "max": 25.75,
+      "safety": true
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set volts, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "VOLTage:TRIGgered?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "VOLTage:TRIGgered?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.current.triggered",
+   "header": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+   "page": "97",
+   "group": "Output Setting Commands",
+   "description": "The amps that a trigger would set, or the present limit if none are stored. It's for the selected output: INSTrument? says which.",
+   "pattern": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+   "set": {
+    "wire": "CURRent:TRIGgered",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "amps",
+      "type": "number",
+      "unit": "A",
+      "min": 0,
+      "max": 5.15,
+      "safety": true
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set amps, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "CURRent:TRIGgered?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "CURRent:TRIGgered?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "apply",
+   "header": "APPLy",
+   "page": "92",
+   "group": "APPLy Command",
+   "description": "Reads one output's volts and amps as they're set, by its name, as one text in quotes. N25V's volts are negative (p. 91).",
+   "pattern": "APPLy",
+   "set": {
+    "wire": "APPLy",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "output",
+      "type": "channel",
+      "values": [
+       "P6V",
+       "P25V",
+       "N25V"
+      ]
+     },
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": -25.75,
+      "max": 25.75,
+      "safety": true
+     },
+     {
+      "name": "amps",
+      "type": "number",
+      "unit": "A",
+      "min": 0,
+      "max": 5.15,
+      "safety": true
+     }
+    ],
+    "refused": "never sent because it can change volts and amps in one command, and Beamfind sets and checks each on its own: use <unit>_configure, or <unit>_set_live while the output is on"
+   },
+   "query": {
+    "wire": "APPLy?",
+    "effect": "PASSIVE",
+    "args": [
+     {
+      "name": "output",
+      "type": "channel",
+      "values": [
+       "P6V",
+       "P25V",
+       "N25V"
+      ]
+     }
+    ],
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "APPLy? P6V",
+      "APPLy? P25V",
+      "APPLy? N25V"
+     ]
+    }
+   }
+  },
+  {
+   "id": "measure.voltage",
+   "header": "MEASure[:VOLTage][:DC]?",
+   "page": "95",
+   "group": "Measurement Commands",
+   "description": "Measures the volts at one output, by its name.",
+   "pattern": "MEASure[:VOLTage][:DC]",
+   "query": {
+    "wire": "MEASure:VOLTage?",
+    "effect": "PASSIVE",
+    "args": [
+     {
+      "name": "output",
+      "type": "channel",
+      "values": [
+       "P6V",
+       "P25V",
+       "N25V"
+      ]
+     }
+    ],
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "MEASure:VOLTage? P6V",
+      "MEASure:VOLTage? P25V",
+      "MEASure:VOLTage? N25V"
+     ]
+    }
+   }
+  },
+  {
+   "id": "measure.current",
+   "header": "MEASure:CURRent[:DC]?",
+   "page": "95",
+   "group": "Measurement Commands",
+   "description": "Measures the amps at one output, by its name.",
+   "pattern": "MEASure:CURRent[:DC]",
+   "query": {
+    "wire": "MEASure:CURRent?",
+    "effect": "PASSIVE",
+    "args": [
+     {
+      "name": "output",
+      "type": "channel",
+      "values": [
+       "P6V",
+       "P25V",
+       "N25V"
+      ]
+     }
+    ],
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "MEASure:CURRent? P6V",
+      "MEASure:CURRent? P25V",
+      "MEASure:CURRent? N25V"
+     ]
+    }
+   }
+  },
+  {
+   "id": "status.output",
+   "header": "STATus:QUEStionable:INSTrument:ISUMmary<n>:CONDition?",
+   "page": "121",
+   "group": "Status Reporting Commands",
+   "description": "Tells how one output regulates: P6V is 1, P25V 2 and N25V 3. 2 means constant voltage, 1 constant current and 0 off. The guide also gives 0 for an output that isn't regulated, and has 3 both for that and for a fault (pp. 114, 121, 122).",
+   "pattern": "STATus:QUEStionable:INSTrument:ISUMmary<n>:CONDition",
+   "infixes": {
+    "n": [
+     1,
+     3
+    ]
+   },
+   "query": {
+    "wire": "STATus:QUEStionable:INSTrument:ISUMmary{n}:CONDition?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "STATus:QUEStionable:INSTrument:ISUMmary1:CONDition?",
+      "STATus:QUEStionable:INSTrument:ISUMmary2:CONDition?",
+      "STATus:QUEStionable:INSTrument:ISUMmary3:CONDition?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "instrument.couple",
+   "header": "INSTrument:COUPle[:TRIGger]",
+   "page": "94",
+   "group": "Output Selection Commands",
+   "description": "Which outputs change together at a trigger: ALL, NONE or their names.",
+   "pattern": "INSTrument:COUPle[:TRIGger]",
+   "set": {
+    "wire": "INSTrument:COUPle",
+    "effect": "ENERGIZE",
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "INSTrument:COUPle?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": {
+      "INSTrument:COUPle?": "E3631-90002 p. 95"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.source",
+   "header": "TRIGger[:SEQuence]:SOURce",
+   "page": "101",
+   "group": "Triggering Commands",
+   "description": "What starts a trigger: BUS for a command over the interface, or IMM for at once.",
+   "pattern": "TRIGger[:SEQuence]:SOURce",
+   "set": {
+    "wire": "TRIGger:SOURce",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "source",
+      "type": "enum",
+      "values": [
+       "BUS",
+       "IMMediate"
+      ]
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "TRIGger:SOURce?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "TRIGger:SOURce?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "trigger.delay",
+   "header": "TRIGger[:SEQuence]:DELay",
+   "page": "101",
+   "group": "Triggering Commands",
+   "description": "How many seconds pass between a trigger and the change, up to 3600, if its source is BUS. With IMM there's no delay. It doesn't tell whether a trigger is waiting.",
+   "pattern": "TRIGger[:SEQuence]:DELay",
+   "set": {
+    "wire": "TRIGger:DELay",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "seconds",
+      "type": "number",
+      "unit": "s",
+      "min": 0,
+      "max": 3600
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "TRIGger:DELay?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "TRIGger:DELay?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.version",
+   "header": "SYSTem:VERSion?",
+   "page": "104",
+   "group": "System-Related Commands",
+   "description": "Reads the version of the SCPI standard that the commands follow.",
+   "pattern": "SYSTem:VERSion",
+   "query": {
+    "wire": "SYSTem:VERSion?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "e3631a": [
+      "SYSTem:VERSion?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.remote",
+   "header": "SYSTem:REMote",
+   "page": "108",
+   "group": "RS-232 Interface Commands",
+   "description": "Puts the supply in remote on a serial line. Only the panel's Local key works then. It has to come before any other command there (p. 143).",
+   "pattern": "SYSTem:REMote",
+   "set": {
+    "wire": "SYSTem:REMote",
+    "effect": "CONFIGURE",
+    "internal": "only Beamfind sends it, on a serial line, and only there does the supply take it (p. 143)",
+    "manual_by_profile": {
+     "e3631a": [
+      "SYSTem:REMote"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.local",
+   "header": "SYSTem:LOCal",
+   "page": "108",
+   "group": "RS-232 Interface Commands",
+   "description": "Gives the panel its keys back on a serial line.",
+   "pattern": "SYSTem:LOCal",
+   "set": {
+    "wire": "SYSTem:LOCal",
+    "effect": "CONFIGURE",
+    "internal": "only Beamfind sends it, on a serial line, and only there does the supply take it (p. 143)",
+    "manual_by_profile": {
+     "e3631a": [
+      "SYSTem:LOCal"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.lock",
+   "header": "SYSTem:RWLock",
+   "page": "108",
+   "group": "RS-232 Interface Commands",
+   "description": "Puts the supply in remote on a serial line and locks every key, the Local key too.",
+   "pattern": "SYSTem:RWLock",
+   "set": {
+    "wire": "SYSTem:RWLock",
+    "effect": "CONFIGURE"
+   },
+   "refused": "never sent because it locks the panel's Local key too, so nobody at the bench could take over"
+  },
+  {
+   "id": "common.rst",
+   "header": "*RST",
+   "page": "104",
+   "group": "System-Related Commands",
+   "description": "Turns off, and puts everything back to how the supply wakes up: 0 V, and 5 A, 1 A and 1 A (p. 105).",
+   "pattern": "*RST",
+   "set": {
+    "wire": "*RST",
+    "effect": "ENERGIZE"
+   },
+   "refused": "never sent because it puts every setting back, with the current limits at 5 A, 1 A and 1 A. To turn off, use <unit>_output_off, or bench_safe for the whole bench. To set levels, use <unit>_configure"
+  },
+  {
+   "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live",
+   "commands": [
+    "INITiate[:IMMediate]",
+    "*TRG"
+   ]
+  },
+  {
+   "refused": "never sent because it puts stored volts and amps back on all three outputs, and can turn the outputs on, and tracking too. To set levels, use <unit>_configure",
+   "commands": [
+    "*RCL"
+   ]
+  },
+  {
+   "refused": "never sent because it writes over a stored state, which somebody may recall at the panel. Store one there",
+   "commands": [
+    "*SAV"
+   ]
+  },
+  {
+   "refused": "never sent because it holds up every later command, an OFF too, until a trigger is over, which can take an hour",
+   "commands": [
+    "*WAI"
+   ]
+  },
+  {
+   "refused": "never sent because nothing here needs it. *OPC sets a bit once what came before it is done, and *OPC? answers only then, which can take as long as a trigger waits",
+   "commands": [
+    "*OPC"
+   ]
+  },
+  {
+   "refused": "never sent because the self-test tries the outputs too (p. 144), and the guide doesn't say what they give meanwhile",
+   "commands": [
+    "*TST?"
+   ]
+  },
+  {
+   "refused": "never sent because it's for calibrating the supply, which Beamfind doesn't do",
+   "commands": [
+    "CALibration:COUNt?",
+    "CALibration:CURRent[:DATA]",
+    "CALibration:CURRent:LEVel",
+    "CALibration:SECure:CODE",
+    "CALibration:SECure:STATe",
+    "CALibration:STRing",
+    "CALibration:VOLTage[:DATA]",
+    "CALibration:VOLTage:LEVel"
+   ]
+  },
+  {
+   "refused": "never sent because Beamfind selects each output by its name",
+   "commands": [
+    "INSTrument:NSELect"
+   ]
+  },
+  {
+   "refused": "never sent because the display and the beeper are for the person at the panel",
+   "commands": [
+    "DISPlay[:WINDow][:STATe]",
+    "DISPlay[:WINDow]:TEXT[:DATA]",
+    "DISPlay[:WINDow]:TEXT:CLEar",
+    "SYSTem:BEEPer[:IMMediate]"
+   ]
+  },
+  {
+   "refused": "never sent because nothing here needs it, and some of these empty a register. Use <unit>_status",
+   "commands": [
+    "STATus:QUEStionable[:EVENt]?",
+    "STATus:QUEStionable:ENABle",
+    "STATus:QUEStionable:INSTrument[:EVENt]?",
+    "STATus:QUEStionable:INSTrument:ENABle",
+    "STATus:QUEStionable:INSTrument:ISUMmary<n>[:EVENt]?",
+    "STATus:QUEStionable:INSTrument:ISUMmary<n>:ENABle",
+    "*CLS",
+    "*ESE",
+    "*ESR?",
+    "*PSC",
+    "*SRE",
+    "*STB?"
+   ]
+  }
+ ]
+}

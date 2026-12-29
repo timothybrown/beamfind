@@ -14,13 +14,17 @@ import pytest
 
 from beamfind import network_setup
 from beamfind.instruments.base import CallContext, ToolError
+from beamfind.instruments.hp_e3631a import HPE3631A
 from beamfind.network_setup import IdentifyNetworkArgs
+from beamfind.setup_tools import network_words
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.hp5335a import Sim5335A
+from beamfind.sim.hp_e3631a import SimE3631A
 from beamfind.sim.vxi11 import PORTMAPPER_PORT, SimAnswerer
 from beamfind.transports.vxi11 import Vxi11Transport
 from beamfind.workers import Authority
 from tests.conftest import FakeClock
+from tests.instruments.hp_e3631a_rig import BENCH, LINED
 from tests.test_app_swap import write_bench
 from tests.test_server import text
 from tests.test_setup_tools import edit, edited, served, table
@@ -242,6 +246,22 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         assert whole["address"] == "192.0.2.11"
         edited(await edit(b.client, "dvm", before=whole))
         assert "dvm" not in tomllib.loads(b.path.read_text())["units"]
+
+
+async def test_a_name_that_only_a_cable_tells_apart_stops_no_second_one(
+    tmp_path, monkeypatch
+):
+    """An E3631A on a serial cable, and one with the same firmware behind the adapter."""
+    entry = BENCH.format(link=LINED)
+    async with bench(tmp_path, monkeypatch, entry) as b:
+        b.server.devices[LINK] = SimE3631A(clock=b.clock.monotonic)
+        words = network_words(HPE3631A, "adapter")
+        asked = await b.ask(driver=HPE3631A.model, **words)
+        assert "has `psu` on a serial cable" in " ".join(asked["notes"])
+        rest = tomllib.loads(entry)["units"]["psu"]
+        rest = {name: rest[name] for name in ("limits", "wiring", "unconfirmed")}
+        after = {**asked["add"], **rest, "wiring_date": "2026-12-29"}
+        edited(await edit(b.client, "psu2", after=after))
 
 
 @pytest.mark.parametrize(

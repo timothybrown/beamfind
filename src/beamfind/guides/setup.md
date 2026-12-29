@@ -35,9 +35,10 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
-its `usb_path` and `devnum`. For a meter, a load, or a Korad or OWON supply on a serial cable, see "On a serial port". Say what
-each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
-list: tell the user what was in it, and if any may be left.
+its `usb_path` and `devnum`. For a meter, a load, or a Korad, OWON or E3631A supply on a
+serial cable, see "On a serial port". Say what each is, and whether Beamfind was tried on a
+real one. This empties an AFG2021's error list: tell the user what was in it, and if any may
+be left.
 
 If there's no `add`, `reason` or `notes` say why: do what they say, and don't add it,
 unless step 4's exception fits. Take the others one at a time.
@@ -48,7 +49,7 @@ instrument.** It may be another one. Have the user trace its cable. Never enter 
 label's number instead. The others can go on. The USB serial number may differ.
 
 If `serial` is null, there's nothing to compare. Have the user check the model at its front
-and that the cable or address is this instrument's. An older Korad is one of those.
+and that the cable or address is this instrument's. An E3631A and an older Korad are among those.
 
 **Only if Beamfind says that setup can't ask an instrument who it is,** confirm its
 model, driver, channels and name with the user. Take `usb_serial` from the scan and
@@ -234,6 +235,44 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
   display doesn't show **Dis**, press **Local**, then **Output On/Off** once. It toggles (UB
   pp. 36, 38).
 
+### HP E3631A (`hp_e3631a`)
+
+By HP, Agilent or Keysight, on a USB-serial cable or a GPIB adapter: ask the user which. The pages
+are those of its User's Guide, E3631-90002. It has three outputs, `P6V`, `P25V` and `N25V`.
+
+- **Say first that this driver is written from the maker's guide, and that nobody has tried it on
+  a real supply,** its turn-off included. Step 5's `unconfirmed` question is about that.
+- **Before you ask it who it is, have the user take everything off its outputs, then switch it off
+  and on once.** Another program may have left a trigger waiting, which can change an output up to
+  an hour later (p. 101), and nothing shows that. By the guide, switching the supply off clears it
+  (p. 99). Say that this also sets all three to 0 V.
+- **The link is chosen at the panel,** under I/O Config, and only one works at a time (p. 66).
+  - RS-232: see "On a serial port". The cable has to be a null modem that crosses DTR and DSR too
+    (pp. 72 to 75). With three wires the supply hears and never answers. Give `baud` as its menu
+    shows it, 9600 from the factory (p. 67). `data_bits` is 8 with parity `none`, or 7 with `even` or
+    `odd`. `stop_bits` is always 2 and `flow_control` `none`. Beamfind doesn't take 300 or 600 baud:
+    have the user set 9600.
+  - GPIB: see "Behind a network adapter".
+- **On a serial cable, ask whether that cable is for this supply alone.** A stop sends its OFF before
+  it asks who's there, so anything else on it would get that. If it isn't, don't add it.
+- **There it's known by its USB port:** `usb_port`, never `usb_serial`. The cable stays in that port.
+  It gives no serial number, so `instrument_serial` is its name, as `add` has it, and only one with
+  that name can be in the bench file. Behind an adapter there can be more than one.
+- **One switch turns all three on and off.** So ask what's on each, unused ones too, and give `volts`
+  and `amps` for all three: up to 6 V and 5 A for `P6V`, and 25 V and 1 A for the others. For an unused
+  one suggest 0 V and 0.1 A. It still has to be named in each turn-on, and any stop turns all three off.
+- **`N25V` is negative, and its volts are given without the minus:** 12 means -12 V. Say so when the
+  user reads its limits.
+- **Never a battery, a charged capacitor or another supply on an output.** Off doesn't disconnect
+  anything (p. 96), and current from outside can damage the supply (p. 179). Ask before going on.
+- `supply_volts_cap` and `supply_amps_cap` aren't possible, since it has no shutoffs. Only the
+  current limit protects the circuit.
+- **Beamfind runs its timer.** The outputs stay on if the computer, the service or the link fails.
+  Behind an adapter, a turn-off waits while another instrument on that bus is in use.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, and only if the display
+  doesn't show **OFF**, press **Local**, then **Output On/Off** once. It toggles (pp. 13, 15, 60).
+- Its keys stay locked until the user presses Local. `guide/hp-e3631a.md` has the rest.
+
 ### Korad KA3005P and its kin (`korad_ka`)
 
 A Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535 or 72-2540, on its
@@ -390,7 +429,7 @@ DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD or 2000X Plus. On t
 say so once, and point to `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md` or
 `guide/siglent-sds800x-hd.md`.
 
-## On a serial port: a meter, a load, or a Korad or OWON supply
+## On a serial port: a meter, a load, or a Korad, OWON or E3631A supply
 
 It must say who it is before it's added. Keep it on. **First have the user check a
 meter's leads.** Warn that opening a port can reset some boards, and have them check the
@@ -448,7 +487,7 @@ network. If nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, a Keithley 2000, 197,
+For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A or 3456A meter, a Keithley 2000, 197,
 175, 195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope, or an HP 3488A relay switch, on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
@@ -462,6 +501,9 @@ the network or the bus, so ask the user for:
     MENU, 1: HP-IB ADDR. There, 2: INTERFACE has to say HP-IB / 488 and 5: LANGUAGE has to
     say SCPI (*34401A User's Guide*, 34401-90004, pp. 91, 161, 162 and 165). For its RS-232
     port see "On a serial port".
+  - An HP E3631A shows it as it's switched on: 5 from the factory. Under I/O Config it has to say
+    HPIB / 488, and there the address can be looked up and changed (*User's Guide*, E3631-90002,
+    pp. 66 to 68). For its RS-232 port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
   - A Keithley 197, 197A, 175 or 175A has it on small switches at the back, marked 1, 2, 4, 8
@@ -502,7 +544,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - For an HP 34401A or a Keithley 2000, `wiring` needs `volts`, `current` and `vm_comp`: see the
   end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. For an HP 3488A see "Relay switch". All of these have no limits, timer or off tool, and `bench_safe` skips
-  them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
+  them. A 66xx supply, an E3631A and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way. But an
   instrument with outputs is removed and added again for that.

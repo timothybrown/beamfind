@@ -129,10 +129,11 @@ _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
 # U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.
 _CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}")
-# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
-# then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
-# keep; or they are digits alone ("100000") or with one capital after them ("20M").
-_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
+# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0"), with one
+# capital after them ("P25V"), and then parts in capitals and digits after underscores
+# ("COMPOSITE_YT"), which both forms keep; or they are digits alone ("100000") or with one
+# capital after them ("20M").
+_VALUE = re.compile(r"[A-Z]+[a-z]*(?:[0-9]+[A-Z]?)?(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 # Printable ASCII without spaces, but for the one before a second word.
@@ -284,8 +285,9 @@ class Argument(_Model):
             if not _VALUE.fullmatch(value):
                 raise ValueError(
                     f"{value!r} isn't a value: write capitals (the short form),"
-                    " then lower-case letters, then digits, then any _PARTS in"
-                    " capitals and digits; or digits, with at most one capital after them"
+                    " then lower-case letters, then digits, with at most one capital"
+                    " after them, then any _PARTS in capitals and digits; or digits,"
+                    " with at most one capital after them"
                 )
             for form in {short_form(value), value.upper()}:
                 first = owners.setdefault(form, i)
