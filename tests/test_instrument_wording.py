@@ -30,7 +30,9 @@ def _check_descriptions(tool: Tool):
     descriptions.extend(obj.get("description") for obj in _objects(tool.input_schema))
     for description in descriptions:
         if isinstance(description, str):
-            prose = re.sub(r"\[units[.\]]", " ", description)
+            # What a scope's channel measures in is a unit too, and no instrument.
+            own = r"\[units[.\]]|unit \"?A\b|(channel|source)'s unit"
+            prose = re.sub(own, " ", description)
             assert not re.search(r"\bunits?\b", prose, re.IGNORECASE), (
                 tool.name,
                 description,
@@ -77,5 +79,8 @@ async def test_instrument_wording(tmp_path):
 
     for name, tool in tools.items():
         for obj in _objects(tool.input_schema):
-            assert not {"unit", "units"}.intersection(obj.get("properties", {})), name
+            named = {"unit", "units"}.intersection(obj.get("properties", {}))
+            if obj.get("title") == "ChannelIn":
+                named -= {"unit"}  # a scope channel's V or A, and no instrument
+            assert not named, name
         _check_descriptions(tool)
