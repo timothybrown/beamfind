@@ -377,13 +377,15 @@ class KeithleyX(Multimeter):
         settles_s: float = ONE_S,
         hint: str = "",
         opens: bool = False,
+        drops: int = 1,
     ) -> tuple[ReadResult, re.Match[str]]:
         """``count`` readings in these settings, and the status word after them. ``before`` is
         the word before them, and ``chosen`` says whether one has what was asked for. Each
         reading has these ``letters``, and is relative if the word says so, which has to be
         ``rel`` unless that's None. ``hint`` is what else may be wrong if not. With
         ``baseline``, what the input has now becomes the baseline first. ``opens`` says
-        whether the settings can open the circuit in the amps jack."""
+        whether the settings can open the circuit in the amps jack, and ``drops`` how many
+        readings may have begun before the meter had settled."""
         if before["trigger"] != "0":
             settings = [*settings, "T0"]
 
@@ -420,11 +422,13 @@ class KeithleyX(Multimeter):
             ]
 
         try:
+            self.look_first(ctx)
             with self.noting_current(ctx, opens):
-                self._send(ctx, *settings)
+                self._string(ctx, *settings)
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
-            self._hear(ctx)
+            for _ in range(drops):
+                self._hear(ctx)
             if baseline:  # and not in another function, whose own would be lost
                 check(self._word(ctx), [])
                 self._store_baseline(ctx)

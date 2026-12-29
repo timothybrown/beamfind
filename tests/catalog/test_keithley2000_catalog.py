@@ -26,9 +26,9 @@ DIRECT = {f"{f}:AVERage:{t}" for f in FILTERED for t in ("STATe", "TCONtrol", "C
 DIRECT |= {f"{f}:REFerence:STATe" for f in (*FILTERED, "FREQuency", "PERiod")}
 DIRECT |= {f"{f}:THReshold:VOLTage:RANGe" for f in ("FREQuency", "PERiod")}
 MORE = """FREQuency:APERture PERiod:APERture VOLTage:AC:DETector:BANDwidth
-CURRent:AC:DETector:BANDwidth TEMPerature:NPLCycles UNIT:TEMPerature TEMPerature:TCouple:TYPE DIODe:CURRent:RANGe
-CONTinuity:THReshold UNIT:VOLTage:DC UNIT:VOLTage:AC HOLD:STATe CALCulate:STATe
-SYSTem:BEEPer:STATe"""
+CURRent:AC:DETector:BANDwidth TEMPerature:NPLCycles UNIT:TEMPerature
+TEMPerature:TCouple:TYPE DIODe:CURRent:RANGe CONTinuity:THReshold UNIT:VOLTage:DC
+UNIT:VOLTage:AC HOLD:STATe CALCulate:STATe SYSTem:BEEPer:STATe"""
 DIRECT |= set(MORE.split())
 ASKS = """*IDN *OPT FUNCtion VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
 CONTinuity DIODe CURRent UNIT CALCulate TRIGger SAMPle INITiate HOLD FORMat SYSTem ROUTe"""

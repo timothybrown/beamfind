@@ -210,7 +210,8 @@ async def test_a_reading_holds_nothing_from_before_the_call(
             "AVERage",
         ),
         ({"VOLT_DC_AVER_STAT": "?"}, r"the filter \(unknown", "AVERage"),
-        ({"function": "CURR:DC", "rear": True}, "only at the front", "Front/Rear"),
+        ({"function": "CURR:DC", "rear": True}, "INPUTS is rear", "Front/Rear"),
+        ({"function": "CURR:DC", "rear": "?"}, "INPUTS is unknown", "Front/Rear"),
     ],
 )
 async def test_where_no_new_reading_can_come_none_is_asked_for(
@@ -221,7 +222,8 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         sim = rig.sim
         sim.signal["VOLT:DC"] = 5.0
         rig.clock.sleep(5)
-        sim.rear = values.get("rear", False)
+        sim.rear = values.get("rear", False) is True
+        sim.garbled = {"SYST:FRSW": "?"} if values.get("rear") == "?" else {}
         sim.panel(**{k: v for k, v in values.items() if k != "rear"})
         assert LOCAL in rig.worker.state.connection_notes
         with pytest.raises(ToolError, match=says) as refused:

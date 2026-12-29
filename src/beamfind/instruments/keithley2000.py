@@ -391,8 +391,9 @@ class Keithley2000(ScpiMultimeter):
         return {"amps_terminals": "3A"}  # the only ones
 
     def _no_jack(self, now: Settings) -> str | None:
-        if now.terminals == "rear":
-            return "the AMPS jack works only at the front, and INPUTS is at the rear"
+        if now.terminals != "front":
+            where = now.terminals or "unknown"
+            return f"the AMPS jack works only at the front, and INPUTS is {where}"
         return None
 
     def _reads_as(self, reply: str, sent: str | float) -> bool:

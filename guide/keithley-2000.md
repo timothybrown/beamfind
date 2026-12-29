@@ -11,7 +11,7 @@ The pages here are those of the *Model 2000 Multimeter User's Manual* (2000-900-
 
 **Take every lead out of the AMPS jack before you measure voltage.** By a circuit diagram that owners drew, that jack probably conducts to the front LO in every function, whatever the meter shows. A lead left in it may short a source. <!-- untested: k2000-amps-jack -->
 
-**To measure current,** put the lead in the AMPS jack and the front LO in series with the circuit, set INPUTS to front (p. 2-22), and ask for `{"function":"dc_current"}` or `"ac_current"`. A change into, within or out of current can open that circuit, for a moment or for good, and the result says so. <!-- untested: k2000-current --> If your circuit can't take that, switch it off first. With INPUTS at the rear Beamfind takes no reading in current.
+**To measure current,** put the lead in the AMPS jack and the front LO in series with the circuit, set INPUTS to front (p. 2-22), and ask for `{"function":"dc_current"}` or `"ac_current"`. A change into, within or out of current can open that circuit, for a moment or for good, and the result says so. <!-- untested: k2000-current --> In `auto` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first. With INPUTS at the rear Beamfind takes no reading in current.
 
 **Never take one reading as proof that a circuit is dead.** With **REL** on, 0 can mean any voltage. AC volts doesn't show DC. And the meter measures only the side that its INPUTS button shows, front or rear.
 

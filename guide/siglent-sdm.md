@@ -19,7 +19,7 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 **To measure current,** put the lead in the amps jack (I) and LO in series with the circuit, and ask for `{"function":"dc_current"}` or `"ac_current"`.
 
-- **The circuit can open.** No manual of Siglent's says whether it stays closed when the function or the range changes, so the result of each such change says that it may have opened. <!-- untested: sdm-current --> If your circuit can't take that, switch it off first.
+- **The circuit can open.** No manual of Siglent's says whether it stays closed when the function or the range changes, so the result of each such change says that it may have opened. <!-- untested: sdm-current --> In `"auto"` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first.
 - **Above 2 A, or 6 A on an SDM3045X, choose the 10 A range at the panel** (PG p. 71). Beamfind has no command for it, and autorange never takes it (UM p. 22). `meter_read` works in it.
 - **Take the lead out of the amps jack when you're done.** It sits at about LO's voltage (UM p. 4), so a lead there may short what it touches, whatever the meter shows.
 

@@ -64,8 +64,7 @@ Without the Model 1950 option the panel shows NO OP for AC and AMPS (p. 2-5). Gu
 the codes for those functions then, and takes the rest of the string. Not yet settled on the bench.
 untested: keithley195-no-option
 
-Current: the ranges of Table 4-12 (p. 4-17), where R1 isn't for AC. Guess: it takes R1 there for the
-200 uA one. What a change does to the circuit in the amps jack isn't simulated. Not yet settled
+Current: the ranges of Table 4-12 (p. 4-17), where R1 isn't for AC. Guess: it ignores R1 there. What a change does to the circuit in the amps jack isn't simulated. Not yet settled
 on the bench.
 untested: keithley195-current
 

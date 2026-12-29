@@ -179,10 +179,12 @@ class Keysight34461A(TruevoltLike):
         }
 
     def _no_jack(self, now: Settings) -> str | None:
-        if now.amps_terminals == "10A" and now.terminals == "rear":
+        if now.amps_terminals is None:
+            return "Beamfind couldn't read which amps jack is chosen"
+        if now.amps_terminals == "10A" and now.terminals != "front":
             return (
                 "the 10 A jack is chosen, which is at the front only, and the Front/Rear"
-                " switch is at the rear"
+                f" switch is {now.terminals or 'unknown'}"
             )
         return None
 

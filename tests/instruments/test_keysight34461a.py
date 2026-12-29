@@ -127,8 +127,16 @@ async def test_another_function_chosen_in_the_middle_ends_the_call(tmp_path):
         # Here once the first setting has gone and has been read back.
         rig.sim.panel(function="VOLT")
         rig.after_reply("voltage.dc.range", to_current(2))
-        done = await configure(rig, range=10, nplc=1)
-        assert "function is now DC current, so somebody" in done.stopped
+        with pytest.raises(ToolError, match="Somebody chose DC current") as refused:
+            await configure(rig, range=10, nplc=1)
+        assert "voltage" in notes(refused.value).lower()
+        assert "VOLTage:DC:RANGe 10" in rig.lines and "VOLTage:NPLC 1" not in rig.lines
+        # And here before any: leaving current would open its circuit without a word.
+        rig.sim.panel(function="VOLT")
+        rig.after_reply("voltage.dc.null", lambda n: rig.sim.panel(function="CURR"))
+        with pytest.raises(ToolError, match="Somebody chose DC current"):
+            await configure(rig, function="ohms_2w")
+        assert rig.sim.function == "CURR"
 
 
 @pytest.mark.parametrize(
@@ -214,6 +222,9 @@ async def test_each_function_is_the_one_asked_for(
         for more in ({"range": "auto"}, {"function": "diode"})[limit is None :]:
             said = MAY_HAVE_OPENED in notes(await configure(rig, **more))
             assert said is name.startswith("CURR")
+            if "range" in more:  # and not where nothing changes
+                again = await configure(rig, **more)
+                assert MAY_HAVE_OPENED not in notes(again)
 
 
 @pytest.mark.parametrize(
@@ -250,7 +261,8 @@ async def test_a_range_in_current_chooses_its_jack_and_another_ones_lead_is_name
             sim.panel(function="CURR")
             with pytest.raises(ToolError, match=said):
                 await rig.read()
-            assert "READ?" not in rig.lines
+            latest = await rig.read(mode="latest")
+            assert "READ?" not in rig.lines and said in notes(latest)
             return
         done = await configure(rig, function="dc_current", **asked)
         assert done.stopped is None and MAY_HAVE_OPENED in notes(done)
@@ -258,6 +270,9 @@ async def test_a_range_in_current_chooses_its_jack_and_another_ones_lead_is_name
         [reading] = result.readings
         assert reading.value == (0 if "on its" in said else 0.5)
         assert reading.range == (amps or sim.values["CURR:RANG"])
+        sim.garbled = {"CURR:TERM": "?"}
+        with pytest.raises(ToolError, match="couldn't read which amps jack"):
+            await rig.read()
         assert said in notes(result) and ("by the bench file" in notes(result)) is bool(
             said
         )
@@ -269,8 +284,8 @@ VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
 RESistance:NPLC FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLC
 FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
 PERiod:VOLTage:RANGe:AUTO CURRent:DC:RANGe CURRent:DC:RANGe:AUTO CURRent:DC:TERMinals
-CURRent:NPLC CURRent:AC:RANGe CURRent:AC:RANGe:AUTO CURRent:AC:TERMinals TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
-SAMPle:COUNt"""
+CURRent:NPLC CURRent:AC:RANGe CURRent:AC:RANGe:AUTO CURRent:AC:TERMinals TRIGger:SOURce
+TRIGger:COUNt TRIGger:DELay:AUTO SAMPle:COUNt"""
 DIRECT = """VOLTage:AC:BANDwidth VOLTage:IMPedance:AUTO FREQuency:APERture
 FREQuency:RANGe:LOWer CALCulate:SCALe VOLTage:DC:NULL VOLTage:AC:NULL RESistance:NULL
 FRESistance:NULL FREQuency:NULL PERiod:NULL TEMPerature:NULL CURRent:AC:BANDwidth

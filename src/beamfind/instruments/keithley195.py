@@ -80,7 +80,7 @@ _RANGES = {
     ),
     # untested: keithley195-current
     "ADC": ("auto", "20uA", "200uA", *_AMPS),
-    "AAC": ("auto", "200uA", "200uA", *_AMPS),  # it has no R1
+    "AAC": ("auto", "200uA", "200uA", *_AMPS),
 }
 # By the number after S: the digits worth reading and the samples averaged (Table 4-13).
 _RATES = (
@@ -308,16 +308,17 @@ class Keithley195(KeithleyX):
     # untested: keithley195-no-option
     def _enter(self, ctx: SequenceContext, function: str) -> None:
         """Into current, with nothing else in the string."""
-        with self.noting_current(ctx, True):
-            self._send(ctx, f"F{_FUNCTIONS.index(function)}")
-        now = named(_FUNCTIONS, self._word(ctx)["function"])
-        if now != function:
-            raise ToolError(
-                f"The meter didn't go to {function}, and is in {now}. No other setting was"
-                " sent, and no reading is given.",
-                unit=self.unit.name,
-                next_step=f"look at its display{NO_OPTION}",
-            )
+        self.look_first(ctx)
+        with self.noting_current(ctx, True):  # but not if it didn't go
+            self._string(ctx, f"F{_FUNCTIONS.index(function)}")
+            now = named(_FUNCTIONS, self._word(ctx)["function"])
+            if now != function:
+                raise ToolError(
+                    f"The meter didn't go to {function}, and is in {now}. No other setting"
+                    " was sent, and no reading is given.",
+                    unit=self.unit.name,
+                    next_step=f"look at its display{NO_OPTION}",
+                )
 
     def _measure(
         self,
@@ -355,9 +356,12 @@ class Keithley195(KeithleyX):
         same = was["function"] == args.function
         # Each function has a baseline of its own (p. 4-18).
         rel = was["relative"] if args.rel is None and same else args.rel
+        # AC current has no R1 (Table 4-12), and its 200uA is R2.
+        lowest = 2 if (args.function, args.range) == ("AAC", "200uA") else 0
+        code = ranges.index(args.range, lowest)
         settings = [
             f"F{_FUNCTIONS.index(args.function)}",
-            f"R{ranges.index(args.range)}",
+            f"R{code}",
             f"S{rate}",
             f"P{args.filter:d}",
             *(["Z0"] if args.rel is not None else []),
@@ -384,10 +388,12 @@ class Keithley195(KeithleyX):
             _LETTERS[args.function],
             rel,
             baseline=bool(args.rel),
-            range_code=ranges.index(args.range) or None,
+            range_code=code or None,
             settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
             hint=NO_OPTION if args.function == "VAC" else "",
             opens=bool(amps) and not (same and was["range"] == args.range),
+            # The one that waits in the meter, and one that began while it settled.
+            drops=1 if same else 2,
         )
         said = _said(after)
         if was | asked != was:

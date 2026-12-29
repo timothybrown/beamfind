@@ -32,7 +32,7 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import ToolError, ToolInput, status_identity
-from beamfind.meter.driver import Multimeter
+from beamfind.meter.driver import MAY_HAVE_OPENED, Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     MeterResult,
@@ -314,6 +314,8 @@ class ScpiMultimeter(Multimeter):
         self._framed: SequenceContext | None = None  # the call that begin_write let in
         self._kept_remote = False  # not given back, and only a call asks again
         self._answer = ""  # FUNC?'s last reply
+        self._expected: str | None = None  # the function a call of configure is in
+        self._going = False  # whether a setting passed the guard
 
     # The guard, and the note on current
 
@@ -352,8 +354,15 @@ class ScpiMultimeter(Multimeter):
         )
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        self._guard(ctx, begun=ctx.wrote)
-        self._seen = None  # until it's read again
+        function = self._guard(ctx, begun=ctx.wrote)
+        if self._expected not in (None, function):
+            raise ToolError(
+                f"Somebody chose {self.functions[function].words} at the meter during the"
+                " call, so no further setting was sent.",
+                unit=self.unit.name,
+                next_step="have the user leave the panel alone, then call this again",
+            )
+        self._seen, self._going = None, True  # until it's read again
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         timed = form.wire in ("FREQuency:APERture", "PERiod:APERture")
@@ -369,16 +378,32 @@ class ScpiMultimeter(Multimeter):
             )
 
     def _send(
-        self, ctx: SequenceContext, function: str | None, entry: str, value: str | float
+        self, ctx: SequenceContext, before: Settings, entry: str, value: str | float
     ) -> None:
-        """One setting of ``_steps``, with ``function`` as the one before it. The speed and
-        the trigger can't open a circuit."""
-        chosen = self._own_name(value) if isinstance(value, str) else ""
-        path = entry.startswith("current.") and not entry.endswith(".nplc")
-        if entry == "function":
-            path = function in CURRENT or chosen in CURRENT
-        with self.noting_current(ctx, path):
+        """One setting of ``_steps``. If it changes current, the call says that this may have
+        opened the circuit, also if it fails after that, and not if nothing went out."""
+        self._going, moves = False, self._moves(before, entry, value)
+        try:
             ctx.send(entry, {"value": value})
+        finally:
+            if moves and self._going:
+                ctx.note(MAY_HAVE_OPENED, once=True)
+
+    def _moves(self, before: Settings, entry: str, value: str | float) -> bool:
+        """Whether this is a change into, within or out of current."""
+        now, what = self._expected, entry.rpartition("current.")[2][3:]
+        if entry == "function":
+            chosen = self._own_name(str(value))
+            return chosen != now and (now in CURRENT or chosen in CURRENT)
+        if not entry.startswith("current.") or what == "nplc":
+            return False
+        if now != before.function:
+            return True
+        if what == "range.auto":
+            return before.autorange is not True
+        if what == "terminals":
+            return before.amps_terminals != f"{value:g}A"
+        return before.autorange is not False or before.range != value
 
     # Reading the settings
 
@@ -605,6 +630,8 @@ class ScpiMultimeter(Multimeter):
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
                 f" give its reading: {'; '.join(changed)}."
             )
+        if now.function in CURRENT and (why := self._no_jack(now)):
+            raise ConfigurationChanged(f"Beamfind doesn't give the reading: {why}.")
         return now
 
     def read_sample(
@@ -683,7 +710,11 @@ class ScpiMultimeter(Multimeter):
         return notes
 
     def _note_jack(self, ctx: SequenceContext, now: Settings) -> None:
-        """If current is measured on another jack than the bench file's lead is in."""
+        """If current is measured on another jack than the bench file's lead is in, or on
+        none that works."""
+        if now.function in CURRENT and (why := self._no_jack(now)):
+            ctx.note(f"The meter can't measure current as it stands: {why}.")
+            return
         there, lead = now.amps_terminals, self.unit.current_jack
         if now.function not in CURRENT or None in (there, lead) or there == lead:
             return
@@ -825,24 +856,34 @@ class ScpiMultimeter(Multimeter):
         value = _number(reply)
         return value is not None and math.isclose(value, sent, rel_tol=1e-6)
 
+    @contextmanager
+    def _in(self, function: str | None) -> Iterator[None]:
+        """While its settings go out, ``before_write`` holds each to this function."""
+        self._expected = function
+        try:
+            yield
+        finally:
+            self._expected = None
+
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
         with self.changing(ctx) as found:
             before = self._seen
             assert before is not None
             steps = self._steps(args, self._guard(ctx, begun=False))
-            sent, stopped, function = [], None, before.function
-            with ctx.report_writes_on_error():
+            sent, stopped = [], None
+            with ctx.report_writes_on_error(), self._in(before.function):
                 for entry, value in steps:
                     ctx.check_cancelled()
-                    self._send(ctx, function, entry, value)
+                    self._send(ctx, before, entry, value)
                     shown = value if isinstance(value, str) else f"{value:g}"
                     reply = ctx.query(entry).strip()
                     if not self._reads_as(reply, value):
                         stopped = f"{entry} reads {reply}, not {shown}."
                         break
                     if entry == "function":
-                        function = self._own_name(str(value))
+                        self._expected = self._own_name(str(value))
                     sent.append(f"{entry} {shown}")
+                function = self._expected
                 after = self._seen = self._settings(ctx)
             errors = self.collect_errors(ctx)
             if errors:
@@ -894,8 +935,9 @@ class TruevoltLike(ScpiMultimeter):
         index: int,
         wall: Callable[[], float],
     ) -> list[Reading]:
-        """``latest`` is the meter's last measurement (p. 252). It counts only in a unit that fits the function and the scaling. Another one is from another
-        function or no reading, and volts may be meant as dBm."""
+        """``latest`` is the meter's last measurement (p. 252). It counts only in a unit
+        that fits the function and the scaling. Another one is from another function or
+        no reading, and volts may be meant as dBm."""
         if not latest:
             return super().read_sample(ctx, latest, index, wall)
         now = self._seen

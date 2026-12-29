@@ -336,10 +336,11 @@ class SiglentSDM(TruevoltLike):
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take one or more readings in the function that the meter is in.
-        "fresh" starts a measurement. "latest" gives the meter's last one, of unknown
-        age. "settled" (DC volts, DC current and ohms only, and not on an SDM3065X) looks for
-        three readings within three steps of the meter's resolution on one range. "burst" takes count fresh readings, with statistics. Both use timeout_s
-        within a 60-second call.
+        "fresh" starts a measurement. "latest" gives the meter's last one, of unknown age.
+        "settled" (DC volts, DC current and ohms only, and not on an SDM3065X) looks for
+        three readings within three steps of the meter's resolution on one range. "burst"
+        takes count fresh readings, with statistics. Both use timeout_s within a 60-second
+        call.
         If the function can't be read, only "latest" works. While a scanner card is on,
         nothing does.
         A fresh reading is refused if the meter waits for a trigger or has a null that

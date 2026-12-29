@@ -285,7 +285,6 @@ class SimKeithley195(SimKeithley197):
             DCV: (0.02, 0.2, 2, 20, 200, 1000, 1000),
             ACV: (0.2, 0.2, 2, 20, 200, 700, 700),
             OHM: (20, 200, 2e3, 2e4, 2e5, 2e6, 2e7),
-            ACA: (2e-4, 2e-4, 2e-3, 0.02, 0.2, 2, 2),
         }.get(function, (2e-5, 2e-4, 2e-3, 0.02, 0.2, 2, 2))
 
     def _set(self, letter: str, digit: int) -> None:
@@ -298,7 +297,8 @@ class SimKeithley195(SimKeithley197):
             # Each function has a rate and a filter of its own at the panel (p. 2-5).
             self.function, self.speed, self.filter = now, 6 if now == ACV else 2, 2
         elif letter == "R":
-            self.range = digit
+            if (self.function, digit) != (ACA, 1):  # which AC current hasn't
+                self.range = digit
         elif letter in "SPBA":
             name = {"S": "speed", "P": "filter", "B": "source", "A": "multiplex"}[
                 letter

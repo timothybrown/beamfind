@@ -54,7 +54,7 @@ pytestmark = pytest.mark.anyio
         (
             {"ACA": 1.5e-4},
             {"function": "AAC", "range": "200uA"},
-            "F4X F4R1S6P0B0G4T0X",
+            "F4X F4R2S6P0B0G4T0X",
             (1.5e-4, "A", "200uA"),
         ),
         (
@@ -68,6 +68,13 @@ pytestmark = pytest.mark.anyio
             {"function": "ADC", "range": "2mA"},
             "F3R3S6P0B0G4T0X",
             None,
+        ),
+        # While it settles, one waits in the meter and the next one has begun already.
+        (
+            {"trigger": 0, "DCA": 5e-3},
+            {"function": "ADC", "range": "20mA"},
+            "F3X F3R4S6P0B0G4X",
+            (5e-3, "A", "20mA"),
         ),
         ({"function": DCA}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
         ({}, {"function": "AAC", "range": "20uA"}, "", "20uA isn't a range of AAC"),
