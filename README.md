@@ -50,12 +50,12 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Rigol DHO802, DHO804, DHO812, DHO814, DHO914 and DHO924](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
 | | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
-| | [Keysight 34461A](guide/meter.md#the-keysight-34461a), without current | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
-| | [HP 34401A](guide/meter.md#the-hp-34401a), without current | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
+| | [Keysight 34461A](guide/meter.md#the-keysight-34461a) | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
+| | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
 | | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
-| | [Siglent SDM3045X, SDM3055 and SDM3065X](guide/siglent-sdm.md), without current | Its network port or USB | [Not yet](bench-sheets/meter-sdm.md) |
-| | [Keithley 2000](guide/keithley-2000.md), without current | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
-| | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md). Beamfind reads current there, but never switches to it | GPIB | 197A |
+| | [Siglent SDM3045X, SDM3055 and SDM3065X](guide/siglent-sdm.md) | Its network port or USB | [Not yet](bench-sheets/meter-sdm.md) |
+| | [Keithley 2000](guide/keithley-2000.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
+| | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md) | GPIB | 197A |
 | **Counter** | [HP 5335A](guide/counter.md) with Option 040 | GPIB | HP 5335A |
 | **Generator** | [Tektronix AFG2021 and AFG3021B](guide/generator.md) | USB, [its network port or GPIB](guide/generator.md#over-your-network-or-gpib) | AFG2021, over USB |
 | | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md) | Its network port or USB | [Not yet](bench-sheets/siglent-sdg.md) |
@@ -150,7 +150,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
 
-**A grant** is one approval for repeated work, for 1 to 60 minutes. It covers only turning on a supply, generator or load, and changing a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md#arming-one-approval-for-a-bounded-envelope). **Turning an output off doesn't end it:** Claude could turn it on again without asking.
+**A grant** is one approval for repeated work. It lasts until the session ends, or for up to 60 minutes if you'd rather set an end. It covers only turning on a supply, generator or load, and changing a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md#arming-one-approval-for-a-bounded-envelope). **Turning an output off or releasing an instrument doesn't end it:** Claude could turn it on again without asking.
 
 **Check the bench.**
 
