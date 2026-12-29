@@ -150,15 +150,15 @@ async def test_which_names_it_takes(tmp_path):
 @pytest.mark.parametrize(
     "function,name,limit,nplc,unit",
     [
-        ("dc_volts", "VOLT:DC", 1000, 100, "V DC"),
-        ("ac_volts", "VOLT:AC", 750, None, "V AC"),
-        ("dc_current", "CURR:DC", 3, 1, "A DC"),
-        ("ac_current", "CURR:AC", 3, None, "A AC"),
+        ("dc_volts", "VOLT:DC", 1000, 100, "V"),
+        ("ac_volts", "VOLT:AC", 750, None, "V"),
+        ("dc_current", "CURR:DC", 3, 1, "A"),
+        ("ac_current", "CURR:AC", 3, None, "A"),
         ("ohms_2w", "RES", 1e4, 0.02, "ohm"),
         ("ohms_4w", "FRES", 1e8, 1, "ohm"),
-        ("frequency", "FREQ:VOLT", 750, None, "Hz"),
+        ("frequency", "FREQ", None, None, "Hz"),
         ("continuity", "CONT", None, None, "ohm"),
-        ("diode", "DIOD", None, None, "V DC"),
+        ("diode", "DIOD", None, None, "V"),
     ],
 )
 async def test_each_function_is_the_one_asked_for(
@@ -202,10 +202,10 @@ ON = {"CALC:STAT": True}
 @pytest.mark.parametrize(
     "function,values,signal,validity,value,unit,said",
     [
-        ("VOLT:DC", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("VOLT:DC", {}, 5.0, "ok", 5.0, "V", ""),
         ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
-        ("VOLT:DC", {}, 1100.0, "overload", None, "V DC", "beyond the range"),
-        ("DIOD", {}, 1.9, "overload", None, "V DC", "many LEDs"),
+        ("VOLT:DC", {}, 1100.0, "overload", None, "V", "beyond the range"),
+        ("DIOD", {}, 1.9, "overload", None, "V", "many LEDs"),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
         ("RES", ON | {"CALC:NULL:OFFS": 0.5}, 9.5, "ok", 9, "ohm", "takes 0.5 off"),
         ("RES", ON, 9.5, None, "loses nothing", None, "null may be waiting"),

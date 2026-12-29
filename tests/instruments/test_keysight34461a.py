@@ -187,15 +187,15 @@ async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change
 @pytest.mark.parametrize(
     "function,name,limit,unit",
     [
-        ("dc_volts", "VOLT", 10, "V DC"),
-        ("ac_volts", "VOLT:AC", 100, "V AC"),
-        ("dc_current", "CURR", 3, "A DC"),
-        ("ac_current", "CURR:AC", 1, "A AC"),
+        ("dc_volts", "VOLT", 10, "V"),
+        ("ac_volts", "VOLT:AC", 100, "V"),
+        ("dc_current", "CURR", 3, "A"),
+        ("ac_current", "CURR:AC", 1, "A"),
         ("ohms_2w", "RES", 1e4, "ohm"),
         ("ohms_4w", "FRES", 1e5, "ohm"),
-        ("frequency", "FREQ", 1, "Hz"),
+        ("frequency", "FREQ", None, "Hz"),
         ("continuity", "CONT", None, "ohm"),
-        ("diode", "DIOD", None, "V DC"),
+        ("diode", "DIOD", None, "V"),
     ],
 )
 async def test_each_function_is_the_one_asked_for(
@@ -209,7 +209,7 @@ async def test_each_function_is_the_one_asked_for(
         done = await configure(rig, function=function, **asked)
         assert done.stopped is None and rig.sim.function == name
         if limit is not None:
-            header = {"FREQ": "FREQ:VOLT", "FRES": "RES"}.get(name, name)
+            header = {"FRES": "RES"}.get(name, name)
             assert rig.sim.values[f"{header}:RANG"] == limit
             null = {"FRES": "RES"}.get(name, name)  # shared, pp. 344 to 350
             rig.sim.values |= {f"{null}:NULL": True, f"{null}:NULL:VAL": 0.25}
@@ -282,14 +282,15 @@ async def test_a_range_in_current_chooses_its_jack_and_another_ones_lead_is_name
 OURS = """FUNCtion SYSTem:LOCal VOLTage:DC:RANGe VOLTage:DC:RANGe:AUTO VOLTage:NPLC
 VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
 RESistance:NPLC FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLC
-FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
+FREQuency:VOLTage:RANGe:AUTO 
 PERiod:VOLTage:RANGe:AUTO CURRent:DC:RANGe CURRent:DC:RANGe:AUTO CURRent:DC:TERMinals
 CURRent:NPLC CURRent:AC:RANGe CURRent:AC:RANGe:AUTO CURRent:AC:TERMinals TRIGger:SOURce
 TRIGger:COUNt TRIGger:DELay:AUTO SAMPle:COUNt"""
 DIRECT = """VOLTage:AC:BANDwidth VOLTage:IMPedance:AUTO FREQuency:APERture
 FREQuency:RANGe:LOWer CALCulate:SCALe VOLTage:DC:NULL VOLTage:AC:NULL RESistance:NULL
 FRESistance:NULL FREQuency:NULL PERiod:NULL TEMPerature:NULL CURRent:AC:BANDwidth
-CURRent:DC:NULL CURRent:AC:NULL"""
+CURRent:DC:NULL CURRent:AC:NULL
+FREQuency:VOLTage:RANGe PERiod:VOLTage:RANGe"""
 ASKS = """*IDN? FUNCtion? ROUTe VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
 CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut SYSTem"""
 NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:DC|CONF:VOLT:DC|FUNC "CURR"|FUNC "VOLT"
@@ -420,11 +421,11 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
 @pytest.mark.parametrize(
     "function,values,signal,validity,value,unit,said",
     [
-        ("VOLT", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("VOLT", {}, 5.0, "ok", 5.0, "V", ""),
         ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
         ("FRES", {}, 5e6, "ok", 5e6, "ohm", ""),
-        ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
-        ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
+        ("VOLT", {}, 1500.0, "overload", None, "V", "beyond the range"),
+        ("DIOD", {}, 6.0, "overload", None, "V", "open"),
         ("CONT", {}, 9.9e37, "overload", None, "ohm", "fixed 1 kohm range"),
         ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
         ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", "the one connected"),
@@ -496,7 +497,9 @@ async def test_the_last_reading_counts_only_in_a_unit_that_fits(
         if validity is not None:
             [reading] = (await rig.read(mode="latest")).readings
             assert reading.validity == validity
-            assert (reading.unit or "") == reply.partition(" ")[2]
+            units = {"VDC": "V", "ADC": "A", "DBM": "dBm", "C": "°C"}
+            given = reply.partition(" ")[2]
+            assert not given or reading.unit == units[given]
             return
         with pytest.raises(ToolError, match="isn't a reading in") as refused:
             await rig.read(mode="latest")
@@ -585,7 +588,10 @@ async def test_each_setting_and_error_is_read_back(tmp_path):
         )
         failed = await configure(rig, nplc=1)
         assert "Settings conflict" in failed.stopped
-        for args in ({"range": 5}, {"nplc": 3}, {"function": "diode", "range": 10}):
+        for args in (
+            *({"range": 5}, {"nplc": 3}, {"function": "diode", "range": 10}),
+            {"function": "frequency", "range": 10},
+        ):
             count = len(rig.lines)
             with pytest.raises(ToolError, match="No setting was sent"):
                 await configure(rig, **args)

@@ -138,16 +138,16 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
     async with rig_for(tmp_path, model) as rig:
         sim = rig.sim
         sim.hertz, sim.running = 60, False
-        for function, name, limit, speed, unit, meters in (
-            ("ac_volts", "VOLT:AC", 750, None, "V AC", "VAC"),
-            ("ohms_2w", "RES", megohms, nplc, "ohm", "OHM"),
-            ("ohms_4w", "FRES", 1e8, nplc, "ohm", "OHM"),
-            ("frequency", "FREQ", low, None, "Hz", "HZ"),
-            ("continuity", "CONT", None, None, "ohm", "OHM"),
-            ("diode", "DIOD", None, None, "V DC", "VDC"),
-            ("dc_current", "CURR", low, nplc, "A DC", "ADC"),
-            ("ac_current", "CURR:AC", low, None, "A AC", "AAC"),
-            ("dc_volts", "VOLT", low, nplc, "V DC", "VDC"),
+        for function, name, limit, speed, unit in (
+            ("ac_volts", "VOLT:AC", 750, None, "V"),
+            ("ohms_2w", "RES", megohms, nplc, "ohm"),
+            ("ohms_4w", "FRES", 1e8, nplc, "ohm"),
+            ("frequency", "FREQ", None, None, "Hz"),
+            ("continuity", "CONT", None, None, "ohm"),
+            ("diode", "DIOD", None, None, "V"),
+            ("dc_current", "CURR", low, nplc, "A"),
+            ("ac_current", "CURR:AC", low, None, "A"),
+            ("dc_volts", "VOLT", low, nplc, "V"),
         ):
             sim.signal[name] = 0.5
             asked = {"range": limit, "nplc": speed}
@@ -157,7 +157,7 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             [fresh] = (await rig.read()).readings
             assert (fresh.unit, fresh.value, fresh.range) == (unit, 0.5, limit)
             [latest] = (await rig.read(mode="latest")).readings
-            assert (latest.unit, latest.value) == (meters, 0.5)
+            assert (latest.unit, latest.value) == (unit, 0.5)
             assert latest.may_be_arbitrarily_old
         if part is None:
             await rig.set("FREQ:APER 0.001")
@@ -187,11 +187,11 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
 @pytest.mark.parametrize(
     "function,values,signal,validity,value,unit,said",
     [
-        ("VOLT", {}, 1.5, "ok", 1.5, "V DC", None),
-        ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
-        ("DIOD", {}, 2.5, "overload", None, "V DC", "many LEDs"),
+        ("VOLT", {}, 1.5, "ok", 1.5, "V", None),
+        ("VOLT", {}, 1500.0, "overload", None, "V", "beyond the range"),
+        ("DIOD", {}, 2.5, "overload", None, "V", "many LEDs"),
         ("CONT", {}, 2500.0, "overload", None, "ohm", "fixed 2 kohm range"),
-        ("VOLT", {"READ": "+9.91000000E+37"}, 0, "no_data", None, "V DC", None),
+        ("VOLT", {"READ": "+9.91000000E+37"}, 0, "no_data", None, "V", None),
         ("TEMP", {"UNIT:TEMP": "F"}, 70, "ok", 70, "°F", "the one connected"),
         (
             "PER",

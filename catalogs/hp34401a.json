@@ -244,12 +244,11 @@
       "id": "frequency.range",
       "header": "[SENSe:]FREQuency:VOLTage:RANGe",
       "page": "121", "group": "Measurement Configuration",
-      "description": "Reads the input's voltage range for frequency.",
+      "description": "Controls the input's voltage range for frequency.",
       "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
       "set": {
         "wire": "FREQuency:VOLTage:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
         "manual_by_profile": {"hp34401a": ["FREQuency:VOLTage:RANGe"]}
       },
       "query": {
@@ -280,12 +279,11 @@
       "id": "period.range",
       "header": "[SENSe:]PERiod:VOLTage:RANGe",
       "page": "121", "group": "Measurement Configuration",
-      "description": "Reads the input's voltage range for period.",
+      "description": "Controls the input's voltage range for period.",
       "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
       "set": {
         "wire": "PERiod:VOLTage:RANGe", "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
-        "internal": "use <unit>_configure, which reads the setting back",
         "manual_by_profile": {"hp34401a": ["PERiod:VOLTage:RANGe"]}
       },
       "query": {

@@ -35,7 +35,7 @@ The pages here are those of the *Truevolt Series Operating and Service Guide* (3
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with the display.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Period, temperature and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
@@ -62,7 +62,7 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Period and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. iii to v). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak. A sine reaches that peak at 707 V rms.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.

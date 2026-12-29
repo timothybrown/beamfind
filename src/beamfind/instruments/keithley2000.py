@@ -35,7 +35,6 @@ from beamfind.catalog.model import Form
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._scpi_meter import (
-    _LAST_UNITS,
     _UNREAD,
     FUNCTIONS,
     ConfigureArgs,
@@ -460,7 +459,7 @@ class Keithley2000(ScpiMultimeter):
         if match is None:
             ctx.poison(f"{reply!r} isn't one reading")
         unit = match[2].upper()
-        if unit and unit not in _LAST_UNITS.get(now.unit or "", ()):
+        if unit and unit not in now.gives():
             raise ConfigurationChanged(
                 f"The meter gave a reading in {unit}, and its function has {now.unit}."
             )

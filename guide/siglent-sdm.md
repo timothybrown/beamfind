@@ -37,12 +37,12 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 **For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
 
-`meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Period, temperature and capacitance can be read once you've chosen them at the panel.
+`meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and capacitance can be read once you've chosen them at the panel.
 
 | | SDM3045X | SDM3055 | SDM3065X |
 |---|---|---|---|
 | Volts | 0.6, 6, 60, 600, 1000 | 0.2, 2, 20, 200, 1000 | the same as the SDM3055 |
-| Volts AC, and for frequency | the same, with 750 at the top | the same, with 750 at the top | the same, with 750 at the top |
+| Volts AC | the same, with 750 at the top | the same, with 750 at the top | the same, with 750 at the top |
 | Amps DC | 600 µ, 6 m, 60 m, 0.6, 6 | 200 µ, 2 m, 20 m, 0.2, 2 | the same as the SDM3055 |
 | Amps AC | 60 m, 0.6, 6 | 20 m, 0.2, 2 | the same as the SDM3055 |
 | Ohms | 600 to 600 k, 6 M, 60 M, 100 M | 200 to 200 k, 2 M, 10 M, 100 M | 200 to 200 k, 1 M, 10 M, 100 M |

@@ -111,8 +111,8 @@ class HPConfigureArgs(ConfigureArgs):
         default=None,
         description=(
             '"auto", or 0.1, 1, 10, 100 or 1000 V for DC volts, with 750 V as the highest'
-            " for AC volts and frequency, 0.01, 0.1, 1 or 3 A for DC current, 1 or 3 A for"
-            " AC current, or 100 to 1e8 ohms in decades"
+            " for AC volts, 0.01, 0.1, 1 or 3 A for DC current, 1 or 3 A for AC current, or"
+            ' 100 to 1e8 ohms in decades. Frequency takes "auto" alone'
         ),
     )
 
@@ -161,9 +161,7 @@ class HP34401A(ScpiMultimeter):
 
     # untested: hp34401a-current
     functions: ClassVar[Mapping[str, Function]] = {
-        name: replace(kind, takes=_AC_VOLTS)
-        if name in ("VOLT:AC", "FREQ", "PER")
-        else kind
+        name: replace(kind, takes=_AC_VOLTS) if name == "VOLT:AC" else kind
         for name, kind in FUNCTIONS.items()
         if name != "TEMP"
     } | amps((0.01, 0.1, 1.0, 3.0), (1.0, 3.0))  # pp. 217 and 219
@@ -422,9 +420,8 @@ class HP34401A(ScpiMultimeter):
 
     def _settings(self, ctx: SequenceContext) -> Settings:
         now = super()._settings(ctx)
-        kind = self.functions.get(now.function or "")
         # untested: hp34401a-either-answer
-        if now.range == 1000 and kind and kind.takes == _AC_VOLTS:
+        if now.range == 1000 and now.function in ("VOLT:AC", "FREQ", "PER"):
             return now.model_copy(update={"range": _TOP_AC})
         return now
 

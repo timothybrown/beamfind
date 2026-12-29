@@ -20,7 +20,7 @@ SMALL, BIG = {"sdm3045x", "sdm3055", "sdm3055sc"}, {"sdm3065x", "sdm3065xsc"}
 OURS = """FUNCtion VOLTage:DC:RANGe VOLTage:DC:RANGe:AUTO VOLTage:DC:NPLC
 VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
 RESistance:NPLC FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLC
-FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
+FREQuency:VOLTage:RANGe:AUTO
 PERiod:VOLTage:RANGe:AUTO CURRent:DC:RANGe CURRent:DC:RANGe:AUTO CURRent:DC:NPLC
 CURRent:AC:RANGe CURRent:AC:RANGe:AUTO CAPacitance:RANGe CAPacitance:RANGe:AUTO
 TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO SAMPle:COUNt"""
@@ -29,7 +29,8 @@ FRESistance:NULL:STATe FREQuency:NULL:STATe PERiod:NULL:STATe TEMPerature:NULL:S
 CAPacitance:NULL:STATe CALCulate:SCALe:STATe VOLTage:DC:IMPedance VOLTage:FILTer
 VOLTage:DC:AZ VOLTage:AC:BANDwidth RESistance:AZ FRESistance:AZ FREQuency:APERture
 UNIT:TEMPerature CONTinuity:THReshold:VALue SYSTem:BEEPer:STATe CURRent:DC:NULL:STATe
-CURRent:AC:NULL:STATe CURRent:FILTer CURRent:DC:AZ CURRent:AC:BANDwidth"""
+CURRent:AC:NULL:STATe CURRent:FILTer CURRent:DC:AZ CURRent:AC:BANDwidth
+FREQuency:VOLTage:RANGe PERiod:VOLTage:RANGe"""
 ASKS = """*IDN FUNCtion VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
 CAPacitance CONTinuity CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut CONFigure SYSTem
 ROUTe"""
