@@ -7,13 +7,13 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
-from math import floor, isfinite
+from math import floor, inf, isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.approval_text import checked_text_problem
-from beamfind.arming import LevelRange
+from beamfind.arming import NO_TIMER_UNDER_GRANT, LevelRange
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.cover import Cover, CoverBook
@@ -2113,7 +2113,7 @@ class LoadDriver(LoadHooks, Driver):
 
     def _session_grant(self, call: CallContext) -> tuple[ChannelLimit, float] | None:
         """This session's grant on this load, if one is in force, and its seconds
-        left."""
+        left, infinite with no time limit."""
         session = call.authority.session
         grant = call.app.arming.active(session) if session else None
         bounds = grant.envelope.get(self.unit.name, {}).get(INPUT) if grant else None
@@ -2140,6 +2140,10 @@ class LoadDriver(LoadHooks, Driver):
             )
             return (args.grant or {}).get(INPUT), timer_s
         bounds, left = grant
+        if left == inf:
+            if timer_s == "none":
+                notes.append(NO_TIMER_UNDER_GRANT)
+            return bounds, timer_s
         most = floor(left - GRANT_SLACK_S)
         if most < MIN_TIMER_S:
             blocked.append(

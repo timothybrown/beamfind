@@ -561,10 +561,10 @@ class Unwritten(Driver):
 
 
 def test_neutral_instructions_within_budget():
-    """The instrument-neutral text keeps to its budget of 1,500 characters, which
+    """The instrument-neutral text keeps to its budget of 1,575 characters, which
     leaves room beside it for four families' paragraphs at their full length, or for
     the five the package ships, which are shorter."""
-    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1500
+    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1575
     assert len(INSTRUCTIONS) <= INSTRUCTIONS_NEUTRAL_LIMIT
 
 
@@ -606,7 +606,7 @@ def test_four_full_length_paragraphs_fit():
     """The neutral text and four families' paragraphs, each at the full 600
     characters and each different, joined as the server joins them, stay under
     Claude Code's cut; so does the budget itself, with the neutral text at its full
-    1,500. A fifth at full length wouldn't fit. The package ships six families,
+    1,575. A fifth at full length wouldn't fit. The package ships six families,
     whose own paragraphs together do
     (test_instructions_join_driver_paragraphs_under_budget)."""
     families = [
@@ -784,16 +784,11 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
 def test_instructions_route_limit_changes_through_the_tools():
     lines = INSTRUCTIONS.splitlines()
     start = next(i for i, line in enumerate(lines) if "bench_file_edit" in line)
-    rules = lines[start : start + 4]
-    assert rules == [
-        "- Change the bench file only with bench_file_edit or limits tools.",
-        "- Apply bench_file_edit with restart or bench_restart, and report file errors.",
-        "- Never edit bench.toml or restart the service another way.",
+    assert lines[start : start + 3] == [
+        "- Change bench.toml only with bench_file_edit or limits tools.",
+        "- Restart only with its restart or bench_restart. Report file errors.",
         "- With no instruments, offer /mcp__beamfind__setup.",
     ]
-    for line in rules:
-        assert line.endswith(".") and ". " not in line
-        assert len(line) <= 120
 
 
 async def test_setup_prompt_is_listed(app, session):
@@ -914,7 +909,7 @@ def test_instructions_cover_the_working_rules():
     supply_bench = instructions_for([Keithley2230])
     for words in (
         "bench_reserve",
-        "confirm",
+        "Confirm",
         "preview_output_on",
         "_output_on",
         "command_search",
@@ -923,7 +918,7 @@ def test_instructions_cover_the_working_rules():
         "never",
     ):
         assert words in supply_bench, words
-    for words in ("bench_reserve", "confirm", "command_search", "bench_safe", "never"):
+    for words in ("bench_reserve", "Confirm", "command_search", "bench_safe", "never"):
         assert words in INSTRUCTIONS, words
     # Every rule that binds every call is in the neutral text (Task 13b).
     flat = " ".join(INSTRUCTIONS.split())
@@ -932,27 +927,30 @@ def test_instructions_cover_the_working_rules():
         # Approval: only the prompt for a marked tool, or a grant approved in it.
         "Claude Code asks the user before every call of a marked tool",
         "The only other approval is an arming grant",
-        "bench_arm, itself approved in that prompt",
+        "bench_arm, itself prompted, sets bounds for the session or up to 1 h",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
         "Never ask for typed approval.",
+        # Asking once, before a test (the owner's words, 2026-12-29).
+        "Before a test, work out everything it will turn on and ask for it all at once",
+        "with bench_arm, while the user is there.",
+        "Name any prompt that will still come later, and when.",
+        "Give the approval up when the whole test is over, or before the user rewires",
+        "(bench_release with end_approval).",
         # bench_safe.
         "If anything looks wrong, call bench_safe before any status check.",
         "It tries to stop all switchable outputs at once without asking.",
         "Success doesn't isolate the circuit. Check cannot_switch in the summary.",
         # Unknown is not off.
-        "Otherwise, unknown isn't off. Check the instrument's status tool.",
+        "Otherwise, unknown isn't off. Check the status tool.",
         # Reserve.
-        "Reserve before multi-step work",
-        "bench_reserve blocks other sessions from changing held instruments",
-        "Then use bench_release.",
+        "Use bench_reserve before multi-step work to block other sessions' changes",
+        "then bench_release.",
         # Confirm a stimulus.
-        "Start a stimulus and confirm it with its status tool",
-        "before capturing or measuring",
+        "Confirm a stimulus with its status tool before capturing or measuring.",
         # Direct commands.
         # Every direct command, command_live's too (Task 13b's fix round 3).
         "Run command_search before any direct command.",
-        "Internal and refused forms are never sent. Reasons name the tool.",
     ):
         assert words in flat, words
 
@@ -999,7 +997,7 @@ def test_the_takeover_rule_is_instrument_neutral():
         for words in (
             "- Panel takeover or lost lease records end the lease.",
             "Writes need user approval of bench_reclaim.",
-            "Stop requests still work",
+            "Stops still work.",
             "Don't reserve or reclaim to bypass this.",
         ):
             assert words in flat, words

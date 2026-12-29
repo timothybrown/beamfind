@@ -49,6 +49,7 @@ from beamfind.bench_tools import (
     UnitStatus,
     _unit_status,
 )
+from beamfind.cli import render_status
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
 from beamfind.instruments.base import SUMMARY_MAX, SafeReport
@@ -56,6 +57,7 @@ from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.server import INSTRUCTIONS, build_server
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
+from beamfind.words import UNTIL_SESSION_ENDS
 from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
 from tests.output_audit import check_off, check_stop
 
@@ -110,7 +112,7 @@ async def turn_on_ch1(c, volts: float = 5.0, amps: float = 0.2):
     return on
 
 
-async def arm(c, envelope: dict | None = None, minutes: float = 10) -> dict:
+async def arm(c, envelope: dict | None = None, minutes: float | str = 10) -> dict:
     result = await c.call_tool(
         "bench_arm",
         {
@@ -769,7 +771,8 @@ async def test_bench_safe_ends_a_bench_arm_in_flight(mode, app, session):
     refused = results["arm"]
     assert refused.is_error
     assert (
-        "bench_arm refused: bench_safe (or a newer bench_arm) ran while arming;"
+        "bench_arm refused: bench_safe (or a newer bench_arm, or bench_release with"
+        " end_approval) ran while arming;"
         " nothing was granted"
     ) in text(refused)
     assert app.arming.active(session.token) is None
@@ -820,7 +823,7 @@ async def test_an_older_bench_arm_never_replaces_a_newer_one(tmp_path, clock, se
     assert not new.is_error, text(new)
     old = results["old"]
     assert old.is_error
-    assert "bench_safe (or a newer bench_arm) ran while arming" in text(old)
+    assert "bench_safe (or a newer bench_arm, or" in text(old)
     assert grant is not None
     assert grant.id == new.structured_content["grant_id"]
     assert grant.label == "narrow"
@@ -1364,7 +1367,52 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
 async def test_bench_arm_and_the_instructions_say_a_grant_bounds_the_timer(app):
     spec = app.registry.get("bench_arm")
     assert "timer_s" in spec.description and "seconds it has left" in spec.description
-    assert "timer_s" in INSTRUCTIONS and "grant's seconds left" in INSTRUCTIONS
+    assert "timer_s ≤ any time left" in INSTRUCTIONS
+
+
+async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(
+    app, session, clock
+):
+    sim = app.sims["supply"]
+    named = {"instruments": ["supply"]}
+    async with Client(server=build_server(app), mode="legacy") as c:
+        await configure_ch1(c)
+        grant = await arm(c, minutes=UNTIL_SESSION_ENDS)
+        clock.sleep(2 * 3600)
+        await c.call_tool("bench_release", named)  # between tests: the approval stays
+        preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
+        timer_s = preview.structured_content["timer_s"]
+        call = armed("supply_output_on", on_args() | {"timer_s": timer_s})
+        on = await c.call_tool("bench_armed_call", call)
+        status = (await c.call_tool("bench_status")).structured_content
+        done = await c.call_tool("bench_release", named | {"end_approval": True})
+        live = sim.live()
+        refused = await c.call_tool("bench_armed_call", call)
+        check_stop(sim, await c.call_tool("bench_safe"), "bench_safe")
+    assert (grant["seconds_left"], grant["expires_at"]) == (None, None)
+    assert timer_s == 3600 and not on.is_error, text(on)
+    assert status["grants"][0]["seconds_left"] is None
+    assert UNTIL_SESSION_ENDS in render_status(status)
+    assert done.structured_content["approval_ended"] is True
+    assert live == {"CH1"}  # it turns nothing off
+    assert refused.is_error and "no arming grant in force" in text(refused)
+
+
+@pytest.mark.parametrize("instruments", [["nosuch"], []])
+async def test_a_refused_release_still_gives_the_approval_up(app, session, instruments):
+    other = new_session("session B")
+    await open_connection(app, other)
+    ask = {"envelope": CH1_GRANT, "minutes": UNTIL_SESSION_ENDS, "label": "a test"}
+    release = {"instruments": instruments, "end_approval": True}
+    results: dict = {}
+    async with connected(app, "legacy", session) as c:
+        await call_as(other, c, "bench_arm", ask, results, "theirs")
+        await call_as(session, c, "bench_arm", ask, results, "mine")
+        await call_as(session, c, "bench_release", release, results, "release")
+    assert results["release"].is_error
+    assert "approval has ended" in text(results["release"])
+    [left] = app.arming.snapshot()
+    assert left["id"] == results["theirs"].structured_content["grant_id"]
 
 
 async def test_value_just_over_grant_within_expect_tolerance_refused(app, session):

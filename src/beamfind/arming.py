@@ -1,9 +1,9 @@
 """Arming (Design 9.2): a grant the user approves once, with ``bench_arm``'s prompt.
 
 A grant belongs to one session. It covers named channels of named units within a value
-envelope, for 1 to 60 minutes, and only on the connection generation each unit had
-when it was granted. Inside it, an energizing call needs no prompt of its own: its
-commit asks ``covers`` with its final values.
+envelope, for 1 to 60 minutes or until the session ends, and only on the connection
+generation each unit had when it was granted. Inside it, an energizing call needs no
+prompt of its own: its commit asks ``covers`` with its final values.
 
 **Two kinds of entry.** A supply's channel is bounded by the most volts and amps
 (``ChannelLimit``); a generator's by a signed range, high and low in volts at its
@@ -15,16 +15,19 @@ keeps the lines that showed it to the user (``shown``).
 **Time.** Every grant counts on two clocks: the monotonic one, which stops while the
 computer sleeps, and one that counts time asleep (``boot``). Its time left is the
 smaller of the two, so a sleep can't stretch what was approved. With no ``boot``,
-every grant is refused.
+every grant is refused. One that lasts until the session ends is infinite on both, and
+``snapshot`` gives its seconds left as None: no infinity leaves this module but in a
+``Grant``.
 
 Grants are kept in memory only, so a service restart ends them all. A grant also ends
 at its expiry (on whichever clock says so first), on ``bench_safe`` (``revoke_all``),
 once a unit it covers is found lost, meaning absent or set aside (``revoke_unit``
 with ``lost``; nothing polls a unit, so a call to it or its timer has to find that),
 on a new connection generation for one (``revoke_unit``, or ``covers`` finding one),
-when the same session's next grant replaces it, and when its session ends
-(``revoke_session``: the bridge's goodbye, or the grace after its last connection
-closes; the grace counts only time awake, but the grant's expiry counts a sleep too).
+when the same session's next grant replaces it, when the session gives it up
+(``revoke_session``: bench_release with ``end_approval``), and when its session ends
+(the same: the bridge's goodbye, or the grace after its last connection closes; the
+grace counts only time awake, but the grant's expiry counts a sleep too).
 
 **Revocation epochs.** A request for a grant waits (``bench_arm`` identifies its
 units first), and a grant approved before an emergency stop must not take effect
@@ -66,10 +69,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from beamfind.config import ChannelLimit
 from beamfind.journal import public_id
+from beamfind.words import UNTIL_SESSION_ENDS
 
 log = logging.getLogger(__name__)
 
-# A grant's length, in minutes: at most an hour (the user's, 2026-12-09).
+# A grant's length, in minutes: at most an hour (the user's, 2026-12-09), or
+# UNTIL_SESSION_ENDS, with no time limit (the user's, 2026-12-29).
 MIN_MINUTES = 1.0
 MAX_MINUTES = 60.0
 
@@ -83,10 +88,13 @@ NO_VALUES = "the call states no channel values to check against the grant"
 NO_TIMER = "none"
 NO_TIMER_UNDER_GRANT = (
     "timer_s none is never allowed under an arming grant. Choose a timer that"
-    " fits the grant's remaining time. To choose no timer, call the tool directly"
+    " fits any time left on the grant. To choose no timer, call the tool directly"
     " for approval."
 )
-SUPERSEDED = "bench_safe (or a newer bench_arm) ran while arming; nothing was granted"
+SUPERSEDED = (
+    "bench_safe (or a newer bench_arm, or bench_release with end_approval) ran while"
+    " arming; nothing was granted"
+)
 # Where the service has no clock that counts time asleep, a grant is refused rather
 # than counted on a clock that stops while the computer sleeps.
 NO_SLEEP_CLOCK = (
@@ -172,7 +180,8 @@ class Grant:
     generations: dict[str, int]
     # The expiry on the monotonic clock. A copy that ``active`` or ``grant`` returns
     # has it moved to the effective expiry, as of when the copy was made, so
-    # ``expires_monotonic - monotonic()`` is its time left.
+    # ``expires_monotonic - monotonic()`` is its time left. Infinite, as is
+    # ``expires_boot``, for a grant that lasts until its session ends.
     expires_monotonic: float
     # The expiry on the clock that counts time asleep.
     expires_boot: float
@@ -193,6 +202,19 @@ def _is_magnitude(value: object) -> bool:
     except OverflowError:
         return False
     return math.isfinite(number) and number >= 0
+
+
+def length_s(minutes: object) -> float:
+    """A grant's length in seconds, infinite for UNTIL_SESSION_ENDS. ValueError unless
+    it is that text or 1 to 60 minutes: an infinite number is refused."""
+    if minutes == UNTIL_SESSION_ENDS:
+        return math.inf
+    if not _is_number(minutes) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
+        raise ValueError(
+            f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes or"
+            f' "{UNTIL_SESSION_ENDS}", not {_show(minutes)}'
+        )
+    return minutes * 60
 
 
 def _show(value: object) -> str:
@@ -414,18 +436,19 @@ class Arming:
         session: str,
         label: str,
         envelope: dict[str, dict[str, Bound]],
-        minutes: float,
+        minutes: float | str,
         generations: dict[str, int],
         since: Epochs | None = None,
         *,
         still: Callable[[], bool] = lambda: True,
         shown: Mapping[str, list[str]] | None = None,
     ) -> Grant:
-        """Grant ``envelope`` to ``session`` for ``minutes``, replacing the session's
-        earlier grant, whose ID then covers nothing.
+        """Grant ``envelope`` to ``session`` for ``minutes``, a number or
+        UNTIL_SESSION_ENDS, replacing the session's earlier grant, whose ID then covers
+        nothing.
 
         ``generations`` gives each unit's connection generation, recorded after the
-        unit was identified. Raises ValueError unless ``minutes`` is finite and 1 to
+        unit was identified. Raises ValueError unless ``minutes`` is that text or 1 to
         60, the envelope names at least one unit and each of its units at least one
         channel, each limit is a finite magnitude (or each of an instrument's is a
         signed range of finite levels, high at least low), and each unit has a
@@ -483,7 +506,7 @@ class Arming:
         session: str,
         label: str,
         envelope: dict[str, dict[str, Bound]],
-        minutes: float,
+        minutes: float | str,
         generations: dict[str, int],
         since: Epochs | None,
         still: Callable[[], bool],
@@ -491,11 +514,7 @@ class Arming:
     ) -> Grant:
         if not isinstance(label, str):
             raise TypeError(f"a grant's label is text, not {_show(label)}")
-        if not _is_number(minutes) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
-            raise ValueError(
-                f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes, not"
-                f" {_show(minutes)}"
-            )
+        lasts = length_s(minutes)
         checked = _checked_envelope(envelope)
         lines: dict[str, list[str]] = {}
         for unit, given in (shown or {}).items():
@@ -543,8 +562,8 @@ class Arming:
                 label,
                 checked,
                 recorded,
-                self._clock() + minutes * 60,
-                self._boot() + minutes * 60,
+                self._clock() + lasts,
+                self._boot() + lasts,
                 lines,
             )
             if not still():
@@ -692,8 +711,9 @@ class Arming:
             if timer_s == NO_TIMER:
                 return NO_TIMER_UNDER_GRANT
             if timer_s is not None:
-                fits = _is_magnitude(timer_s) and timer_s <= left
-                if not fits:
+                if not _is_magnitude(timer_s):
+                    return f"its timer_s, {_show(timer_s)}, isn't a finite magnitude"
+                if not timer_s <= left:
                     return (
                         f"its timer_s, {_show(timer_s)} s, would outlive the grant,"
                         f" which has about {left:g} s left. The timer must fit the"
@@ -812,26 +832,31 @@ class Arming:
             log.info("arming: grant %s revoked: %s (%s)", grant.id, unit, reason)
         return [grant.id for grant in ended]
 
-    def revoke_session(self, session: str) -> None:
+    def revoke_session(self, session: str, reason: str = "its session ended") -> bool:
         """End the session's grant, and refuse its requests already begun: its
-        session ended, or (from bench_arm) it asked for a new one."""
+        session ended, it asked for a new one (bench_arm) or it gave this one up
+        (bench_release). Returns whether a grant was still in force; ``reason`` is
+        for the log."""
         with self._lock:
             grant = self._remove_session_grant(session)
+            in_force = grant is not None and self._left(grant, self._clock()) > 0
             self._ended.pop(session, None)
             self._session_changed(session)
         if grant is not None:
-            log.info("arming: grant %s revoked: its session ended", grant.id)
+            log.info("arming: grant %s revoked: %s", grant.id, reason)
+        return in_force
 
     def snapshot(self) -> list[dict]:
         """Each grant in force: its ID, its session's public ID, label, envelope and
-        seconds left (``_left``); and for a grant with a range, the lines that
-        showed it (``shown``). No token."""
+        seconds left (``_left``), None with no time limit; and for a grant with a
+        range, the lines that showed it (``shown``). No token."""
         with self._lock:
             now = self._clock()
             left = {grant.id: self._left(grant, now) for grant in self._grants.values()}
             live = [g for g in self._grants.values() if left[g.id] > 0]
             entries = []
             for grant in sorted(live, key=lambda g: (left[g.id], g.id)):
+                seconds = left[grant.id]
                 entry = {
                     "id": grant.id,
                     "session_id": public_id(grant.session),
@@ -843,7 +868,7 @@ class Arming:
                         }
                         for unit, channels in grant.envelope.items()
                     },
-                    "seconds_left": left[grant.id],
+                    "seconds_left": None if seconds == math.inf else seconds,
                 }
                 if grant.shown:
                     entry["shown"] = {

@@ -3,6 +3,15 @@
 import time
 from collections.abc import Iterable
 
+# An arming grant's length when it has no time limit: bench_arm's ``minutes``, and how
+# every text says it.
+UNTIL_SESSION_ENDS = "until the session ends"
+
+
+def time_left(seconds: float | None) -> str:
+    """A grant's time left, None being no time limit."""
+    return UNTIL_SESSION_ENDS if seconds is None else f"{seconds:.0f} s left"
+
 
 def listed(names: Iterable[str], join: str = "and") -> str:
     """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""

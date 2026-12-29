@@ -728,8 +728,8 @@ class PreviewOnResult(ToolResult):
     )
     timer_s: int = Field(
         description=(
-            "The supply's default timer, capped under this session's arming grant."
-            " It must still fit the time left on the grant when output_on runs."
+            "The supply's default timer, capped to fit any time limit of this session's"
+            " arming grant. It must still fit the time left when output_on runs."
         )
     )
     will_go_live: list[ChannelName] = Field(
@@ -7019,16 +7019,16 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         self, call: CallContext, args: PreviewOnArgs
     ) -> PreviewOnResult:
         """Preview which supply outputs would turn on and at what settings.
-        When an armed turn-on runs, the timer must still fit the time left on the grant.
+        When an armed turn-on runs, the timer must still fit any time left on the grant.
         The preview reads the settings for output_on without changing them.
         Connecting first may apply a requested voltage cap and lower an off
         channel's voltage setting.
         The master switch turns on every enabled channel, so will_go_live is each
         enabled channel, and expect gives the setpoints each of them holds. If a
         channel you name is disabled, both are empty and blocked says so. timer_s proposes the supply's default shutoff time in seconds.
-        If this session has an arming grant for the supply, the preview caps
-        timer_s at the grant's remaining time minus one minute (minimum one
-        second). blocked lists every reason output_on would refuse now (such as
+        If this session has an arming grant for the supply with a time limit, the
+        preview caps timer_s at the grant's remaining time minus one minute (minimum
+        one second). blocked lists every reason output_on would refuse now (such as
         "the master is on"). output_on installs a cap
         only where the bench file asks for one.
         Then call output_on with channels = will_go_live and this expect and
@@ -7064,13 +7064,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         """Ruling R78 (the re-review's Opus N4): an armed call's timer must end
         within its grant (R76, D2(a)), so under this session's grant on this unit the
         proposed timer is capped at the grant's seconds left, less GRANT_SLACK_S for
-        the calls in between (at least 1 s)."""
+        the calls in between (at least 1 s), unless it has no time limit."""
         arming = getattr(call.app, "arming", None)
         session = getattr(call.session, "token", None)
         grant = arming.active(session) if arming and session else None
         if grant is None or self.unit.name not in grant.envelope:
             return result
         left = grant.expires_monotonic - call.app.monotonic()
+        if left == math.inf:
+            return result
         cap = max(1, math.floor(left - GRANT_SLACK_S))
         if result.timer_s <= cap:
             return result

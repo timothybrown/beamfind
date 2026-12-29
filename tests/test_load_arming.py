@@ -5,6 +5,7 @@ The source is 5 V, and the grant is 6 V and 0.2 A for ten minutes.
 """
 
 from dataclasses import replace
+from math import inf
 from unittest.mock import patch
 
 import pytest
@@ -53,6 +54,10 @@ async def test_arming_a_load_with_a_none_limit_waits_for_its_identification(
 
 
 async def test_an_armed_input_on_that_its_preview_proposes_runs(load):
+    # A grant with no time limit leaves the preview its own timer.
+    unlimited = ChannelLimit(**GRANT["INPUT"]), inf
+    with patch.object(load.driver, "_session_grant", return_value=unlimited):
+        assert (await load.arguments())["timer_s"] == 600
     await load.arm(6.0, 0.2)
     call = await load.arguments(max_volts=30, max_amps=2)
     assert (call["max_volts"], call["max_amps"]) == (6, 0.2)
@@ -207,7 +212,7 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
         f"load: approved shutoff settings go up to 0.2 A, 6 V and 1.2 W.{watts}"
     )
     assert notes[-1] == (
-        "load: INPUT can stay on past expiry if Beamfind fails, the computer sleeps or"
+        "load: INPUT can stay on past its timer if Beamfind fails, the computer sleeps or"
         " USB disconnects."
     )
     refused = await arm(load, notes[1:])

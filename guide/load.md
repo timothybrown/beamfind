@@ -111,11 +111,11 @@ A request past the approved range is refused, and the approval stays. **The inpu
 ## Grant repeated turn-ons
 
 1. Preview with the grant you want, such as `load_preview_input_on(grant={"INPUT": {"volts": 6, "amps": 0.2}})`.
-2. Have Claude call `bench_arm` with those bounds under `load` in `envelope`, a `label`, `minutes` from 1 to 60, and the returned `grant_notes` copied into `notes`. Check them in the prompt.
-3. Preview each turn-on again under the grant. The preview lowers the shutoff settings and the timer to fit it. With under 40 seconds left, request a new grant.
+2. Have Claude call `bench_arm` with those bounds under `load` in `envelope`, a `label`, `minutes` (`"until the session ends"`, or 1 to 60), and the returned `grant_notes` copied into `notes`. Check them in the prompt.
+3. Preview each turn-on again under the grant. The preview lowers the shutoff settings to fit it, and the timer too if the grant has a time limit. With under 40 seconds left on that, request a new grant.
 4. Pass the returned `arguments` to `bench_armed_call` with `load_input_on`.
 
-**Turning the load off [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Run `bench_safe` before you touch the wiring.
+**Turning the load off [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** When you've finished, and before you touch the wiring, turn the load off and call `bench_release(instruments=["load"], end_approval=true)`, which ends this session's grant. If another session may have a grant too, or you aren't sure, run `bench_safe`: it ends every grant and stops everybody's outputs.
 
 ## If the load shuts itself off
 

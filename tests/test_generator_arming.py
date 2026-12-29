@@ -15,6 +15,7 @@ from beamfind.app import App
 from beamfind.config import BenchConfig
 from beamfind.generator.live import TimerBook
 from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.words import UNTIL_SESSION_ENDS
 
 pytestmark = pytest.mark.anyio
 
@@ -95,10 +96,12 @@ async def _run(app, session, arguments, tool="afg_output_on"):
     )
 
 
-async def test_an_armed_generator_turn_on_inside_the_grant_runs(bench, clock):
+@pytest.mark.parametrize("minutes", [10, UNTIL_SESSION_ENDS])
+async def test_an_armed_generator_turn_on_inside_the_grant_runs(bench, minutes):
     app, session, sim = bench
-    await _armed(app, session)
+    await _armed(app, session, minutes=minutes)
     arguments = await _preview(app, session)
+    assert (arguments["timer_s"] == 600) == (minutes == UNTIL_SESSION_ENDS)
     assert arguments["envelope"] == {"CH1": {"high": 0.55, "low": -0.5}}
     # The notes carry the bench file's µ, and copied exactly they pass.
     assert any("µs" in line for line in arguments["notes"])

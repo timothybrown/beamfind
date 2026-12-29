@@ -140,7 +140,7 @@ from beamfind.client import UnixSocketTransport
 from beamfind.config import ConfigError
 from beamfind.connection import CONTROL_KEY, MAX_LINE
 from beamfind.daemon import ACCESS, DEFAULT_CONFIG, DRAIN_HOLD_S, DRIVERS_FOLDER
-from beamfind.words import clock_or_date
+from beamfind.words import clock_or_date, time_left
 
 PROG = "beamfind"
 # The label of the CLI's sessions, as other sessions and the service's log see them.
@@ -939,7 +939,7 @@ def render_status(status: dict) -> str:
     for grant in grants:
         lines.append(
             f"  {grant['id']}: {grant['label']} (session {grant['session_id']}),"
-            f" {grant['seconds_left']:.0f} s left, up to"
+            f" {time_left(grant['seconds_left'])}, up to"
             f" {_envelope(grant['envelope'], grant.get('shown') or {})}"
         )
     incomplete = status.get("incomplete") or []

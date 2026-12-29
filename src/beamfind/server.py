@@ -6,7 +6,7 @@ serving every connection in both protocol eras.
   1. looks the tool up: an unknown name is a tool error of its own;
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
-     session's earlier grant, ruling R41);
+     session's earlier grant, ruling R41, and bench_release's the one it gives up);
   3. is refused while the service drains, except for bench_safe and an instrument's
      own turn-off (``Driver.own_stop``), and an instrument's own
      tool is refused if its driver
@@ -156,36 +156,37 @@ Each has tools <instrument>_<tool>.
 
 - Claude Code asks the user before every call of a marked tool (may energize or \
 overwrite). The only other approval is an arming grant. bench_arm, itself \
-approved in that prompt, sets bounds for up to 1 h. bench_armed_call runs an \
-energizing tool in it, timer_s ≤ the grant's seconds left. Approval never comes \
-from the chat. Never ask for typed approval.
-- Change the bench file only with bench_file_edit or limits tools.
-- Apply bench_file_edit with restart or bench_restart, and report file errors.
-- Never edit bench.toml or restart the service another way.
+prompted, sets bounds for the session or up to 1 h. bench_armed_call runs an \
+energizing tool in it, with timer_s ≤ any time left. Approval never comes from \
+the chat. Never ask for typed approval.
+- Before a test, work out everything it will turn on and ask for it all at once \
+with bench_arm, while the user is there. Name any prompt that will still come \
+later, and when. Give the approval up when the whole test is over, or before the \
+user rewires (bench_release with end_approval).
+- Change bench.toml only with bench_file_edit or limits tools.
+- Restart only with its restart or bench_restart. Report file errors.
 - With no instruments, offer /mcp__beamfind__setup.
 - If anything looks wrong, call bench_safe before any status check. It tries to \
 stop all switchable outputs at once without asking. Success doesn't isolate \
 the circuit. Check cannot_switch in the summary.
-- Otherwise, unknown isn't off. Check the instrument's status tool.
+- Otherwise, unknown isn't off. Check the status tool.
 - Panel takeover or lost lease records end the lease. Writes need user approval \
-of bench_reclaim. Stop requests still work. Don't reserve or reclaim to \
-bypass this.
-- Reserve before multi-step work. bench_reserve blocks other sessions from \
-changing held instruments. Then use bench_release.
-- Start a stimulus and confirm it with its status tool before capturing or \
-measuring.
-- Run command_search before any direct command. Internal and refused forms are \
-never sent. Reasons name the tool.
+of bench_reclaim. Stops still work. Don't reserve or reclaim to bypass this.
+- Use bench_reserve before multi-step work to block other sessions' changes, \
+then bench_release.
+- Confirm a stimulus with its status tool before capturing or measuring.
+- Run command_search before any direct command.
 """
 
 
 # Claude Code cuts a server's instructions at this many characters (Design 3.4).
 INSTRUCTIONS_LIMIT = 4096
-# The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
-# this many characters, and each family's paragraph, stripped, at most this many,
-# so the neutral text and four paragraphs of that length fit, joined. The package's
-# six families fit because theirs are shorter.
-INSTRUCTIONS_NEUTRAL_LIMIT = 1500
+# The budget within it (Decisions, 2026-12-14; Task 13b; raised from 1,500 for the
+# rule on asking once, 2026-12-29): the neutral text at most this many characters, and
+# each family's paragraph, stripped, at most this many, so the neutral text and four
+# paragraphs of that length fit, joined. The package's six families fit because theirs
+# are shorter.
+INSTRUCTIONS_NEUTRAL_LIMIT = 1575
 INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 
 
@@ -336,7 +337,8 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
             refused = f"{name}: invalid arguments: {_fields(e)}"
             session = current_session.get(None)
             if spec.on_invalid is not None and isinstance(session, SessionInfo):
-                refused += f"\n{spec.on_invalid(session)}"
+                if said := spec.on_invalid(session, arguments or {}):
+                    refused += f"\n{said}"
             elif attempt.stop:
                 refused += f"\n{app.drivers[spec.unit].stop_failed()}"
             return _error(refused)
