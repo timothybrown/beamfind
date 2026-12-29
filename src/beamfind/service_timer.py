@@ -548,9 +548,14 @@ class TimerBook:
 
     ``first_off(ctx, channel, wait, sending)``, which a driver with several outputs may
     set, sends one channel's OFF and reads nothing. ``wait`` says that another one went
-    out just before it, and it calls ``sending`` as the send begins."""
+    out just before it, and it calls ``sending`` as the send begins.
+
+    ``one_switch``, which a driver may set too, says that each turn-off turns every channel
+    off. Then a stop that goes on stands once, for all of them: one for each would send the
+    whole turn-off as many times in one try, and not all of that fits in its time."""
 
     first_off: Callable[..., None] | None = None
+    one_switch = False
 
     def __init__(
         self,
@@ -684,12 +689,13 @@ class TimerBook:
         due, wall = self.clock() + TIMER_ITEM_S, self.wall()
         own = {
             n: Obligation(STOP, self.serial, n, -1, due, wall, 0.0)
-            for n in channels
+            for n in ([*self._channels][:1] if self.one_switch else channels)
             if n in self._channels and not self.is_stopped()
         }
 
         def over(left: list[str]) -> list[str]:
             now = self.clock()
+            left = [*own] if left and self.one_switch else left
             with self._lock:
                 for n, stop in own.items():
                     goes_on = replace(stop, deadline=now) if n in left else None
@@ -716,7 +722,8 @@ class TimerBook:
     def stopping(self) -> list[str]:
         """The channels whose stop hasn't been read off yet."""
         with self._lock:
-            return [n for n, c in self._channels.items() if c.stop is not None]
+            going = [n for n, c in self._channels.items() if c.stop is not None]
+            return [*self._channels] if going and self.one_switch else going
 
     # Reading
 
@@ -844,8 +851,9 @@ class TimerBook:
                     )
                 found = self._earliest(channel.obligations)
                 if channel.stop is not None and channel.stop.deadline <= now:
+                    all_of = " and ".join(self._channels if self.one_switch else [name])
                     lines.append(
-                        f"{NOTICE_PREFIX} a stop of {self.unit} {name} was asked for at"
+                        f"{NOTICE_PREFIX} a stop of {self.unit} {all_of} was asked for at"
                         f" {_clock_text(channel.stop.deadline_wall)}, and it hasn't read off"
                         f" yet. Beamfind tries again every {RETRY_S:.0f} s. Until then"
                         f" nothing on {self.unit} can be turned on or changed live."

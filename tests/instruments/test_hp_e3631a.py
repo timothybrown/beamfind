@@ -8,6 +8,7 @@ from collections import deque
 import pytest
 
 from beamfind.sim.hp_e3631a import IDENTITY, NAMES
+from tests.instruments import hp_e3631a_rig as rig
 from tests.instruments.hp66xx_rig import LINK
 from tests.instruments.hp_e3631a_rig import hp_e3631a_rig
 from tests.instruments.test_hp66xx import Play
@@ -69,8 +70,9 @@ async def test_what_turns_one_off_turns_all_off_and_ends_their_timers(
         assert not r.sim.now.output and pending() == [*NAMES]
         r.odd = []
         if how == "a stop of one":
-            found = await r.call("psu_output_off", channels=["N25V"])
-            assert found.data["outputs"] == all_are("off"), found.text
+            for _ in range(2):  # the first proves the link again, and ends no timer
+                found = await r.call("psu_output_off", channels=["N25V"])
+                assert found.data["outputs"] == all_are("off"), found.text
         else:
             await r.wait(20)
         assert pending() == []
@@ -247,6 +249,24 @@ async def test_remote_goes_out_before_the_name_only_after_silence(
         r.sim.local()  # and each write takes the panel again, long before its ON
         found = await r.call("psu_set_live", **NOW, timer_s=60.0, amps=0.4)
         assert found.data["outputs"] == all_are("on"), found.text
+
+
+async def test_a_stop_that_goes_on_ends_by_itself(tmp_path, monkeypatch):
+    """One late answer, and nobody asks again. At 4800 baud a try has no time for a whole
+    turn-off of each output, one after the other."""
+    slow = rig.LINED.replace("baud = 9600", "baud = 4800")
+    monkeypatch.setattr(rig, "LINED", slow)
+    how = {"line": (4800, 8, "none", 2)}
+    async with hp_e3631a_rig(tmp_path, monkeypatch, LINE, **how) as r:
+        await r.set_up(**LEVELS)
+        await r.turn_on("none")
+        r.late = ["OUTPut?"]
+        found = await r.call("psu_output_off", channels=["P25V"])
+        assert "trying to turn off P6V and P25V and N25V" in found.text, found.text
+        for _ in range(6):
+            await r.wait(10)
+        assert r.driver.timer.stopping() == [] and not r.sim.now.output
+        assert (await r.turn_on()).data["outputs"] == all_are("on")
 
 
 class E3631APlay(Play):

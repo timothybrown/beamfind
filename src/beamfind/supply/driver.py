@@ -1506,6 +1506,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             on_update=lambda: output_readings.refresh_timers(state, self.timer),
             **given,
         )
+        self.timer.one_switch = self.one_switch
         return self.timer
 
     def _timer_off(
