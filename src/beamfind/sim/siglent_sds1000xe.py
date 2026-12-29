@@ -128,7 +128,7 @@ class Settings(ScopeSettings):
 
     @property
     def rate(self) -> float:
-        """The slowest that still fills the memory, so a record can be a little longer."""
+        """The slowest that still fills the memory, so a record can be longer."""
         wanted = self.most / (DIVISIONS * self.time_scale)
         fastest = FASTEST / (2 if self.paired else 1)
         rates = [FASTEST / n for n in DIVIDERS if FASTEST / n <= fastest]
@@ -186,6 +186,7 @@ _COMMANDS = tuple(
         ("SAST", None, ("_q_status",)),
         ("SARA", None, ("_q_rate",)),
         ("MSIZ", ("_s_depth",), ("_q_depth",)),
+        ("AVGA", None, ("_q_averages",)),
         ("ACQW", ("_s_type",), ("_q_setting", "type")),
         ("BWL", ("_s_bandwidth",), ("_q_bandwidth",)),
         ("TRDL", ("_s_delay",), ("_q_delay",)),
@@ -389,6 +390,10 @@ class SimSiglentSDS1000XE(RecordingScope):
     def _s_type(self, args: list[str]) -> None:
         names = ("SAMPLING", "PEAK_DETECT", "HIGH_RES")
         self._assign("type", self._one(args, dict(zip(names, names, strict=True))))
+
+    def _q_averages(self, args: list[str]) -> str:
+        self._none(args)
+        return "16"  # which nothing here changes
 
     def _s_bandwidth(self, args: list[str]) -> None:
         if len(args) != 2 or args[0] not in self.channels:

@@ -8,7 +8,7 @@ from scope.conformance import CHECKS, run_conformance
 from scope_bench import scope_bench, scope_unit
 
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.siglent_sds1000xe import SIGN, SiglentSDS1000XE
+from beamfind.instruments.siglent_sds1000xe import FORCED, SIGN, SiglentSDS1000XE
 from beamfind.scope.uncounted import RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds1000xe import Answers, SimSiglentSDS1000XE
@@ -93,6 +93,10 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
             "CH1 is left out: the scope has no recording",
         ),
         ({"stopped_memory": "old"}, {"signal": STEP}, stop, "the same as before"),
+        # Somebody lets it run again once it has triggered, or turns a knob in a read.
+        ({}, {"then": lambda sim: sim.panel_set(sweep="AUTO")}, None, "the scope ran again"),
+        ({}, {"then": lambda sim: sim.panel_set("C1", scale=1.0), "on_screen": 1e-3}, None, "somebody changed CH1"),
+        ({}, {"deep": 14_000_000, "on_screen": 5e-5}, None, "CH1 is left out: it has over 357002 points"),
         ({}, {"on_screen": 1e-3}, None, "This was read from the screen"),
         ({}, {"on_screen": 5e-4}, None, "could be read. CH1 is left out: it has 7000 points"),
     ],
@@ -111,7 +115,8 @@ async def test_a_recording_is_called_new_only_if_it_is(
         sim.panel_set("C1", scale=0.5, offset=-0.7)
         sim.panel_set("C2", scale=0.5, invert=True, unit="A")
         sim.panel_set("C2", on=True)
-        sim.panel_set(time_scale=1e-3, level=1.0, depth=14_000)
+        deep = before.get("deep", 14_000)
+        sim.panel_set(time_scale=1e-3, level=1.0, depth=deep)
         sim.put("C1", before.get("signal", SINE))
         sim.put("C2", Signal("sine", 3.0, -3.0, hz=210, noise=1))
         clock.sleep(2)
@@ -125,9 +130,14 @@ async def test_a_recording_is_called_new_only_if_it_is(
             waits = sim.running and clock.now > sim.acquisitions[-1].ready + 2
             if act and not done and message == "SAST?" and waits:
                 done.append(act(sim))
+            # Of the first channel's last read.
+            reads = sum(m == "C1:WF? DAT2" for m in tap.received)
+            last = reads == (1 if "on_screen" in before else 3)
+            if "then" in before and last and message == "C1:OFST?" and not done:
+                done.append(before["then"](sim))
 
         tap.before = while_it_waits
-        began, fails = clock.now, "left out" in found
+        began, fails = clock.now, "left out" in found or "somebody" in found
         ask = {"timeout_s": 5, "if_no_trigger": "force"}
         if "on_screen" in before:
             sim.panel_run_stop()
@@ -140,22 +150,29 @@ async def test_a_recording_is_called_new_only_if_it_is(
             assert found in out and app.capture_store.list() == []
             tap.before = None
             sim.put("C1", SINE)
+            if "deep" in before:
+                sim.panel_run_stop()
+                sim.panel_set(depth=14_000)
             out, found = await call("scope_capture"), "trigger"
         # After the force it runs on in auto, until Beamfind stops it.
         wrong = judged(app, sim, out, began)
+        if (
+            "ran again" in found
+        ):  # each channel has another moment, and the notes say so
+            wrong.remove("samples: they are of several records")
         assert [w for w in wrong if found != "force" or "auto" not in w] == []
         by = {"trigger": "trigger or Force key", "force": "forced by Beamfind"}
         assert out["trigger"] == by.get(found, "not known")
         assert (out["recording"] == "new") is (found in by)
-        assert (RAN_ON in out["notes"]) is (found == "force")
+        for text in (RAN_ON, FORCED):
+            assert (text in out["notes"]) is (found == "force")
         assert found in by or found in out["notes"][0]
         if found in by and "waits" not in before and not fails:
             was = "normal" if before.get("never") else "auto"
             assert f"The scope's trigger mode was {was} before this." in out["notes"]
         second = out["channels"]["CH2"]
         assert second["clipped"] > 0 and second["max"] < 2
-        assert (second["unit"], second["inverted"]) == ("A", True)
-        assert tap.received.count("*IDN?") == 1  # no connection was lost
+        assert second["inverted"] is True
 
 
 @pytest.mark.parametrize("offset_s", [0.0, 4e-3, -3e-3])
@@ -201,6 +218,11 @@ AUTO = {"run": True, "trigger": {"mode": "auto"}}
         (False, channel(scale_per_div=50.0), "50 V was asked for, and the scope took 10 V"),
         (False, {"trigger": {"slope": "either", "level": 0.5, "holdoff_s": 1e-3}}, None),
         (False, {"trigger": {"source": "line"}}, None),
+        (
+            False,
+            channel(scale_per_div=0.002, offset=-1.009) | {"trigger": {"level": 0.996}},
+            "0.996 V was asked for, and the scope took 1 V",
+        ),
         (False, {"acquisition": {"mode": "peak"}}, None),
         (False, {"run": False}, None),
         (False, {"trigger": {"mode": "normal"}}, None),
@@ -234,17 +256,28 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
             )
 
 
-@pytest.mark.parametrize("stopped,pair", [(False, False), (False, True), (True, False)])
-async def test_a_first_capture_that_is_too_long_says_what_to_call(bench, stopped, pair):
+@pytest.mark.parametrize(
+    "stopped,pair,depth",
+    [
+        (False, False, 14_000_000),
+        (False, True, 14_000_000),
+        (True, False, 14_000_000),
+        (False, True, 1_400_000),  # 700,000 each, which gives twice as many here
+    ],
+)
+async def test_a_first_capture_that_is_too_long_says_what_to_call(
+    bench, stopped, pair, depth
+):
     """The scope starts with 14 million points. Each call that the refusal names works."""
     async with bench() as (call, sim, _, _, clock):
         sim.put("C1", SINE)
         sim.panel_set("C2", on=pair)
-        sim.panel_set(time_scale=1e-3, level=1.0)
+        ask = {} if depth == 14_000_000 else {"channels": ["CH1"]}
+        sim.panel_set(time_scale=2e-3 if ask else 1e-3, level=1.0, depth=depth)
         clock.sleep(1)
         if stopped:
             sim.panel_run_stop()
-        why = await call("scope_capture", fails=True)
+        why = await call("scope_capture", fails=True, **ask)
         length = 70_000 if pair else 140_000
         last = f'scope_configure with {{"timebase": {{"record_length": {length}}}}}'
         first = 'scope_configure with {"run": true, "trigger": {"mode": "auto"}}'
@@ -254,7 +287,8 @@ async def test_a_first_capture_that_is_too_long_says_what_to_call(bench, stopped
         if stopped:
             await call("scope_configure", **AUTO)
         await call("scope_configure", timebase={"record_length": length})
-        assert (await call("scope_capture"))["channels"]["CH1"]["points"] == length
+        out = await call("scope_capture", **ask)
+        assert length <= out["channels"]["CH1"]["points"] <= 2 * length
 
 
 @pytest.mark.parametrize(

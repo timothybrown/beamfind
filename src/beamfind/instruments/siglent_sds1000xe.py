@@ -11,6 +11,7 @@ settings that tell their volts and times are read before and after.
 An unknown question gets no answer, and a lost answer costs the connection. The guide has
 one like that, for the number of points (p. 36), which is worked out here (``_recorded``)."""
 
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -115,6 +116,11 @@ GENERATOR = (
     "Siglent's USB generator module, if one is plugged in, which only the scopes with four"
     " channels take. Beamfind can't see it, and doesn't switch its output off: do that at"
     " the scope's panel."
+)
+# untested: sds1000xe-force
+FORCED = (
+    "To end the wait, Beamfind set the trigger mode to auto. If the trigger came after all"
+    " in that moment, this can be its recording."
 )
 NO_RECORDING = "the scope has no recording of it"
 
@@ -573,6 +579,7 @@ class SiglentSDS1000XE(UncountedScope):
         """The guide has no command for it. In auto the scope triggers by itself."""
         # untested: sds1000xe-force
         ctx.send("trigger.mode", {"mode": "AUTO"})
+        self.doubt(FORCED)
 
     def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
         mode = self._mode(ctx)
@@ -622,12 +629,18 @@ class SiglentSDS1000XE(UncountedScope):
                 next_step="set a shorter record_length",
             )
         part = self._reply(ctx, "waveform.setup")
-        if whole := re.fullmatch(r"SP,(\d+),NP,(\d+),FP,(\d+)", part):
-            part = tuple(int(number) for number in whole.groups())
-        whole = part in ((0, 0, 0), (1, 0, 0))
-        if not whole:  # another program's, which it gets back
-            self._ask_for(ctx, (0, 0, 0))
-            if self._reply(ctx, "waveform.setup") != "SP,0,NP,0,FP,0":
+        if found := re.fullmatch(r"SP,(\d+),NP,(\d+),FP,(\d+)", part):
+            part = tuple(int(number) for number in found.groups())
+        # A stopped scope can hold far more than its settings of now would give, and a longer
+        # answer than there's room for costs the connection. So ask for a little more than
+        # should be there. That says as well if there's more.
+        most = 0
+        if (self._depth(ctx) or math.inf) > self.most_points:
+            most = round(1.02 * points) + 2
+        whole = not most and part in ((0, 0, 0), (1, 0, 0))
+        if not whole:  # another program's settings, which it gets back
+            self._ask_for(ctx, (0, most, 0))
+            if self._reply(ctx, "waveform.setup") != f"SP,0,NP,{most},FP,0":
                 raise ToolError(
                     "the scope didn't take which points to send", unit=self.unit.name
                 )
@@ -637,13 +650,22 @@ class SiglentSDS1000XE(UncountedScope):
         if not whole and isinstance(part, tuple):
             self._ask_for(ctx, part)
         codes = _block(reply)
-        if self._about(ctx, ch) != before:
-            raise Turned("somebody was changing it while it was read")
+        if (
+            self._about(ctx, ch) != before
+        ):  # nothing beside the points tells which it was
+            raise ToolError(
+                f"somebody changed {ch}'s settings or the time while its points were read,"
+                " so their volts and times aren't known",
+                unit=self.unit.name,
+                next_step="take a new recording",
+            )
         if abs(len(codes) - points) > 0.01 * points + 1:
             raise Turned(
-                f"it has {len(codes)} points, which doesn't fit its settings, so what the"
-                " scope holds may have been taken with others. Let it run first"
+                f"it has {'over ' * (len(codes) == most)}{len(codes)} points, which doesn't"
+                " fit its settings, so what the scope holds may have been taken with others."
+                " Let it run first"
             )
+        codes = codes[:points]
         self._doubt_numbers(ch, before)
         half = scale_s * DIVISIONS / 2
         kept = {
@@ -664,7 +686,7 @@ class SiglentSDS1000XE(UncountedScope):
 
     def _doubt_numbers(self, ch: str, about: tuple[Any, ...]) -> None:
         """Say what the scope's own answers leave open."""
-        channel, details, scale_s, _, middle_s = about
+        channel, details, _, rate, middle_s = about
         unit = details.unit
         if middle_s:
             off = 2 * abs(middle_s)
@@ -679,7 +701,7 @@ class SiglentSDS1000XE(UncountedScope):
                 f"The scope gives {ch}'s offset with three digits only, so its values can all"
                 f" be off by up to {hidden:g} {unit}."
             )
-        if (hidden := digits_hide(middle_s, DIGITS)) > scale_s / CODES_PER_DIV:
+        if (hidden := digits_hide(middle_s, DIGITS)) > 1 / rate:
             self.doubt(
                 "The scope gives its delay with three digits only, so all times can be off"
                 f" by up to {hidden:g} s."
@@ -747,6 +769,7 @@ def _block(reply: bytes) -> bytes:
     if length == 0:
         raise Turned(NO_RECORDING)
     data = reply[start : start + length]
-    if len(data) < length or reply[start + length :].strip(b"\n"):
+    # An owner's scope sent one byte more when it was asked for more points than it had.
+    if len(data) < length or len(reply[start + length :].strip(b"\n")) > 1:
         raise Turned(f"it came as {len(reply) - start} bytes with {length} announced")
     return data

@@ -485,7 +485,8 @@ def _took(
             )
             scale = source and source.scale_per_div
         slack = 1.001 * (scale or 0.0) / codes_per_div
-        slack += 1.001 * digits_hide(read, digits) if digits else 0
+        if digits:
+            slack += 1.001 * digits_hide(min(abs(asked), abs(read)), digits)
     return abs(asked - read) <= slack
 
 
@@ -1229,6 +1230,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         both = reference.points.keys() & points.keys()
         if turned:
             return f"the scope was changed meanwhile ({', '.join(turned)})."
+        if after.running is not False:
+            return "the scope ran again before it was read."
         if not reference.steady:
             return "this scope gives different points for one recording."
         if not both:
@@ -1306,8 +1309,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     def _shorter(self, channels: int, now: ScreenStatus, stopped: bool) -> str | None:
         """The call that sets the longest length that Beamfind reads, and before it the one
-        that lets a stopped scope run. A recording can be a quarter longer than its length."""
+        that lets a stopped scope run. A recording can be longer than its length, so none that
+        was already too long."""
         most = (self.most_points or 0) / channels / 1.25
+        if isinstance(set_to := now.timebase.record_length, int):
+            most = min(most, set_to - 1)
         if not (fits := [n for n in now._lengths if n <= most]):
             return None
         tool, starts = f"{self.unit.name}_configure", ""
