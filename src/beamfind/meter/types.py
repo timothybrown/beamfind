@@ -1,10 +1,8 @@
-"""The meter class's records: a reading, a display's state and the configuration the
-class remembers.
+"""The meter class's records: a reading, and the results that carry it.
 
-Every field that wasn't read is None, which means unknown, never a default: a
-display whose state wasn't read isn't "off", and a range that wasn't read isn't the
-lowest. A reading's value is a number only when it is one: an overload or an
-underload is its validity, never a value.
+Every field that wasn't read is None, which means unknown, never a default. A reading's
+value is a number only when it is one: an overload or an underload is its validity, never
+a value.
 """
 
 from dataclasses import dataclass
@@ -13,7 +11,6 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from beamfind.instruments.base import SUMMARY_MAX, ModelRow, ToolInput, ToolResult
-from beamfind.workers import Health
 
 # One of a meter's displays. A family with channels later adds its own names.
 Display = Literal["primary", "secondary"]
@@ -21,9 +18,6 @@ Display = Literal["primary", "secondary"]
 # meter's overload or underload text, never a number); or no reading at all (a
 # display with nothing on it).
 Validity = Literal["ok", "overload", "underload", "no_data"]
-# The trigger types a family's tools may set: 1 is the meter's own continuous
-# triggering, 2 and 3 a trigger from the host, without and with a settling delay.
-TriggerType = Literal[1, 2, 3]
 ReadMode = Literal["fresh", "latest", "settled", "burst"]
 WireMode = Literal[2, 4]
 
@@ -81,90 +75,6 @@ class Reading(_Record):
         return self
 
 
-class DisplayState(_Record):
-    """A display as last read: whether it is on (the secondary may be off), its
-    function, its range and whether it autoranges. None is unknown."""
-
-    on: bool | None
-    function: str | None = None
-    range_code: int | None = None
-    autorange: bool | None = None
-
-    @model_validator(mode="after")
-    def _off_has_nothing(self) -> Self:
-        if self.on is False and (
-            self.function is not None
-            or self.range_code is not None
-            or self.autorange is not None
-        ):
-            raise ValueError("a display that is off has no function or range")
-        return self
-
-
-UNKNOWN_DISPLAY = DisplayState(on=None)
-
-
-class MeterConfiguration(_Record):
-    """The configuration the class remembers: what Beamfind last set or read, which
-    the start of each sequence compares with a fresh read. Unknown (None) before
-    the first read and after a power cycle or a reconnect while no session held
-    the meter in remote, until read again."""
-
-    primary: DisplayState = UNKNOWN_DISPLAY
-    secondary: DisplayState = UNKNOWN_DISPLAY
-    rate: str | None = None
-    trigger: int | None = None
-    modifiers: int | None = None  # the meter's MOD? sum
-    format: int | None = None
-    # The modifiers' configured values that read back (not their readings): the
-    # Touch Hold threshold, the dB reference and the REL base.
-    hold_threshold: int | None = None
-    db_ref: int | None = None
-    rel_base: float | None = Field(default=None, allow_inf_nan=False)
-    read_at: float | None = None  # wall time of the read it comes from
-
-
-# The current jack: what the bench file declares, the last probe and the record.
-
-# A refusal of the 10 A range contradicts only a declared 10 A jack.
-ProbeOutcome = Literal["10A", "10A range refused", "mismatch", "inconclusive"]
-
-
-class ProbeRecord(_Record):
-    """A probe of the current jack as it was when it ran: never what the jack is
-    now, since a lead can move with no trace. ``probed_at`` is the wall time it ran,
-    ``function`` the primary's current function then, and ``detail`` what it saw or
-    what blocked it."""
-
-    outcome: ProbeOutcome
-    function: str | None
-    probed_at: float
-    detail: str
-
-
-class JackMismatch(_Record):
-    """The wiring-mismatch record as last loaded: ``none``; ``recorded`` (with the
-    bench file's ``current_jack`` and ``wiring_date`` it was recorded against, when,
-    and whether it is saved on disk); ``unreadable`` (the file couldn't be read, so a
-    mismatch counts as recorded, and the record was replaced); or ``not loaded``."""
-
-    state: Literal["none", "recorded", "unreadable", "not loaded"]
-    current_jack: str | None = None
-    wiring_date: str | None = None
-    recorded_at: float | None = None
-    saved: bool | None = None
-    note: str | None = None
-
-
-class JackStatus(_Record):
-    """The current jack: as the bench file declares it, the last probe (None if
-    none since Beamfind started or since a direct set), and the mismatch record."""
-
-    declared: str | None
-    last_probe: ProbeRecord | None
-    mismatch: JackMismatch
-
-
 class StatusArgs(ToolInput):
     pass
 
@@ -188,63 +98,15 @@ class MeterResult(ToolResult):
         text = " ".join([message, *self.notes])
         return text if len(text) <= SUMMARY_MAX else text[: SUMMARY_MAX - 1] + "…"
 
-    def settings_summary(
-        self, sent: list[str], stopped: str | None, probes: list[ProbeRecord]
-    ) -> str:
+    def settings_summary(self, sent: list[str], stopped: str | None) -> str:
         message = (
             "Beamfind stopped changing the meter. Requested settings accepted: "
             if stopped
             else "Meter settings checked. Requested settings sent: "
         )
         message += (", ".join(sent) or "none") + "."
-        for probe in probes:
-            message += f" Jack probe: {probe.outcome} ({probe.detail})."
         if stopped and not any(stopped in note for note in self.notes):
             message += f" {stopped}"
-        return self._summary(message)
-
-
-class MeterStatus(MeterResult):
-    model: str | None
-    firmware: str | None
-    serial: str | None
-    profile: str | None
-    row: MeterModelRow | None
-    notice: str | None
-    health: Health
-    health_reason: str | None
-    remote: Literal["local", "held", "taken_back", "unknown"]
-    remote_reason: str | None
-    configuration: MeterConfiguration
-    wire_mode_as_sent: WireMode | None
-    jack: JackStatus
-    esr: int | None
-    local_key: str | None
-    last_reading: Reading | None
-    last_secondary: Reading | None
-
-    def summary(self) -> str:
-        config = self.configuration
-        secondary = "off" if config.secondary.on is False else config.secondary.function
-        message = (
-            f"Meter {self.model or 'model unknown'} ({self.health.value}, {self.remote})."
-            f" Profile: {self.profile or 'unknown'}."
-            f" Primary: {config.primary.function or 'unknown'}."
-            f" Secondary: {secondary or 'unknown'}."
-            f" Declared jack: {self.jack.declared or 'unknown'}."
-            f" Wiring mismatch: {self.jack.mismatch.state}."
-        )
-        if self.remote_reason:
-            message += f" {self.remote_reason}"
-        if self.last_reading is None:
-            message += " No reading saved."
-        else:
-            message += _last_reading(self.last_reading)
-            if self.last_secondary:
-                message += _last_reading(self.last_secondary)
-            message += f" Sample recorded at Unix time {self.last_reading.read_at}."
-        if self.notice and self.notice not in self.notes:
-            message += f" {self.notice}"
         return self._summary(message)
 
 

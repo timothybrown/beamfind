@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from beamfind.meter.types import (
     Display,
-    MeterConfiguration,
     ReadArgs,
     Reading,
     ReadResult,
@@ -84,7 +83,7 @@ def take_readings(
     ctx: SequenceContext,
     args: ReadArgs,
     wall: Callable[[], float],
-    read_sample: Callable[..., tuple[list[Reading], MeterConfiguration]] | None = None,
+    read_sample: Callable[..., list[Reading]] | None = None,
 ) -> ReadResult:
     """Keep complete samples, including overloads. Never retry ambiguous I/O.
     ``read_sample`` takes each one in place of the meter's own.
@@ -101,7 +100,6 @@ def take_readings(
     samples = 0
     reason = tolerance = unjudgeable = None
     start = ctx.clock()
-    reference = meter.remembered
     reserve = 0.0
     if series and ctx.remote_at_start == "held" and ctx.remote_hold() == "taken_back":
         reason = "The meter was taken back before the first sample."
@@ -116,9 +114,7 @@ def take_readings(
             break
         try:
             began = ctx.clock()
-            sample, reference = read_sample(
-                ctx, reference, args.mode == "latest", samples + 1, wall
-            )
+            sample = read_sample(ctx, args.mode == "latest", samples + 1, wall)
         except ConfigurationChanged as change:
             reason = str(change)
             break

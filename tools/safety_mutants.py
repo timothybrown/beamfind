@@ -553,21 +553,7 @@ _NO_GRANT = (
 # The meter's guards.
 _FLUKE45 = "src/beamfind/instruments/fluke45.py"
 _FLUKE45_TESTS = "tests/instruments/test_fluke45.py"
-_DIRECT_LEAVE = "test_a_direct_leave_with_no_current_primary_is_refused_end_to_end"
-_FLUKE45_RANGE = "test_a_fluke45_range_change_in_current_is_refused_end_to_end"
-_MISMATCH_ENTRY = (
-    "test_an_unmarked_entry_with_a_mismatch_recorded_is_refused_end_to_end"
-)
-_METER_EFFECTS = "src/beamfind/meter/effects.py"
 _NEVER = "                    if False:\n"
-_RANGE_IN_CURRENT = (
-    "        lambda c: isinstance(c.op, RangeOp) and c.before.primary in CURRENT,\n"
-    "        {DMM4020: C, FLUKE45: E},\n"
-)
-_PATH_COMMIT = (
-    "                texts = [step.text for step in steps]\n"
-    "                op_id = ctx.commit(\n"
-)
 _VERIFIED_AT_SEND = (
     "            form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY\n"
     "        )\n"
@@ -2980,33 +2966,6 @@ MUTANTS = (
     ),
     # The meter's rules, each caught by a test of the family or its serial link.
     Mutant(
-        "METER_LEAVE_UNPROBED",
-        "meter_configure leaves current with no probe confirming the 10 A jack",
-        None,
-        ((_FLUKE45, '                    if "before" in judged.probe:\n', _NEVER),),
-        (
-            (
-                f"{_FLUKE45_TESTS}::test_conformance[leaving_current_needs_a_confirmed_"
-                "10a_probe_or_the_prompt]"
-            ),
-        ),
-        'assert [p.outcome for p in result.probes] == ["10A"]',
-    ),
-    Mutant(
-        "METER_ENTRY_MISMATCH",
-        "an unmarked entry to current goes on with a wiring mismatch recorded",
-        None,
-        (
-            (
-                _METER_EFFECTS,
-                "        return not bench.mismatch\n",
-                "        return True\n",
-            ),
-        ),
-        (f"{_FLUKE45_TESTS}::{_MISMATCH_ENTRY}",),
-        'assert failed and "ADC" not in sent, (said, sent)',
-    ),
-    Mutant(
         "METER_LOST_ANSWER_UNCHECKED",
         "after a lost answer a session's hold on the meter stays with no look at its"
         " settings, though someone may be at the panel",
@@ -3025,58 +2984,6 @@ MUTANTS = (
             ),
         ),
         'assert rig.worker.takeovers() == 1, "settings not compared at once"',
-    ),
-    Mutant(
-        "METER_FLUKE45_RANGE",
-        "a range change in current on the Fluke 45 profile goes unmarked",
-        None,
-        (
-            (
-                _METER_EFFECTS,
-                _RANGE_IN_CURRENT,
-                _RANGE_IN_CURRENT.replace("FLUKE45: E", "FLUKE45: C"),
-            ),
-        ),
-        (f"{_FLUKE45_TESTS}::{_FLUKE45_RANGE}",),
-        'assert failed and "RANGE 2" not in sent, (said, sent)',
-    ),
-    Mutant(
-        "METER_SEND_BEFORE_COMMIT",
-        "meter_current_path sends its change before ctx.commit journals the intent",
-        None,
-        (
-            (
-                _FLUKE45,
-                _PATH_COMMIT,
-                _PATH_COMMIT.replace(
-                    "                op_id",
-                    "                for step in steps:\n"
-                    "                    ctx.send(step.entry, step.args)\n"
-                    "                op_id",
-                ),
-            ),
-        ),
-        (
-            (
-                f"{_FLUKE45_TESTS}::test_conformance[the_current_path_tool_checks_its_"
-                "arguments_and_commits_before_sending]"
-            ),
-        ),
-        "assert rig.requested(rig.lines[count : committed[0]]) == []",
-    ),
-    Mutant(
-        "METER_DIRECT_PATH",
-        "a direct set that changes the current path passes",
-        None,
-        (
-            (
-                _FLUKE45,
-                "            CHANGES_CURRENT_PATH: changes,\n",
-                "            CHANGES_CURRENT_PATH: False,\n",
-            ),
-        ),
-        (f"{_FLUKE45_TESTS}::{_DIRECT_LEAVE}",),
-        'assert failed and "meter_current_path, which asks the user" in said, said',
     ),
     Mutant(
         "METER_UNVERIFIED_QUERY",
@@ -4080,7 +3987,7 @@ BY_MACHINE = {
     "SETUP_RAISE_STALE": "WithRaise",
     "SCOPE_SAVE_FIRST": "ScopeNoTrouble",
     "SCOPE_QUARANTINE": "ScopeWithHangs",
-    "METER_SEND_BEFORE_COMMIT": "ScopeNoTrouble",
+    "METER_SETTER_BEFORE_IDENTITY": "ScopeNoTrouble",
     "GEN_NO_RESYNC": "ScopeNoTrouble",
     "GEN_ON_BEFORE_COMMIT": "ScopeNoTrouble",  # the machine reaches a turn-on
     "LOAD_TIMER_UNRECORDED": "ScopeNoTrouble",

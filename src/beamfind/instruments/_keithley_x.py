@@ -58,10 +58,9 @@ from beamfind.instruments.base import (
     ToolInput,
     tool,
 )
-from beamfind.meter.driver import MeterDriver
+from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import take_readings
 from beamfind.meter.types import (
-    MeterConfiguration,
     MeterModelRow,
     ReadArgs,
     Reading,
@@ -197,7 +196,7 @@ class KeithleyReadArgs(ToolInput):
     )
 
 
-class KeithleyX(MeterDriver):
+class KeithleyX(Multimeter):
     """The base of these meters. A family sets ``word_form``, its status word, ``rel_key``,
     the name of the key for a baseline, ``wait_s``, how long to wait for one reading, and
     what the user can do ``if_silent``."""
@@ -352,15 +351,14 @@ class KeithleyX(MeterDriver):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         # untested: keithley-read-may-be-old
         old = self._waits_s(ctx) is None
         heard = self._hear(ctx)
-        return [self._reading(heard, index, wall(), ordered=False, old=old)], before
+        return [self._reading(heard, index, wall(), ordered=False, old=old)]
 
     # Readings that Beamfind orders (see the module docstring)
 
@@ -411,15 +409,14 @@ class KeithleyX(MeterDriver):
 
         def sample(
             ctx: SequenceContext,
-            before: MeterConfiguration,
             latest: bool,
             index: int,
             wall: Callable[[], float],
-        ) -> tuple[list[Reading], MeterConfiguration]:
+        ) -> list[Reading]:
             heard.append(one := self._hear(ctx))
             return [
                 self._reading(one, index, wall(), ordered=True, range_code=range_code)
-            ], before
+            ]
 
         try:
             self._send(ctx, *settings)

@@ -30,10 +30,9 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import ToolError, ToolInput, status_identity
-from beamfind.meter.driver import MeterDriver
+from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
-    MeterConfiguration,
     MeterResult,
     ReadArgs,
     Reading,
@@ -205,7 +204,7 @@ class ConfigureResult(MeterResult):
     stopped: str | None = None
 
     def summary(self) -> str:
-        return self.settings_summary(self.sent, self.stopped, [])
+        return self.settings_summary(self.sent, self.stopped)
 
 
 def _number(reply: str) -> float | None:
@@ -239,7 +238,7 @@ def _differences(old: Settings, new: Settings) -> list[str]:
 _UNREAD = "Beamfind couldn't read whether null or scaling changes readings."
 
 
-class NoCurrentMeter(MeterDriver):
+class NoCurrentMeter(Multimeter):
     """See the module docstring."""
 
     # What differs from one family to the next.
@@ -592,11 +591,10 @@ class NoCurrentMeter(MeterDriver):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         """A fresh one."""
         now = self._seen
         assert now is not None  # read as the call began, or after the last sample
@@ -628,7 +626,7 @@ class NoCurrentMeter(MeterDriver):
             sample_index=index,
             resolution=part * reach if part and reach else None,
         )
-        return [reading], before
+        return [reading]
 
     def _reading(self, now: Settings, number: str, **more: Any) -> Reading:
         value = float(number)
@@ -849,16 +847,15 @@ class TruevoltLike(NoCurrentMeter):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         """``latest`` is the meter's last measurement (p. 252), in current too. It counts only
         in a unit that fits the function and the scaling. Another one is from another
         function or no reading, and volts may be meant as dBm."""
         if not latest:
-            return super().read_sample(ctx, before, latest, index, wall)
+            return super().read_sample(ctx, latest, index, wall)
         now = self._seen
         assert now is not None
         reply = ctx.query("data.last")
@@ -895,4 +892,4 @@ class TruevoltLike(NoCurrentMeter):
             may_be_arbitrarily_old=True,
             sample_index=index,
         )
-        return [reading], before
+        return [reading]
