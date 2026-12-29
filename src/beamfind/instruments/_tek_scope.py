@@ -629,6 +629,12 @@ class TekScope(CountingScope):
         # The unit first: the numbers after it count in it.
         if change.unit is not None:
             ctx.send("channel.unit", {"x": n, "unit": change.unit})
+            if (unit := self.channel_unit(ctx, ch)) != change.unit:
+                raise ToolError(
+                    f"{ch}'s unit reads {unit or 'not read'}, not {change.unit}, so its other"
+                    " settings weren't sent",
+                    unit=self.unit.name,
+                )
         if change.inverted is not None:
             state = "ON" if change.inverted else "OFF"
             ctx.send("channel.invert", {"x": n, "state": state})
@@ -762,7 +768,8 @@ class TekScope(CountingScope):
         if level_channel is not None and result.source != level_channel:
             # The source write may have been ignored, or the panel changed it.
             # The active channel's level says nothing about the one we set.
-            return dataclasses.replace(result, level_v=None)
+            names = {"level_v", "level"} & {f.name for f in dataclasses.fields(result)}
+            return dataclasses.replace(result, **dict.fromkeys(names))
         return result
 
     def acquisition_get(self, ctx: SequenceContext) -> AcquisitionSettings:

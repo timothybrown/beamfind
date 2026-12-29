@@ -90,6 +90,14 @@ async def test_volts_asked_of_a_channel_in_amps_are_refused_before_a_write(bench
         own = {"instrument": "scope", "command": "CH1:SCAle 0.5"}
         out, text = await call(client, "command_set", **own)
         assert not out.is_error and sim.channels["CH1"].scale == 0.5, text
+        # A unit or a source that the scope ignored doesn't lend its name to the rest.
+        tap.drop = lambda w: w.startswith(("CH1:YUNits ", "TRIGger:A:EDGE:SOUrce "))
+        volts = {"CH1": {"unit": "V", "volts_per_div": 0.2}}
+        out, text = await call(client, "scope_configure", channels=volts)
+        assert "CH1's unit reads A, not V" in text and sim.channels["CH1"].scale == 0.5
+        other = {"source": "CH2", "level": 0.1}
+        out, _ = await call(client, "scope_configure", trigger=other)
+        assert out.structured_content["trigger"]["level"]["accepted"] == "not read"
 
 
 async def test_a_current_probe_is_set_up_in_one_call(bench):
