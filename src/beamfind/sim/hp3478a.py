@@ -133,7 +133,7 @@ class Sim3478A:
         else:
             exponent = self.range // 3 * 3
             places = 5 - self.range + exponent
-            number = f"{round(value / 10.0**exponent, places - zeros):+.{places}f}"
+            number = f"{round(value / 10.0**exponent, places - zeros):+08.{places}f}"
         number = number[: len(number) - zeros] + "0" * zeros
         return f"{number}E{exponent:+d}\r\n".encode()
 
