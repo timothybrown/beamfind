@@ -16,8 +16,8 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.keysight34461a import (
     NOT_GIVEN_BACK,
-    ConfigureArgs,
     Keysight34461A,
+    MeasureArgs,
 )
 from beamfind.meter.driver import MAY_HAVE_OPENED
 from beamfind.sim.keysight34461a import Sim34461A
@@ -47,8 +47,8 @@ def rig_for(tmp_path, **options):
     return meter_rig(FAMILY, Sim34461A, tmp_path, **options)
 
 
-def configure(rig, **args):
-    return rig.driver.configure(rig.call, ConfigureArgs(**args))
+def configure(rig, count=0, **args):
+    return rig.driver.measure(rig.call, MeasureArgs(count=count, **args))
 
 
 def notes(result) -> str:
@@ -170,12 +170,28 @@ async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change
         assert result.partial and result.readings == [] and said in result.reason
         assert acted(rig.lines[count:])[0] == "READ?"
         assert rig.lines[count:].count("READ?") == 1
+        if not garbled:  # the next call finds it too
+            assert said in notes(await rig.status())
         # The same around the last setting, where only the function can show it.
         if change == {"function": "CURR"}:
             rig.sim.panel(function="VOLT")
             rig.after_reply("function", lambda n: n == 6 and rig.sim.panel(**change))
             done = await configure(rig, trigger="immediate")
             assert "function is now DC current, so somebody" in done.stopped
+            # And a range that read back as asked, and then changed.
+            rig.sim.panel(function="VOLT")
+            again = lambda n: n == 2 and rig.sim.panel(VOLT_RANG=1.0)
+            rig.after_reply("voltage.dc.range", again)
+            done = await configure(rig, count=1, range=10)
+            assert "range reads +1.0" in done.stopped and not done.readings
+            # The text says why there's no reading, and a failure at the end what went.
+            rig.after_reply("read", lambda n: n == 1 and rig.sim.panel(**change))
+            assert said in (await configure(rig, count=1)).summary()
+            rig.sim.panel(function="VOLT")
+            rig.after_reply("read", lambda n: setattr(rig.sim, "lost", "SYST:ERR"))
+            with pytest.raises(AmbiguousIO) as failed:
+                await configure(rig, count=1, nplc=1)
+            assert "VOLTage:NPLC 1" in notes(failed.value)
         elif garbled:  # and a number whose null can't be read says so
             rig.sim.garbled = {}
             later = {"VOLT:NULL": "?"}
@@ -543,6 +559,59 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
     lead = meter_unit(FAMILY, current_jack="3A")
     async with rig_for(tmp_path, unit=lead) as rig:
         assert "a lead in the 3 A jack" in notes(await rig.status())
+
+
+@pytest.mark.parametrize(
+    "args,meter,sent,said",
+    [
+        ({"function": "ac_volts", "range": 10, "count": 3}, {}, 2, None),
+        ({"function": "ac_volts", "count": 0}, {}, 1, None),
+        ({}, {}, 0, None),
+        ({"nplc": 1, "trigger": "immediate"}, {"TRIG:SOUR": "EXT"}, 5, None),
+        # No setting goes out if no reading can come, and no reading if one didn't take.
+        ({"nplc": 1}, {"TRIG:SOUR": "EXT"}, None, "trigger source is EXT"),
+        (
+            {"function": "ac_volts", "range": 10},
+            {"?": "VOLT:AC:RANG"},
+            1,
+            "reads ?, not",
+        ),
+        # What waits in the new function shows only there, so the refusal has what went.
+        (
+            {"function": "ac_volts"},
+            {"VOLT:AC:NULL": True, "VOLT:AC:NULL:VAL:AUTO": True},
+            None,
+            "null may be waiting",
+        ),
+    ],
+)
+async def test_measure_sets_the_meter_and_then_reads_it_in_one_call(
+    tmp_path, args, meter, sent, said
+):
+    async with rig_for(tmp_path) as rig:
+        sim = rig.sim
+        sim.running, sim.signal["VOLT:AC"], sim.signal["VOLT"] = False, 5.0, 5.0
+        sim.values |= {k: v for k, v in meter.items() if k != "?"}
+        sim.garbled = {meter["?"]: "?"} if "?" in meter else {}
+        await rig.status()
+        count = len(rig.lines)
+        call = rig.driver.measure(rig.call, MeasureArgs(**args))
+        if sent is None:
+            with pytest.raises(ToolError, match=said) as refused:
+                await call
+            went = ['FUNCtion "VOLT:AC"'] if "function" in args else []
+            assert acted(rig.lines[count:]) == [*went, LOCAL]
+            told = "Settings sent before the failure" in notes(refused.value)
+            assert told is bool(went)
+            return
+        result = await call
+        assert len(result.sent) == sent, result.sent
+        wanted = 0 if said else args.get("count", 1)
+        assert [r.value for r in result.readings] == [5.0] * wanted
+        assert rig.lines[count:].count("READ?") == wanted
+        assert rig.lines[count:].count(LOCAL) == 1  # it's one call
+        assert result.partial is bool(said) and (said or "") in (result.stopped or "")
+        assert (said or "Set") in result.summary() or not sent or not wanted
 
 
 async def test_after_a_lost_reply_nothing_more_goes_out(tmp_path):

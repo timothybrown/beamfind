@@ -62,6 +62,8 @@ from beamfind.instruments._fluke45_types import (
     DisplayState,
     JackStatus,
     Lead,
+    MeasureArgs,
+    MeasureResult,
     MeterConfiguration,
     MeterReadResult,
     MeterStatus,
@@ -88,6 +90,8 @@ from beamfind.meter.types import (
     UnitWord,
     Validity,
     WireMode,
+    new_readings,
+    none_read,
     shown,
 )
 from beamfind.sim.fluke45 import SimDMM4020
@@ -1161,6 +1165,25 @@ class Fluke45Family(Multimeter):
             ctx.note(f"{TAKEN_BACK}. Writes wait for bench_reclaim.")
         raise ConfigurationChanged(detail)
 
+    def _check_trigger(self, trigger: int | None) -> None:
+        """Refuse a fresh reading in a trigger type that gives none."""
+        if trigger in TRIGGER_TYPES:
+            return
+        why = (
+            f"trigger type {trigger}"
+            if trigger in (4, 5)
+            else "an unknown trigger type"
+        )
+        raise ToolError(
+            f"A fresh reading is unavailable with {why}.",
+            unit=self.unit.name,
+            next_step=(
+                f"Use latest to read the display, or {self.unit.name}_configure"
+                " to select trigger type 1, 2 or 3 in local. At the panel,"
+                " choose type 2 or 3 to leave rear triggering."
+            ),
+        )
+
     def _reading_reply(
         self,
         ctx: SequenceContext,
@@ -1173,21 +1196,7 @@ class Fluke45Family(Multimeter):
         after a function change (5.5 s) or a rate change alone (1.1 s).
         """
         if not latest:
-            if trigger not in TRIGGER_TYPES:
-                why = (
-                    f"trigger type {trigger}"
-                    if trigger in (4, 5)
-                    else "an unknown trigger type"
-                )
-                raise ToolError(
-                    f"A fresh reading is unavailable with {why}.",
-                    unit=self.unit.name,
-                    next_step=(
-                        f"Use latest to read the display, or {self.unit.name}_configure"
-                        " to select trigger type 1, 2 or 3 in local. At the panel,"
-                        " choose type 2 or 3 to leave rear triggering."
-                    ),
-                )
+            self._check_trigger(trigger)
             if trigger == 1:
                 if secondary is False:
                     return ctx.query("measure.display", {"n": 1})
@@ -1581,69 +1590,112 @@ class Fluke45Family(Multimeter):
         if parsed.form.wire != TRIGGER_WIRE:
             self.wire_mode_as_sent = None
 
+    def _set_and_read(
+        self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
+    ) -> MeasureResult:
+        """``_set``'s steps, and then new readings in them, all in one sequence."""
+        asked = args.model_dump(exclude_none=True, exclude={"count"})
+        with ctx.report_writes_on_error(), self.changing(ctx) as found:
+            before = after = self._last_read
+            assert before is not None  # by the comparison
+            if args.count:
+                self._check_trigger(before.trigger)
+                same = args.mnemonic in (None, before.primary.function)
+                if same and (before.modifiers or 0) & (MINMAX | HOLD):
+                    raise ToolError(
+                        "Beamfind changed nothing and started no measurement: MIN MAX or"
+                        " Touch Hold is on, so the display can keep an old value.",
+                        unit=self.unit.name,
+                        next_step=(
+                            f"{self.unit.name}_configure with minmax off or hold false"
+                            f" ends that, and {self.unit.name}_read reads the display"
+                        ),
+                    )
+            sent, stopped = [], None
+            if asked:
+                before, after, sent, stopped = self._set(ctx, ConfigureArgs(**asked))
+            taken = none_read(stopped)
+            if args.count and stopped is None:
+                read = new_readings(args.count, ctx.remaining_s())
+                taken = dict(self._read(ctx, read, wall))
+        taken["notes"] = [*self._found(found), *taken.get("notes", [])]
+        return MeasureResult(
+            **taken, before=before, after=after, sent=sent, stopped=stopped
+        )
+
+    def _found(self, found: list[str]) -> list[str]:
+        return [
+            f"found in {self.unit.name}'s *ESR? before this call: {e}" for e in found
+        ]
+
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
-        """Every step is built before anything is sent, for the displays as read in this
+        with ctx.report_writes_on_error(), self.changing(ctx) as found:
+            before, after, sent, stopped = self._set(ctx, args)
+        notes = self._found(found)
+        if stopped is not None:
+            notes.append(
+                f"{self.unit.name}_configure stopped: {stopped}"
+                f" (requested settings accepted: {sent or 'none'})"
+            )
+        return ConfigureResult(
+            before=before, after=after, sent=sent, stopped=stopped, notes=notes
+        )
+
+    def _set(
+        self, ctx: SequenceContext, args: ConfigureArgs
+    ) -> tuple[MeterConfiguration, MeterConfiguration, list[str], str | None]:
+        """The settings before and after, those accepted, and why it stopped, if it did.
+        Every step is built before anything is sent, for the displays as read in this
         sequence. Then each is sent in order and read back before the next
         (``_run_step``), the last by the one reading at the end, which every step is
         judged by again."""
         unit = self.unit.name
-        with self.changing(ctx) as found:
-            before = self._last_read
-            assert before is not None  # by the comparison
-            displays = _displays(before)
-            # A primary function change clears the modifiers before they apply.
-            modifiers = (
-                0
-                if args.function is not None
-                and args.display == "primary"
-                and args.mnemonic != displays.primary
-                else before.modifiers
-            )
-            steps = self._configure_steps(
-                ctx, args, displays, before.rate, modifiers, before.db_ref
-            )
-            depends = [step.text for step in steps if step.moves_input]
-            if depends and not displays.known:
-                raise ToolError(
-                    "No requested settings were sent. A display's function couldn't be"
-                    f" read (primary {displays.primary or 'unknown'}, secondary"
-                    f" {displays.secondary or 'unknown'}), and {depends[0]} depends on"
-                    " both.",
-                    unit=unit,
-                    next_step=f"check {unit}_status and retry once both are known",
-                )
-            sent: list[str] = []
-            stopped = None
-            state = displays
-            with ctx.report_writes_on_error():
-                for step in steps:
-                    last = step is steps[-1]
-                    stopped = self._run_step(ctx, step, sent, state, check=not last)
-                    if stopped is not None:
-                        break
-                    state = step.after(state)
-                # The read-back too: a failure in it still says what was sent.
-                after_read = self._read_back(ctx)
-            if stopped is None and sent:
-                stopped = _not_in_effect(
-                    steps, state, _answers(after_read), _displays(after_read)
-                )
-                top, now = args.range, after_read.primary.range
-                if stopped is None and top not in (None, "auto", now):
-                    # Its code is another range if the function brought another rate.
-                    stopped = (
-                        f"the range reads {shown(now)}, not {shown(top)}, at rate"
-                        f" {after_read.rate or 'unknown'}: give the rate too"
-                    )
-        notes = [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
-        if stopped is not None:
-            notes.append(
-                f"{unit}_configure stopped: {stopped}"
-                f" (requested settings accepted: {sent or 'none'})"
-            )
-        return ConfigureResult(
-            before=before, after=after_read, sent=sent, stopped=stopped, notes=notes
+        before = self._last_read
+        assert before is not None  # by the comparison
+        displays = _displays(before)
+        # A primary function change clears the modifiers before they apply.
+        modifiers = (
+            0
+            if args.function is not None
+            and args.display == "primary"
+            and args.mnemonic != displays.primary
+            else before.modifiers
         )
+        steps = self._configure_steps(
+            ctx, args, displays, before.rate, modifiers, before.db_ref
+        )
+        depends = [step.text for step in steps if step.moves_input]
+        if depends and not displays.known:
+            raise ToolError(
+                "No requested settings were sent. A display's function couldn't be"
+                f" read (primary {displays.primary or 'unknown'}, secondary"
+                f" {displays.secondary or 'unknown'}), and {depends[0]} depends on"
+                " both.",
+                unit=unit,
+                next_step=f"check {unit}_status and retry once both are known",
+            )
+        sent: list[str] = []
+        stopped = None
+        state = displays
+        for step in steps:
+            last = step is steps[-1]
+            stopped = self._run_step(ctx, step, sent, state, check=not last)
+            if stopped is not None:
+                break
+            state = step.after(state)
+        after_read = self._read_back(ctx)
+        if stopped is None and sent:
+            stopped = _not_in_effect(
+                steps, state, _answers(after_read), _displays(after_read)
+            )
+            top, now = args.range, after_read.primary.range
+            if stopped is None and top not in (None, "auto", now):
+                # Its code is another range if the function brought another rate.
+                stopped = (
+                    f"the range reads {shown(now)}, not {shown(top)}, at rate"
+                    f" {after_read.rate or 'unknown'}: give the rate too"
+                )
+        return before, after_read, sent, stopped
 
     def _run_step(
         self,
@@ -2024,6 +2076,26 @@ class Fluke45Family(Multimeter):
         Reading takes no remote control and changes no measurement settings."""
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
+        )
+
+    @tool(name="measure", title="Set the meter and read it", effect=Effect.CONFIGURE)
+    async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
+        """Set what you give of function, rate and range on the primary display, read each
+        back, and then take count new readings. The settings stay. With count 0 it only
+        sets. If a setting didn't take, the call stops, says why and gives no reading.
+        The configure tool has the rest: the second display, dB, REL, MIN MAX, Touch
+        Hold, compare and the trigger. A new function clears the second display and the
+        modifiers.
+        Check the wiring first. Resistance, continuity and diode tests pass current
+        through the circuit. A change into, within or out of current can open the
+        circuit in the current jack, for a moment or for good, and the result says so. A
+        lead in a current jack shorts what it touches, so have the user take it out
+        before the leads go across a voltage. On a DMM4020 the mA jack takes 200 mA and
+        the 10 A jack 10 A, on a Fluke 45 100 mA and 10 A.
+        Check stopped, validity, not_the_input, partial, reason and notes before using a
+        value."""
+        return await self._submit(
+            call, "measure", lambda ctx: self._set_and_read(ctx, args, call.app.wall)
         )
 
     @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)

@@ -32,6 +32,7 @@
       "mcp__beamfind__load_preview_input_on",
       "mcp__beamfind__load_status",
       "mcp__beamfind__meter_configure",
+      "mcp__beamfind__meter_measure",
       "mcp__beamfind__meter_read",
       "mcp__beamfind__meter_status",
       "mcp__beamfind__scope_arm",

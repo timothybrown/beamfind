@@ -29,6 +29,7 @@ load_limits_lower
 load_preview_input_on
 load_status
 meter_configure
+meter_measure
 meter_read
 meter_status
 scope_arm

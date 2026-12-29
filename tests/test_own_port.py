@@ -143,7 +143,7 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
             await settle(b.app)
             assert not b.meter.heard
             # But a panel that it held is given back, also after a call was refused.
-            await b.call("meter_configure", function="dc_volts")
+            await b.call("meter_measure", function="dc_volts")
             b.server.locked_by_another.add(PORT)
             assert (await b.call("meter_status")).is_error
             await b.call("bench_release", instruments=["meter"])

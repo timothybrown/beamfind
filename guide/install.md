@@ -190,7 +190,7 @@ Claude Code would otherwise ask before every Beamfind call. On the lab machine, 
 **Review what these can do before you allow them.** They're ordinary settings, but they can act on a live circuit:
 
 - **`afg_configure` and `afg_trigger`:** [live generator changes](generator.md#using-the-generator).
-- **`meter_configure` and `command_set`:** the [meter's effects](meter.md#measure-current), such as passing current through the circuit or opening it.
+- **`meter_configure`, `meter_measure` and `command_set`:** the [meter's effects](meter.md#measure-current), such as passing current through the circuit or opening it.
 - **`load_configure`:** [what a load's approval allows](load.md#what-a-loads-approval-allows).
 - **`switch_select` and `switch_open_all`:** they [move relays](hp3488a.md#read-this-first), whatever is wired to them.
 

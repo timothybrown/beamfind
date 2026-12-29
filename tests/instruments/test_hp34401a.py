@@ -9,7 +9,7 @@ from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conform
 
 from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, check_driver
-from beamfind.instruments.hp34401a import HP34401A, HPConfigureArgs
+from beamfind.instruments.hp34401a import HP34401A, HPMeasureArgs
 from beamfind.sim.hp34401a import IDENTITY, Sim34401A, SimLine34401A
 from beamfind.transports.base import AmbiguousIO
 from beamfind.workers import Health
@@ -48,8 +48,8 @@ def rig_for(tmp_path, make_sim=Sim34401A, **how):
     return meter_rig(FAMILY, make_sim, tmp_path, **how)
 
 
-def configure(rig, **args):
-    return rig.driver.configure(rig.call, HPConfigureArgs(**args))
+def configure(rig, count=0, **args):
+    return rig.driver.measure(rig.call, HPMeasureArgs(count=count, **args))
 
 
 def notes(result) -> str:

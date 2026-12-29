@@ -37,9 +37,9 @@ from beamfind.effects import Effect
 from beamfind.instruments._scpi_meter import (
     _UNREAD,
     FUNCTIONS,
-    ConfigureArgs,
-    ConfigureResult,
     Function,
+    MeasureArgs,
+    MeasureResult,
     ScpiMultimeter,
     Settings,
     StatusResult,
@@ -117,12 +117,12 @@ class K2000Status(StatusResult):
     settings: K2000Settings
 
 
-class K2000ConfigureResult(ConfigureResult):
+class K2000MeasureResult(MeasureResult):
     before: K2000Settings
     after: K2000Settings
 
 
-class K2000ConfigureArgs(ConfigureArgs):
+class K2000MeasureArgs(MeasureArgs):
     range: Literal["auto"] | float | None = Field(
         default=None,
         description=(
@@ -206,7 +206,7 @@ class Keithley2000(ScpiMultimeter):
         ("continuous", "ON"),
     )
     settings_type, status_type = K2000Settings, K2000Status
-    configured_type = K2000ConfigureResult
+    measured_type = K2000MeasureResult
     gives_back = False  # p. 4-18
     not_given_back = (
         "The meter's panel stays in remote until its LOCAL key is pressed. It goes on"
@@ -613,11 +613,13 @@ class Keithley2000(ScpiMultimeter):
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
 
-    @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
-    async def configure(
-        self, call: CallContext, args: K2000ConfigureArgs
-    ) -> K2000ConfigureResult:
-        """Set the function, then the range, the speed and the trigger, and read each back.
+    @tool(name="measure", title="Set the meter and read it", effect=Effect.CONFIGURE)
+    async def measure(
+        self, call: CallContext, args: K2000MeasureArgs
+    ) -> K2000MeasureResult:
+        """Set what you give of function, range, speed and trigger, read each back, and then
+        take count new readings. The settings stay. With count 0 it only sets. If a setting
+        didn't take, the call stops, says why and gives no reading.
         Check the wiring first. Resistance, continuity and diode tests pass up to about
         1 mA through the circuit, depending on the range.
         Before hazardous voltages, go through the meter's input limits with the user: at
@@ -631,7 +633,9 @@ class Keithley2000(ScpiMultimeter):
         it changes no function. The user does those things at the panel.
         Each function keeps its own range, speed, filter and rel. Frequency has a voltage
         range that's never automatic, 10 V from the factory: command_set changes it.
-        Check sent, stopped and the settings read back."""
+        Check stopped, validity, partial, reason and notes before using a value."""
         return await self._submit(
-            call, "configure", lambda ctx: self._configure(ctx, args)
+            call,
+            "measure",
+            lambda ctx: self._set_and_read(ctx, args, call.app.wall),
         )

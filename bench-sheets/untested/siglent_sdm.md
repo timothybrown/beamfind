@@ -25,7 +25,7 @@
 
 ## sdm-second-display
 
-- **What we do:** Beamfind can't see the second display. The descriptions of `read` and `configure`, the notice, the page and the SDM's points in `src/beamfind/guides/setup.md` ask to have Dual switched off, and the description of `status` says that Beamfind can't see it.
+- **What we do:** Beamfind can't see the second display. The descriptions of `read` and `measure`, the notice, the page and the SDM's points in `src/beamfind/guides/setup.md` ask to have Dual switched off, and the description of `status` says that Beamfind can't see it.
 - **What isn't known:** What `FUNC?` says while the second display shows current, and whether remote ends Dual. PG has no word for it. The two ranges can't be set apart (UM p. 22), or the second one's is automatic (the SDM3045X's user manual, p. 10). So a setting from Beamfind might change the shunt.
 - **What settles it:** The sheet, step 13.
 - **If it turns out fine:** If `FUNC?` shows it, or remote ends Dual, take the sentences out of all of these, `unsure` and `untested_sentence` among them. If neither does, they stay, and only the doubt goes.

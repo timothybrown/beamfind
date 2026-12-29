@@ -35,9 +35,9 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 ## Take a reading
 
-**For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
+**For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and then takes a new reading. Compare the number with another meter.
 
-`meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and capacitance can be read once you've chosen them at the panel.
+`meter_measure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Then it takes `count` new readings, 1 if left out, and with 0 it only sets. If a setting didn't take, it reads nothing and says why. Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and capacitance can be read once you've chosen them at the panel.
 
 | | SDM3045X | SDM3055 | SDM3065X |
 |---|---|---|---|

@@ -78,6 +78,10 @@ def _steady(
     return steady, float(tolerance), None
 
 
+# What a call may need after its last sample, such as the errors and the panel at 1200 baud.
+_LAST_STEPS_S = 2.0
+
+
 def take_readings(
     meter: MeterDriver,
     ctx: SequenceContext,
@@ -136,7 +140,7 @@ def take_readings(
         # the hard deadline. Pace empty replies too, even on a silent display.
         if sample[0].validity == "no_data":
             meter.sleep(min(0.1, max(0, ctx.remaining_s())))
-        reserve = ctx.clock() - began + 0.1
+        reserve = ctx.clock() - began + _LAST_STEPS_S
 
     elapsed = ctx.clock() - start
     if reason is None and any(r.validity == "no_data" for r in readings):

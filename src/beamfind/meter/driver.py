@@ -184,7 +184,8 @@ class MeterDriver(Driver, metaclass=ABCMeta):
 class Multimeter(MeterDriver, metaclass=ABCMeta):
     """A meter for volts, ohms and mostly current. Measuring current is an ordinary
     setting, but its input is in series with what the lead is wired to. So a change can
-    open that circuit, and the call says so (``noting_current``).
+    open that circuit, and the call says so (``noting_current``). Beside the tools of every
+    meter it has ``measure``, which sets the meter and takes new readings.
 
     If the bench file has to say where the current lead is, ``current_jacks`` has the
     words that its ``current_jack`` may take."""
@@ -193,6 +194,10 @@ class Multimeter(MeterDriver, metaclass=ABCMeta):
 
     @classmethod
     def check_class(cls) -> None:
+        if tool_effects(cls).get("measure") is not Effect.CONFIGURE:
+            raise TypeError(
+                f"{cls.__qualname__} lacks the tool measure, or gives it another effect"
+            )
         jacks = cls.current_jacks
         if jacks is not None and not (
             isinstance(jacks, frozenset)

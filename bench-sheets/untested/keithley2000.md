@@ -21,7 +21,7 @@
 - **What we do:** While a scanner card has a channel closed, Beamfind doesn't change the function.
 - **What isn't known:** Whether a change of function to 4-wire ohms closes the channel's partner at once, or only the next closing does (UM pp. 3-24 and 5-32). Nor how the meter says that no channel is closed: only `(@)` and `(@11)` count, and after any other answer the function stays too.
 - **What settles it:** The sheet, steps 16 to 18.
-- **If it turns out fine:** Take `before_write` and its sentence in the description of `configure` out.
+- **If it turns out fine:** Take `before_write` and its sentence in the description of `measure` out.
 
 ## k2000-cable
 

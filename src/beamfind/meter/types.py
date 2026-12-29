@@ -6,7 +6,7 @@ a value.
 """
 
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -169,3 +169,46 @@ class ReadResult(MeterResult):
             if r.sample_index == self.samples:
                 message += _last_reading(r)
         return self._summary(message)
+
+
+class SetAndReadResult(ReadResult):
+    """Settings, and the new readings after them. ``sent`` has the settings that read back
+    as asked, and ``stopped`` says why the call stopped, if it did. Then it has no
+    reading."""
+
+    sent: list[str]
+    stopped: str | None = None
+
+    def summary(self) -> str:
+        if self.stopped or not (self.samples or self.reason):
+            return self.settings_summary(self.sent, self.stopped)
+        done = f"Set and read back: {', '.join(self.sent)}. " if self.sent else ""
+        return f"{done}{super().summary()}"[:SUMMARY_MAX]
+
+
+NEW_READINGS = "New readings to take once the settings are in effect. 0 only sets"
+
+
+def none_read(stopped: str | None) -> dict[str, Any]:
+    """A ``ReadResult``'s fields where no reading was taken."""
+    return {
+        "mode": "fresh",
+        "partial": stopped is not None,
+        "reason": stopped,
+        "samples": 0,
+        "elapsed_s": 0.0,
+        "samples_per_s": None,
+        "settled": None,
+        "tolerance": None,
+        "statistics": {},
+        "readings": [],
+    }
+
+
+def new_readings(count: int, left_s: float) -> ReadArgs:
+    """What ``take_readings`` takes for a measure call's ``count``, with ``left_s`` of the
+    call left, some of which its last steps need."""
+    timeout_s = min(60.0, max(1.0, left_s - 10))
+    return ReadArgs(
+        mode="burst" if count > 1 else "fresh", count=count, timeout_s=timeout_s
+    )

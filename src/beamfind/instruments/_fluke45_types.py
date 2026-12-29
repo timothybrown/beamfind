@@ -11,12 +11,14 @@ from pydantic.json_schema import SkipJsonSchema
 
 from beamfind.instruments.base import SUMMARY_MAX, ToolInput
 from beamfind.meter.types import (
+    NEW_READINGS,
     Display,
     FunctionWord,
     MeterModelRow,
     MeterResult,
     Reading,
     ReadResult,
+    SetAndReadResult,
     WireMode,
     _last_reading,
     _Record,
@@ -167,17 +169,10 @@ class MeterReadResult(ReadResult):
         return f"{jack}{super().summary()}"[:SUMMARY_MAX]
 
 
-class ConfigureArgs(ToolInput):
-    """meter_configure's settings, each optional. At most one function change: a
-    ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
-    order: the wires of ohms, any ``DBCLR`` to clear or switch dB modes, ``rate``, on which
-    a Fluke 45's ranges depend, ``range``, the remaining modifiers, then ``trigger``."""
-
-    display: Display = "primary"
+class _Basics(ToolInput):
     function: Literal[*MNEMONICS] | None = Field(
         default=None, description="ohms leaves the number of wires as it is"
     )
-    clear_secondary: bool = False
     range: Literal["auto"] | float | None = Field(
         default=None,
         description='The primary display\'s: "auto", which is all that frequency takes, or a'
@@ -189,6 +184,32 @@ class ConfigureArgs(ToolInput):
     rate: RateName | None = Field(
         default=None, description="Measurement speed (S slow, M medium, F fast)"
     )
+
+    @property
+    def mnemonic(self) -> str | None:
+        return MNEMONICS[self.function] if self.function else None
+
+
+class MeasureArgs(_Basics):
+    """What measure sets, on the primary display."""
+
+    count: int = Field(default=1, strict=True, ge=0, description=NEW_READINGS)
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.count and self.model_dump(exclude_none=True) == {"count": 0}:
+            raise ValueError("say what to change: with count 0 nothing is read")
+        return self
+
+
+class ConfigureArgs(_Basics):
+    """meter_configure's settings, each optional. At most one function change: a
+    ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
+    order: the wires of ohms, any ``DBCLR`` to clear or switch dB modes, ``rate``, on which
+    a Fluke 45's ranges depend, ``range``, the remaining modifiers, then ``trigger``."""
+
+    display: Display = "primary"
+    clear_secondary: bool = False
     hold_threshold: Annotated[int, Field(ge=1, le=4)] | None = None
     hold: bool | None = None
     db_ref: Annotated[int, Field(ge=1, le=21)] | None = None
@@ -235,10 +256,6 @@ class ConfigureArgs(ToolInput):
             return self
         raise ValueError("say what to change: no setting was given")
 
-    @property
-    def mnemonic(self) -> str | None:
-        return MNEMONICS[self.function] if self.function else None
-
 
 class ConfigureResult(MeterResult):
     """The settings read back before and after the call. ``sent`` lists the requested
@@ -251,3 +268,8 @@ class ConfigureResult(MeterResult):
 
     def summary(self) -> str:
         return self.settings_summary(self.sent, self.stopped)
+
+
+class MeasureResult(SetAndReadResult, MeterReadResult):
+    before: MeterConfiguration
+    after: MeterConfiguration

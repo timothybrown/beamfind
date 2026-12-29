@@ -3,7 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "Truevolt guide",
-  "notes": "Resistance, continuity and diode tests pass current through the circuit. A change into, within or out of current can open the circuit in the amps jack. No setting goes out while the function can't be read. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings.",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. A change into, within or out of current can open the circuit in the amps jack. No setting goes out while the function can't be read. Use <unit>_measure for the function, range, speed and trigger, and <unit>_read for readings.",
   "entries": [
     {
       "id": "common.idn",
@@ -85,7 +85,7 @@
             "max_len": 8
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["FUNCtion"]}
       },
       "query": {
@@ -132,7 +132,7 @@
             "unit": "V"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe"]}
       },
       "query": {
@@ -163,7 +163,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe:AUTO"]}
       },
       "query": {
@@ -256,7 +256,7 @@
             "unit": "V"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe"]}
       },
       "query": {
@@ -287,7 +287,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe:AUTO"]}
       },
       "query": {
@@ -379,7 +379,7 @@
             "max": 100
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["VOLTage:NPLC"]}
       },
       "query": {
@@ -469,7 +469,7 @@
             "unit": "ohm"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["RESistance:RANGe"]}
       },
       "query": {
@@ -500,7 +500,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["RESistance:RANGe:AUTO"]}
       },
       "query": {
@@ -530,7 +530,7 @@
             "max": 100
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["RESistance:NPLC"]}
       },
       "query": {
@@ -623,7 +623,7 @@
             "unit": "ohm"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["FRESistance:RANGe"]}
       },
       "query": {
@@ -654,7 +654,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["FRESistance:RANGe:AUTO"]}
       },
       "query": {
@@ -684,7 +684,7 @@
             "max": 100
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["FRESistance:NPLC"]}
       },
       "query": {
@@ -807,7 +807,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe:AUTO"]}
       },
       "query": {
@@ -930,7 +930,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe:AUTO"]}
       },
       "query": {
@@ -1163,7 +1163,7 @@
             "unit": "A"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe"]}
       },
       "query": {
@@ -1194,7 +1194,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe:AUTO"]}
       },
       "query": {
@@ -1225,7 +1225,7 @@
             "unit": "A"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:DC:TERMinals"]}
       },
       "query": {
@@ -1318,7 +1318,7 @@
             "unit": "A"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe"]}
       },
       "query": {
@@ -1349,7 +1349,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe:AUTO"]}
       },
       "query": {
@@ -1380,7 +1380,7 @@
             "unit": "A"
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:AC:TERMinals"]}
       },
       "query": {
@@ -1472,7 +1472,7 @@
             "max": 100
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["CURRent:NPLC"]}
       },
       "query": {
@@ -1597,7 +1597,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["TRIGger:SOURce"]}
       },
       "query": {
@@ -1627,7 +1627,7 @@
             "max": 1
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["TRIGger:COUNt"]}
       },
       "query": {
@@ -1674,7 +1674,7 @@
             ]
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["TRIGger:DELay:AUTO"]}
       },
       "query": {
@@ -1704,7 +1704,7 @@
             "max": 1
           }
         ],
-        "internal": "use <unit>_configure, which reads the setting back",
+        "internal": "use <unit>_measure, which reads the setting back",
         "manual_by_profile": {"k34461a": ["SAMPle:COUNt"]}
       },
       "query": {
@@ -1788,7 +1788,7 @@
       ]
     },
     {
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure",
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_measure",
       "commands": [
         "CONFigure:CAPacitance", "CONFigure:CONTinuity", "CONFigure:CURRent:AC",
         "CONFigure:CURRent:DC", "CONFigure:DIODe", "CONFigure:FREQuency", "CONFigure:PERiod",
@@ -1797,7 +1797,7 @@
       ]
     },
     {
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read",
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_measure",
       "commands": [
         "MEASure:CAPacitance?", "MEASure:CONTinuity?", "MEASure:CURRent:AC?", "MEASure:CURRent:DC?",
         "MEASure:DIODe?", "MEASure:FREQuency?", "MEASure:PERiod?", "MEASure:RESistance?",
@@ -1806,7 +1806,7 @@
       ]
     },
     {
-      "refused": "never sent because Beamfind doesn't need it: use range and nplc of <unit>_configure",
+      "refused": "never sent because Beamfind doesn't need it: use range and nplc of <unit>_measure",
       "commands": [
         "[SENSe:]CURRent:AC:SECondary", "[SENSe:]CURRent[:DC]:APERture",
         "[SENSe:]CURRent[:DC]:APERture:ENABled", "[SENSe:]CURRent[:DC]:RESolution",

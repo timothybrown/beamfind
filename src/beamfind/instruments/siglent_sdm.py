@@ -35,9 +35,9 @@ from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._scpi_meter import (
     FUNCTIONS,
-    ConfigureArgs,
-    ConfigureResult,
     Function,
+    MeasureArgs,
+    MeasureResult,
     Settings,
     StatusResult,
     TruevoltLike,
@@ -131,7 +131,7 @@ ROWS = (
 )
 
 
-class SDMConfigureArgs(ConfigureArgs):
+class SDMMeasureArgs(MeasureArgs):
     range: Literal["auto"] | float | None = Field(
         default=None,
         description=(
@@ -361,11 +361,11 @@ class SiglentSDM(TruevoltLike):
 
     # The input's limits are at UM pp. 4, 5 and 36. An SDM3055 may measure mains of 600 V, and
     # an SDM3045X of 300 V (UM45 p. IV), so that's what it says for all of them.
-    @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
-    async def configure(
-        self, call: CallContext, args: SDMConfigureArgs
-    ) -> ConfigureResult:
-        """Set the function, then the range, the speed and the trigger, and read each back.
+    @tool(name="measure", title="Set the meter and read it", effect=Effect.CONFIGURE)
+    async def measure(self, call: CallContext, args: SDMMeasureArgs) -> MeasureResult:
+        """Set what you give of function, range, speed and trigger, read each back, and then
+        take count new readings. The settings stay. With count 0 it only sets. If a setting
+        didn't take, the call stops, says why and gives no reading.
         Check the wiring first. Resistance, continuity and diode tests pass current through
         the circuit, 1 mA in the last two, with up to 8 V on open leads.
         Before hazardous voltages, go through the meter's input limits with the user: at
@@ -382,7 +382,9 @@ class SiglentSDM(TruevoltLike):
         It refuses every change while a scanner card is on.
         Each function keeps its own range and speed. A change of function switches dB and
         dBm off, and any change clears the stored readings.
-        Check sent, stopped and the settings read back."""
+        Check stopped, validity, partial, reason and notes before using a value."""
         return await self._submit(
-            call, "configure", lambda ctx: self._configure(ctx, args)
+            call,
+            "measure",
+            lambda ctx: self._set_and_read(ctx, args, call.app.wall),
         )

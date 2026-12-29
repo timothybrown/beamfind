@@ -16,7 +16,7 @@ from meter.conformance import (
 from beamfind.first_contact import known_from
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.siglent_sdg import SiglentSDG
-from beamfind.instruments.siglent_sdm import SDMConfigureArgs, SiglentSDM
+from beamfind.instruments.siglent_sdm import SDMMeasureArgs, SiglentSDM
 from beamfind.sim.siglent_sdm import SimSiglentSDM
 from beamfind.transports.base import AmbiguousIO
 from beamfind.workers import Health
@@ -44,8 +44,8 @@ def rig_for(tmp_path, model="SDM3055"):
     return meter_rig(SiglentSDM, partial(SimSiglentSDM, model), tmp_path)
 
 
-def configure(rig, **args):
-    return rig.driver.configure(rig.call, SDMConfigureArgs(**args))
+def configure(rig, count=0, **args):
+    return rig.driver.measure(rig.call, SDMMeasureArgs(count=count, **args))
 
 
 def notes(result) -> str:
@@ -314,10 +314,10 @@ async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_s
         assert "Front/Rear" not in text(result) and sim.remote
         sim.settings["VOLT:RANG"] = (1000.0, (200.0, 1000.0))  # none between is taken
         call = {"function": "dc_volts", "range": 20, "nplc": 1}
-        done = (await b.call("meter_configure", **call)).structured_content
+        done = (await b.call("meter_measure", **call)).structured_content
         assert "voltage.dc.range reads +2.00000000E-01, not 20" in done["stopped"]
         assert done["sent"] == ["function VOLT"] and sim.values["VOLT:NPLC"] == 10
         # Current on the second display is what Beamfind can't see, so the tools say it.
-        for tool in (SiglentSDM.read, SiglentSDM.configure):
+        for tool in (SiglentSDM.read, SiglentSDM.measure):
             said = " ".join(tool.__doc__.split())
             assert "have the user switch Dual off first" in said and len(said) < 2000

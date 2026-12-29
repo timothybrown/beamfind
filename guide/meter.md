@@ -16,7 +16,8 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, the declared jack and where the lead was last seen. The last reading is saved. This call takes no new sample. |
 | `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early. In current also `jack`. |
-| `meter_configure` | CONFIGURE | At most one function change, then any `DBCLR`, rate, range, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
+| `meter_measure` | CONFIGURE | Sets the main display's function, rate and range, and takes `count` new readings in them. With 0 it only sets. If a setting didn't take, it reads nothing and says why. |
+| `meter_configure` | CONFIGURE | Everything else that the meter can do. At most one function change, then any `DBCLR`, rate, range, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
 
 `meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, autorange may come back. Check the range on the meter even if the call stopped early.
 
@@ -33,9 +34,9 @@ The pages here are those of the *Truevolt Series Operating and Service Guide* (3
 - **The circuit can open.** The manual doesn't say whether it stays closed when the function, the range or the jack changes, so the result of each such change says that it may have opened. <!-- untested: k34461a-current --> In `"auto"` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first.
 - **Take the lead out of the amps jack when you're done.** The jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may short what it touches, whatever the meter shows.
 
-**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with the display.
+**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and then takes a new reading. Compare the number with the display.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period, temperature and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_measure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` and `trigger`. Current has ranges of 100 µA, 1 mA, 10 mA, 100 mA, 1 A, 3 A and 10 A (pp. 320 and 322). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. **`count`** is how many new readings it takes, 1 if left out, and 0 only sets. If a setting didn't take, it reads nothing and says why. Period, temperature and ratio can be read once you've chosen them at the panel. `meter_read` reads the meter as it stands.
 - **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
@@ -60,9 +61,9 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 **Ask yourself before each change whether something is connected to the amps jack (I),** and tell Claude. By the circuit in HP's service guide, that jack probably conducts to LO in every function, whatever the meter shows. Nobody has measured it. <!-- untested: hp34401a-amps-jack --> Another function or range may also change what's in that path: in current the shunt is 0.1 Ω on the 1 A and 3 A ranges, and 5 Ω on the 10 mA and 100 mA ranges (pp. 217 and 219). **So a lead left in it may short a source through LO, also while the meter is in volts. Take it out, front and rear, before you measure voltage.** The jack sits at about LO's voltage (p. iv).
 
-**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
+**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and then takes a new reading. Compare the number with another meter.
 
-- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. Period and ratio can be read once you've chosen them at the panel.
+- **What it can set:** `meter_measure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts, amps or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts, DC current and ohms) and `trigger`. Current has ranges of 10 mA, 100 mA, 1 A and 3 A in DC, and of 1 A and 3 A in AC (p. 18). Frequency takes only `"auto"`. If it needs a fixed voltage range, have Claude send `FREQ:VOLT:RANG` with `command_set`. **`count`** is how many new readings it takes, 1 if left out, and 0 only sets. If a setting didn't take, it reads nothing and says why. Period and ratio can be read once you've chosen them at the panel. `meter_read` reads the meter as it stands.
 - **The input's limits** (pp. iii to v). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak. A sine reaches that peak at 707 V rms.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
@@ -116,7 +117,7 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 
 ## Take a reading
 
-For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"dc_volts","range":"auto"}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
+For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and takes one new reading, or ten with `"count":10`. `meter_read` reads the meter as it stands: `{}` gives one fresh reading, and `{"mode":"burst","count":10,"timeout_s":20}` ten and per-display statistics.
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. **With REL on, a reading of 0 doesn't mean that the input is dead.** Each reading and `meter_status` say when REL, dB, MIN MAX or Touch Hold is on. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
@@ -126,7 +127,7 @@ For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_stat
 
 ## Measure current
 
-Measuring current is an ordinary setting: `meter_configure` with `{"function":"dc_current"}`, `"ac_current"` or `"ac_dc_current"`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
+Measuring current is an ordinary setting: `meter_measure` with `{"function":"dc_current"}`, `"ac_current"` or `"ac_dc_current"`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
 
 - **How much each jack takes:** on a DMM4020 the mA jack takes 200 mA, behind a 440 mA fuse, and the 10 A jack 10 A, behind an 11 A fuse (pp. 2-5 and 3-13). On a Fluke 45 it's 100 mA and 10 A (p. 2-6). If you don't know the current, start with the 10 A jack.
 - **Treat a lead in a current jack as a short circuit,** whatever function the meter shows. Take it out before the leads go across a voltage.
