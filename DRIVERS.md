@@ -754,6 +754,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
   shortens the wait, also behind stray bytes. No form there can have a `block` or `binary` reply, and none on any
   other link `count` or `quiet`.
+  **For one that may not answer before it's in remote,** `IdentitySequence(again_if_silent=True, remote="…")` names
+  the catalog entry that puts it there. It goes out after a silent `*IDN?` in a call that somebody made. With
+  `known_by_its_cable` a stop may also send it in front of its OFF.
   **The link can't tell a stray byte from a one-byte answer.** So never take an output for off on one such answer:
   ask twice, and something else besides.
 

@@ -215,9 +215,15 @@ def first_contact(
             _open(transport, sequence.opening, record)
         else:
             _open_at_each(transport, sequence.opening, record, speeds, before_next)
-        reply = ask_identity(
-            sequence, lambda: ask(identify), lambda: transport.clear(deadline)
-        )
+
+        def quiet() -> None:
+            transport.clear(deadline)
+            if sequence.remote is not None:
+                text = catalog.entry(sequence.remote).set.wire
+                transport.send(text, deadline)
+                record(text, None, [])
+
+        reply = ask_identity(sequence, lambda: ask(identify), quiet)
         if sequence.twice:
             _same_again(drivers, reply, lambda: ask(identify))
         # Nothing but *IDN? goes to an instrument these drivers don't know.

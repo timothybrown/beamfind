@@ -1300,6 +1300,11 @@ class SequenceContext:
         self._check_verified(form, text, entry_id)
         return self._read(entry_id, text, form, deadline_s, args)
 
+    @property
+    def asked_for(self) -> bool:
+        """Whether somebody made this call, or it's a stop. Else Beamfind acts by itself."""
+        return self.authority.session is not None or self.authority.route == "safe"
+
     def listen(self, contract: ReplyContract) -> bytes:
         """The next message of an instrument that sends one unasked, on a transport that
         can ``listen``. Nothing is sent to it, so no catalog entry stands for this. The
@@ -1845,6 +1850,10 @@ class SequenceContext:
         # question behind it finds out who it is (``_know_who``). Its form is the ON's too,
         # which the driver's ``check_wire`` refuses in a stop. No setting goes out.
         by_cable = self._ask_after and self._worker._by_cable
+        # What puts it in remote may go in front of that OFF, or between two questions.
+        between = self._worker_io and self.asked_for
+        if form is self._worker._remote and (by_cable or between):
+            return
         asks = kind == "query" and self._set_sent
         if by_cable and (form.effect in MARKED_EFFECTS or asks):
             return
@@ -2205,6 +2214,9 @@ class InstrumentWorker:
         self.draining = False
         self._driver = driver
         self._by_cable = getattr(driver, "known_by_its_cable", False)
+        sequence = getattr(driver, "identity_sequence", None)
+        remote = None if sequence is None else sequence.remote
+        self._remote = None if remote is None else catalog.entry(remote).set
         self._open_transport = open_transport
         self._device_lock = device_lock
         self._catalog = catalog

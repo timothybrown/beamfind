@@ -141,6 +141,7 @@ class SimE3631A:
     """
 
     by_bus = True  # so any message puts it in remote
+    talks = False  # whether it answers questions in local
 
     def __init__(
         self,
@@ -355,7 +356,8 @@ class SimE3631A:
     def _run(self, header: str, query: bool, rest: str) -> str | None:
         for pattern, forms, first in _COMMANDS:
             if (found := pattern.fullmatch(header)) and (name := forms[query]):
-                if not self.remote and first != (True,):  # all but SYST:REM
+                heard = self.remote or (query and self.talks)
+                if not heard and first != (True,):  # all but SYST:REM
                     break
                 takes = name in _NAMED if query else name not in _BARE
                 if rest and not takes:
@@ -513,6 +515,8 @@ class SimLineE3631A(SimE3631A):
     """The same on RS-232. It takes nothing but ``SYST:REM`` until it's in remote, and sends
     a character only while the computer's DTR is up. ``computer_ready`` moves that line,
     which an opening of the port raises.
+
+    ``talks`` is the other side: in local it answers questions, and takes no setting.
 
     ``held`` is how many characters it still takes in while it answers, up to 10 (p. 74)."""
 

@@ -1,4 +1,4 @@
-"""HP's and Agilent's E3631A triple supply, on a GPIB bus.
+"""HP's and Agilent's E3631A triple supply, on a GPIB bus or a serial line.
 
 Nobody on the project owns one. Everything is from its User's Guide, E3631-90002, edition
 10, whose pages are cited here. The file's underscore keeps the driver from being offered.
@@ -11,20 +11,25 @@ or over-current shutoff, only the current limits.
 which nothing else looks like. If ``*IDN?`` gets an old answer, Beamfind listens on for the
 name.
 
+**Over RS-232 the supply wants ``SYSTem:REMote`` before any other command** (pp. 108, 143).
+So each stop sends it in front of its OFF, and both once more after the pause, since what
+comes while the supply answers can get lost (p. 74). Then Beamfind asks who's there. The
+supply gives 0 for its serial number (p. 104), so it's known by its cable.
+
 **N25V's volts are negative on the wire** (p. 91), and sizes everywhere else."""
 
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
-from beamfind.config import UnitConfig
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     Identity,
@@ -32,7 +37,7 @@ from beamfind.instruments.base import (
     OutputState,
     ToolError,
 )
-from beamfind.sim.hp_e3631a import sim_adapter
+from beamfind.sim.hp_e3631a import SimLineE3631A, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.supply.hooks import Lacking, SupplyWords
@@ -44,7 +49,9 @@ from beamfind.transports.base import (
     ReplyContract,
     ReplyKind,
 )
-from beamfind.transports.open import Vxi11
+from beamfind.transports.line import LineTransport
+from beamfind.transports.open import Serial, Vxi11, kind_of
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.workers import SequenceContext
 
 # Ratings (p. 91) and the steps that the settings go in (p. 187).
@@ -64,6 +71,12 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _MODES: Final = {"0": "UR", "1": "CC", "2": "CV", "3": "UR"}  # pp. 114, 121
 # Chosen here: how many old answers there may be, and how long to listen for one.
 OLD_MAX = 5
+# The serial line (pp. 67, 72), as delivered, and the frames and speeds that it can have. It
+# has 300 and 600 baud too, but a call would run out of time.
+LINE: Final = {"baud": 9600, "data_bits": 8, "parity": "none"}
+LINE |= {"stop_bits": 2, "flow_control": "none"}
+_BAUDS = (1200, 2400, 4800, 9600)
+_FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
 _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
 
@@ -74,7 +87,7 @@ class E3631ARow(SupplyModelRow):
 
 class HPE3631A(SeparateSwitchSupply):
     model = "hp_e3631a"
-    reached_by = (Vxi11(behind_adapter=True),)
+    reached_by = (Vxi11(behind_adapter=True), Serial(LineTransport))
     # untested: e3631a-maker
     models = tuple(
         E3631ARow(
@@ -100,7 +113,19 @@ class HPE3631A(SeparateSwitchSupply):
         " its I/O Config key it has to be set to HPIB / 488, with the address in the bench"
         " file's link"
     )
-    identity_sequence = IdentitySequence()
+    known_by_its_cable = True  # on a serial line alone
+    allow_usb_port = True
+    serial_preview_settings = LINE
+    # untested: e3631a-line-pause
+    line_framing = LineFraming(
+        line_ending=b"\n",
+        prompts=(),
+        clear_byte=None,
+        max_line_bytes=60,
+        after_set_s=0.3,
+    )
+    # untested: e3631a-remote-first
+    identity_sequence = IdentitySequence(again_if_silent=True, remote="system.remote")
     one_switch = True
     off_volts = 0.6  # up to that, the wrong way round, is normal while it's off (p. 96)
     words = SupplyWords(
@@ -125,6 +150,46 @@ class HPE3631A(SeparateSwitchSupply):
     _live = "unknown"
     _held = MappingProxyType({})
 
+    def __init__(
+        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        super().__init__(unit, sleep=sleep)
+        self._by_line = kind_of(unit, type(self)) == "serial"
+        self.known_by_its_cable = self._by_line
+        if not self._by_line:
+            return
+        if problem := self.line_problem(unit.model_dump()):
+            raise ConfigError(f"instrument {unit.name}: {problem}")
+        # untested: e3631a-line-pause
+        later = "power comes on after about 4 seconds, or more below 9600 baud"
+        comes_on = self.words.comes_on.replace("power comes on at once", later)
+        self.words = self.words._replace(comes_on=comes_on)
+        self.absent_next_step = (
+            "check that the supply is on, and that the cable is a null modem that crosses DTR"
+            " and DSR too: with three wires the supply hears and never answers. Under its I/O"
+            " Config key it needs RS-232 and the baud rate and parity in the bench file"
+        )
+
+    @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
+        frame = fields["data_bits"], fields["parity"]
+        if fields["baud"] in _BAUDS and frame in _FRAMES and fields["stop_bits"] == 2:
+            return None
+        return (
+            "this supply needs 1200, 2400, 4800 or 9600 baud, 8 data bits with no parity or"
+            " 7 with even or odd, and always 2 stop bits. Its I/O Config key shows the baud"
+            " rate and the parity. 300 and 600 baud are too slow for Beamfind"
+        )
+
+    @classmethod
+    def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
+        """The pause runs from when a message is handed to the port, so it's longer by the
+        time that the longest one takes to go out."""
+        settings = super().line_settings_for(unit)
+        own = settings.framing
+        pause = own.after_set_s + 11 * own.max_line_bytes / settings.baud
+        return replace(settings, framing=replace(own, after_set_s=pause))
+
     @staticmethod
     def simulator(
         unit: UnitConfig,
@@ -134,7 +199,10 @@ class HPE3631A(SeparateSwitchSupply):
         *,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-    ) -> SimGateway:
+    ) -> SimGateway | SimLineE3631A:
+        if kind_of(unit, HPE3631A) == "serial":
+            settings = HPE3631A.line_settings_for(unit)
+            return SimLineE3631A(clock=clock, line_settings=settings)
         assert unit.link is not None and unit.gateway_serial is not None
         return sim_adapter(unit.link, unit.gateway_serial, clock=clock, sleep=sleep)
 
@@ -147,17 +215,26 @@ class HPE3631A(SeparateSwitchSupply):
         if form.effect is Effect.ENERGIZE and not (off or self.energizing):
             raise ToolError(f"Only {self.unit.name}_output_on sends {form.wire}.")
 
+    @classmethod
+    def identity_fields(cls, reply: str) -> list[str]:
+        """The serial number is always 0 (p. 104), so its name and firmware stand in."""
+        fields = super().identity_fields(reply)
+        if len(fields) == 4 and fields[2] == "0":
+            fields[2] = "/".join((*fields[:2], fields[3])).replace(" ", "-")
+        return fields
+
     # untested: e3631a-old-answer
     def identify(self, ctx: SequenceContext) -> Identity:
-        """An answer that nobody read comes first, and then the name is still to come. So
-        Beamfind listens on, and asks nothing again."""
+        """Over GPIB an answer that nobody read comes first, and then the name is still to
+        come. So Beamfind listens on, and asks nothing again. A serial line sets such an
+        answer aside."""
         self._old = False
         try:
             return super().identify(ctx)
         except ToolError as error:
             wrong = error
         with suppress(NothingHeard):
-            for _ in range(OLD_MAX if self._old else 0):
+            for _ in range(OLD_MAX if self._old and not self._by_line else 0):
                 with suppress(ToolError):
                     return self.check_identity(ctx.listen(_OLD).decode("latin-1"))
         raise wrong
@@ -233,8 +310,20 @@ class HPE3631A(SeparateSwitchSupply):
 
     # What goes out
 
+    def _take(self, ctx: SequenceContext) -> None:
+        with ctx.framing():
+            ctx.send("system.remote")
+
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
-        ctx.send("output.state", {"state": False})
+        """On a serial line at once, and again after the whole pause: one may get lost."""
+        if not self._by_line:
+            ctx.send("output.state", {"state": False})
+            return
+        ctx.transport.hurry()
+        # untested: e3631a-remote-first
+        for _ in range(2):
+            self._take(ctx)
+            ctx.send("output.state", {"state": False})
 
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         ctx.send("output.state", {"state": True})
@@ -265,7 +354,10 @@ class HPE3631A(SeparateSwitchSupply):
     def movers(
         self, ctx: SequenceContext, outputs: Sequence[str]
     ) -> dict[str, OutputState]:
-        """With tracking on, a change of one 25 V output goes to the other too (p. 96)."""
+        """With tracking on, a change of one 25 V output goes to the other too (p. 96). This
+        comes first in each write, and somebody may have pressed Local."""
+        if self._by_line:
+            self._take(ctx)
         if not {"P25V", "N25V"} & {*outputs}:
             return {}
         found = self._ask(ctx, "output.track", "[01]")
@@ -309,7 +401,8 @@ class HPE3631A(SeparateSwitchSupply):
     # The panel
 
     def release_panel(self, ctx: SequenceContext) -> None:
-        """No command does over GPIB (p. 143)."""
+        """No command does over GPIB (p. 143). Over RS-232 Beamfind sends none, since the
+        supply may not answer in local."""
 
     def panel_stop(self) -> str:
         """Pp. 13, 50, 60."""

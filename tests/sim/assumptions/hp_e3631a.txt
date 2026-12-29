@@ -92,7 +92,7 @@ anything. Not yet settled on the bench.
 
 RS-232 in local: every command but SYST:REM is error 550 (p. 143), and page 108 warns that the
 rest can't be foretold. Guess: nothing is answered, *IDN? neither. An owner's E3632A did answer
-that. Not yet settled on the bench.
+that, which is talks = True. Not yet settled on the bench.
 
 RS-232 answers: each character waits until the computer's DTR is up, and then the rest comes,
 also one that was cut off (p. 75). Guess: an answer ends in CR and LF, and the port's opening

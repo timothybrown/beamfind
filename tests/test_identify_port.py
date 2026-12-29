@@ -17,12 +17,13 @@ from types import SimpleNamespace
 import anyio
 import pytest
 
-from beamfind import setup_record, setup_tools
+from beamfind import daemon, setup_record, setup_tools
 from beamfind.config import LINE_FIELDS, UnitConfig
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import IdentifyPortArgs
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.hp34401a import SimLine34401A
+from beamfind.sim.hp_e3631a import SimLineE3631A
 from beamfind.sim.keithley2000 import SimLine2000
 from beamfind.sim.korad_ka import SimKoradKA
 from beamfind.sim.owon_oel import SimOwonOEL
@@ -199,6 +200,7 @@ async def approved(client, usb_path, driver, **changes) -> dict:
         "dmm4020": "TEKTRONIX DMM4020",
         "owon_oel": "OWON OEL1520",
         "hp34401a": "HEWLETT-PACKARD 34401A",
+        "hp_e3631a": "HEWLETT-PACKARD E3631A",
         "keithley2000": "KEITHLEY INSTRUMENTS INC. 2000",
         "korad_ka": "KORAD KA3005P",
         "owon_spe": "OWON SPE6103",
@@ -384,6 +386,12 @@ ONCE_MORE = (
 IF_SILENT = "*IDN? once, and once more only if no whole reply comes. Nothing else."
 
 
+REMOTE = (
+    "*IDN? once. If no whole reply comes, SYSTem:REMote, which puts it in remote and changes"
+    " no output, and *IDN? once more. Nothing else."
+)
+
+
 UNUSUAL = {"baud": 4800, "data_bits": 7, "parity": "even", "stop_bits": 2}
 
 
@@ -400,7 +408,17 @@ FAMILIES = {
     "owon_oel": (SimOwonOEL, ONCE_MORE, LOWERS, "limits", ()),
     "hp34401a": (SimLine34401A, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
     "keithley2000": (SimLine2000, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
+    "hp_e3631a": (SimLineE3631A, REMOTE, RAISES, "limits unconfirmed", ()),
 }
+# A driver that isn't offered yet.
+HIDDEN = """
+from beamfind.instruments._hp_e3631a import HPE3631A
+
+
+class Offered(HPE3631A):
+    model = "hp_e3631a"
+    identity_sequence = HPE3631A.identity_sequence
+"""
 
 
 def no_number(sim):
@@ -410,6 +428,12 @@ def no_number(sim):
 def first_lost(sim):
     """The first line after each opening of the port."""
     sim.serial, sim.port_opened = "1234567", lambda now: setattr(sim, "deaf", 1)
+
+
+def in_local(sim):
+    """At each opening of the port, and silent there. Its name stands for its number."""
+    opened, sim.serial = sim.port_opened, "HEWLETT-PACKARD/E3631A/2.1-5.0-1.0"
+    sim.port_opened = lambda now: (sim.local(), opened(now))
 
 
 def old_reading(sim):
@@ -471,6 +495,10 @@ FILED = [
         ("hp34401a", old_reading, "not_usable", [b"*IDN?\n"]),
         ("keithley2000", first_lost, "identified", [b"*IDN?\r"] * 2),
         ("owon_oel", no_number, "identified", [b"*IDN?\n"]),
+        (
+            *("hp_e3631a", in_local, "identified"),
+            [b"*IDN?\n", b"SYSTem:REMote\n", b"*IDN?\n"],
+        ),
     ],
 )
 async def test_a_port_gets_what_the_prompt_says_and_is_closed(
@@ -489,10 +517,15 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         other = [HP_TABLE, *more, GPIB_TABLE]
     other = other if change is no_number else []
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
-    async with served(bench(tmp_path, *other)) as (app, client):
+    path = bench(tmp_path, *other)
+    if driver == "hp_e3631a":
+        (path.parent / daemon.DRIVERS_FOLDER).mkdir()
+        (path.parent / daemon.DRIVERS_FOLDER / "offered.py").write_text(HIDDEN)
+    async with served(path) as (app, client):
         app.scan_root = cables.root
         line = UNUSUAL if change is unusual else {}
         line = HP_LINE if driver == "hp34401a" else line
+        line = {"stop_bits": 2} if driver == "hp_e3631a" else line
         call = await approved(client, "1-3", driver, **line)
         assert (call["sends"], call["note"]) == (sends, note)
         # A long prompt opens at its end, so these are what the user sees first.
@@ -526,7 +559,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
                 "usb_pid": ids["pid"],
                 "instrument_serial": sim.serial,
             }
-            assert asked["add_also_needs"] == ["wiring", "wiring_date", lacks]
+            assert asked["add_also_needs"] == ["wiring", "wiring_date", *lacks.split()]
             filed = [note for note in asked["notes"] if "The bench file has" in note]
             assert filed == (FILED if driver == "hp34401a" else [])
             # Asked afresh each time, unlike a USB instrument.

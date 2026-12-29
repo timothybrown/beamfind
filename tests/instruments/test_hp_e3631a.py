@@ -1,11 +1,11 @@
 """The E3631A on the supply class, with one switch for its three outputs, behind a pretend
-adapter. The supply check judges every test, from a log in its own words (``hp_e3631a_log``)."""
+adapter and on a serial line. The supply check judges every test, from a log in its own words (``hp_e3631a_log``)."""
 
 import random
 
 import pytest
 
-from beamfind.sim.hp_e3631a import NAMES
+from beamfind.sim.hp_e3631a import IDENTITY, NAMES
 from tests.instruments.hp66xx_rig import LINK
 from tests.instruments.hp_e3631a_rig import hp_e3631a_rig
 from tests.instruments.test_hp66xx import Play
@@ -13,6 +13,7 @@ from tests.instruments.test_hp66xx import Play
 pytestmark = pytest.mark.anyio
 
 LEVELS = {"P6V": (5, 1), "P25V": (12, 0.5), "N25V": (12, 0.5)}
+NOW = {"channel": "P25V", "expect_before": {"volts": 12.0, "amps": 0.5}}
 
 
 def all_are(live):
@@ -31,7 +32,7 @@ async def test_a_turn_on_names_every_output_and_sends_one_on(tmp_path, monkeypat
         assert "OUTPut ON" not in r.texts
         assert (await r.turn_on()).data["outputs"] == all_are("on")
         await r.call("psu_output_off")
-        r.behind, r.act = ["OUTPut ON"], r.server.hang_up
+        r.behind, r.act = ["OUTPut ON"], r.hang_up
         found = await r.turn_on()
         assert "P6V, P25V and N25V may be on" in found.text, found.text
         assert r.texts.count("OUTPut ON") == 2
@@ -45,8 +46,7 @@ async def test_what_turns_one_off_turns_all_off_and_ends_their_timers(
     async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
         await r.set_up(**LEVELS)
         await r.turn_on()
-        now = {"channel": "P25V", "expect_before": {"volts": 12.0, "amps": 0.5}}
-        found = await r.call("psu_set_live", **now, timer_s=300.0, amps=0.4)
+        found = await r.call("psu_set_live", **NOW, timer_s=300.0, amps=0.4)
         assert "P6V's timer ends first" in found.text, found.text
 
         def pending():
@@ -156,6 +156,87 @@ async def test_what_could_move_an_output_blocks_a_turn_on(
         assert bool(r.log.state("OUTPut ON")["lines"])  # the check has to know it too
 
 
+LINE = "RS-232"
+OFF_TWICE = ["SYSTem:REMote", "OUTPut OFF"] * 2
+
+
+def pressed_local(r):
+    r.sim.local()
+
+
+def cut_off(r):
+    """An answer broke off as the port closed. Its rest comes once the port is open again."""
+    r.sim._going = b"HEWLETT-PACKARD,E3631A,0,2.1-5.0-1.0\r\n"
+    r.sim.computer_ready(False)
+
+
+def another(r):
+    r.sim.identity = "HEWLETT-PACKARD,E3632A,0,1.1-5.0-1.0"
+    r.server.locked_by_another.add(r.log.link)
+
+
+@pytest.mark.parametrize(
+    ("what", "reads"), [(pressed_local, "off"), (cut_off, "off"), (another, "unknown")]
+)
+async def test_a_stop_on_a_port_just_opened_sends_its_off_first(
+    tmp_path, monkeypatch, what, reads
+):
+    async with hp_e3631a_rig(tmp_path, monkeypatch, LINE) as r:
+        await r.set_up(**LEVELS)
+        assert (await r.turn_on("none")).data["outputs"] == all_are("on")
+        r.hang_up()
+        what(r)
+        r.sent.clear()
+        stopped = await r.call("psu_output_off", channels=["P25V"])
+        assert r.texts[:5] == [*OFF_TWICE, "*IDN?"] or what is cut_off
+        assert not r.sim.now.output
+        if reads == "unknown":
+            assert "off" not in (stopped.data.get("outputs") or {}).values()
+            assert "OUTPut?" not in r.texts and "power switch" in stopped.text
+            r.sim.identity = IDENTITY  # back again
+            r.server.locked_by_another.clear()
+            r.hang_up()
+            stopped = await r.call("psu_output_off")
+        assert stopped.data["outputs"] == all_are("off"), stopped.text
+
+
+@pytest.mark.parametrize("asked", ["OUTPut?", "SYSTem:VERSion?"])
+@pytest.mark.parametrize("half", [0, 1])
+async def test_an_old_0_is_never_off(tmp_path, monkeypatch, asked, half):
+    """It comes in front of the first or the second answer of the switch, or of the version."""
+    async with hp_e3631a_rig(tmp_path, monkeypatch, LINE) as r:
+        await r.set_up(**LEVELS)
+        await r.turn_on()
+
+        def old():
+            r.old = {asked: b"0\r\n"}
+
+        r.behind, r.act = ["OUTPut?"] * half, old
+        if not half:
+            old()
+        found = await r.call("psu_status")
+        assert found.data["outputs"]["P6V"]["output"] == "unknown", found.text
+        assert r.sim.now.output
+
+
+@pytest.mark.parametrize("talks", [False, True])
+async def test_remote_goes_out_before_the_name_only_after_silence(
+    tmp_path, monkeypatch, talks
+):
+    """In a call that somebody made. Never as Beamfind connects by itself."""
+    async with hp_e3631a_rig(tmp_path, monkeypatch, LINE, talks=talks) as r:
+        remote = "SYSTem:REMote"
+        assert remote not in [event.detail for event in r.sim.log]
+        assert not (await r.call("psu_status")).error
+        first = ["*IDN?"] if talks else ["*IDN?", remote, "*IDN?"]
+        assert r.texts[: len(first)] == first and r.texts.count(remote) == 1 - talks
+        await r.set_up(**LEVELS)
+        await r.turn_on()
+        r.sim.local()  # and each write takes the panel again, long before its ON
+        found = await r.call("psu_set_live", **NOW, timer_s=60.0, amps=0.4)
+        assert found.data["outputs"] == all_are("on"), found.text
+
+
 class E3631APlay(Play):
     def __init__(self, r, rnd):
         self.r, self.rnd, sim = r, rnd, r.sim
@@ -179,8 +260,8 @@ class E3631APlay(Play):
             sim.power_cycle: 0.7,
             lambda: setattr(sim, "gone", True): 0.5,
             lambda: setattr(sim, "gone", False): 2,
-            r.server.hang_up: 0.5,
-            lambda: r.server.locked_by_another.add(LINK): 0.4,
+            r.hang_up: 0.5,
+            lambda: r.server.locked_by_another.add(LINK): 0.4,  # only on a bus
             r.server.locked_by_another.clear: 2,
             lambda: r.lose.append(rnd.choice(["*IDN?", "OUTPut?", "APPLy? P6V"])): 0.7,
             lambda: r.late.append(rnd.choice(["OUTPut?", "APPLy? P25V"])): 0.7,
@@ -216,10 +297,11 @@ class E3631APlay(Play):
 
 
 @pytest.mark.parametrize("seed", range(12))
-async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, seed):
+@pytest.mark.parametrize("link", ["GPIB", LINE])
+async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, link, seed):
     """Whatever Claude, a person and the link do, in any order. The supply check judges it."""
     rnd = random.Random(seed)
-    async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
+    async with hp_e3631a_rig(tmp_path, monkeypatch, link) as r:
         r.sim.wakes_stored = rnd.random() < 0.7
         await r.set_up(**LEVELS)
         play = E3631APlay(r, rnd)

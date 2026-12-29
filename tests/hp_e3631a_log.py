@@ -24,6 +24,17 @@ words of its own goes in as it was sent, which the check calls a finding.
   trigger that already waits with other levels can't be seen by anybody, so it isn't here.
 - **What another program sends** isn't Beamfind's, so it isn't here either.
 
+**Over RS-232** (``E3631ALineLog``) the check's own table for the line has two questions for the
+switch, with another one in between, for each output. So there each ``OUTPut?`` goes in as the
+question for all three outputs, and the version as another question about each of the three.
+
+- **A first ``*IDN?`` that nobody answers** is asked once more by any call, after silence and,
+  if somebody made it, ``SYSTem:REMote``. The check lets only a stop ask after a lost answer.
+  So if one of the two follows at once, the first is noted as trouble with the link alone.
+- **In local** the supply takes nothing but ``SYSTem:REMote``, which is no refusal (error 550).
+- **A message that comes while the supply answers** is lost, as it is in the simulator. It goes
+  in as sent, and the supply never took it.
+
 A mistake in here could hide everything, so the rig checks the log too (``astray``).
 """
 
@@ -83,8 +94,9 @@ class E3631ALog(HPLog):
                 return run(text)
             self._noted, words, before = True, self._in_words(text), self.state(text)
             run(text)
-            asks, refused = "?" in text, sim._log[-1].kind == "refused"
-            told = sim._replies[-1][1].decode().strip() if asks and not refused else ""
+            asks, last = "?" in text, sim._log[-1]
+            refused = last.kind == "refused" and last.detail != "550"
+            told = self._said() if asks and last.kind != "refused" else ""
             self._message += 1
             took = {"before": before, "after": self.state(text), "sent": text}
             took |= {"message": self._message, "told": told}
@@ -95,6 +107,9 @@ class E3631ALog(HPLog):
 
         sim._command = command
         sim._log = _Events(sim._log, self._event)
+
+    def _said(self) -> str:
+        return self.sim._replies[-1][1].decode().strip()
 
     def _in_words(self, sent: str) -> list[str]:
         """A message to the supply as the check knows it."""
@@ -127,7 +142,7 @@ class E3631ALog(HPLog):
         if word == "*IDN?":  # the check drops an A at the end of a model
             return answer.replace(",E3631A,", ",E3631AA,")
         switch = {"1": "ON", "0": "OFF"}.get(answer, answer)
-        if word == ":OUTPut? CH2" and re.fullmatch(r"\d{4}\.\d", answer):
+        if self._place == 2 and re.fullmatch(r"\d{4}\.\d", answer):
             return "ON" if self._took["before"]["channels"]["CH2"]["output"] else "OFF"
         if word.startswith(":OUTPut?"):
             return switch
@@ -158,7 +173,8 @@ class E3631ALog(HPLog):
                 self._goes_in(word)
 
     def note(self, kind: str, **detail: Any) -> None:
-        if kind == "wrote":  # ``_goes_in`` has done that
+        if kind == "wrote":  # ``_goes_in`` has done that, if the supply had it
+            self._wrote_down()
             return
         if kind != "read":
             if old := self._old:
@@ -218,3 +234,80 @@ class E3631ALog(HPLog):
         lines += ["D1"] * (stored and sent == "OUTPut ON")
         chosen = NAMES[now.selected]
         return {"channels": channels, "selected": chosen, "sync": False, "lines": lines}
+
+
+class Cable:
+    """What the log asks of an adapter, for a serial cable: its link is ``locked_by_another``
+    while another supply is plugged in to it, and each time that the port hung up is one of
+    its ``connections`` that ended."""
+
+    def __init__(self) -> None:
+        self.locked_by_another: set[str] = set()
+        self.connections: list[Any] = []
+
+
+class E3631ALineLog(E3631ALog):
+    def __init__(self, sim: Any, unit: str, *, wall: Any) -> None:
+        super().__init__(sim, unit, server=Cable(), link="the cable", wall=wall)
+        # Whether *IDN? is still to be asked in this call, and got no answer just now.
+        self._first, self._silent = True, False
+
+    def _said(self) -> str:
+        return self.sim._going.decode().strip()
+
+    def _in_words(self, sent: str) -> list[str]:
+        self._place = 0
+        if sent == "SYSTem:REMote":
+            return [f":{sent}"]
+        three = {"OUTPut?": ":OUTPut?", "SYSTem:VERSion?": ":MEASure:ALL?"}
+        if sent in three:
+            return [f"{three[sent]} {channel}" for channel in NAMES.values()]
+        return super()._in_words(sent)
+
+    def _answer(self, word: str, answer: str) -> str:
+        if word == "*IDN?" and ",E3631A," not in answer:
+            return answer  # another supply's, or none
+        return super()._answer(word, answer)
+
+    def _goes_in(self, word: str) -> None:
+        self._end_silence(word)
+        super()._goes_in(word)
+
+    def _end_silence(self, word: str = "") -> None:
+        if self._silent:
+            self._silent = False
+            if word in ("*IDN?", ":SYSTem:REMote"):
+                HPLog.note(self, "unclear", gone=False)
+            else:
+                HPLog.note(self, "broke", what="AmbiguousIO")
+
+    def note(self, kind: str, **detail: Any) -> None:
+        if kind == "call":
+            self._first = True
+        elif (kind, detail.get("what")) == ("broke", "AmbiguousIO") and self._first:
+            if self._asked == "*IDN?":
+                self._first, self._silent = False, True
+                return
+        elif kind in ("end", "opening"):
+            self._end_silence()
+        super().note(kind, **detail)
+
+    def _watch_transport(self, transport: Any) -> None:
+        """A serial line has no adapter to ask, and its clear waits for silence."""
+        clear, poison = transport.clear, transport.poison
+        transport.ask_adapter = None
+        HPLog._watch_transport(self, transport)
+        del transport.ask_adapter
+        noted = transport.poison
+
+        def clear_(deadline: float) -> None:
+            transport.poison = poison  # it does that while it waits
+            try:
+                clear(deadline)
+            except Exception as error:
+                self.note("broke", what=type(error).__name__)
+                raise
+            finally:
+                transport.poison = noted
+
+        transport.clear = clear_
