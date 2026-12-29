@@ -1305,8 +1305,13 @@ class SequenceContext:
         can ``listen``. Nothing is sent to it, so no catalog entry stands for this. The
         rest is as for a query: nothing before an accepted identity, the deadlines, the
         faults, and one line in the audit log, which says that Beamfind listened. One that
-        has nothing to say in time is no fault (``NothingHeard``)."""
-        if not (self._worker._identified and self.unit.identity is not None):
+        has nothing to say in time is no fault (``NothingHeard``).
+
+        While the worker asks who it is and got an answer that it didn't accept, a driver may
+        listen on, since that can be an old one. What comes then is judged as the answer."""
+        worker = self._worker
+        named = worker._identified and self.unit.identity is not None
+        if not (named or (self._worker_io and worker._refused_reply is not None)):
             raise Refused(
                 f"Beamfind didn't listen to {self.unit.name}: its identity hasn't been"
                 " checked on this connection"
@@ -1327,6 +1332,8 @@ class SequenceContext:
         self._sends_returned += 1
         self._in_flight = None
         self._audit(LISTENED, heard, [])
+        if not named:
+            worker._observe_identity(self, heard.decode("latin-1"))
         return heard
 
     def prove_adapter(self) -> None:
