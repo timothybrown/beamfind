@@ -30,10 +30,8 @@ Amps terminals: 3 or 10 (p. 322). With 10 the range queries go on giving the 3 A
 settings (p. 320). At the rear there's no 10 A jack (p. 24), and guess: 0 comes then, as on a
 jack without the lead. Not yet settled on the bench.
 
-Amps jack: guess: anything that measures in a current function, chooses or leaves one,
-sets anything in one or gives the panel back in one disturbs the circuit in the jack. The
-manual says only that the jack is at about LO's voltage unless a fuse is open (p. 18). Not
-yet settled on the bench.
+Amps jack: it's at about LO's voltage unless a fuse is open (p. 18). What a change does to the
+circuit there isn't simulated. Not yet settled on the bench.
 untested: k34461a-current
 
 Remote: guess: every message puts the meter in remote, *IDN? too. Page 81 says so of its

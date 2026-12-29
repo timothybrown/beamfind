@@ -305,14 +305,14 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| `SDM3045X` | Its own network port (VXI-11), or USB if its ID is one of those below | Volts, ohms, frequency, continuity and diodes, from Siglent's programming guide | — |
+| `SDM3045X` | Its own network port (VXI-11), or USB if its ID is one of those below | Volts, amps, ohms, frequency, continuity and diodes, from Siglent's programming guide | — |
 | `SDM3055`, `SDM3055-SC` | The same, or USB, ID `f4ec:ee38` | The same | — |
 | `SDM3065X`, `SDM3065X-SC` | The same, or USB, ID `f4ec:1208` | The same | — |
 | `SDM3055X-E`, `SDM3055A` | | No | — |
 
 **Not tested yet.** [Its page](guide/siglent-sdm.md), and its [bench sheet](bench-sheets/meter-sdm.md). We aren't sure yet whether each reading is a new measurement on every firmware, and what the meter does while its second display shows current. <!-- untested: sdm-read-is-new --> <!-- untested: sdm-second-display -->
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. <!-- untested: sdm-no-current -->
+- **Current:** up to 2 A, or 6 A on an SDM3045X. The 10 A range is chosen at the panel alone. A change in current can open the circuit, and the result says so. <!-- untested: sdm-current -->
 - **Keep the second display (Dual) off.** Beamfind can't see it. <!-- untested: sdm-second-display -->
 - **Its display stands still after any call, so it can show an old value.** Only the Shift key gives the panel back. <!-- untested: sdm-panel-stays -->
 - **The scanner card's channels aren't supported.** While the card is on, Beamfind gives only the meter's status. <!-- untested: sdm-scan-card -->

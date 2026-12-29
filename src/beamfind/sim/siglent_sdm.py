@@ -61,7 +61,7 @@ def _settings(model: str) -> dict[str, tuple[Any, tuple]]:
         **_group("RES", ohms, ohms[1], speed=True),
         **_group("FREQ:VOLT", ac, volts[2], speed=False),
         **_group("CURR", amps, amps[-1], speed=True),
-        **_group("CURR:AC", amps, amps[-1], speed=False),
+        **_group("CURR:AC", amps[2:], amps[-1], speed=False),
         **_group("CAP", farads, 2e-6, speed=False),
         **_null("CAP"),
         **{f"{name}:NPLC": (10.0, speeds) for name in ("VOLT", "RES", "CURR")},
@@ -73,15 +73,14 @@ def _settings(model: str) -> dict[str, tuple[Any, tuple]]:
         "TEMP:TRAN": ("KITS90", ("KITS90",)),
     }
     if speeds is _SPEEDS:
-        del found["VOLT:AC:BAND"], found["FREQ:APER"]
-        return found | {"VOLT:FILT": (False, _SWITCH)}
-    zero = {f"{name}:AZ": (True, _SWITCH) for name in ("VOLT", "RES")}
+        del found["VOLT:AC:BAND"], found["CURR:AC:BAND"], found["FREQ:APER"]
+        return found | {f"{name}:FILT": (False, _SWITCH) for name in ("VOLT", "CURR")}
+    zero = {f"{name}:AZ": (True, _SWITCH) for name in ("VOLT", "RES", "CURR")}
     return found | zero | {"FREQ:APER": (0.1, (0.001, 0.01, 0.1, 1.0))}
 
 
 class SimSiglentSDM(Sim34461A):
-    """``model`` is what it calls itself. ``beside`` is the function on the second display
-    (Dual), which it never tells. ``threshold`` is the diode test's. ``scanning`` says
+    """``model`` is what it calls itself. ``threshold`` is the diode test's. ``scanning`` says
     whether the scanner card is on, and ``channel`` what it then measures. ``stored`` are
     the readings that an old firmware gives for ``READ?`` in place of a new one."""
 
@@ -104,13 +103,8 @@ class SimSiglentSDM(Sim34461A):
         self.identity = f"Siglent Technologies,{model},{serial},1.01.01.25"
         self.card = model.endswith("-SC")
         self.hertz, self.threshold = 50, 2.0
-        self.beside: str | None = None
         self.scanning, self.channel = False, 0.0
         self.stored: list[float] = []
-
-    @property
-    def current(self) -> bool:
-        return super().current or (self.beside or "").startswith("CURR")
 
     def _error(self, code: int, words: str) -> None:
         """It says nothing of an error, and no question asks for one."""

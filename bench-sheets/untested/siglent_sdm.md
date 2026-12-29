@@ -16,12 +16,12 @@
 - **What settles it:** The sheet, step 3.
 - **If it turns out fine:** Cut `_LAST_UNITS` in `_scpi_meter.py` down to what a real one gave, once the other meter's list has settled it too.
 
-## sdm-no-current
+## sdm-current
 
-- **What we do:** Beamfind has no command that selects current. While the meter is in current, it sends no setting and starts no measurement.
-- **What isn't known:** Whether a circuit in the amps jack stays closed when the function or the range changes. No manual of Siglent's says so.
-- **What settles it:** No step yet. It takes a circuit made for it and a scope.
-- **If it turns out fine:** Measuring current can be built. That's a task of its own: see `k34461a-current` in [the 34461A's list](keysight34461a.md).
+- **What we do:** Beamfind measures current by the guide's commands and ranges, without the 10 A one. After each change into, within or out of current the result says that this may have opened the circuit in the amps jack.
+- **What isn't known:** Whether the readings are right, and whether a circuit in the amps jack stays closed when the function or the range changes. No manual of Siglent's says so. One page of the guide has no 10 A for the range command (p. 71), and an older one lists it.
+- **What settles it:** The sheet, step 14, for the readings. No step yet for the circuit: that takes one made for it and a scope.
+- **If it turns out fine:** Take out this entry once the readings are confirmed. If no change opens the circuit, take the note off for these meters: `_send` in `_scpi_meter.py`.
 
 ## sdm-second-display
 
@@ -35,7 +35,7 @@
 - **What we do:** The meter's panel is never given back. A result says that it stays in remote until Shift is pressed.
 - **What isn't known:** Whether any command gives it back. PG has none, and owners found only `*RST`, which resets everything.
 - **What settles it:** The end of the sheet, "After the report", where the person sends `SYST:LOC` with a program of their own.
-- **If it turns out fine:** Add the command to the catalog as `local`, and take `gives_back` out. `not_given_back` then needs the 34461A's words for a meter in current.
+- **If it turns out fine:** Add the command to the catalog as `local`, and take `gives_back` out. `not_given_back` then needs the 34461A's words for a function that can't be read.
 
 ## sdm-no-error-list
 

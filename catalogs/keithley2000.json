@@ -93,7 +93,7 @@
       "query": {
         "wire": "DATA:FRESh?", "effect": "PASSIVE",
         "reply": "line", "max_bytes": 512, "deadline_s": 20.0,
-        "internal": "only the driver sends it, after it has checked that the meter isn't in current and measures by itself, and it throws the first ones away: use <unit>_read",
+        "internal": "only the driver sends it, after it has read the meter's function and checked that it measures by itself, and it throws the first ones away: use <unit>_read",
         "manual_by_profile": {"keithley2000": ["DATA:FRESh?"]}
       }
     },

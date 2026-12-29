@@ -4,9 +4,10 @@ Every command is from Siglent's SDM Series Programming Guide EN02A (PG). What ho
 panel is from the user manuals of the SDM3055, EN03B (UM), and of the SDM3045X, UM06034-E01A
 (UM45), and what owners saw is from what they wrote about theirs.
 
-Siglent took over the 34461A's commands, so ``TruevoltLike`` does most of it, and keeps the
-meter out of current: no manual says what a circuit in its one amps jack goes through as the
-function or the range changes. Three things are otherwise:
+Siglent took over the 34461A's commands, so ``TruevoltLike`` does most of it. No manual says
+what a circuit in its one amps jack goes through as the function or the range changes. The
+guide's range command doesn't take 10 A (PG p. 71), and automatic ranges don't reach it (UM
+p. 22), so 10 A is chosen at the panel alone. Three things are otherwise:
 
 - **The guide has no way back to local** and no question for errors or for a Front/Rear
   switch. So the panel stays in remote until somebody presses Shift, and each setting is
@@ -41,6 +42,7 @@ from beamfind.instruments._scpi_meter import (
     StatusResult,
     TruevoltLike,
     _number,
+    amps,
 )
 from beamfind.instruments.base import CallContext, IdentitySequence, ToolError, tool
 from beamfind.meter.readings import ConfigurationChanged
@@ -68,8 +70,11 @@ class SDMRow(MeterModelRow):
 def _functions(
     volts: tuple[float, ...], megohms: tuple[float, ...], farads: tuple[float, ...]
 ) -> dict[str, Function]:
-    """With the model's ranges (PG pp. 80, 87, 88, 101 and 110)."""
+    """With the model's ranges (PG pp. 70, 71, 80, 87, 88, 101 and 110). The two lowest for
+    current are for DC alone."""
     low = volts[0] * 1000
+    # untested: sdm-current
+    dc = tuple(volts[0] / 10**n for n in (3, 2, 1, 0)) + (volts[0] * 10,)
     ohms = tuple(low * 10**n for n in range(4)) + tuple(m * 1e6 for m in megohms)
     ac = (*volts, 750.0)
     takes = {"VOLT": (*volts, 1000.0), "RES": ohms, "FRES": ohms}
@@ -80,7 +85,7 @@ def _functions(
         if name != "VOLT:RAT"
     }
     cap = Function("capacitance", "F", "capacitance", "capacitance", False, farads)
-    return found | {"CAP": cap}
+    return found | {"CAP": cap} | amps(dc, dc[2:])
 
 
 _FARADS = (2e-9, 2e-8, 2e-7, 2e-6, 2e-5, 2e-4)
@@ -133,14 +138,15 @@ class SDMConfigureArgs(ConfigureArgs):
             '"auto", or a range of this model. In volts, for frequency too: 0.2, 2, 20,'
             " 200 and 1000, or 750 at the top for AC volts and frequency. An SDM3045X has"
             " 0.6, 6, 60 and 600 below that. In ohms: 200 to 1e8, or from 600 on an"
-            " SDM3045X"
+            " SDM3045X. In amps, DC: 2e-4, 0.002, 0.02, 0.2 or 2, or 6e-4, 0.006, 0.06,"
+            " 0.6 or 6 on an SDM3045X. The two lowest aren't for AC"
         ),
     )
     nplc: float | None = Field(
         default=None,
         description=(
-            "Power line cycles for DC volts and ohms: 0.3, 1 or 10. On an SDM3065X 0.005,"
-            " 0.05, 0.5, 1, 10 or 100"
+            "Power line cycles for DC volts, DC current and ohms: 0.3, 1 or 10. On an"
+            " SDM3065X 0.005, 0.05, 0.5, 1, 10 or 100"
         ),
     )
 
@@ -319,7 +325,7 @@ class SiglentSDM(TruevoltLike):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
         """Read the meter's function, range, trigger, null and scaling, and show Beamfind's
-        last reading. It works in a current function too and starts no measurement.
+        last reading. It starts no measurement.
         Like every call, it puts the meter in remote, where it measures only when asked and
         the display stands still. Only the Shift key at its panel gives the panel back.
         Beamfind can't see the meter's second display (Dual).
@@ -331,16 +337,15 @@ class SiglentSDM(TruevoltLike):
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take one or more readings in the function that the meter is in.
         "fresh" starts a measurement. "latest" gives the meter's last one, of unknown
-        age, and works in current too. "settled" (DC volts and ohms only, and not on an
-        SDM3065X) looks for three readings within three steps of the meter's resolution on
-        one range. "burst" takes count fresh readings, with statistics. Both use timeout_s
+        age. "settled" (DC volts, DC current and ohms only, and not on an SDM3065X) looks for
+        three readings within three steps of the meter's resolution on one range. "burst" takes count fresh readings, with statistics. Both use timeout_s
         within a 60-second call.
-        In a current function, or if the function can't be read, only "latest" works. While
-        a scanner card is on, nothing does.
+        If the function can't be read, only "latest" works. While a scanner card is on,
+        nothing does.
         A fresh reading is refused if the meter waits for a trigger or has a null that
         waits for its first reading.
         Beamfind can't see the meter's second display (Dual). If it shows current, a
-        setting can disturb the circuit in the amps jack: have the user switch Dual off
+        setting can open the circuit in the amps jack: have the user switch Dual off
         first.
         Resistance, continuity and diode tests pass current through the circuit, 1 mA in
         the last two, with up to 8 V on open leads.
@@ -367,11 +372,13 @@ class SiglentSDM(TruevoltLike):
         between the sense inputs, and on the mains 300 V AC, only at an outlet. No range is
         a permission.
         Beamfind can't see the meter's second display (Dual). If it shows current, a
-        setting can disturb the circuit in the amps jack: have the user switch Dual off
+        setting can open the circuit in the amps jack: have the user switch Dual off
         first.
-        It never selects current, and refuses every change while the meter is in current:
-        then the user chooses another function at the panel first. It refuses every change
-        while a scanner card is on, too.
+        Current goes through the amps jack (I), in series, at most 10 A: up to 2 A, or 6 A on
+        an SDM3045X. More needs the 10 A range, which only the panel has. A lead left there
+        may short what it touches in every function. A change into, within or out of current
+        can open that circuit. If something is connected there, ask the user first.
+        It refuses every change while a scanner card is on.
         Each function keeps its own range and speed. A change of function switches dB and
         dBm off, and any change clears the stored readings.
         Check sent, stopped and the settings read back."""

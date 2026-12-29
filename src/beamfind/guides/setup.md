@@ -546,15 +546,15 @@ For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC 
 - **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
   question is about that.
 - **Before the first call, have the user switch its second display (Dual) off.** Beamfind can't
-  see that display. If it shows current, a setting can disturb the circuit in the amps jack.
+  see that display. If it shows current, a setting can open the circuit in the amps jack.
 - Propose its network port for an SDM3045X. By USB, Beamfind knows only the IDs of some SDM3055
   and SDM3065X. **`f4ec:ee38` is also the ID of some Siglent generators,** so `bench_scan` names
   both, and `bench_identify` tells which it is.
 - `current_jack` is `10A` or `none`: it has one amps jack (I), so have the user look.
 - `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a pulse
   after each measurement,** so ask what's connected to it.
-- Beamfind never selects current on it, as with the 34461A. On an -SC it gives only the status
-  while the scanner card is on, so have the user switch that off.
+- On an -SC Beamfind gives only the status while the scanner card is on, so have the user
+  switch that off.
 - **Its display stands still after any call, so it can show an old value.** Only its Shift key
   gives the panel back. Tell the user, and call `bench_release` before they use the panel.
 - An SDM3055X-E or SDM3055A isn't supported yet: see the last section.

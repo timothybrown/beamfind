@@ -21,19 +21,24 @@ OURS = """FUNCtion VOLTage:DC:RANGe VOLTage:DC:RANGe:AUTO VOLTage:DC:NPLC VOLTag
 VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO RESistance:NPLC
 FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLC FREQuency:VOLTage:RANGe
 FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe PERiod:VOLTage:RANGe:AUTO
-CAPacitance:RANGe CAPacitance:RANGe:AUTO TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
+CURRent:DC:RANGe CURRent:DC:RANGe:AUTO CURRent:DC:NPLC CURRent:AC:RANGe
+CURRent:AC:RANGe:AUTO CAPacitance:RANGe CAPacitance:RANGe:AUTO TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
 SAMPle:COUNt"""
 DIRECT = """VOLTage:DC:NULL:STATe VOLTage:AC:NULL:STATe RESistance:NULL:STATe
 FRESistance:NULL:STATe FREQuency:NULL:STATe PERiod:NULL:STATe TEMPerature:NULL:STATe
 CAPacitance:NULL:STATe CALCulate:SCALe:STATe VOLTage:DC:IMPedance VOLTage:FILTer
 VOLTage:DC:AZ VOLTage:AC:BANDwidth RESistance:AZ FRESistance:AZ FREQuency:APERture
-UNIT:TEMPerature CONTinuity:THReshold:VALue SYSTem:BEEPer:STATe"""
+UNIT:TEMPerature CONTinuity:THReshold:VALue SYSTem:BEEPer:STATe CURRent:DC:NULL:STATe
+CURRent:AC:NULL:STATe CURRent:FILTer CURRent:DC:AZ CURRent:AC:BANDwidth"""
 ASKS = """*IDN FUNCtion VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
 CAPacitance CONTinuity CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut CONFigure SYSTem
 ROUTe"""
 # What only some of the models have.
 ONLY = {
     "VOLTage:FILTer": SMALL,
+    "CURRent:FILTer": SMALL,
+    "CURRent:DC:AZ": BIG,
+    "CURRent:AC:BANDwidth": BIG,
     "ROUTe:STATe": {"sdm3055sc", "sdm3065xsc"},
     "ROUTe:SCAN": {"sdm3055sc", "sdm3065xsc"},
     "VOLTage:DC:AZ": BIG,
@@ -43,8 +48,7 @@ ONLY = {
     "FREQuency:APERture": BIG,
 }
 NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:AC|CONF:VOLT:DC|FUNC "CURR"|FUNC "VOLT"
-CURR:DC:RANG 0.2|CURR:AC:RANG:AUTO ON|CURR:DC:NPLC 1|CURR:DC:NULL OFF|CURR:FILT ON
-CURR:DC:AZ ON|CURR:AC:BAND 20|INIT|ABOR|*TRG|READ?|DATA:LAST?|FETC?|R?|DATA:REM? 1|CALC:CLE|*RST
+CURR:DC:RANG 0.2|CURR:AC:RANG:AUTO ON|CURR:DC:NPLC 1|CURR:DC:NULL ON|INIT|ABOR|*TRG|READ?|DATA:LAST?|FETC?|R?|DATA:REM? 1|CALC:CLE|*RST
 SYST:PRES|TRIG:SOUR EXT|TRIG:DEL 0|SAMP:COUN 2|VOLT:DC:RANG 2|VOLT:DC:NULL ON|CALC:SCAL ON
 ROUT:SCAN ON|ROUT:STAR ON|ROUT:CHAN 1,ON,DCI,2A,SLOW|ROUT:CHAN? 1|ROUT:DATA? 1|ROUT:IMP 10M
 ROUT:FUNC STEP|SYST:COMM:LAN:IPAD "192.0.2.9"|SYST:COMM:GPIB:ADDR 3|SYST:LOC|SYST:ERR?
@@ -52,7 +56,7 @@ ROUT:TERM?|SYST:LFR?"""
 
 
 def test_what_can_be_sent_is_the_guides_for_that_model_and_never_reaches_too_far():
-    """Current, the card's relays, a reset, the stored readings and a measurement. Each
+    """Not the card's relays, a reset, the stored readings and a measurement. Each
     simulated meter knows the guide's spellings, and not the catalog's."""
     catalog = load_catalog(CATALOGS / "siglent_sdm.json")
     pages = {e.header: e.page for e in load_index(CATALOGS / "siglent_sdm.index.json")}

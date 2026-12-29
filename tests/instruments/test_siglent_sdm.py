@@ -1,5 +1,5 @@
 """Siglent's SDM meters, whose driver was written from their guide, over their simulator. The
-guard that keeps them out of current, the waits for a trigger and the comparison after a
+guard against a function that can't be read, the waits for a trigger and the comparison after a
 reading are the 34461A's too, and tested there."""
 
 from functools import partial
@@ -145,6 +145,8 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             ("frequency", "FREQ", low, None, "Hz", "HZ"),
             ("continuity", "CONT", None, None, "ohm", "OHM"),
             ("diode", "DIOD", None, None, "V DC", "VDC"),
+            ("dc_current", "CURR", low, nplc, "A DC", "ADC"),
+            ("ac_current", "CURR:AC", low, None, "A AC", "AAC"),
             ("dc_volts", "VOLT", low, nplc, "V DC", "VDC"),
         ):
             sim.signal[name] = 0.5
@@ -171,6 +173,9 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             with pytest.raises(ToolError, match=takes):
                 await configure(rig, **args)
             assert acted(rig.lines[count:]) == []
+        for low_or_10 in (low / 1000, 10):  # too low for AC, and the panel's alone
+            with pytest.raises(ToolError, match="for AC current can be auto, 0.0"):
+                await configure(rig, function="ac_current", range=low_or_10)
         # What only the panel can choose keeps its unit, and its range can be set.
         sim.panel(function="CAP")
         sim.signal["CAP"] = 1e-6
@@ -236,10 +241,9 @@ async def test_what_a_number_means(
         ("SDM3065X-SC", "VOLT", "OFF"),
         ("SDM3045X", "VOLT", None),
         ("SDM3055", "CURR", None),
-        ("SDM3065X", "CURR:AC", None),
     ],
 )
-async def test_nothing_is_set_or_measured_in_current_or_while_the_card_is_on(
+async def test_nothing_is_set_or_measured_while_the_card_is_on(
     tmp_path, model, function, card
 ):
     """A channel's value isn't the input's. A meter without a card isn't asked for it."""
@@ -259,13 +263,12 @@ async def test_nothing_is_set_or_measured_in_current_or_while_the_card_is_on(
             "read": rig.read,
             "latest": lambda: rig.read(mode="latest"),
         }
-        for name, call in calls.items():
+        for call in calls.values():
             count = len(rig.lines)
-            if on or (current and name != "latest"):
-                says = "scanner card is on" if on else "current, 10 A terminals"
-                with pytest.raises(ToolError, match=says):
+            if on:
+                with pytest.raises(ToolError, match="scanner card is on"):
                     await call()
-                assert acted(rig.lines[count:]) == [] and sim.touched == []
+                assert acted(rig.lines[count:]) == []
             else:
                 await call()
             assert ("ROUTe:SCAN?" in rig.lines[count:]) is (card is not None)
@@ -315,8 +318,6 @@ async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_s
         assert "voltage.dc.range reads +2.00000000E-01, not 20" in done["stopped"]
         assert done["sent"] == ["function VOLT"] and sim.values["VOLT:NPLC"] == 10
         # Current on the second display is what Beamfind can't see, so the tools say it.
-        sim.beside = "CURR"
-        assert not (await b.call("meter_configure", nplc=1)).is_error and sim.touched
         for tool in (SiglentSDM.read, SiglentSDM.configure):
             said = " ".join(tool.__doc__.split())
             assert "have the user switch Dual off first" in said and len(said) < 2000

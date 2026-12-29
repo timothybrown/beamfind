@@ -4,10 +4,7 @@ The manual is the Truevolt Series Operating and Service Guide (34460-90901, Edit
 Nobody has checked any of this on a bench. Where the manual is silent, the guess is the
 one that's harder for a driver. ``SIM_ASSUMPTIONS`` is the list of them, in
 ``tests/sim/assumptions/keysight34461a.txt``.
-
-``touched`` is what a circuit in the amps jack would have noticed: each command that
-started a measurement in a current function, chose or left one, changed a setting of one
-or gave the panel back in one."""
+"""
 
 import math
 import threading
@@ -196,7 +193,6 @@ class Sim34461A:
         self.last: float | None = None
         self.errors: deque[str] = deque()
         self.received: list[str] = []
-        self.touched: list[str] = []
         self.pulses = 0  # on the VM Comp connector
         self.garbled: dict[str, str] = {}
         self.lost: str | None = None
@@ -207,10 +203,6 @@ class Sim34461A:
         self._lock = threading.RLock()
 
     # The panel and the power switch
-
-    @property
-    def current(self) -> bool:
-        return self.function.startswith("CURR")
 
     def local(self) -> None:
         """The Local key. Going back to local clears the stored readings."""
@@ -310,9 +302,6 @@ class Sim34461A:
         self._error(code, words)
         return _Refused()
 
-    def _touch(self, text: str) -> None:
-        self.touched.append(text)
-
     def _select(self, function: str) -> None:
         if function != self.function:
             self.values |= {"CALC:SCAL": False, "CALC:SCAL:REF:AUTO": True}
@@ -320,21 +309,15 @@ class Sim34461A:
 
     def _set(self, header: str, argument: str, text: str) -> None:
         if header == "SYST:LOC":
-            if self.current:
-                self._touch(text)
             self.local()
         elif header == "FUNC":
             name = _header(argument.strip("\"'"), self.shared)
             if name not in self.keeps or argument[:1] not in ("'", '"'):
                 raise self._refuse(-224, "Illegal parameter value")
-            if self.current or name.startswith("CURR"):
-                self._touch(text)
             self._select(name)
         elif header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         else:
-            if self.current or header.startswith("CURR"):
-                self._touch(text)
             self._store(header, argument.strip())
 
     def _store(self, header: str, argument: str) -> None:
@@ -457,8 +440,6 @@ class Sim34461A:
         return level - self.values["CALC:SCAL:DB:REF"]
 
     def _read(self, text: str) -> tuple[str, float]:
-        if self.current:
-            self._touch(text)
         self.last = None
         values = self.values
         if values["TRIG:SOUR"] != "IMM" or values["TRIG:COUN"] == OVERLOAD:

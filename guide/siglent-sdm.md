@@ -9,7 +9,7 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 ## Read this first
 
-**Switch the second display (Dual) off before Beamfind uses the meter.** Pressing any function key ends it (UM p. 53). Beamfind can't see that display. If it shows current beside volts, a setting from Beamfind can disturb the circuit in the amps jack. <!-- untested: sdm-second-display -->
+**Switch the second display (Dual) off before Beamfind uses the meter.** Pressing any function key ends it (UM p. 53). Beamfind can't see that display. If it shows current beside volts, a setting from Beamfind can open the circuit in the amps jack. <!-- untested: sdm-second-display -->
 
 **Never take a still display, or one reading, as proof that a circuit is dead.** Any call puts the meter in remote. There it measures only when Beamfind asks, and its display stands still, so it can show an old value while the input is live.
 
@@ -17,7 +17,11 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 - **After Shift it measures by itself again** (UM p. 83).
 - **`bench_safe` skips the meter,** as it does every meter. To stop a measurement, take a lead off.
 
-**Beamfind has no command that selects current on this meter, and it doesn't measure in it.** No manual of Siglent's says whether a circuit in the amps jack stays closed when the function or the range changes. <!-- untested: sdm-no-current --> So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jack sits at about LO's voltage (UM p. 4), so a lead there may conduct whatever the meter shows.
+**To measure current,** put the lead in the amps jack (I) and LO in series with the circuit, and ask for `{"function":"dc_current"}` or `"ac_current"`.
+
+- **The circuit can open.** No manual of Siglent's says whether it stays closed when the function or the range changes, so the result of each such change says that it may have opened. <!-- untested: sdm-current --> If your circuit can't take that, switch it off first.
+- **Above 2 A, or 6 A on an SDM3045X, choose the 10 A range at the panel** (PG p. 71). Beamfind has no command for it, and autorange never takes it (UM p. 22). `meter_read` works in it.
+- **Take the lead out of the amps jack when you're done.** It sits at about LO's voltage (UM p. 4), so a lead there may short what it touches, whatever the meter shows.
 
 ## Connect it
 
@@ -33,30 +37,33 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 **For a first one,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
 
-`meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Period, temperature and capacitance can be read once you've chosen them at the panel.
+`meter_configure` takes `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` and `trigger`, and reads each back. Period, temperature and capacitance can be read once you've chosen them at the panel.
 
 | | SDM3045X | SDM3055 | SDM3065X |
 |---|---|---|---|
 | Volts | 0.6, 6, 60, 600, 1000 | 0.2, 2, 20, 200, 1000 | the same as the SDM3055 |
 | Volts AC, and for frequency | the same, with 750 at the top | the same, with 750 at the top | the same, with 750 at the top |
+| Amps DC | 600 µ, 6 m, 60 m, 0.6, 6 | 200 µ, 2 m, 20 m, 0.2, 2 | the same as the SDM3055 |
+| Amps AC | 60 m, 0.6, 6 | 20 m, 0.2, 2 | the same as the SDM3055 |
 | Ohms | 600 to 600 k, 6 M, 60 M, 100 M | 200 to 200 k, 2 M, 10 M, 100 M | 200 to 200 k, 1 M, 10 M, 100 M |
 | `nplc` | 0.3, 1, 10 | 0.3, 1, 10 | 0.005, 0.05, 0.5, 1, 10, 100 |
 
-These are Siglent's (PG pp. 80, 83, 87, 88 and 101). At 60 Hz, an SDM3065X's panel calls 0.5 and 0.005 by 0.6 and 0.006 (PG p. 84). Give the numbers in the table. <!-- untested: sdm-60-hz -->
+These are Siglent's (PG pp. 70, 71, 80, 83, 87, 88 and 101). At 60 Hz, an SDM3065X's panel calls 0.5 and 0.005 by 0.6 and 0.006 (PG p. 84). Give the numbers in the table. <!-- untested: sdm-60-hz -->
 
-- **`settled`** waits until three readings agree. It works in DC volts and ohms, and not on an SDM3065X, since Siglent's manuals don't say how fine its readings are. There, take a `burst` and compare its readings. On an SDM3045X's highest ranges it may run out of time. <!-- untested: sdm-settled -->
+- **`settled`** waits until three readings agree. It works in DC volts, DC current and ohms, and not on an SDM3065X, since Siglent's manuals don't say how fine its readings are. There, take a `burst` and compare its readings. On an SDM3045X's highest ranges it may run out of time. <!-- untested: sdm-settled -->
 - **`latest`** gives the meter's last reading, of unknown age. Beamfind gives it only if its unit fits the function, or dB or dBm with those on. If it can't read the function, it goes by the reading's unit alone. Otherwise it says what came, and you take a fresh one. <!-- untested: sdm-last-unit -->
 - **A setting that the meter didn't take** ends the call, and the result says what it reads instead. The guide has no question for the meter's errors, so Beamfind goes by that alone. <!-- untested: sdm-no-error-list -->
 - **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null (**Rel** at the panel) or dB waits for its first reading, which would become the new zero (PG pp. 36 and 99).
 - **Null, dB and dBm change the number.** The result says when one is on.
 - **The meter's 9.9E37 is never given as a number.** The result says whether it's an overload, an open circuit in continuity, or an open diode. **The diode test stops at about 2 V,** so a good LED can read as open. On an SDM3045X its threshold can be changed at the panel (UM45 p. 33).
-- **Never use the panel during a call.** Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed.
+- **Never use the panel during a call.** Beamfind asks for the function right before each setting and each measurement, and sends neither if it can't read it. But nothing stops a change just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed.
 
 ## What the input takes
 
 No range is a permission to go up to these, and your leads may allow less. They're from the SDM3055's and the SDM3045X's manuals (UM pp. 4, 5 and 36, UM45 pp. III and IV). We haven't found the SDM3065X's, so look in its own.
 
 - **HI to LO:** 1000 V DC, or 750 V AC with at most 1000 V peak.
+- **The amps jack:** 10 A, behind a fuse at the back (UM pp. 4 and 31).
 - **LO to earth:** 500 V peak. HI to earth: 1000 V peak.
 - **Between the sense inputs:** 200 V peak. One page of the SDM3055's manual has 2000, which we take for a misprint.
 - **On the mains, only at an outlet** or something plugged in to one (CAT II), never in a distribution panel or fixed wiring: 300 V AC with an SDM3045X, 600 V AC with an SDM3055.

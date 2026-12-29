@@ -71,13 +71,13 @@ Not yet settled on the bench.
 Time: guess: a measurement takes twice its integration time at 50 Hz, and a trigger delay of
 one's own on top. Not yet settled on the bench.
 
-Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
-sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
-untested: sdm-no-current
+Current: the ranges are the guide's, without 10 A, which its range command doesn't take (pp. 70
+and 71). What a change does to the circuit in the amps jack isn't simulated. Not yet settled on
+the bench.
+untested: sdm-current
 
 Second display: the guide has no word for it. Guess: FUNC? names only the function of the
-main one. With current on the second, every setting and every measurement disturbs the
-circuit in the amps jack. Not yet settled on the bench.
+main one. The second isn't simulated. Not yet settled on the bench.
 untested: sdm-second-display
 
 Scanner card: only a meter whose name ends in -SC has one here. ROUT:STAT? and ROUT:SCAN?
