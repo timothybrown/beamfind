@@ -50,10 +50,12 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus](guide/rigol-ds1000z.md) | USB | [Not yet](bench-sheets/scope-ds1000z.md) |
 | | [Rigol DHO802, DHO804, DHO812, DHO814, DHO914 and DHO924](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
 | | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
+| | [Siglent SDS1104X-E, SDS1204X-E and SDS1202X-E](guide/siglent-sds1000x-e.md) | Its network port or USB, and the SDS1202X-E its network port only | [Not yet](bench-sheets/scope-sds1000xe.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
 | | [Keysight 34461A](guide/meter.md#the-keysight-34461a) | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
 | | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
+| | [HP 3478A](guide/meter.md#the-hp-3478a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3478a.md) |
 | | [Siglent SDM3045X, SDM3055 and SDM3065X](guide/siglent-sdm.md) | Its network port or USB | [Not yet](bench-sheets/meter-sdm.md) |
 | | [Keithley 2000](guide/keithley-2000.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
 | | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md) | GPIB | 197A |
