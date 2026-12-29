@@ -1,0 +1,112 @@
+# What the pretend meter in src/beamfind/sim/hp3478a.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. OM is the Operator's Manual of the
+# HP 3478A (03478-90000) and SM its Service Manual (03478-90001), with the pages as printed.
+# "The listing" is a commented listing of the meter's firmware that somebody published, and
+# "an owner's program" one that people run on a real one. What none of them says is marked as
+# a guess. Nobody has tried any of it with Beamfind.
+
+A reading: a sign, six digits with the point after the first, second or third, E, a sign and one
+digit, then CR and LF with the end signal, 13 characters in all. The exponent is -3, 0, 3 or 6,
+and AC always has a plus (SM 3-13). At 4½ digits the last digit is a zero, and at 3½ the last two
+(OM 42). Not yet settled on the bench.
+
+An overload of either sign is +9.99999E+9 (SM 3-13). By the listing its last digits become zeros
+too at 4½ and 3½ digits: +9.99990E+9 and +9.99900E+9. An owner's program knows it by the exponent
+alone. Not yet settled on the bench.
+
+A range goes up to 303,099 counts at 5½ digits, 3.03099 V on the 3 V range (SM 1-2 and 1-3).
+Autorange goes up above that, and down at 27,000 counts or fewer (SM 3-5). Not yet settled on the
+bench.
+
+The status is exactly five bytes with no CR or LF after them (OM 61 and 62, SM 3-14). Guess: the
+last one comes with the end signal. An owner's program for a real one waits for it there. Any of
+the five can have the value of a line feed. The DAC's does here from the start, which is the
+stricter guess. Not yet settled on the bench.
+
+Asking for the status changes no setting, clears the error register (OM 61), and takes the place
+of a reading that waits (SM 3-13). By the listing a measurement under way goes on, and its reading
+comes after the five bytes. Not yet settled on the bench.
+
+It answers with its status in hold and in single trigger too, by the listing. The manual says that
+its example with S, which asks for the Front/Rear switch, doesn't work in single trigger (OM 41).
+That may only mean that the meter doesn't look at the switch then. Not yet settled on the bench.
+
+By the listing the meter finds out about its CAL ENABLE switch by writing to one cell of the
+calibration memory each time it's asked for the status. No constant uses that cell. The pretend
+meter doesn't play that, only the bit. Not yet settled on the bench.
+
+In autorange the status has the range in use, as the last measurement left it. Guess: it doesn't
+follow a measurement that's still on its way. Not yet settled on the bench.
+
+The bit for the internal trigger is on after T1 alone, and the one for the external trigger only
+after the key SGL TRIG. T3 and T4 leave both off, since neither takes a pulse (OM 59 and 61). So
+the status doesn't tell them apart. Not yet settled on the bench.
+
+T1 measures again and again. T4 ends a measurement under way and starts none. T3 starts one, also
+in hold, and the meter then waits (OM 59). Guess: T3 during a measurement starts it anew, as the
+key does (SM 3-6). Not yet settled on the bench.
+
+Any valid code throws away a reading that waits, or what's left of one that is on its way out
+(SM 3-13). Not yet settled on the bench.
+
+A setting starts a measurement under way anew, and ends one that T3 started, by the listing. So
+T3 counts only behind the settings. Not yet settled on the bench.
+
+Guess: with the internal trigger, a finished reading that nobody has fetched makes way for the
+next one, and each goes out once. Not yet settled on the bench.
+
+If somebody stops in the middle of a message, the rest comes with the next question (SM 3-13). Not
+yet settled on the bench.
+
+How long a measurement takes is one over the reading rates for DC volts, by the digits, the
+autozero and the line frequency (SM 1-2). Ohms take the same, with 0.03 s more on the 3 megohm
+range and 0.3 s on the 30 megohm one. AC takes 1 s at 5½ digits and 0.7 s at fewer, and 0.6 s more
+for each change of range (SM 1-3). Guess: in DC and ohms each change of range takes one more
+measurement, and DC current is as fast as DC volts. Not yet settled on the bench.
+
+Codes take effect one after the other as they come (OM 39). Guess: they take no time. Not yet
+settled on the bench.
+
+A range that the function lacks becomes its lowest or its highest one, without an error (OM 59).
+A change of function does the same with the range it finds (SM 3-5). Guess, the stricter one: the
+meter forgets the range it was asked for. By the listing it remembers that one for the next
+function. Not yet settled on the bench.
+
+Small letters, spaces, commas, semicolons, CR, LF and a few other control characters mean nothing
+(SM 3-11). Wrong syntax drops the code, and the character that didn't fit may begin another
+(OM 40). It shows in the serial poll (SM 3-10) and not in the status bytes. Guess: a code cut off
+at the end of its message counts as wrong. Not yet settled on the bench.
+
+A message to the meter puts it in remote (OM 45), where only LOCAL and SRQ work (SM 3-9). Guess:
+being read leaves the panel as it is, as with the HP 3456A. LOCAL itself changes no setting and
+drops no reading, by the listing. Not yet settled on the bench.
+
+At the panel a key does the same as its code, but nothing chooses hold there (SM 3-6). SGL TRIG
+takes one measurement, and then one for each press or pulse (SM 3-6). Not yet settled on the bench.
+
+The meter looks at the Front/Rear switch only when it measures, so the status has it as it was at
+the last measurement (OM 62). Guess: at the end of that measurement, and front before the first.
+Not yet settled on the bench.
+
+At the rear there's no terminal for current (SM 3-3). Guess: it then reads zero, which looks right.
+Without anything connected ohms are an overload and volts zero. Not yet settled on the bench.
+
+The checksum of a range is checked at each reading (OM 50), and a wrong one sets bit 0 of the
+errors (OM 62). Guess, the stricter one: also for a range that autorange only passes through. The
+readings look like any others. The self-test at power-on sets it for any range (OM 62), which a
+test does by hand here. Not yet settled on the bench.
+
+It wakes up in DC volts, with autorange, 5½ digits, autozero and the internal trigger (SM 3-1).
+Guess: on the 3 V range. Not yet settled on the bench.
+
+C calibrates (SM 4-16 and 4-17), and the manual warns that W and X can spoil the calibration (SM
+3-11). Here each of them stops every test for good. Other codes that Beamfind never sends do so
+once. Not yet settled on the bench.
+
+A code can get lost on its way, or a whole message: an owner's program found that a real one
+misses a command if the controller goes on right after its last byte. A line feed behind it helps.
+Here a test names the codes that get lost. Not yet settled on the bench.
+
+Its adapter answers *IDN? at inst0 with four fields, the serial number third. Guess: as the one
+behind which the other old meters were tried. Not yet settled on the bench.
