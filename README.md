@@ -105,7 +105,7 @@ You need Linux with systemd, git and the `beamfind` folder. If you don't have th
 - **Turn Output Recall off** (Menu > User Settings). With it on, outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up. Check them after every power cycle.
 - **Plug in its USB cable.**
 
-**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit. For a DMM4020, 8808A or Fluke 45, the USB-serial cable must report a serial number of its own, as FTDI cables do. The steps are in [guide/install.md](guide/install.md#5-set-up-the-bench-with-claude), and the rest is on [the meter's page](guide/meter.md).
+**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Measuring current needs no approval either. A lead in a current jack shorts what it touches, and a change in current can open the circuit. For a DMM4020, 8808A or Fluke 45, the USB-serial cable must report a serial number of its own, as FTDI cables do. The steps are in [guide/install.md](guide/install.md#5-set-up-the-bench-with-claude), and the rest is on [the meter's page](guide/meter.md).
 
 **1. Install the service.** Switch the supply on, then run this in the `beamfind` folder:
 
@@ -143,7 +143,6 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 - turn on a supply or generator output, or a load's input
 - change a live supply output, or give a live generator a new range
-- open or close a meter's current path, except some 10 A cases on a DMM4020 or 8808A
 - loosen a limit, or change the load declared for a generator
 - edit the bench file, take control again after you took a panel back, or overwrite a saved setup or waveform
 - open a serial port during setup, to ask what's on it who it is

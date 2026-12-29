@@ -20,13 +20,17 @@ prompt (F45 p. 5-20).
 ``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
 sends first.
 
-The current path (``beamfind.meter.effects``, the one table): the catalog's
-state-dependent forms are sent only where the table says CONFIGURE, with no probe,
-for the displays read in the same sequence (``live_predicates``); meter_configure
-judges each step there, and probes the current jack where a step rests on the
-10 A jack (``_probe``); meter_current_path checks its arguments against fresh reads,
-then commits before it sends anything. A confirmed mismatch on a declared 10 A
-jack is recorded (``beamfind.meter.mismatch``).
+**Current is an ordinary setting,** by ``configure`` and by direct commands. The meter's
+current input is in series with a circuit, which a change can open: for about 4 ms as the
+range crosses the relay between 2 mA and 20 mA (bench 2026-12-13), or for good when it
+leaves current. Each such change says so (``noting_current``).
+
+**Which jack has the lead** shows in the range that comes with a reading in current. In
+autorange a DMM4020 takes one of the ranges of the jack in use (p. 3-14), so ``JACK_CODES``
+tells the 10 A jack from the others. It can't tell the mA jack from no lead. Nothing is sent
+for that. A Fluke 45 looks at both of its inputs by itself, and there it isn't checked.
+
+What the tools take and give is in ``_fluke45_types.py``.
 
 The session: the connect sequence (``on_connect``: ``*ESR?``, ``PRINT 0``, LOCS),
 the start of every sequence (``_start``: ``*ESR?``'s power-on bit, read in one
@@ -42,62 +46,45 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, get_args
 
 from beamfind.catalog.model import Catalog, Form, for_unit, load_catalog
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
+from beamfind.instruments._fluke45_types import (
+    ConfigureArgs,
+    ConfigureResult,
+    DisplayState,
+    FunctionName,
+    JackStatus,
+    Lead,
+    MeterConfiguration,
+    MeterReadResult,
+    MeterStatus,
+)
 from beamfind.instruments.base import (
     IDENTITY_NEXT_STEP,
     IDN_ENTRY,
+    CallContext,
     Identity,
     IdentitySequence,
     ToolError,
+    tool,
     untested_notice,
 )
-from beamfind.meter import mismatch as jack_record
-from beamfind.meter.current_path import (
-    ConfigureArgs,
-    ConfigureResult,
-    CurrentPathArgs,
-    CurrentPathMeter,
-    CurrentPathResult,
-)
-from beamfind.meter.effects import (
-    CONDITIONS,
-    DC_AC_CURRENT,
-    FUNCTIONS,
-    OFF,
-    RANGE_AFFECTING,
-    Bench,
-    Displays,
-    Function,
-    Judgement,
-    Neutral,
-    Operation,
-    RangeOp,
-    Rate,
-    Trigger,
-    Wires,
-    after,
-    judge,
-    judge_steps,
-    reckon_path,
-)
-from beamfind.meter.readings import ConfigurationChanged
+from beamfind.meter.driver import Multimeter
+from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     Display,
-    DisplayState,
-    JackMismatch,
-    JackStatus,
-    MeterConfiguration,
     MeterModelRow,
-    ProbeOutcome,
-    ProbeRecord,
+    ReadArgs,
     Reading,
+    StatusArgs,
     Validity,
+    WireMode,
 )
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports.base import (
@@ -138,20 +125,23 @@ ROWS: tuple[MeterModelRow, ...] = (
     MeterModelRow("FLUKE", "45", None, True, frozenset(), profile=FLUKE45_PROFILE),
 )
 
-# The catalog's predicates (``live_predicates``): the profile; a Touch Hold
-# threshold beyond it; and, from the effect table for the displays read now, a
-# display that couldn't be read, an operation that needs a probe first, and one
-# that changes the current path.
-DISPLAYS_UNREAD = "displays_unread"
-NEEDS_PROBE = "needs_probe"
-NO_TOOL_ROUTE = "no_tool_route"
-CHANGES_CURRENT_PATH = "changes_current_path"
-CURRENT_PATH_PREDICATES = (
-    DISPLAYS_UNREAD,
-    NEEDS_PROBE,
-    NO_TOOL_ROUTE,
-    CHANGES_CURRENT_PATH,
+# The functions, by their mnemonics, and the secondary display's state without one.
+FUNCTIONS = frozenset(get_args(FunctionName))
+CURRENT = frozenset({"ADC", "AAC", "AACDC"})
+OFF = "off"
+# The set commands that leave the functions, the range and the rate alone. Every other one
+# depends on what the displays show, and in current it can open the circuit.
+LEAVES_INPUT = frozenset(
+    {"*ESE", "*OPC", "*SRE", "*TRG", "TRIGGER", "HOLD", "HOLDCLR", "HOLDTHRESH"}
+    | {"DBREF", "COMP", "COMPCLR", "COMPHI", "COMPLO"}
 )
+# The range codes of the 10 A jack in DC and AC current (DMM4020 p. 4-22). Lower ones are the
+# mA jack's, and those the meter shows without a lead (bench 2026-12-13, run 3).
+# untested: fluke45-jack-acdc
+JACK_CODES = {"ADC": (5, 6), "AAC": (3, 4)}
+
+# The catalog's predicates (``live_predicates``): the profile, and a Touch Hold
+# threshold beyond it.
 ON_FLUKE45 = "on_fluke45_profile"
 ON_DMM4020 = "on_dmm4020_profile"
 HOLD_BEYOND_PROFILE = "hold_threshold_beyond_profile"
@@ -163,17 +153,6 @@ FIXES_RANGE = REL | MINMAX
 # dB power needs a reference impedance of 2, 4, 8 or 16 ohms: DBREF codes 1 to 4
 # (p. 4-19, Table 4-10A).
 DB_POWER_REFS = frozenset({1, 2, 3, 4})
-# On the Fluke 45 profile, the range-affecting operations meter_current_path
-# can't send (it clears REL, MIN MAX and dB, and sets a range, autorange or rate):
-# with a current function on, only the panel does them.
-NO_MARKED_ROUTE = frozenset(
-    {"FIXED", "REL", "RELSET", "MIN", "MAX", "MNMX", "MINSET", "MAXSET", "MNMXSET"}
-    | {"DB", "DBPOWER"}
-)
-# The probe's range in each function it runs in: 2 A (p. 4-22), which the 10 A jack
-# allows there and the mA jack, or no lead, refuses (the bench, 2026-12-13 run 3).
-# untested: fluke45-probe-acdc
-PROBE_RANGE = {"ADC": 5, "AAC": 3}
 
 # *ESR? bits (p. 4-14): power-on, and the errors the meter reports.
 POWER_ON = 0x80
@@ -223,6 +202,9 @@ GONE_STEPS = (
 # What a sequence is, for its start (``Fluke45Family._start``).
 type SequenceKind = Literal["read", "setting", "approved", "hand_back"]
 
+CHECK_JACK = (
+    "Check the leads. If they're right, correct current_jack with bench_file_edit."
+)
 RANGE_TABLE_SENTENCE = (
     "Range names come from the Fluke 45 manual's table, and a meter emulating a"
     " Fluke 45 may number its ranges its own way (p. 5-25)."
@@ -289,7 +271,7 @@ def _simulator(
     )
 
 
-class Fluke45Family(CurrentPathMeter):
+class Fluke45Family(Multimeter):
     """The Fluke 45 dialect family. See the module docstring."""
 
     model = "fluke45"
@@ -303,12 +285,11 @@ class Fluke45Family(CurrentPathMeter):
     instructions_paragraph = (
         "Meter: bench_safe skips the meter. It has no output-off tool. Check the"
         " leads with the user. Never connect both current jacks. Never recall a setup"
-        " during a call. Resistance, continuity and diode tests pass current without a"
-        " prompt. Use _status before _configure. Entering or leaving current can"
-        " close or open the circuit. Use _current_path when required, never an"
-        " arming grant. On the DMM4020 profile a declared 10 A jack can allow entry"
-        " before the probe checks it. Stop on a wiring mismatch. After a power"
-        " cycle, check the settings again."
+        " during a call. No meter tool asks for approval. Resistance, continuity and"
+        " diode tests pass current through the circuit. A change into, within or out of"
+        " current can open it. A lead in a current jack shorts what it touches. Use"
+        " _status before _configure. Stop if a result says that the lead isn't in the"
+        " jack that the bench file names. After a power cycle, check the settings again."
     )
     checked_text = "a DMM4020 on firmware 2.5 D2.0"
     absent_next_step = (
@@ -324,9 +305,7 @@ class Fluke45Family(CurrentPathMeter):
     # then SHIFT gives the panel back (the bench); a real Fluke 45's is SHIFT
     # (F45 p. 5-29).
     local_key = "SHIFT (on the DMM4020, S1 first may recall setup 1)"
-    predicates = frozenset(
-        {*CURRENT_PATH_PREDICATES, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
-    )
+    predicates = frozenset({ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE})
     reached_by = (Serial(),)
     line_framing = LineFraming(stream_line=stream_line)
     menu_speeds: ClassVar = {
@@ -341,6 +320,20 @@ class Fluke45Family(CurrentPathMeter):
 
     def __init__(self, unit: UnitConfig, **options) -> None:
         super().__init__(unit, **options)
+        # The settings Beamfind last read (after its own changes, read back), which
+        # the start of every sequence compares with a fresh read. Each is unknown (None)
+        # before the first read, and after a power cycle or a reconnect while no session
+        # held the meter in remote. It's kept across Beamfind's own writes until they are
+        # read back. Only the worker's thread changes it.
+        self.remembered = MeterConfiguration()
+        self._sampled = MeterConfiguration()  # what a series' next sample goes by
+        # Only a wire selection that the meter took sets this: no query tells two-wire
+        # from four-wire resistance.
+        self.wire_mode_as_sent: WireMode | None = None
+        # Where the last reading in current that could show it had the lead, and what
+        # this call's readings showed (None: none in current).
+        self._jack_seen: tuple[Lead, float] | None = None
+        self._jack_now: Lead | None = None
         # The session's state, on the worker's thread (see ``_start``).
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
@@ -362,11 +355,13 @@ class Fluke45Family(CurrentPathMeter):
         self._last_esr: int | None = None
         self._pending_notes: list[str] = []  # for the next sequence's result
         self._serial_notice_due: int | None = None  # generation without a notice
-        # The current path: the last probe of the current jack, and the
-        # wiring-mismatch record once loaded (lazily, on the worker). The wire mode
-        # as last sent is the class's (``wire_mode_as_sent``).
-        self.last_probe: ProbeRecord | None = None
-        self._mismatch: jack_record.Mismatch | None = None
+
+    def forget(self) -> None:
+        """Make every remembered setting unknown, until the next read."""
+        super().forget()
+        self.remembered = MeterConfiguration()
+        self.wire_mode_as_sent = None
+        self._jack_seen = None
 
     # Identity
 
@@ -482,12 +477,10 @@ class Fluke45Family(CurrentPathMeter):
     def live_predicates(
         self, ctx: SequenceContext, parsed: ParsedCommand
     ) -> dict[str, bool]:
-        """The profile, from the identity; and, each for a form that depends on
-        it, whether a Touch Hold threshold is beyond the profile's, and what the
-        effect table says of the form for the displays read now with FUNC1? and
-        FUNC2? (``_judge_direct``), after the change's comparison and its remote
-        (``settle``). With no profile identified the table's predicates are left
-        out, which refuses."""
+        """The profile, from the identity, and for a form that depends on it whether a
+        Touch Hold threshold is beyond the profile's, after the change's comparison and
+        its remote (``settle``). With no profile identified they're left out, which
+        refuses."""
         self.settle(ctx)
         found: dict[str, bool] = {}
         profile = ctx.unit.profile
@@ -503,40 +496,16 @@ class Fluke45Family(CurrentPathMeter):
                     and isinstance(threshold, int)
                     and threshold > FLUKE45_HOLD_MAX
                 )
-            if any(p in parsed.form.refuse_when for p in CURRENT_PATH_PREDICATES):
-                found.update(self._judge_direct(ctx, parsed))
         return found
 
-    def _judge_direct(
+    def around_direct(
         self, ctx: SequenceContext, parsed: ParsedCommand
-    ) -> dict[str, bool]:
-        """The effect table's word on a direct set, for the displays read now. A
-        direct command never runs a probe, so only CONFIGURE with no probe passes.
-        It never needs the mismatch record: the only forms whose effect does (the
-        current mnemonics) are internal, so a mismatch counts as recorded here."""
-        displays = Displays(self._known(self._function(ctx, 1)), None)
-        displays = Displays(displays.primary, self._known(self._function(ctx, 2)))
-        bench = Bench(ctx.unit.profile, self.unit.current_jack, mismatch=True)
-        op = _direct_operation(parsed)
-        judged = judge(op, displays, bench)
-        changes = not judged.unread and judged.effect is not Effect.CONFIGURE
-        return {
-            DISPLAYS_UNREAD: judged.unread,
-            NEEDS_PROBE: not judged.unread
-            and judged.effect is Effect.CONFIGURE
-            and bool(judged.probe),
-            # One meter_current_path can't send either: the panel's alone.
-            NO_TOOL_ROUTE: changes
-            and ctx.unit.profile == FLUKE45_PROFILE
-            and isinstance(op, RangeOp)
-            and op.op in NO_MARKED_ROUTE
-            and bool(displays.current),
-            CHANGES_CURRENT_PATH: changes,
-        }
-
-    @staticmethod
-    def _known(function: str | None) -> str | None:
-        return function if function in FUNCTIONS or function == OFF else None
+    ) -> AbstractContextManager[None]:
+        """A display that couldn't be read counts as current here: it may be."""
+        name, read = parsed.form.wire.split("{")[0], self._last_read
+        shown = _displays(read or MeterConfiguration())
+        involved = name in CURRENT or shown.current or not shown.known
+        return self.noting_current(ctx, name not in LEAVES_INPUT and bool(involved))
 
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
@@ -1039,9 +1008,10 @@ class Fluke45Family(CurrentPathMeter):
             ctx.note(line)
         ctx.skip_error_collection()
 
-    def status_details(
+    def _status_details(
         self, ctx: SequenceContext
     ) -> tuple[MeterConfiguration, int | None, str | None]:
+        """The settings, the event status register and the panel's local key."""
         # What this call read, unknowns and all: the remembered configuration
         # keeps a field's last known value, which status mustn't show as known.
         read = self._last_read
@@ -1079,6 +1049,95 @@ class Fluke45Family(CurrentPathMeter):
                 f" For manual control after a call, press {keys}."
             )
         return state, self._last_esr, key
+
+    def _status(self, ctx: SequenceContext) -> MeterStatus:
+        configuration, esr, local_key = self._status_details(ctx)
+        identity = ctx.unit.identity
+        remote = ctx.unit.remote
+        reason = None
+        if ctx.remote_hold() == "taken_back":
+            remote = "taken_back"
+            reason = (
+                ctx.takeover_why
+                or "Panel control was taken back. Writes wait for bench_reclaim."
+            )
+            self.wire_mode_as_sent = None
+        elif remote == "unknown":
+            reason = "The meter cannot report whether it is still in remote."
+        jack = JackStatus(declared=self.unit.current_jack)
+        if self._jack_seen is not None:
+            seen, seen_at = self._jack_seen
+            jack = jack.model_copy(update={"seen": seen, "seen_at": seen_at})
+        return MeterStatus(
+            model=identity.row.idn_model if identity else None,
+            firmware=identity.firmware if identity else None,
+            serial=identity.serial if identity else None,
+            profile=ctx.unit.profile,
+            row=identity.row if identity else None,
+            notice=self.untested(identity) if identity else None,
+            health=ctx.unit.health,
+            health_reason=ctx.unit.health_reason,
+            remote=remote,
+            remote_reason=reason,
+            configuration=configuration,
+            wire_mode_as_sent=self.wire_mode_as_sent,
+            jack=jack,
+            esr=esr,
+            local_key=local_key,
+            last_reading=self.last_sample[0] if self.last_sample else None,
+            last_secondary=self.last_sample[1] if len(self.last_sample) == 2 else None,
+        )
+
+    def _read(
+        self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]
+    ) -> MeterReadResult:
+        self._jack_now = None
+        taken = take_readings(self, ctx, args, wall)
+        return MeterReadResult(**dict(taken), jack=self._jack_now)
+
+    def _see_jack(
+        self,
+        ctx: SequenceContext,
+        state: MeterConfiguration,
+        side: DisplayState,
+        at: float,
+        old: bool,
+    ) -> None:
+        """Which jack has the lead, by the range that came with a new reading in current:
+        after a change of function, the range may be the old one's until then. A fixed
+        range tells nothing, since the lead may have moved after it was set. The
+        secondary has a range of its own only in another function than the primary's,
+        and that's an automatic one (DMM4020 p. 3-9). An unread primary may show the
+        same one."""
+        own = state.primary.function not in (None, side.function)
+        auto = state.primary.autorange or own
+        codes = JACK_CODES.get(side.function or "")
+        code = side.range_code
+        native = ctx.unit.profile == DMM4020_PROFILE and not old
+        if not (native and auto and codes and code and code <= max(codes)):
+            self._jack_now = self._jack_now or "not checked"
+            return
+        self._jack_now = seen = "10A" if code in codes else "mA or no lead"
+        self._jack_seen = seen, at
+        declared = self.unit.current_jack
+        what = None
+        if seen == "10A" and declared != "10A":
+            what = (
+                "The current lead is in the 10 A jack, and the bench file says otherwise"
+                f" (current_jack = {declared})."
+            )
+        elif seen != "10A" and declared == "10A":
+            what = (
+                "The current lead isn't in the 10 A jack, where the bench file has it: it's"
+                " in the mA jack or in neither."
+            )
+        elif seen != "10A" and declared == "none":
+            what = (
+                "The bench file has no lead in a current jack, so this may measure"
+                " nothing."
+            )
+        if what:
+            ctx.note(f"{what} {CHECK_JACK}", once=True)
 
     def _changed_during_read(self, ctx: SequenceContext, changed: list[str]) -> None:
         if not changed:
@@ -1140,15 +1199,15 @@ class Fluke45Family(CurrentPathMeter):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         """Read the trigger type immediately before choosing the command.
         Check both functions and the ranges with each reply. Discard a sample
         straddling a configuration change rather than guess what it measured.
         """
+        before = self.remembered if index == 1 else self._sampled
         # RANGE reports the present input. Bracket each fresh acquisition,
         # including *TRG itself. A latest value can predate both queries.
         primary_range = secondary_range = None
@@ -1230,6 +1289,8 @@ class Fluke45Family(CurrentPathMeter):
                     break
                 values.append((None, None, "no_data"))
             value, unit, validity = values[n]
+            if side.function in CURRENT and validity != "no_data":
+                self._see_jack(ctx, state, side, read_at, may_be_old)
             if may_be_old or validity == "no_data" or side.range_code != prior_range:
                 side = side.model_copy(update={"range_code": None})
             why = None
@@ -1258,7 +1319,8 @@ class Fluke45Family(CurrentPathMeter):
                     resolution=_resolution(ctx.unit.identity, state, side),
                 )
             )
-        return readings, _sampling_reference(before, state)
+        self._sampled = _sampling_reference(before, state)
+        return readings
 
     # Writes, errors and recovery
 
@@ -1485,457 +1547,102 @@ class Fluke45Family(CurrentPathMeter):
             if transport is not None and hasattr(transport, "echo"):
                 transport.echo = True
 
-    # The current path: direct sets, the probe, the record, and the two tools
+    # Settings
 
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """A direct set may change any setting: forget the wire mode as last sent and
-        the last probe; never the last readings, which are no setting, nor the
-        mismatch record. What the comparison knows waits for ``before_write``.
-        ``*TRG`` changes no setting: it forgets nothing."""
-        if parsed.form.wire == TRIGGER_WIRE:
-            return
-        self.wire_mode_as_sent = None
-        self.last_probe = None
+        """A direct set may change any setting: forget the wire mode as last sent, never
+        the last readings, which are no setting. What the comparison knows waits for
+        ``before_write``. ``*TRG`` changes no setting: it forgets nothing."""
+        if parsed.form.wire != TRIGGER_WIRE:
+            self.wire_mode_as_sent = None
 
-    def jack_status(self, ctx: SequenceContext) -> JackStatus:
-        """The current jack for the meter's status: as the bench file declares it;
-        the last probe, with when it ran and what it found (never what the jack is
-        now); and the mismatch record, loaded now if it wasn't (unreadable counts
-        as recorded)."""
-        found = self._mismatch_state(ctx)
-        record = found.record
-        if found.unreadable is not None:
-            state = "unreadable"
-        elif found.recorded(self.unit):
-            state = "recorded"
-        else:
-            state = "none"
-        shown = record if state != "none" else None
-        return JackStatus(
-            declared=self.unit.current_jack,
-            last_probe=self.last_probe,
-            mismatch=JackMismatch(
-                state=state,
-                current_jack=None if shown is None else shown.current_jack,
-                wiring_date=None if shown is None else shown.wiring_date,
-                recorded_at=None if shown is None else shown.recorded_at,
-                saved=None if shown is None else found.saved,
-                note="; ".join(found.notes) or None,
-            ),
-        )
-
-    def _wall(self) -> float:
-        services = self.services
-        return services.wall() if services is not None else time.time()
-
-    def _mismatch_state(self, ctx: SequenceContext) -> jack_record.Mismatch:
-        """The mismatch record, loaded the first time it's needed, on the worker:
-        what loading it found to say goes in this call's notes."""
-        if self._mismatch is None:
-            services = self.services
-            state_dir = None if services is None else services.state_dir
-            self._mismatch = jack_record.load(
-                state_dir, self.unit, self._wall, type(self).current_jacks
-            )
-            for note in self._mismatch.notes:
-                ctx.note(note)
-        return self._mismatch
-
-    def _bench(self, ctx: SequenceContext) -> Bench:
-        recorded = self._mismatch_state(ctx).recorded(self.unit)
-        return Bench(ctx.unit.profile, self.unit.current_jack, mismatch=recorded)
-
-    def _record_mismatch(self, ctx: SequenceContext, probe: ProbeRecord) -> None:
-        services = self.services
-        state_dir = None if services is None else services.state_dir
-        self._mismatch = jack_record.save(state_dir, self.unit, probe.probed_at)
-        unit = self.unit.name
-        ctx.note(
-            f"{unit}'s current lead isn't in the 10 A jack the bench file declares"
-            f" ({probe.detail}): a wiring mismatch is recorded, so entering a current"
-            f" function goes through {unit}_current_path until the bench file's"
-            " current_jack or wiring_date is corrected"
-        )
-        for note in self._mismatch.notes:
-            ctx.note(note)
-
-    def _probe(self, ctx: SequenceContext) -> ProbeRecord:
-        """Probe the current jack (the DMM4020 profile only): in a primary DC or
-        AC current function with no range-fixing modifier on, send the range only
-        the 10 A jack allows (2 A), read RANGE1? back, read FUNC1? again, then put
-        back the range or autorange it had, reading it back. Confirmed 10 A:
-        accepted, read back and put back, in the function it started in.
-        A bare !> in that function with nothing else blocking the range means
-        the lead is in the mA jack or in neither. Only a declared 10 A jack
-        makes that a mismatch, which is recorded. Anything else is
-        inconclusive, saying what blocked it, and records nothing: an S key
-        may recall a setup even in remote, so a function that changed during the
-        probe makes its answer no proof.
-
-        A probe that raises is kept as inconclusive first, so no earlier proof
-        stands as the last probe. After a reply out of contract (read to its end:
-        the link is still in step) it puts the range back if its own range went
-        out, and is inconclusive; after ambiguous I/O nothing more is sent, and
-        the error goes on."""
-        seen = _ProbeSeen(when=self._wall())
-        try:
-            return self._probe_steps(ctx, seen)
-        except ContractViolation as e:
-            self._probe_done(ctx, seen, "inconclusive", f"a reply didn't fit ({e})")
-            restore = None
-            if seen.sent:
-                restore = self._restore_range(ctx, seen.auto == 1, seen.fixed)
-            detail = f"a reply didn't fit its contract ({e})"
-            if seen.sent:
-                detail += (
-                    f"; putting back {seen.put_back} failed: {restore}"
-                    if restore
-                    else f"; {seen.put_back} put back"
-                )
-            return self._probe_done(ctx, seen, "inconclusive", detail)
-        except BaseException as e:
-            self._probe_done(
-                ctx,
-                seen,
-                "inconclusive",
-                f"the probe failed ({type(e).__name__}: {e})"
-                + (
-                    f", after RANGE {PROBE_RANGE.get(seen.function or '')} went out"
-                    if seen.sent
-                    else ""
-                ),
-            )
-            raise
-
-    def _probe_steps(self, ctx: SequenceContext, seen: _ProbeSeen) -> ProbeRecord:
-        """The probe's steps (``_probe``), noting what it finds in ``seen``."""
-        unit = self.unit.name
-        if ctx.unit.profile != DMM4020_PROFILE:
-            return self._probe_done(
-                ctx, seen, "inconclusive", "the probe runs only on the DMM4020 profile"
-            )
-        function = seen.function = self._function(ctx, 1)
-        code = PROBE_RANGE.get(function or "")
-        if code is None:
-            return self._probe_done(
-                ctx,
-                seen,
-                "inconclusive",
-                f"the primary display reads {function or 'unknown'}, not DC or AC"
-                " current, where the probe runs",
-            )
-        modifiers = self._number(ctx, "modifier.query")
-        blocked = None
-        if modifiers is None:
-            blocked = "MOD? couldn't be read"
-        elif modifiers & REL:
-            blocked = "REL fixes the range: clear REL first"
-        elif modifiers & MINMAX:
-            blocked = "MIN MAX fixes the range: clear MIN MAX first"
-        if blocked is not None:
-            return self._probe_done(ctx, seen, "inconclusive", blocked)
-        seen.auto = self._number(ctx, "range.auto")
-        if seen.auto == 0:
-            seen.fixed = self._number(ctx, "range.query", {"n": 1})
-        if seen.auto not in (0, 1) or (seen.auto == 0 and seen.fixed is None):
-            return self._probe_done(
-                ctx, seen, "inconclusive", "the range in use couldn't be read"
-            )
-        sent = f"RANGE {code}"
-        try:
-            seen.sent = True
-            ctx.send("range.set", {"code": code})
-        except InstrumentRefused as refused:
-            seen.sent = False
-            bare = refused.prompt == "!>" and not refused.lines
-            if bare:
-                # The bench's answer sets *ESR? bit 4: the error read doesn't
-                # report it.
-                self._expected_bits |= EXECUTION_ERROR
-            moved = self._moved(ctx, function)
-            if bare and moved is None:
-                return self._probe_done(
-                    ctx,
-                    seen,
-                    "mismatch"
-                    if self.unit.current_jack == "10A"
-                    else "10A range refused",
-                    f"{sent} was refused (!>) in {function}: the lead is in the mA"
-                    " jack or in neither",
-                )
-            return self._probe_done(
-                ctx,
-                seen,
-                "inconclusive",
-                moved
-                or (
-                    f"{sent} answered {refused.prompt}"
-                    + (f" after {list(refused.lines)!r}" if refused.lines else "")
-                ),
-            )
-        read = self._number(ctx, "range.query", {"n": 1})
-        moved = self._moved(ctx, function)
-        restore = self._restore_range(ctx, seen.auto == 1, seen.fixed)
-        put_back = seen.put_back
-        failed = f"; putting back {put_back} failed: {restore}" if restore else ""
-        if moved is not None:
-            return self._probe_done(
-                ctx, seen, "inconclusive", f"{moved}, so {sent} proves nothing{failed}"
-            )
-        if read != code:
-            return self._probe_done(
-                ctx,
-                seen,
-                "inconclusive",
-                f"{sent} was accepted but RANGE1? read {read}{failed}",
-            )
-        if restore is not None:
-            return self._probe_done(
-                ctx,
-                seen,
-                "inconclusive",
-                f"{sent} was accepted, but putting back {put_back} failed"
-                f" ({restore}): {unit} may be left on range {code}",
-            )
-        return self._probe_done(
-            ctx,
-            seen,
-            "10A",
-            f"{sent} was accepted in {function}, and {put_back} put back",
-        )
-
-    def _moved(self, ctx: SequenceContext, function: str | None) -> str | None:
-        """None if the primary still reads ``function``, else what it reads."""
-        again = self._function(ctx, 1)
-        if again == function:
-            return None
-        return (
-            f"the primary display changed from {function} to {again or 'unknown'}"
-            " during the probe (an S key may recall a setup even in remote)"
-        )
-
-    def _probe_done(
-        self, ctx: SequenceContext, seen: _ProbeSeen, outcome: ProbeOutcome, detail: str
-    ) -> ProbeRecord:
-        """The probe's outcome, kept as the last probe; a confirmed mismatch on a
-        declared 10 A jack is recorded."""
-        probe = ProbeRecord(
-            outcome=outcome, function=seen.function, probed_at=seen.when, detail=detail
-        )
-        self.last_probe = probe
-        if outcome == "mismatch" and self.unit.current_jack == "10A":
-            self._record_mismatch(ctx, probe)
-        return probe
-
-    def _restore_range(
-        self, ctx: SequenceContext, autorange: bool, fixed: int | None
-    ) -> str | None:
-        """Put back autorange, or the fixed range, and read it back: None if it
-        held, else what went wrong."""
-        try:
-            if autorange:
-                ctx.send("range.auto")
-            else:
-                ctx.send("range.set", {"code": fixed})
-        except InstrumentRefused as refused:
-            return f"refused ({refused.prompt})"
-        auto = self._number(ctx, "range.auto")
-        if autorange:
-            return None if auto == 1 else f"AUTO? read {auto}"
-        read = self._number(ctx, "range.query", {"n": 1})
-        if auto == 0 and read == fixed:
-            return None
-        return f"AUTO? read {auto} and RANGE1? {read}"
-
-    # meter_configure
-
-    def configure_in(
-        self, ctx: SequenceContext, args: ConfigureArgs
-    ) -> ConfigureResult:
-        """meter_configure: every step judged by the effect table before anything
-        is sent, in the state it will run in (the displays read in this sequence,
-        carried forward by each earlier step); then each sent in order, with the
-        probes the table asks for, and read back before the next (``_run_step``); the
-        last by the one reading at the end, which every step is judged by again. A
-        step the table doesn't call CONFIGURE refuses the call with nothing sent,
-        naming meter_current_path."""
+    def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
+        """Every step is built before anything is sent, for the displays as read in this
+        sequence. Then each is sent in order and read back before the next
+        (``_run_step``), the last by the one reading at the end, which every step is
+        judged by again."""
         unit = self.unit.name
         with self.changing(ctx) as found:
             before = self._last_read
             assert before is not None  # by the comparison
             displays = _displays(before)
-            profile = ctx.unit.profile
-            try:
-                # A primary function change clears the modifiers before they apply.
-                modifiers = (
-                    0
-                    if args.function is not None
-                    and args.display == "primary"
-                    and args.function != displays.primary
-                    else before.modifiers
+            # A primary function change clears the modifiers before they apply.
+            modifiers = (
+                0
+                if args.function is not None
+                and args.display == "primary"
+                and args.function != displays.primary
+                else before.modifiers
+            )
+            steps = self._configure_steps(
+                ctx, args, displays, ctx.unit.profile, modifiers, before.db_ref
+            )
+            depends = [step.text for step in steps if step.moves_input]
+            if depends and not displays.known:
+                raise ToolError(
+                    "No requested settings were sent. A display's function couldn't be"
+                    f" read (primary {displays.primary or 'unknown'}, secondary"
+                    f" {displays.secondary or 'unknown'}), and {depends[0]} depends on"
+                    " both.",
+                    unit=unit,
+                    next_step=f"check {unit}_status and retry once both are known",
                 )
-                steps = self._configure_steps(
-                    ctx, args, displays, profile, modifiers, before.db_ref
-                )
-            except ToolError as refused:
-                if profile == FLUKE45_PROFILE and (
-                    displays.current or args.function in DC_AC_CURRENT | {"AACDC"}
-                ):
-                    _add_range_table(refused)
-                raise
-            if any(_rests_on_jack(step.op) for step in steps):
-                bench = self._bench(ctx)
-            else:
-                bench = Bench(profile, self.unit.current_jack, mismatch=True)
-            judgements = judge_steps([step.op for step in steps], displays, bench)
-            state = displays
-            for step, judged in zip(steps, judgements, strict=True):
-                self._refuse_unless_ordinary(step, judged, state, profile)
-                state = after(step.op, state)
-            planned = list(zip(steps, judgements, strict=True))
             sent: list[str] = []
-            probes: list[ProbeRecord] = []
             stopped = None
             state = displays
             with ctx.report_writes_on_error():
-                for step, judged in planned:
-                    expected = after(step.op, state)
-                    if "before" in judged.probe:
-                        probe = self._probe(ctx)
-                        probes.append(probe)
-                        if probe.outcome != "10A":
-                            raise ToolError(
-                                "Beamfind couldn't confirm the 10 A jack, so it"
-                                f" didn't send {step.text} ({probe.outcome}:"
-                                f" {probe.detail}).",
-                                unit=unit,
-                                next_step=(
-                                    "Check the wiring before approving the change"
-                                    f" with {unit}_current_path."
-                                ),
-                            )
-                    count = len(sent)
-                    probing = "after" in judged.probe
-                    check = probing or step is not steps[-1]
-                    stopped = self._run_step(ctx, step, sent, expected, check=check)
-                    # An entry the meter took is probed even if its read-back differs:
-                    # the circuit may be closed, and a mismatch must still be found.
-                    if len(sent) > count and probing:
-                        probe = self._probe(ctx)
-                        probes.append(probe)
-                        if probe.outcome != "10A":
-                            stopped = _joined(
-                                stopped,
-                                _entry_warning(unit, step, probe)
-                                + f" Use {unit}_current_path if approval is needed.",
-                            )
+                for step in steps:
+                    last = step is steps[-1]
+                    stopped = self._run_step(ctx, step, sent, state, check=not last)
                     if stopped is not None:
                         break
-                    state = expected
+                    state = step.after(state)
                 # The read-back too: a failure in it still says what was sent.
                 after_read = self._read_back(ctx)
             if stopped is None and sent:
                 stopped = _not_in_effect(
                     steps, state, _answers(after_read), _displays(after_read)
                 )
-        notes = _found_notes(unit, found)
+        notes = [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
         if stopped is not None:
             notes.append(
                 f"{unit}_configure stopped: {stopped}"
                 f" (requested settings accepted: {sent or 'none'})"
             )
         return ConfigureResult(
-            before=before,
-            after=after_read,
-            sent=sent,
-            probes=probes,
-            stopped=stopped,
-            notes=notes,
+            before=before, after=after_read, sent=sent, stopped=stopped, notes=notes
         )
-
-    def _refuse_unless_ordinary(
-        self, step: _Step, judged: Judgement, state: Displays, profile: str | None
-    ) -> None:
-        """Refuse, with nothing sent, a step the table doesn't call CONFIGURE (one
-        resting on a probe counts as CONFIGURE until the probe runs)."""
-        if judged.effect is Effect.CONFIGURE:
-            return
-        unit = self.unit.name
-        if judged.effect is Effect.FORBIDDEN:
-            raise ToolError(
-                f"{step.text} is refused on every route: trigger types 4 and 5 listen"
-                " on the rear trigger input, which nothing here drives. No requested"
-                " setting was sent",
-                unit=unit,
-                next_step="use trigger type 1, 2 or 3",
-            )
-        if judged.unread:
-            raise ToolError(
-                "No requested settings were sent. Beamfind couldn't check how"
-                f" {step.text} would affect the current path because a display"
-                f" function couldn't be read (primary {state.primary or 'unknown'},"
-                f" secondary {state.secondary or 'unknown'})."
-                + (f" {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""),
-                unit=unit,
-                next_step=(
-                    f"Check {unit}_status and retry once both functions are known."
-                    f" Use {unit}_current_path for changes that need approval."
-                ),
-            )
-        why = "; ".join(judged.rows) or "no ordinary case covers it"
-        unmet = "; ".join(f"not met: {jack_condition(c)}" for c in judged.unmet)
-        what = (
-            f"{step.text} would change {unit}'s current path ({why}"
-            + (f"; {unmet}" if unmet else "")
-            + "), so no requested setting was sent"
-        )
-        next_step = f"use {unit}_current_path, which asks the user"
-        if (
-            profile == FLUKE45_PROFILE
-            and isinstance(step.op, RangeOp)
-            and step.op.op in NO_MARKED_ROUTE
-            and state.current
-        ):
-            # meter_current_path can't send it either: only the panel, or
-            # leaving current first, does it.
-            next_step = (
-                f"On the Fluke 45 profile, Beamfind can't send {step.text.split()[0]}"
-                " while either display measures current. Use the meter's panel or"
-                f" leave current measurement with {unit}_current_path first."
-            )
-        if profile == FLUKE45_PROFILE:
-            what += f". {RANGE_TABLE_SENTENCE}"
-        raise ToolError(what, unit=unit, next_step=next_step)
 
     def _run_step(
         self,
         ctx: SequenceContext,
         step: _Step,
         sent: list[str],
-        expected: Displays,
+        state: Displays,
         *,
         check: bool,
     ) -> str | None:
-        """Send one step and, with ``check``, read it back: its own setting, and both
-        displays, which the next step was judged by (an S key may recall a setup even
-        in remote). None if it did what it was expected to, else why the call stops.
-        The last step needs no check of its own, unless a probe follows it: the
-        call's one reading at the end comes right after it."""
+        """Send one step from ``state`` and, with ``check``, read it back: its own
+        setting, and both displays, which the next step was built for (an S key may
+        recall a setup even in remote). None if it did what it was expected to, else why
+        the call stops. The last step needs no check of its own: the call's one reading
+        at the end comes right after it."""
+        expected = step.after(state)
+        current = step.moves_input and bool(state.current or expected.current)
         try:
-            ctx.send(step.entry, step.args)
+            with self.noting_current(ctx, current):
+                ctx.send(step.entry, step.args)
         except InstrumentRefused as refused:
             if refused.prompt == "!>" and not refused.lines:
                 self._expected_bits |= EXECUTION_ERROR
             return f"{self.unit.name} refused {step.text} ({refused.prompt})"
         sent.append(step.text)
-        if isinstance(step.op, Wires):
-            self.wire_mode_as_sent = step.op.wires
+        if step.entry == "function.wires":
+            self.wire_mode_as_sent = step.args["n"]
         if not check:
             return None
         answers = {query: self._answer(ctx, query) for query in step.reads}
-        read = Displays(
-            self._known(self._function(ctx, 1)), self._known(self._function(ctx, 2))
-        )
+        read = Displays(self._function(ctx, 1), self._function(ctx, 2))
         return _not_in_effect([step], expected, answers, read)
 
     def _answer(self, ctx: SequenceContext, query: str) -> int | str | None:
@@ -1960,11 +1667,11 @@ class Fluke45Family(CurrentPathMeter):
 
     def _step(
         self,
-        op: Operation,
         entry: str,
         args: dict | None,
         reads: _Reads | None,
         profile: str | None,
+        shows: tuple[Display, str] | None = None,
     ) -> _Step:
         """A step, refused with nothing sent if the meter's profile lacks its
         command (the catalog's on_<profile> predicates) or its value."""
@@ -2002,34 +1709,27 @@ class Fluke45Family(CurrentPathMeter):
                 f" {form.refuse_when[HOLD_BEYOND_PROFILE]}",
                 unit=unit,
             )
-        return _Step(op, entry, args, render(form, args or {}), reads or {})
+        text = render(form, args or {})
+        moves = form.wire.split("{")[0] not in LEAVES_INPUT
+        return _Step(entry, args, text, reads or {}, moves, shows)
 
-    def _function_step(self, display: str, function: str, profile: str | None) -> _Step:
+    def _function_step(
+        self, display: Display, function: str, profile: str | None
+    ) -> _Step:
+        """A function on a display, or ``OFF`` on the secondary."""
         if display == "primary":
-            return self._step(
-                Function("primary", function),
-                f"function.{function.lower()}",
-                None,
-                None,  # the displays cover it
-                profile,
-            )
-        if function == OFF:
-            entry = "secondary.clear"
+            entry, args = f"function.{function.lower()}", None
         else:
-            entry = f"secondary.{function.lower()}"
+            name = "clear" if function == OFF else function.lower()
+            entry, args = f"secondary.{name}", {"d": 2}
             if entry not in {e.id for e in self._catalog().entries}:
                 raise ToolError(
                     f"{self.unit.name}'s secondary display can't show {function};"
                     " no requested setting was sent",
                     unit=self.unit.name,
                 )
-        return self._step(
-            Function("secondary", function),
-            entry,
-            {"d": 2},
-            None,  # the displays cover it
-            profile,
-        )
+        # The displays' own read-back covers it.
+        return self._step(entry, args, None, profile, shows=(display, function))
 
     def _configure_steps(
         self,
@@ -2047,7 +1747,7 @@ class Fluke45Family(CurrentPathMeter):
         function change will clear them)."""
         unit = self.unit.name
         steps: list[_Step] = []
-        wanted: tuple[str, str] | None = None
+        wanted: tuple[Display, str] | None = None
         if args.function is not None:
             wanted = (args.display, args.function)
         elif args.clear_secondary:
@@ -2063,16 +1763,13 @@ class Fluke45Family(CurrentPathMeter):
                 steps.append(self._function_step(display, function, profile))
         step = functools.partial(self._step, profile=profile)
         if args.wires is not None:
-            steps.append(
-                step(Wires(args.wires), "function.wires", {"n": args.wires}, None)
-            )
+            steps.append(step("function.wires", {"n": args.wires}, None))
         # DBCLR also clears REL and MIN MAX (p. 4-19), which can restore autorange:
         # it goes before the range step, so nothing it resets is set earlier.
         clear, enter = self._db_switch(args, modifiers, db_ref)
         if clear:
             steps.append(
                 step(
-                    RangeOp("DBCLR"),
                     "modifier.dbclr",
                     None,
                     {"MOD?": (DB | DBPOWER | FIXES_RANGE, 0)},
@@ -2081,20 +1778,18 @@ class Fluke45Family(CurrentPathMeter):
         if args.range is not None:
             steps.append(
                 step(
-                    RangeOp("RANGE"),
                     "range.set",
                     {"code": args.range},
                     {"AUTO?": 0, "RANGE1?": args.range},
                 )
             )
         elif args.autorange is True:
-            steps.append(step(RangeOp("AUTO"), "range.auto", None, {"AUTO?": 1}))
+            steps.append(step("range.auto", None, {"AUTO?": 1}))
         elif args.autorange is False:
-            steps.append(step(RangeOp("FIXED"), "range.fixed", None, {"AUTO?": 0}))
+            steps.append(step("range.fixed", None, {"AUTO?": 0}))
         if args.rate is not None:
             steps.append(
                 step(
-                    Rate(args.rate),
                     "rate",
                     {"speed": args.rate},
                     {"RATE?": args.rate},
@@ -2105,23 +1800,17 @@ class Fluke45Family(CurrentPathMeter):
         if args.compare_high is not None:
             steps.append(
                 step(
-                    Neutral("COMPHI"),
                     "compare.high",
                     {"value": args.compare_high},
                     None,
                 )
             )
         if args.compare_low is not None:
-            steps.append(
-                step(
-                    Neutral("COMPLO"), "compare.low", {"value": args.compare_low}, None
-                )
-            )
+            steps.append(step("compare.low", {"value": args.compare_low}, None))
         if args.compare is not None:
             entry = "compare" if args.compare else "compare.clear"
             steps.append(
                 step(
-                    Neutral(entry),
                     entry,
                     None,
                     {"MOD?": (COMP, COMP if args.compare else 0)},
@@ -2130,7 +1819,6 @@ class Fluke45Family(CurrentPathMeter):
         if args.hold_threshold is not None:
             steps.append(
                 step(
-                    Neutral("HOLDTHRESH"),
                     "modifier.holdthresh",
                     {"threshold": args.hold_threshold},
                     {"HOLDTHRESH?": args.hold_threshold},
@@ -2140,7 +1828,6 @@ class Fluke45Family(CurrentPathMeter):
             entry = "modifier.hold" if args.hold else "modifier.holdclr"
             steps.append(
                 step(
-                    Neutral(entry),
                     entry,
                     None,
                     {"MOD?": (HOLD, HOLD if args.hold else 0)},
@@ -2149,41 +1836,36 @@ class Fluke45Family(CurrentPathMeter):
         if args.db_ref is not None:
             steps.append(
                 step(
-                    Neutral("DBREF"),
                     "modifier.dbref",
                     {"code": args.db_ref},
                     {"DBREF?": args.db_ref},
                 )
             )
         if enter is not None:
-            op, entry, bit = enter
-            steps.append(step(RangeOp(op), entry, None, {"MOD?": (DB | DBPOWER, bit)}))
+            _, entry, bit = enter
+            steps.append(step(entry, None, {"MOD?": (DB | DBPOWER, bit)}))
         if args.rel_base is not None:
             steps.append(
                 step(
-                    RangeOp("RELSET"),
                     "modifier.relset",
                     {"base": args.rel_base},
                     {"MOD?": (REL, REL)},
                 )
             )
         elif args.rel is not None:
-            op, entry = (
-                ("REL", "modifier.rel") if args.rel else ("RELCLR", "modifier.relclr")
-            )
-            steps.append(
-                step(RangeOp(op), entry, None, {"MOD?": (REL, REL if args.rel else 0)})
-            )
+            entry = "modifier.rel" if args.rel else "modifier.relclr"
+            steps.append(step(entry, None, {"MOD?": (REL, REL if args.rel else 0)}))
         if args.minmax is not None:
-            op, entry, bits = {
-                "min": ("MIN", "modifier.min", MIN),
-                "max": ("MAX", "modifier.max", MAX),
-                "both": ("MNMX", "modifier.mnmx", MINMAX),
-                "off": ("MMCLR", "modifier.mmclr", 0),
+            entry, bits = {
+                "min": ("modifier.min", MIN),
+                "max": ("modifier.max", MAX),
+                "both": ("modifier.mnmx", MINMAX),
+                "off": ("modifier.mmclr", 0),
             }[args.minmax]
-            steps.append(step(RangeOp(op), entry, None, {"MOD?": (MINMAX, bits)}))
+            steps.append(step(entry, None, {"MOD?": (MINMAX, bits)}))
         if args.trigger is not None:
-            steps.append(self._trigger_step(args.trigger, profile))
+            wants = {"TRIGGER?": args.trigger}
+            steps.append(step("trigger", {"type": args.trigger}, wants))
         return steps
 
     def _db_switch(
@@ -2246,224 +1928,65 @@ class Fluke45Family(CurrentPathMeter):
             )
         return True, enter
 
-    def _trigger_step(self, trigger: int, profile: str | None) -> _Step:
-        """The trigger type's step. Types 4 and 5 never render (the catalog takes 1
-        to 3): the table refuses them, with nothing sent."""
-        if trigger not in TRIGGER_TYPES:
-            return _Step(
-                Trigger(trigger),
-                "trigger",
-                {"type": trigger},
-                f"TRIGGER {trigger}",
-                {},
-            )
-        return self._step(
-            Trigger(trigger),
-            "trigger",
-            {"type": trigger},
-            {"TRIGGER?": trigger},
-            profile,
+    # The tools
+
+    @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
+        """Read the meter's settings and show the last reading if Beamfind has one.
+        This takes no new measurement and does not put the meter in remote.
+        read_at records when Beamfind received the reply. For no_data, it
+        marks when the read attempt ended or Beamfind skipped the sample.
+        Check the declared jack against the wiring. jack.seen is where a past
+        reading in current had the lead, which can have moved since.
+        Wire mode is the last setting Beamfind sent.
+        Null means unknown or unavailable."""
+        return await self._passive(call, "status", self._status)
+
+    @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
+    async def read(self, call: CallContext, args: ReadArgs) -> MeterReadResult:
+        """Request one or more readings from the meter, current included.
+        "fresh" requests a new measurement. "latest" returns the displayed value,
+        which can be arbitrarily old in trigger types 2 to 5. Touch Hold and
+        MIN MAX can return old values even with "fresh". Check may_be_arbitrarily_old.
+        read_at records when Beamfind received the reply. For no_data, it
+        marks when the read attempt ended or Beamfind skipped the sample.
+        "settled" looks for three primary readings within three counts on one
+        range. In "burst" mode, count sets the number of fresh samples.
+        Statistics are reported by display.
+        Both modes use timeout_s within a 60-second call.
+        In current, a note says if the lead isn't in the jack that the bench file
+        names. The number may then be 0 for want of a lead. jack says what the range
+        showed: "not checked" in a fixed range, in AC+DC current and on a Fluke 45.
+        Check partial and reason before using the results.
+        Reading takes no remote control and changes no measurement settings."""
+        return await self._passive(
+            call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
 
-    # meter_current_path
-
-    def current_path_in(
-        self, ctx: SequenceContext, args: CurrentPathArgs
-    ) -> CurrentPathResult:
-        """meter_current_path: identity and the power-on bit, the comparison, then
-        the expected displays and every argument checked against reads made in
-        this sequence and the bench file; then the commit, which journals the
-        intent; then the change, read back, and after an entry to DC or AC current
-        on a declared 10 A jack, the probe. Nothing it asks for is sent before the
-        commit, and no probe runs before it."""
-        unit = self.unit.name
-        try:
-            with self.changing(ctx) as found:
-                profile = ctx.unit.profile
-                tail = f" {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""
-                before = self._last_read
-                assert before is not None  # by the comparison
-                displays = _displays(before)
-                expect = Displays(args.expect.primary, args.expect.secondary)
-                if expect != displays:
-                    raise ToolError(
-                        f"{unit}_current_path wasn't sent: expect says primary"
-                        f" {expect.primary}, secondary {expect.secondary}, but {unit}"
-                        f" reads primary {displays.primary or 'unknown'}, secondary"
-                        f" {displays.secondary or 'unknown'}.{tail}",
-                        unit=unit,
-                        next_step="check the meter's state, then call again with expect as read",
-                    )
-                steps = self._current_path_steps(args, displays, profile)
-                final = displays
-                for step in steps:
-                    final = after(step.op, final)
-                path = reckon_path(displays, final, [step.op for step in steps])
-                if path is None:
-                    raise ToolError(
-                        f"{unit}_current_path wasn't sent: this change leaves the"
-                        f" meter's current path untouched.{tail}",
-                        unit=unit,
-                        next_step=f"use {unit}_configure, which needs no approval",
-                    )
-                recorded = self._mismatch_state(ctx).recorded(self.unit)
-                wrong = []
-                if args.current_path != path:
-                    wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
-                if args.jack != self.unit.current_jack:
-                    wrong.append(
-                        f"jack is {self.unit.current_jack!r} (the bench file's"
-                        f" current_jack), not {args.jack!r}"
-                    )
-                if args.wiring_mismatch != recorded:
-                    wrong.append(
-                        f"wiring_mismatch is {str(recorded).lower()}, not"
-                        f" {str(args.wiring_mismatch).lower()}"
-                    )
-                if args.profile != profile:
-                    wrong.append(f"profile is {profile!r}, not {args.profile!r}")
-                if wrong:
-                    raise ToolError(
-                        f"{unit}_current_path wasn't sent: {'; '.join(wrong)}.{tail}",
-                        unit=unit,
-                        next_step="call again with the right values, if the change is still wanted",
-                    )
-                texts = [step.text for step in steps]
-                op_id = ctx.commit(
-                    Effect.ENERGIZE,
-                    {
-                        "sends": texts,
-                        "current_path": path,
-                        "displays": {
-                            "primary": displays.primary,
-                            "secondary": displays.secondary,
-                        },
-                        "jack": self.unit.current_jack,
-                        "wiring_mismatch": recorded,
-                        "profile": profile,
-                    },
-                    values={},
-                )
-                with ctx.report_writes_on_error():
-                    sent: list[str] = []
-                    stopped = None
-                    probe = None
-                    state = displays
-                    for step in steps:
-                        count = len(sent)
-                        # An entry to DC or AC current, where the probe can run.
-                        probing = (
-                            isinstance(step.op, Function)
-                            and step.op.display == "primary"
-                            and step.op.function in DC_AC_CURRENT
-                            and state.primary != step.op.function
-                            and self.unit.current_jack == "10A"
-                            and profile == DMM4020_PROFILE
-                        )
-                        state = after(step.op, state)
-                        check = probing or step is not steps[-1]
-                        stopped = self._run_step(ctx, step, sent, state, check=check)
-                        # An entry the meter took is probed even if its read-back differs.
-                        if len(sent) > count and probing:
-                            probe = self._probe(ctx)
-                            if probe.outcome == "mismatch" and recorded:
-                                # The approval said a mismatch was recorded: the probe
-                                # confirms it (recorded again), and the call goes on.
-                                ctx.note(
-                                    f"the probe after {step.text} confirmed the wiring"
-                                    " mismatch this call was approved with, so it went"
-                                    " on"
-                                )
-                            elif probe.outcome != "10A":
-                                stopped = _joined(
-                                    stopped,
-                                    _entry_warning(unit, step, probe),
-                                )
-                        if stopped is not None:
-                            break
-                    # The read-back too: a failure in it still says what was sent.
-                    after_read = self._read_back(ctx)
-                    if stopped is None:
-                        stopped = _not_in_effect(
-                            steps, state, _answers(after_read), _displays(after_read)
-                        )
-                    if stopped is not None:
-                        ctx.set_outcome(
-                            "unknown" if sent else "failed",
-                            {"stopped": stopped, "sent": sent},
-                        )
-        except ToolError as refused:
-            # On the Fluke 45 profile every refusal says where range names come
-            # from, those of the call's start (a power-up, a takeover) too.
-            if ctx.unit.profile == FLUKE45_PROFILE:
-                _add_range_table(refused)
-            raise
-        notes = _found_notes(unit, found)
-        if stopped is not None:
-            notes.append(
-                f"{unit}_current_path stopped: {stopped}"
-                f" (requested settings accepted: {sent or 'none'})"
-            )
-        if tail:
-            notes.append(tail.strip())
-        return CurrentPathResult(
-            before=before,
-            after=after_read,
-            current_path=path,
-            sent=sent,
-            probe=probe,
-            op_id=op_id,
-            stopped=stopped,
-            notes=notes,
+    @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
+    async def configure(
+        self, call: CallContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """Ask the meter to change its settings, which can start or stop current measurement.
+        Check the wiring first. Resistance, continuity and diode tests pass
+        current through the circuit. Choose at most one function on one display or
+        clear_secondary. A primary function change clears the secondary.
+        Next come wires for resistance, then DBCLR if you set db to off or
+        switch between dB and dB power. DBCLR also clears REL and MIN MAX
+        and can restore autorange. Then come range or autorange, rate, the
+        remaining modifiers and trigger (type 1, 2 or 3).
+        Current is ADC, AAC or AACDC. A change into, within or out of it can open
+        the circuit in the current jack, for a moment or for good, and the result
+        says so. A lead in a current jack shorts what it touches, so have the user
+        take it out before the leads go across a voltage. On a DMM4020 the mA jack
+        takes 200 mA and the 10 A jack 10 A, and only the ranges of the jack with
+        the lead can be set. On a Fluke 45 the mA jack takes 100 mA, and a fixed
+        range picks the jack: only 3 is the 10 A one. A DMM4020 in its Fluke 45
+        mode has DC ranges 1 and 2 on the mA jack, 3 and 4 on the 10 A jack.
+        Check sent, stopped and the settings read back before continuing."""
+        return await self._submit(
+            call, "configure", lambda ctx: self._configure(ctx, args)
         )
-
-    def _current_path_steps(
-        self, args: CurrentPathArgs, displays: Displays, profile: str | None
-    ) -> list[_Step]:
-        """The call's steps, in meter_configure's order: a function change (left
-        out when the display already has it) or a clear, then range or autorange,
-        then rate."""
-        steps: list[_Step] = []
-        if args.function is not None:
-            if getattr(displays, args.display) != args.function:
-                steps.append(self._function_step(args.display, args.function, profile))
-        elif args.clear == "secondary":
-            if displays.secondary != OFF:
-                steps.append(self._function_step("secondary", OFF, profile))
-        elif args.clear is not None:
-            op, entry, mask = {
-                "rel": ("RELCLR", "modifier.relclr", REL),
-                "minmax": ("MMCLR", "modifier.mmclr", MINMAX),
-                "db": ("DBCLR", "modifier.dbclr", DB | DBPOWER | FIXES_RANGE),
-            }[args.clear]
-            steps.append(
-                self._step(RangeOp(op), entry, None, {"MOD?": (mask, 0)}, profile)
-            )
-        if args.range is not None:
-            steps.append(
-                self._step(
-                    RangeOp("RANGE"),
-                    "range.set",
-                    {"code": args.range},
-                    {"AUTO?": 0, "RANGE1?": args.range},
-                    profile,
-                )
-            )
-        elif args.autorange:
-            steps.append(
-                self._step(RangeOp("AUTO"), "range.auto", None, {"AUTO?": 1}, profile)
-            )
-        if args.rate is not None:
-            steps.append(
-                self._step(
-                    Rate(args.rate),
-                    "rate",
-                    {"speed": args.rate},
-                    {"RATE?": args.rate},
-                    profile,
-                )
-            )
-        return steps
 
 
 def _real(text: str | None) -> float | None:
@@ -2702,7 +2225,7 @@ def _resolution(
             return 0.01 if function == "CONT" else 0.0001
         table, shift = _DMM_S, 0 if rate == "S" else 1
     elif profile == FLUKE45_PROFILE:
-        if identity.firmware == "2.5 D2.0" and function in DC_AC_CURRENT:
+        if identity.firmware == "2.5 D2.0" and function in CURRENT:
             if rate != "S":
                 return None
             table, shift = _EMULATED_CURRENT_S, 0
@@ -2717,7 +2240,7 @@ def _resolution(
     return 10.0 ** (counts[code - 1] + shift)
 
 
-# --- The current path's helpers ----------------------------------------------------
+# --- The steps of a settings call and its displays ---------------------------------
 
 # What questions answer once a step is in effect: a value, or MOD?'s mask and bits.
 type _Reads = dict[str, int | str | tuple[int, int]]
@@ -2735,42 +2258,51 @@ _ASKED_BY = {
 
 
 @dataclass(frozen=True)
-class _Step:
-    """One step of a settings call: the table's operation, the catalog entry and
-    arguments that send it, its text as sent, and what reads back once it is in
-    effect (nothing where the meter can't read the setting back)."""
+class Displays:
+    """Each display's function as read in this sequence: a mnemonic, ``OFF`` for a
+    secondary read as off, or None when it wasn't read (unknown)."""
 
-    op: Operation
+    primary: str | None
+    secondary: str | None
+
+    @property
+    def known(self) -> bool:
+        return self.primary in FUNCTIONS and self.secondary in FUNCTIONS | {OFF}
+
+    @property
+    def current(self) -> bool:
+        """Whether either is in a current function."""
+        return self.primary in CURRENT or self.secondary in CURRENT
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One step of a settings call: the catalog entry and arguments that send it, its
+    text as sent, what reads back once it is in effect (nothing where the meter can't
+    read the setting back), whether it is one that ``LEAVES_INPUT`` doesn't have, and
+    the function it puts on a display."""
+
     entry: str
     args: dict | None
     text: str
     reads: _Reads
+    moves_input: bool
+    shows: tuple[Display, str] | None = None
 
-
-@dataclass
-class _ProbeSeen:
-    """What a probe has found so far: when it began, the function it runs in, the
-    range it found (autorange, or the fixed range), and whether its own range
-    command went out."""
-
-    when: float
-    function: str | None = None
-    auto: int | None = None
-    fixed: int | None = None
-    sent: bool = False
-
-    @property
-    def put_back(self) -> str:
-        return "autorange" if self.auto == 1 else f"range {self.fixed}"
+    def after(self, before: Displays) -> Displays:
+        """The displays as it is expected to leave them. A function on the primary
+        turns the secondary off."""
+        if self.shows is None:
+            return before
+        display, function = self.shows
+        if display == "primary":
+            return Displays(function, OFF)
+        return Displays(before.primary, function)
 
 
 @functools.cache
 def _family_catalog(path) -> Catalog:
     return load_catalog(path)
-
-
-def jack_condition(condition: str) -> str:
-    return CONDITIONS.get(condition, condition)
 
 
 def _answers(read: MeterConfiguration) -> dict[str, int | str | None]:
@@ -2827,30 +2359,6 @@ def _not_in_effect(
     return "; ".join(reversed(found)) or None
 
 
-def _add_range_table(error: ToolError) -> None:
-    """Put the Fluke 45 range-table sentence on a refusal that lacks it."""
-    if RANGE_TABLE_SENTENCE not in error.what:
-        error.what = f"{error.what.rstrip('.')}. {RANGE_TABLE_SENTENCE}"
-        error.args = (error.what,)
-
-
-def _entry_warning(unit: str, step: _Step, probe: ProbeRecord) -> str:
-    return (
-        f"The meter accepted {step.text} before the jack check failed."
-        " The circuit may already be closed. No further settings were sent."
-        f" Check the wiring and {unit}_status. The probe couldn't confirm"
-        f" the 10 A jack ({probe.outcome}: {probe.detail})."
-    )
-
-
-def _joined(first: str | None, then: str) -> str:
-    return then if first is None else f"{first}. {then}"
-
-
-def _found_notes(unit: str, found: list[str]) -> list[str]:
-    return [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
-
-
 def _displays(config: MeterConfiguration) -> Displays:
     """Each display's function in a configuration read now: a mnemonic, OFF for a
     secondary read as off, or None (unknown)."""
@@ -2862,30 +2370,3 @@ def _displays(config: MeterConfiguration) -> Displays:
     else:
         secondary = None
     return Displays(primary if primary in FUNCTIONS else None, secondary)
-
-
-def _rests_on_jack(op: Operation) -> bool:
-    """Whether the table's judgement of ``op`` may need the mismatch record: an
-    operation that can enter a current function."""
-    return isinstance(op, Function) and op.function in DC_AC_CURRENT
-
-
-def _direct_operation(parsed: ParsedCommand) -> Operation:
-    """The table's operation for a direct set form."""
-    wire, args = parsed.form.wire, parsed.args
-    name = wire.split("{")[0]
-    if wire == "CLR{d}":
-        return Function("secondary", OFF)
-    if wire.endswith("{d}") and name in FUNCTIONS:
-        return Function("secondary", name)
-    if wire in FUNCTIONS:
-        return Function("primary", wire)
-    if wire == "WIRE{n}":
-        return Wires(int(args.get("n", 0)))
-    if wire in RANGE_AFFECTING:
-        return RangeOp(wire)
-    if wire == "RATE":
-        return Rate(str(args.get("speed")))
-    if wire == "TRIGGER":
-        return Trigger(int(args.get("type", 0)))
-    return Neutral(wire)

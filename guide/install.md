@@ -189,7 +189,7 @@ Claude Code would otherwise ask before every Beamfind call. On the lab machine, 
 **Review what these can do before you allow them.** They're ordinary settings, but they can act on a live circuit:
 
 - **`afg_configure` and `afg_trigger`:** [live generator changes](generator.md#using-the-generator).
-- **`meter_configure` and `command_set`:** the [meter's effects](meter.md#using-the-meter), such as passing current through the circuit.
+- **`meter_configure` and `command_set`:** the [meter's effects](meter.md#measure-current), such as passing current through the circuit or opening it.
 - **`load_configure`:** [what a load's approval allows](load.md#what-a-loads-approval-allows).
 - **`switch_select` and `switch_open_all`:** they [move relays](hp3488a.md#read-this-first), whatever is wired to them.
 
@@ -251,7 +251,7 @@ Without the first line systemd may still refuse every start. **If no newer one i
 | `~/.config/systemd/user/beamfind.socket`, `beamfind.service` | The user units |
 | `~/.config/beamfind/bench.toml` | The bench file |
 | `~/.config/beamfind/instruments/` | Drop-in drivers, if any |
-| `~/.local/state/beamfind/` | The journal, audit log, leases, limits record, meter mismatch records and bench-file history |
+| `~/.local/state/beamfind/` | The journal, audit log, leases, limits record and bench-file history |
 | `$XDG_RUNTIME_DIR/beamfind/mcp.sock` | The socket |
 | `/etc/udev/rules.d/70-beamfind-<account>.rules` | The udev rule for your account, or `70-beamfind.rules` for a group. You install it with `sudo`. `beamfind udev-rule` writes it first, beside `current` |
 

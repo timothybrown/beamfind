@@ -451,17 +451,15 @@ class Keithley2000(NoCurrentMeter):
             )
         return match[1]
 
-    def read_sample(
-        self, ctx: SequenceContext, *args: Any
-    ) -> tuple[list[Reading], Any]:
+    def read_sample(self, ctx: SequenceContext, *args: Any) -> list[Reading]:
         """It goes on measuring, so an automatic range may have moved behind the reading.
         Then nobody knows the reading's own."""
         before = self._seen
-        [reading], kept = super().read_sample(ctx, *args)
+        [reading] = super().read_sample(ctx, *args)
         if before and self._seen and before.range != self._seen.range:
             unknown = dict.fromkeys(("range", "range_code", "resolution"))
             reading = reading.model_copy(update=unknown)
-        return [reading], kept
+        return [reading]
 
     # The scanner card
 

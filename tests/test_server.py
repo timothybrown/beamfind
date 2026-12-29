@@ -499,8 +499,8 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
     DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
     destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
-    command_search). Every shipped driver's tools too: a meter lists four
-    tools, with only the current path marked."""
+    command_search). Every shipped driver's tools too: a meter lists three
+    tools, none of them marked."""
     tools = await _listed_by_effect(app, mode)
     meter = App(
         BenchConfig(units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path)
@@ -508,7 +508,6 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     on_meter = await _listed_by_effect(meter, mode)
     assert {n for n in on_meter if n.startswith("meter_")} == {
         "meter_configure",
-        "meter_current_path",
         "meter_read",
         "meter_status",
     }
@@ -519,7 +518,6 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
         "bench_identify_port",
         "bench_reclaim",
         "command_live",
-        "meter_current_path",
     }
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
@@ -547,7 +545,6 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in all_tools.items() if (t.meta or {}).get(REQUIRES)} == {
         n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)
     } | {
-        "meter_current_path",
         "afg_arb_save",
         "afg_limits_raise",
         "afg_output_on",
@@ -762,7 +759,7 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert Fluke45Family in every
     meter = Fluke45Family.instructions_paragraph.strip()
     assert 0 < len(meter) <= INSTRUCTIONS_PARAGRAPH_LIMIT
-    assert "bench_safe" in meter and "current_path" in meter
+    assert "bench_safe" in meter and "can open it" in meter
     assert instructions_for(every).count(meter) == 1
     assert TekAFGFamily in every
     generator = TekAFGFamily.instructions_paragraph.strip()
@@ -1036,7 +1033,6 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
         "meter_read",
         "meter_status",
     }
-    assert specs["meter_current_path"].marked
     assert {n for n in unmarked if n.startswith("afg_")} == {
         "afg_arb_load",
         "afg_configure",
@@ -1205,17 +1201,8 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             ),
             "meter_status": await c.call_tool("meter_status"),
             "meter_read": await c.call_tool("meter_read"),
-            "meter_configure": await c.call_tool("meter_configure", {"rate": "M"}),
-            "meter_current_path": await c.call_tool(
-                "meter_current_path",
-                {
-                    "function": "ADC",
-                    "expect": {"primary": "VDC", "secondary": "off"},
-                    "current_path": "enters",
-                    "jack": "none",
-                    "wiring_mismatch": False,
-                    "profile": "dmm4020",
-                },
+            "meter_configure": await c.call_tool(
+                "meter_configure", {"function": "ADC"}
             ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
@@ -1352,10 +1339,10 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     for name, result in results.items():
         assert not result.is_error, (name, text(result))
         jsonschema.validate(result.structured_content, tools[name].output_schema)
-    for name in ("meter_status", "meter_read", "meter_configure", "meter_current_path"):
+    for name in ("meter_status", "meter_read", "meter_configure"):
         assert "meter" in text(results[name]).lower()
         assert not re.search(r"\bunit\b", text(results[name]), re.IGNORECASE)
-    assert results["meter_current_path"].structured_content["sent"] == ["ADC"]
+    assert results["meter_configure"].structured_content["sent"] == ["ADC"]
     # The search result carries effect names ("ENERGIZE"), which the schema allows.
     effects = {
         form["effect"]

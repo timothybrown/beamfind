@@ -75,10 +75,9 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter.adapter import StatusResult, adapter_status
-from beamfind.meter.driver import MeterDriver
+from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
-    MeterConfiguration,
     MeterModelRow,
     ReadArgs,
     Reading,
@@ -326,7 +325,7 @@ class DvmStatus(StatusResult):
     terminals_read_at: float | None
 
 
-class HP3456A(MeterDriver):
+class HP3456A(Multimeter):
     model = "hp3456a"
     models = (
         MeterModelRow(
@@ -436,11 +435,10 @@ class HP3456A(MeterDriver):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         for _ in range(max(self._to_drop, 0 if latest else 1) if index == 1 else 0):
             self._drop_one(ctx)  # it may have waited for any time
         value = self._hear(ctx, index)
@@ -456,7 +454,7 @@ class HP3456A(MeterDriver):
             may_be_arbitrarily_old=latest,
             sample_index=index,
         )
-        return [reading], before
+        return [reading]
 
     # Readings that Beamfind orders (see the module docstring)
 
@@ -508,11 +506,10 @@ class HP3456A(MeterDriver):
         self,
         args: MeasureArgs,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         """One reading in ``args``' settings, in place of ``read_sample``."""
         function, unit, ranges = _FUNCTIONS[args.function]
         chosen = "R1" if args.range == "auto" else ranges[args.range]
@@ -566,7 +563,7 @@ class HP3456A(MeterDriver):
             may_be_arbitrarily_old=False,
             sample_index=index,
         )
-        return [reading], before
+        return [reading]
 
     def _ask_terminals(
         self, ctx: SequenceContext, wall: Callable[[], float]

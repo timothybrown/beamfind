@@ -18,7 +18,7 @@ parity = "none"
 stop_bits = 1
 flow_control = "none"           # the only one supported: set the meter to it
 # The current jack that holds a lead: "10A", "mA" or "none". Look before you write it.
-# A wrong "10A" can let Beamfind switch the mA circuit. Never wire both current jacks.
+# Never wire both current jacks. A lead in one shorts what it touches.
 current_jack = "none"
 wiring_date = 2026-12-22        # the date you checked the wiring below
 

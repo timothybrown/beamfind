@@ -2,7 +2,7 @@
 
 This page is about the Fluke 45 family on a serial cable: the Tektronix DMM4020, the Fluke 8808A and the Fluke 45. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own. **[Siglent's SDM3045X, SDM3055 and SDM3065X](siglent-sdm.md), [Keithley's 197, 175, 195 and 195A](keithley-197-195.md) and the [Keithley 2000](keithley-2000.md) have pages of their own.**
 
-**Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings, fuses and the effect of opening or closing the circuit. Isolate and discharge the circuit before resistance, continuity or diode tests. These settings pass measuring current without needing marked approval.
+**Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings and fuses, and what happens if [the circuit opens](#measure-current). Isolate and discharge the circuit before resistance, continuity or diode tests, which pass a current of their own. **No meter tool asks for your approval.**
 
 In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"mA"` or `"none"`. Set `wiring_date` to the date you checked it. Describe the voltage leads, current path and DB-9 connection in `[units.meter.wiring]` under `volts`, `current` and `connector`, including unused inputs. Check the [example](../deploy/bench.example.toml) against your own setup.
 
@@ -14,12 +14,11 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 | Tool | Effect | What to check |
 |---|---|---|
-| `meter_status` | PASSIVE | Identity, profile, panel state, both displays, declared jack, last probe and any mismatch. The last reading is saved. This call takes no new sample. |
-| `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early |
+| `meter_status` | PASSIVE | Identity, profile, panel state, both displays, the declared jack and where the lead was last seen. The last reading is saved. This call takes no new sample. |
+| `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early. In current also `jack`. |
 | `meter_configure` | CONFIGURE | At most one function change, then wire mode, any `DBCLR`, range or autorange, rate, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
-| `meter_current_path` | ENERGIZE, marked | A change that can open or close the circuit. Each call needs approval, even under a grant. |
 
-`meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. `meter_current_path` sends it for `clear="db"`. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, autorange may come back. Check the range on the meter even if the call stopped early.
+`meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, autorange may come back. Check the range on the meter even if the call stopped early.
 
 ## The Keysight 34461A
 
@@ -115,32 +114,23 @@ For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_stat
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. **With REL on, a reading of 0 doesn't mean that the input is dead.** Each reading and `meter_status` say when REL, dB, MIN MAX or Touch Hold is on. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
-- Unknown settings can appear as null. For resistance, the wire mode is only the last mode Beamfind sent. A previous probe tells you where the lead appeared to be at that time.
+- Unknown settings can appear as null. For resistance, the wire mode is only the last mode Beamfind sent.
 
-## Review a current path change
+## Measure current
 
-Entering current on either display can close a circuit. Leaving can open it. A primary function change can also clear the secondary. For `meter_current_path`, compare `expect` with both display functions (`off` for an unused secondary). Verify `profile`, the declared `jack` and `wiring_mismatch` against status and the physical leads. Check `current_path` for `enters`, `leaves`, `changes function`, `changes range` or `changes rate`. Adding or clearing one current function counts even if another stays on.
+Measuring current is an ordinary setting: `meter_configure` with `{"function":"ADC"}`, `AAC` or `AACDC`, or `command_set`. Nobody asks you first, so the leads are what protects your circuit.
 
-**The DMM4020 profile has two 10 A exceptions** for DC and AC current. They also apply to the 8808A on that profile. Entering or leaving combined AC+DC current always needs approval. <!-- untested: fluke45-probe-acdc -->
-
-1. **Unmarked entry** through `meter_configure` needs `10A` declared and no recorded or unreadable mismatch. The primary can start measuring current **before the probe**. A wrong declaration can switch the mA circuit. Secondary entry also needs a primary measuring DC or AC current and a probe confirming 10 A **before the change**.
-2. Leaving current without approval needs a successful probe **before** the change, even when clearing the secondary. A successful probe suffices for leaving alone, regardless of the declaration or a past mismatch. If a step both leaves and enters current, both rules apply.
-
-**Marked entry** through `meter_current_path` needs your approval in the prompt and can proceed without a probe. On this profile, it probes only after the meter accepts a change to DC or AC current on the primary with `10A` declared. It never probes for secondary entry.
-
-The probe needs a primary DC or AC current function in the same call, with REL and MIN MAX off. It tries a range available only on the 10 A jack, reads the range and function, and attempts to restore the previous range or autorange. `command_set` never probes. Range and rate changes on this profile are ordinary settings even in current. Switching mA ranges briefly broke the circuit on the bench (about 4 ms).
-
-Stop and check the leads on a mismatch or inconclusive probe. A confirmed mismatch against `10A` blocks further unmarked entry. An approved entry with `wiring_mismatch: true` can continue after a confirmed mismatch. Beamfind tries to save mismatches for the meter's name, serial, jack and wiring date. An unreadable record counts as a mismatch. Beamfind tries to copy it aside and replace it. If saving a new mismatch fails, the record may last only until restart. After checking the wiring, approve a `bench_file_edit` that changes `current_jack` or `wiring_date`, then run `bench_restart` when idle. A saved record for a different jack or date no longer applies. If Beamfind couldn't replace an unreadable file, it still counts as a mismatch on restart.
-
-**The Fluke 45 profile has no 10 A exceptions.** Autorange can switch current inputs and some range codes depend on rate (Fluke 45 *Users Manual*, pp. 2-5 and 5-25). With current on either display, changing the range or rate needs approval. The marked tool accepts a function, a clear, a range code, autorange on or a rate. A function can include a rate and a primary function can also include a range or autorange.
-
-With current on, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`, `MAXSET`, `DB` or `DBPOWER` on this profile. Use the meter's panel or leave current measurement with `meter_current_path` before applying the setting. The marked tool can clear the secondary, REL, MIN MAX or dB. `MNMX` and `MNMXSET` are unavailable on this profile even after clearing current. Use the panel, or leave current and use the supported MIN and MAX commands (Fluke 45 *Users Manual*, pp. 5-23 to 5-25).
+- **How much each jack takes:** on a DMM4020 the mA jack takes 200 mA, behind a 440 mA fuse, and the 10 A jack 10 A, behind an 11 A fuse (pp. 2-5 and 3-13). On a Fluke 45 it's 100 mA and 10 A (p. 2-6). If you don't know the current, start with the 10 A jack.
+- **Treat a lead in a current jack as a short circuit,** whatever function the meter shows. Take it out before the leads go across a voltage.
+- **The circuit can open.** The meter is in series with it, so a change into, within or out of current can open it, for a moment or for good. The result says so. On our DMM4020 the circuit in the mA jack opened for about 4 ms each time the range passed between 2 mA and 20 mA. Autorange does that by itself too. If your circuit can't take that, switch it off first.
+- **Is the lead where the bench file has it?** On a DMM4020 or 8808A in autorange, a reading in DC or AC current shows whether the lead is in the 10 A jack. If that doesn't fit `current_jack`, the result says so. Check the leads then: a reading of 0 can also mean that there's no lead. Beamfind can't tell the mA jack from no lead. In a fixed range, in AC+DC current <!-- untested: fluke45-jack-acdc --> and on the Fluke 45 profile, `jack` is `not checked`. `meter_status` has what was last seen, and when. We've seen all this on a DMM4020. Nobody has tried it on an 8808A.
+- **Fixed ranges:** a DMM4020 takes only those of the jack with the lead (p. 3-14). That's 5 and 6 for the 10 A jack in DC current, and 3 and 4 in AC current (p. 4-22). It refuses the others, and the result says so. In its Fluke 45 mode a DMM4020 takes DC ranges 1 and 2 on the mA jack, and 3 and 4 on the 10 A jack (our bench, 2026-12-20). **On a Fluke 45 a fixed range picks the jack:** 3 is the 10 A one (pp. 2-5 and 5-25). In autorange it looks at both by itself.
 
 ## Panel access and power cycles
 
-**Never recall a stored setup at the panel during a Beamfind call.** A recall just before a setting can change the current path after Beamfind checked it. Prefer `bench_release` to hand the panel back. On the DMM4020 we tested, S1 and then SHIFT gave the panel back from remote. S1 may recall setup 1, which can open or close the circuit. Before pressing S1, check the setup stored in slot 1 against the present wiring or make the circuit safe first. On a physical Fluke 45 use SHIFT (LOCAL) in remote (p. 5-29).
+**Never recall a stored setup at the panel during a Beamfind call.** A recall can choose another function, current too, between Beamfind's check and its next setting. Prefer `bench_release` to hand the panel back. On the DMM4020 we tested, S1 and then SHIFT gave the panel back from remote. S1 may recall setup 1, which can open or close the circuit. Before pressing S1, check the setup stored in slot 1 against the present wiring or make the circuit safe first. On a physical Fluke 45 use SHIFT (LOCAL) in remote (p. 5-29).
 
-After a power cycle or a change of emulation mode, recheck the leads and `meter_status`. A physical Fluke 45 can load a stored power-up configuration (pp. 3-19 to 3-20). When Beamfind sees the power-on flag it invalidates the identity and remembered settings. It checks identity again before proceeding. An approved change encountering that flag at the start needs a new call. If the meter was held in remote, Beamfind treats this as a panel takeover. Reads remain available and further settings need approval of `bench_reclaim` first.
+After a power cycle or a change of emulation mode, recheck the leads and `meter_status`. A physical Fluke 45 can load a stored power-up configuration (pp. 3-19 to 3-20). When Beamfind sees the power-on flag it invalidates the identity and remembered settings. It checks identity again before proceeding. If the meter was held in remote, Beamfind treats this as a panel takeover. Reads remain available and further settings need approval of `bench_reclaim` first.
 
 **One lost reply doesn't end your session's hold on the meter.** An open panel menu makes the meter drop commands, so a lost reply can mean that someone is at the panel. Beamfind checks at once. If the meter answers and every setting it compares reads as before, the session goes on, and the result says that a reply was lost. It can't notice a new wire mode, compare limit or print rate set at the panel. The hold ends, and further settings need approval of `bench_reclaim`, if the meter still doesn't answer, if a setting has changed or can't be read, or if it's the second reply lost in the same hold. It also ends if the reply was lost after Beamfind sent a setting and before it had read that setting back, or if the reply could have reported a power cycle.
 

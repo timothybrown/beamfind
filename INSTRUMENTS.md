@@ -282,9 +282,8 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Limits of the [meter tools](guide/meter.md#using-the-meter)**
 
-- A meter has no output limits, output timer or output-off tool. `bench_safe` skips it. Resistance, continuity and diode tests inject current. A current measurement can close a circuit and leaving it can open one. Never wire both current jacks.
-- The unmarked 10 A exceptions apply only on the `dmm4020` profile. A primary entry can switch the path before the jack probe runs. On `fluke45`, even a range or rate change with current on either display needs approval. Autorange can switch inputs (Fluke 45 *Users Manual*, p. 2-5).
-- With current on either display on `fluke45`, no tool sets REL, MIN, MAX, dB or a fixed range ([how to go on](guide/meter.md#review-a-current-path-change)).
+- A meter has no output limits, output timer or output-off tool. `bench_safe` skips it. Resistance, continuity and diode tests inject current. A lead in a current jack shorts what it touches, and a change into, within or out of current [can open the circuit](guide/meter.md#measure-current). Beamfind asks for no approval. Never wire both current jacks.
+- Only on `dmm4020` does a reading in current show whether the lead is in the 10 A jack. On `fluke45` autorange looks at both inputs, and a fixed range picks one (Fluke 45 *Users Manual*, p. 2-5).
 - Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. <!-- untested: fluke45-two-queries --> `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
 

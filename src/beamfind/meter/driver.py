@@ -1,20 +1,18 @@
 """What every meter is held to and what they share.
 
-    MeterDriver                  what every meter shares: no outputs, a reading, its framing
-    └─ CurrentPathMeter          one whose settings can open or close the circuit it's
-                                 wired into: approvals and a current jack (``current_path``)
+    MeterDriver       no outputs, a reading, and the frame of a call
+    ├─ Multimeter     volts, ohms and mostly current: its jack, and the note on it
+    └─ Counter        frequency and time
 
-A meter with no current function, or one that Beamfind never puts in one, is a family of
-``MeterDriver`` itself, with tools of its own.
+A family has tools of its own, ``status`` and ``read`` at least.
 
 Every sequence starts the same way, which the family's framing does: ``reading(ctx)`` for
 one that only reads (as a direct query is framed), and ``write_sequence(ctx)`` for one that
 changes a setting (a typed tool starts with ``changing(ctx)``, which also takes remote
 before it reads anything it judges by). Where the meter can tell, each reads its power-on
 bit first (re-identifying the meter after a power cycle), then compares the settings with
-``remembered``, the configuration Beamfind last read: while a session held the meter in
-remote before the sequence, a difference Beamfind didn't make is a takeover, and a write is
-refused.
+those that Beamfind last read: while a session held the meter in remote before the
+sequence, a difference Beamfind didn't make is a takeover, and a write is refused.
 """
 
 import time
@@ -29,15 +27,18 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
-    DriverServices,
     check_hooks,
     equipment_class,
     tool_effects,
 )
-from beamfind.meter.types import MeterConfiguration, MeterModelRow, Reading
+from beamfind.meter.types import MeterModelRow, Reading
+from beamfind.transports.base import AmbiguousIO, ContractViolation, DeviceGone
 from beamfind.workers import SequenceContext
 
 TOOLS: Final = {"status": Effect.PASSIVE, "read": Effect.PASSIVE}
+MAY_HAVE_OPENED = (
+    "This may have opened the circuit in the amps jack, for a moment or for good."
+)
 
 
 @equipment_class
@@ -45,12 +46,9 @@ class MeterDriver(Driver, metaclass=ABCMeta):
     """The base of every meter. See the module docstring.
 
     A family sets, beside ``Driver``'s attributes, ``models``: ``MeterModelRow`` rows. It
-    has the tools in ``TOOLS`` at least, from its type or its own. If the bench file has
-    to say where the current lead is, ``current_jacks`` has the words that its
-    ``current_jack`` may take."""
+    has the tools in ``TOOLS`` at least."""
 
     models: ClassVar[tuple[MeterModelRow, ...]]
-    current_jacks: ClassVar[frozenset[str] | None] = None
 
     instrument_label = "meter"
     output_bearing = False
@@ -59,28 +57,10 @@ class MeterDriver(Driver, metaclass=ABCMeta):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
-        # The stable configuration Beamfind last read (after its own changes, read
-        # back), which the start of every sequence compares with a fresh read.
-        # Every field is unknown (None) before the first read, and after a power
-        # cycle or a reconnect while no session held the meter in remote; a family
-        # keeps it across its own writes until they are read back. The worker's
-        # thread alone changes it.
-        self.remembered = MeterConfiguration()
         self.last_sample: list[Reading] = []
-        # What the App lends the driver (``attach``): the state directory the
-        # wiring-mismatch record lives in, and the wall clock. None until then.
-        self.services: DriverServices | None = None
-
-    def attach(self, services: DriverServices) -> None:
-        """Keep the App's services (``Driver.attach``): the wiring-mismatch record
-        is read from its state directory, lazily, on the worker. No I/O here."""
-        if not isinstance(services, DriverServices):
-            raise TypeError(f"attach takes DriverServices, not {services!r}")
-        self.services = services
 
     def forget(self) -> None:
-        """Make every remembered setting unknown, until the next read."""
-        self.remembered = MeterConfiguration()
+        """Forget what was read, until the next read."""
         self.last_sample = []
 
     @contextmanager
@@ -141,8 +121,7 @@ class MeterDriver(Driver, metaclass=ABCMeta):
         if wrong := [t for t, effect in TOOLS.items() if found.get(t) is not effect]:
             raise TypeError(
                 f"{name} lacks a tool that every meter has, or gives it another effect:"
-                f" {', '.join(wrong)}. A meter that Beamfind may put into a current"
-                " function subclasses CurrentPathMeter, which has them"
+                f" {', '.join(wrong)}"
             )
         check_hooks(cls, MeterDriver, MeterDriver.__abstractmethods__)
 
@@ -150,35 +129,19 @@ class MeterDriver(Driver, metaclass=ABCMeta):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
-        """One sample, a reading for each display the meter has, and the settings read
-        with it, unknown where the meter can't tell."""
+    ) -> list[Reading]:
+        """Sample ``index`` of a call, from 1: a reading for each display the meter has."""
 
     def validate_unit(self, unit: UnitConfig) -> None:
         """A meter has no outputs: refuse ``limits``, which would have nothing to
-        bound. ``current_jack`` must be one of the family's words, if it has any. A
-        family that checks more calls this first."""
-        where = f"meter {unit.name}"
+        bound. A family that checks more calls this first."""
         if unit.limits:
             raise ConfigError(
-                f"{where}: a meter has no outputs, so its bench file entry has no"
-                f" limits; remove {', '.join(sorted(unit.limits))}"
-            )
-        if self.current_jacks is None:
-            return
-        words = ", ".join(sorted(self.current_jacks))
-        if unit.current_jack is None:
-            raise ConfigError(
-                f"{where}: say where the meter's current lead is plugged in with"
-                f" current_jack, one of {words}"
-            )
-        if unit.current_jack not in self.current_jacks:
-            raise ConfigError(
-                f"{where}: current_jack is {unit.current_jack!r}; use one of {words}"
+                f"meter {unit.name}: a meter has no outputs, so its bench file entry has"
+                f" no limits; remove {', '.join(sorted(unit.limits))}"
             )
 
     # How a meter's tools run: each is one sequence on the worker.
@@ -215,3 +178,68 @@ class MeterDriver(Driver, metaclass=ABCMeta):
             writes=True,
             deadline_s=self.SETTINGS_S,
         )
+
+
+@equipment_class
+class Multimeter(MeterDriver, metaclass=ABCMeta):
+    """A meter for volts, ohms and mostly current. Measuring current is an ordinary
+    setting, but its input is in series with what the lead is wired to. So a change can
+    open that circuit, and the call says so (``noting_current``).
+
+    If the bench file has to say where the current lead is, ``current_jacks`` has the
+    words that its ``current_jack`` may take."""
+
+    current_jacks: ClassVar[frozenset[str] | None] = None
+
+    @classmethod
+    def check_class(cls) -> None:
+        jacks = cls.current_jacks
+        if jacks is not None and not (
+            isinstance(jacks, frozenset)
+            and jacks
+            and all(
+                isinstance(jack, str) and jack.strip() == jack != "" for jack in jacks
+            )
+        ):
+            raise TypeError(
+                f"{cls.__qualname__}.current_jacks must be a non-empty frozenset of"
+                f" words: what the bench file's current_jack may say, not {jacks!r}"
+            )
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        """``current_jack`` must be one of the family's words, if it has any."""
+        super().validate_unit(unit)
+        if self.current_jacks is None:
+            return
+        where, words = f"meter {unit.name}", ", ".join(sorted(self.current_jacks))
+        if unit.current_jack is None:
+            raise ConfigError(
+                f"{where}: say where the meter's current lead is plugged in with"
+                f" current_jack, one of {words}"
+            )
+        if unit.current_jack not in self.current_jacks:
+            raise ConfigError(
+                f"{where}: current_jack is {unit.current_jack!r}; use one of {words}"
+            )
+
+    @contextmanager
+    def noting_current(self, ctx: SequenceContext, involved: bool) -> Iterator[None]:
+        """Around the sending of one setting. If current is ``involved``, before it or
+        after, the call says right away that the circuit may have opened, so the note is
+        there however the call goes on. Also if the answer was lost, since the meter may
+        have done it. Not if the meter refused it."""
+        try:
+            yield
+        except AmbiguousIO, ContractViolation, DeviceGone:
+            if involved:
+                ctx.note(MAY_HAVE_OPENED, once=True)
+            raise
+        if involved:
+            ctx.note(MAY_HAVE_OPENED, once=True)
+
+
+@equipment_class
+class Counter(MeterDriver, metaclass=ABCMeta):
+    """A frequency counter: a meter whose readings are frequencies, times and counts."""
+
+    instrument_label = "counter"

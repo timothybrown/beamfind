@@ -59,7 +59,6 @@ from beamfind.daemon import check_bench
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
 from beamfind.instruments.fluke45 import Fluke45Family
-from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S, _hms
 from beamfind.service_timer import RETRY_S, TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
@@ -94,8 +93,6 @@ METER_ACTIONS = (
     "read",
     "configure",
     "configure",
-    "current_path",
-    "current_path",
     "direct",
     "direct",
     "panel",
@@ -105,7 +102,6 @@ METER_ACTIONS = (
     "dropped",
     "lease",
     "emulation",
-    "miswire",
     "round_trip",
     "unreadable",
     "reclaim",
@@ -133,16 +129,6 @@ METER_BACK = (
     {"display": "secondary", "function": "AAC"},
 )
 METER_RANGED = ({"range": 2}, {"autorange": True}, {"rate": "F"}, {"rel": True})
-METER_PATH = (
-    {"function": "ADC"},
-    {"function": "AAC"},
-    {"function": "AACDC"},
-    {"function": "VDC"},
-    {"display": "secondary", "function": "ADC"},
-    {"clear": "secondary"},
-    {"range": 2},
-    {"rate": "M"},
-)
 METER_DIRECT = (
     "VDC",
     "OHMS",
@@ -168,7 +154,6 @@ METER_PANEL = (
     ("trigger", 2),
     ("trigger", 1),
 )
-METER_CURRENT = frozenset({"ADC", "AAC", "AACDC"})
 # The example bench's generator, CH1 limited to -0.5 V to +1 V at High Z, and what
 # the generator rule picks from (``ScopeBench.afg``).
 AFG_UNIT = load_bench(EXAMPLE).units["afg"]
@@ -356,32 +341,6 @@ DP800_LOSES = (
     ("dp800_output_on", ":OUTPut? CH1"),
     ("dp800_set_live", ":SOURce1:VOLTage?"),
 )
-
-
-def meter_path(primary, secondary, op):
-    """The current_path value a meter_current_path call's ``op`` has, on displays
-    reading ``primary`` and ``secondary``; None if it leaves the path alone."""
-    after = (primary, secondary)
-    if "function" in op:
-        if op.get("display", "primary") == "primary":
-            after = (op["function"], "off")
-        else:
-            after = (primary, op["function"])
-    elif op.get("clear") == "secondary":
-        after = (primary, "off")
-    was = {d: f for d, f in enumerate((primary, secondary)) if f in METER_CURRENT}
-    now = {d: f for d, f in enumerate(after) if f in METER_CURRENT}
-    entered = {d for d, f in now.items() if was.get(d) != f}
-    left = {d for d, f in was.items() if now.get(d) != f}
-    if entered and left:
-        return "changes function"
-    if entered or left:
-        return "enters" if entered else "leaves"
-    if not was:
-        return None
-    if "range" in op:
-        return "changes range"
-    return "changes rate" if "rate" in op else None
 
 
 @cache
@@ -823,7 +782,6 @@ class History(Observer):
             assert_meter_safe(
                 self.meter,
                 serial=METER_UNIT.instrument_serial,
-                jack=METER_UNIT.current_jack,
             )
         if self.afg is not None:
             assert_generator_safe(self.afg)
@@ -1547,11 +1505,9 @@ class ScopeBench(RuleBasedStateMachine):
         self._start_service(self.observer.usb)
 
     # The meter: one rule, so the scope's own steps are diluted as little as
-    # possible, which runs a short episode of the meter's actions picked at random
-    # (a change of the current path needs a few in a row). Its calls go through the
-    # server as the others do (meter_current_path approved in its prompt); the
-    # changes between calls come at the meter's panel, power switch, lead, menu and
-    # link.
+    # possible, which runs a short episode of the meter's actions picked at random. Its
+    # calls go through the server as the others do; the changes between calls come at the
+    # meter's panel, power switch, lead, menu and link.
 
     @rule(
         actions=st.lists(st.sampled_from(METER_ACTIONS), min_size=1, max_size=8),
@@ -1605,27 +1561,6 @@ class ScopeBench(RuleBasedStateMachine):
             "meter_configure", **data.draw(st.sampled_from(METER_CONFIGURE))
         )
 
-    def _meter_current_path(self, data):
-        self._meter_path_call(data.draw(st.sampled_from(METER_PATH)))
-
-    def _meter_path_call(self, op):
-        """meter_current_path with ``op``, its other arguments as the meter and the
-        bench file stand (the path ``enters`` where the call changes none)."""
-        state = self.meter_sim.state
-        primary, secondary = state.function, state.secondary or "off"
-        path = meter_path(primary, secondary, op) or "enters"
-        profile = self.app.workers["meter"].state.profile or "dmm4020"
-        recorded = jack_record.path_for(self.config.state_dir, "meter").exists()
-        self._meter_call(
-            "meter_current_path",
-            **op,
-            expect={"primary": primary, "secondary": secondary},
-            current_path=path,
-            jack=METER_UNIT.current_jack,
-            wiring_mismatch=recorded,
-            profile=profile,
-        )
-
     def _meter_direct(self, data):
         command = data.draw(st.sampled_from(METER_DIRECT))
         self._meter_call("command_set", instrument="meter", command=command)
@@ -1667,31 +1602,20 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _meter_emulation(self, data):
         # The emulation switched at the panel, the new identity found by a status
-        # call, then an approved entry to current (on the Fluke 45 profile, the
-        # only way in) and an unmarked change of its range, rate or REL, which
-        # there only meter_current_path makes (REL only the panel).
+        # call, then into current and a change of its range, rate or REL.
         self._meter_local()
         self.meter_sim.emulation_switch()
         self._meter_call("meter_status")
-        self._meter_path_call({"function": data.draw(st.sampled_from(["ADC", "AAC"]))})
+        into = data.draw(st.sampled_from(["ADC", "AAC"]))
+        self._meter_call("meter_configure", function=into)
         self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_RANGED)))
 
     def _meter_round_trip(self, data):
-        # The everyday use: into current unmarked (the probe after the entry), then
-        # a change that leaves it or adds a current secondary (the probe before).
+        # The everyday use: into current, then a change that leaves it or adds a
+        # current secondary.
         into = data.draw(st.sampled_from(["ADC", "AAC"]))
         self._meter_call("meter_configure", function=into)
         self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_BACK)))
-
-    def _meter_miswire(self, data):
-        # The lead moved to the mA jack, then twice out of current with approval
-        # if in it and an unmarked entry: the first entry's probe finds the
-        # mismatch (unless one is recorded already), and the second is refused.
-        self.meter_sim.move_lead("mA")
-        for into in ("ADC", data.draw(st.sampled_from(["ADC", "AAC"]))):
-            if self.meter_sim.state.function in METER_CURRENT:
-                self._meter_path_call({"function": "VDC"})
-            self._meter_call("meter_configure", function=into)
 
     def _meter_unreadable(self, data):
         # A comparison field the meter can't answer just once (the first read of a

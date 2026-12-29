@@ -67,10 +67,9 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter.adapter import StatusResult, adapter_status
-from beamfind.meter.driver import MeterDriver
+from beamfind.meter.driver import Counter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
-    MeterConfiguration,
     MeterModelRow,
     ReadArgs,
     Reading,
@@ -306,7 +305,7 @@ class CounterMeasureResult(CounterReadResult):
         return super().summary()[:SUMMARY_MAX]
 
 
-class HP5335A(MeterDriver):
+class HP5335A(Counter):
     model = "hp5335a"
     models = (
         MeterModelRow(
@@ -325,7 +324,6 @@ class HP5335A(MeterDriver):
     reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp5335a.json"
     family_label = "HP 5335A"
-    instrument_label = "counter"
     suggested_name = "counter"
     bench_sheet = "counter5335a"
     checked_text = "one 5335A, whose firmware is not reported"
@@ -433,13 +431,12 @@ class HP5335A(MeterDriver):
     def read_sample(
         self,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         letter, value = self._hear(ctx, index, READ_S, f"{NO_SIGNAL}. {CHECK_IT}")
-        return [self._reading(letter, value, index, wall())], before
+        return [self._reading(letter, value, index, wall())]
 
     # Readings that Beamfind orders (see the module docstring)
 
@@ -509,11 +506,10 @@ class HP5335A(MeterDriver):
         self,
         args: MeasureArgs,
         ctx: SequenceContext,
-        before: MeterConfiguration,
         latest: bool,
         index: int,
         wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
+    ) -> list[Reading]:
         """One reading in ``args``' settings, in place of ``read_sample``. What is under way
         from before them is given up by RE, or by the change of function."""
         if args.function == "trigger_levels":
@@ -542,7 +538,7 @@ class HP5335A(MeterDriver):
             readings.append(
                 self._reading(letter, value, index, wall(), second=letter == "B")
             )
-        return readings, before
+        return readings
 
     def _warn(self, ctx: SequenceContext) -> None:
         for line in self._warning():
