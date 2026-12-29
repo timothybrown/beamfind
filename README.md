@@ -39,6 +39,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | **Supply** | [Keithley 2220-30-1 and 2230-30-1](guide/supply.md), and their G, J and GJ versions | USB | 2230-30-1 |
 | | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A | USB or, [less safely](guide/rigol-dp800.md#over-your-network), its network port | [Not yet](bench-sheets/rigol-dp800.md) |
 | | [HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C](guide/hp66xx.md) | GPIB | [Not yet](bench-sheets/hp66xx.md) |
+| | [HP, Agilent and Keysight E3631A](guide/hp-e3631a.md). One switch turns all three outputs on and off | RS-232 or GPIB | [Not yet](bench-sheets/hp-e3631a.md) |
 | | [Korad KA3003P, KA3005P and KA6003P](guide/korad-ka3005p.md), RND 320-KA3005P, Tenma 72-2535 and 72-2540 | USB or RS-232 | [Not yet](bench-sheets/korad-ka3005p.md) |
 | | [OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103](guide/owon-spe.md) | USB | [Not yet](bench-sheets/owon-spe.md) |
 | | [Siglent SPD3303X and SPD3303X-E](guide/siglent-spd3303x.md), CH1 and CH2. CH3 can only be turned off, not read | USB | [Not yet](bench-sheets/siglent-spd3303x.md) |
