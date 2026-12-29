@@ -78,11 +78,13 @@ from beamfind.meter.adapter import StatusResult, adapter_status
 from beamfind.meter.driver import Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
+    FunctionWord,
     MeterModelRow,
     ReadArgs,
     Reading,
     ReadResult,
     StatusArgs,
+    shown,
 )
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
@@ -116,25 +118,16 @@ SILENT_S = 1.0
 SETUP_S = 6.0
 OLD_MAX = 5
 
-_VOLTS = {"100mV": "R2", "1V": "R3", "10V": "R4", "100V": "R5", "1000V": "R6"}
-_AC_VOLTS = {name: code for name, code in _VOLTS.items() if name != "100mV"}  # p. 3-5
-_OHMS = {
-    "100ohm": "R2",
-    "1kohm": "R3",
-    "10kohm": "R4",
-    "100kohm": "R5",
-    "1Mohm": "R6",
-    "10Mohm": "R7",
-    "100Mohm": "R8",
-    "1Gohm": "R9",
-}
+_VOLTS = {0.1: "R2", 1.0: "R3", 10.0: "R4", 100.0: "R5", 1000.0: "R6"}
+_AC_VOLTS = {top: code for top, code in _VOLTS.items() if top != 0.1}  # p. 3-5
+_OHMS = {10.0**n: f"R{n}" for n in range(2, 10)}
 # Each function's code, unit and ranges (p. 3-24).
 _FUNCTIONS = {
-    "VDC": ("F1", "V", _VOLTS),
-    "VAC": ("F2", "V", _AC_VOLTS),
-    "VACDC": ("F3", "V", _AC_VOLTS),
-    "OHMS_2WIRE": ("F4", "ohm", _OHMS),
-    "OHMS_4WIRE": ("F5", "ohm", _OHMS),
+    "dc_volts": ("F1", "V", _VOLTS),
+    "ac_volts": ("F2", "V", _AC_VOLTS),
+    "ac_dc_volts": ("F3", "V", _AC_VOLTS),
+    "ohms_2w": ("F4", "ohm", _OHMS),
+    "ohms_4w": ("F5", "ohm", _OHMS),
 }
 # Power line cycles: the code that stores them, and the most digits they allow (p. 3-11).
 _SPEEDS = {
@@ -151,7 +144,7 @@ _FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
 # For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9), so there it is
 # unless the call says otherwise. It adds 0.8 s, and 0.65 s in DC (Table 3-3). Ohms can't
 # use it (p. 1-5).
-_AC = ("VAC", "VACDC")
+_AC = ("ac_volts", "ac_dc_volts")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
 FINISHED_AFTER = (
@@ -263,11 +256,11 @@ def _instead(reply: bytes) -> str:
 
 
 class MeasureArgs(ToolInput):
-    function: Literal["VDC", "VAC", "VACDC", "OHMS_2WIRE", "OHMS_4WIRE"]
-    range: str = Field(
+    function: Literal["dc_volts", "ac_volts", "ac_dc_volts", "ohms_2w", "ohms_4w"]
+    range: Literal["auto"] | float = Field(
         default="auto",
-        description=f"auto. For VDC also {', '.join(_VOLTS)}. VAC and VACDC lack 100mV."
-        f" For ohms {', '.join(_OHMS)}",
+        description='"auto", or 0.1, 1, 10, 100 or 1000 V. ac_volts and ac_dc_volts lack'
+        " 0.1. For ohms 100 to 1e9 in decades",
     )
     speed: float = Field(
         default=10,
@@ -277,7 +270,7 @@ class MeasureArgs(ToolInput):
     count: int = Field(default=1, strict=True, ge=1, description="Readings to take")
     filter: StrictBool | None = Field(
         default=None,
-        description="The analog filter. Left out, it's on in VAC and VACDC and off"
+        description="The analog filter. Left out, it's on in ac_volts and ac_dc_volts and off"
         " otherwise. Ohms can't use it",
     )
     autozero: StrictBool = Field(
@@ -298,8 +291,8 @@ Terminals = Literal["front", "rear"]
 class MeasureResult(ReadResult):
     """Readings that Beamfind ordered with these settings."""
 
-    function: str
-    range: str
+    function: FunctionWord
+    range: Literal["auto"] | float
     speed: float = Field(description="Power line cycles for each reading")
     filter: bool
     autozero: bool
@@ -311,7 +304,7 @@ class MeasureResult(ReadResult):
 
     def summary(self) -> str:
         what = (
-            f"{self.function}, range {self.range}, {self.speed:g} power line cycles,"
+            f"{self.function}, range {shown(self.range)}, {self.speed:g} power line cycles,"
             f" {self.terminals or 'unknown'} terminals."
         )
         return f"{what} {super().summary()}"[:SUMMARY_MAX]
@@ -603,7 +596,7 @@ class HP3456A(Multimeter):
             pass
         now = (
             f"Beamfind told it to measure by itself again, in {args.function}, range"
-            f" {args.range}, {args.speed:g} power line cycles, filter"
+            f" {shown(args.range)}, {args.speed:g} power line cycles, filter"
             f" {'on' if args.filtered else 'off'}, auto zero"
             f" {'on' if args.autozero else 'off'}."
             if again
@@ -664,8 +657,7 @@ class HP3456A(Multimeter):
         """Take one or more readings in the function, range and speed you give, with their
         unit. Each is measured after this call began, whatever the panel was set to.
         Check the wiring first, and take the leads off a source before a change to ohms. The
-        most the input may see is 1000 V peak for VDC, for VAC and VACDC 1000 V peak, 700 V
-        rms and 10^8 V Hz, whichever is least, and 350 V peak for ohms. The low terminal may
+        most the input may see is 1000 V peak for DC, for AC 1000 V peak, 700 V rms and 10^8 V Hz, whichever is least, and 350 V peak for ohms. The low terminal may
         be 200 V peak from the guard, and the guard 500 V peak from the case. A range is no
         permission. terminals says whether the meter measured its front or its rear ones: a
         reading from the wrong side looks like any other. For ohms, switch the circuit off and discharge it first: the meter sends
@@ -683,9 +675,9 @@ class HP3456A(Multimeter):
         name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
         if args.range not in ("auto", *ranges):
             raise ToolError(
-                f"{args.function} has no range {args.range!r}. Nothing was sent.",
+                f"{args.function} has no range of {shown(args.range)}. Nothing was sent.",
                 unit=name,
-                next_step=f"use auto, {', '.join(ranges)}",
+                next_step=f"use auto, {', '.join(map(shown, ranges))}",
             )
         if args.speed not in _SPEEDS:
             raise ToolError(
@@ -693,7 +685,7 @@ class HP3456A(Multimeter):
                 unit=name,
                 next_step=f"use {', '.join(f'{speed:g}' for speed in _SPEEDS)}",
             )
-        if args.filter and args.function not in ("VDC", *_AC):
+        if args.filter and args.function not in ("dc_volts", *_AC):
             raise ToolError(
                 "The meter can't use its filter in ohms. Nothing was sent.",
                 unit=name,

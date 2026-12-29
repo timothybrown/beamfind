@@ -61,26 +61,28 @@ from beamfind.meter.types import (
     ReadResult,
     StatusArgs,
     _last_reading,
+    shown,
 )
 from beamfind.sim.keithley_x import SimKeithley195, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.workers import SequenceContext
 
 # By the number after F (p. 4-15).
-_FUNCTIONS = ("VDC", "VAC", "OHMS", "ADC", "AAC", "TEMPERATURE", "TEMPERATURE")
-_LETTERS = {name: letters for letters, (name, _) in KINDS.items()}
+_FUNCTIONS = (
+    *("dc_volts", "ac_volts", "ohms", "dc_current", "ac_current"),
+    *("temperature", "temperature"),
+)
+_CURRENT = ("dc_current", "ac_current")
+_LETTERS = {name: letters for letters, (name, unit) in KINDS.items() if unit != "dB"}
 # By the number after R (Table 4-12, p. 4-17).
-_AMPS = ("2mA", "20mA", "200mA", "2A", "2A")
-_RANGES = {
-    "VDC": ("auto", "20mV", "200mV", "2V", "20V", "200V", "1000V", "1000V"),
-    "VAC": ("auto", "200mV", "200mV", "2V", "20V", "200V", "700V", "700V"),
-    "OHMS": (
-        *("auto", "20ohm", "200ohm", "2kohm", "20kohm", "200kohm"),
-        *("2Mohm", "20Mohm"),
-    ),
+_AMPS = (2e-3, 0.02, 0.2, 2.0, 2.0)
+_RANGES: dict[str, tuple[str | float, ...]] = {
+    "dc_volts": ("auto", 0.02, 0.2, 2.0, 20.0, 200.0, 1000.0, 1000.0),
+    "ac_volts": ("auto", 0.2, 0.2, 2.0, 20.0, 200.0, 700.0, 700.0),
+    "ohms": ("auto", 20.0, 200.0, 2e3, 2e4, 2e5, 2e6, 2e7),
     # untested: keithley195-current
-    "ADC": ("auto", "20uA", "200uA", *_AMPS),
-    "AAC": ("auto", "200uA", "200uA", *_AMPS),
+    "dc_current": ("auto", 2e-5, 2e-4, *_AMPS),
+    "ac_current": ("auto", 2e-4, 2e-4, *_AMPS),
 }
 # By the number after S: the digits worth reading and the samples averaged (Table 4-13).
 _RATES = (
@@ -118,14 +120,15 @@ NO_OPTION = (
 
 
 class MeasureArgs(ToolInput):
-    function: Literal["VDC", "VAC", "OHMS", "ADC", "AAC"] = Field(
-        description="VAC, ADC and AAC need the meter's Model 1950 option"
+    function: Literal[*_RANGES] = Field(
+        description="AC and current need the meter's Model 1950 option. ohms has 2 or 4"
+        " wires, by the leads"
     )
-    range: str = Field(
+    range: Literal["auto"] | float = Field(
         default="auto",
-        description="auto. For VDC also 20mV, 200mV, 2V, 20V, 200V or 1000V. VAC lacks"
-        " 20mV and ends at 700V. For OHMS 20ohm, 200ohm, 2kohm, 20kohm, 200kohm, 2Mohm or"
-        " 20Mohm. For ADC 20uA, 200uA, 2mA, 20mA, 200mA or 2A. AAC lacks 20uA",
+        description='"auto", or 0.02, 0.2, 2, 20, 200 or 1000 V. ac_volts lacks 0.02 and ends'
+        " at 700. For ohms 20 to 2e7, and for dc_current 2e-5 to 2 A, in decades."
+        " ac_current lacks 2e-5",
     )
     digits: float = Field(
         default=5.5,
@@ -155,7 +158,7 @@ class _Settings(MeterResult):
     """What the status word says."""
 
     function: str
-    range: str | None = Field(
+    range: float | str | None = Field(
         description="The one in use, or auto if the meter says so. None in temperature"
     )
     digits: float | str = Field(
@@ -174,7 +177,7 @@ class MeasureResult(_Settings, ReadResult):
 
     def summary(self) -> str:
         what = (
-            f"{self.function}, range {self.range}, {self.digits} digits, ZERO"
+            f"{self.function}, range {shown(self.range)}, {self.digits} digits, ZERO"
             f" {on_off(self.relative)}."
         )
         return f"{what} {ReadResult.summary(self)}"[:SUMMARY_MAX]
@@ -191,7 +194,7 @@ class StatusResult(_Settings):
 
     def summary(self) -> str:
         text = (
-            f"Keithley {self.model}: {self.function}, range {self.range},"
+            f"Keithley {self.model}: {self.function}, range {shown(self.range)},"
             f" {self.digits} digits, ZERO {on_off(self.relative)}, trigger"
             f" {self.trigger}."
         )
@@ -296,7 +299,7 @@ class Keithley195(KeithleyX):
     def _refuse_others(self, word: re.Match[str]) -> None:
         function = named(_FUNCTIONS, word["function"])
         if function not in _RANGES:
-            kind = "temperature" if function == "TEMPERATURE" else UNKNOWN_FUNCTION
+            kind = "temperature" if function == "temperature" else UNKNOWN_FUNCTION
             raise ToolError(
                 f"The meter is in {kind}, where Beamfind only listens, so it sent no"
                 " setting.",
@@ -356,8 +359,8 @@ class Keithley195(KeithleyX):
         same = was["function"] == args.function
         # Each function has a baseline of its own (p. 4-18).
         rel = was["relative"] if args.rel is None and same else args.rel
-        # AC current has no R1 (Table 4-12), and its 200uA is R2.
-        lowest = 2 if (args.function, args.range) == ("AAC", "200uA") else 0
+        # AC current has no R1 (Table 4-12), and its lowest is R2.
+        lowest = 2 if (args.function, args.range) == ("ac_current", 2e-4) else 0
         code = ranges.index(args.range, lowest)
         settings = [
             f"F{_FUNCTIONS.index(args.function)}",
@@ -374,7 +377,7 @@ class Keithley195(KeithleyX):
             fixed = args.range in ("auto", now["range"])
             return fixed and now["function"] == args.function and word["source"] == "0"
 
-        amps = {args.function, was["function"]} & {"ADC", "AAC"}
+        amps = {args.function, was["function"]} & {*_CURRENT}
         if not same and args.function in amps:
             self._enter(ctx, args.function)
         # untested: keithley195-overload-freeze
@@ -390,7 +393,7 @@ class Keithley195(KeithleyX):
             baseline=bool(args.rel),
             range_code=code or None,
             settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
-            hint=NO_OPTION if args.function == "VAC" else "",
+            hint=NO_OPTION if args.function == "ac_volts" else "",
             opens=bool(amps) and not (same and was["range"] == args.range),
             # The one that waits in the meter, and one that began while it settled.
             drops=1 if same else 2,
@@ -399,7 +402,7 @@ class Keithley195(KeithleyX):
         if was | asked != was:
             taken.notes.append(
                 f"The meter keeps these settings. Before the call it was in"
-                f" {was['function']}, range {was['range']}, with {was['digits']} digits."
+                f" {was['function']}, range {shown(was['range'])}, with {was['digits']} digits."
             )
         if any(said[name] != asked[name] for name in ("digits", "average", "filter")):
             taken.notes.append(
@@ -420,7 +423,7 @@ class Keithley195(KeithleyX):
         """Take one or more readings in the function, range and rate you give, with their
         unit, each measured after this call began.
         Check the wiring first, and take the leads off a source before a change to ohms. The
-        input takes 1000 V DC or peak, and 700 V rms in VAC, but in OHMS only 250 V rms or
+        input takes 1000 V DC or peak, and 700 V rms in AC, but in ohms only 250 V rms or
         360 V peak. A range is no permission. For ohms, switch the circuit off and discharge
         it first: the meter sends up to 2 mA through it.
         Current goes through the AMPS jack, in series: at most 2 A, from no more than 250 V. A
@@ -446,8 +449,8 @@ class Keithley195(KeithleyX):
 
         if args.range not in ranges:
             refuse(
-                f"{args.range} isn't a range of {args.function}.",
-                f"use {', '.join(dict.fromkeys(ranges))}",
+                f"{shown(args.range)} isn't a range of {args.function}.",
+                f"use {', '.join(dict.fromkeys(map(shown, ranges)))}",
             )
         if (args.digits, args.average) not in _RATES:
             refuse(

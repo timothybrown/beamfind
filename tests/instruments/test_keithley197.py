@@ -79,19 +79,19 @@ async def bench(tmp_path, model="197"):
 @pytest.mark.parametrize(
     ("sent", "expected"),
     [
-        ("NDCV+1.23456E+2", ("VDC", 123.456, "V")),
-        ("T1 NDCV+1.23456E+2", ("VDC", 123.456, "V")),  # another program's trigger
-        ("NACV-0.50000E-1", ("VAC", -0.05, "V")),
-        ("NOHM+1.50000E+3", ("OHMS", 1500, "ohm")),
-        ("NDCA+0.12300E-1", ("ADC", 0.0123, "A")),
-        ("NACA+1.00000E-3", ("AAC", 0.001, "A")),
-        ("NDCD-0.52000E+1", ("VDC_DB", -5.2, "dB")),
-        ("NACD+1.00000E+1", ("VAC_DB", 10, "dB")),
-        ("ZDCV-0.00012E+0", ("VDC", -0.00012, "V")),
-        ("ZOHM+0.01105E+2", ("OHMS", 1.105, "ohm")),
-        ("NDEGC+0023.45E+0", ("TEMPERATURE", 23.45, "°C")),  # on a 195A
-        ("ODCV+2.20000E+0", ("VDC", None, "V")),
-        ("OOHM", ("OHMS", None, "ohm")),
+        ("NDCV+1.23456E+2", ("dc_volts", 123.456, "V")),
+        ("T1 NDCV+1.23456E+2", ("dc_volts", 123.456, "V")),  # another program's trigger
+        ("NACV-0.50000E-1", ("ac_volts", -0.05, "V")),
+        ("NOHM+1.50000E+3", ("ohms", 1500, "ohm")),
+        ("NDCA+0.12300E-1", ("dc_current", 0.0123, "A")),
+        ("NACA+1.00000E-3", ("ac_current", 0.001, "A")),
+        ("NDCD-0.52000E+1", ("dc_volts", -5.2, "dB")),
+        ("NACD+1.00000E+1", ("ac_volts", 10, "dB")),
+        ("ZDCV-0.00012E+0", ("dc_volts", -0.00012, "V")),
+        ("ZOHM+0.01105E+2", ("ohms", 1.105, "ohm")),
+        ("NDEGC+0023.45E+0", ("temperature", 23.45, "°C")),  # on a 195A
+        ("ODCV+2.20000E+0", ("dc_volts", None, "V")),
+        ("OOHM", ("ohms", None, "ohm")),
         ("NDCV+1.2345E+0", None),  # a digit was lost
         ("+1.23456E+0", None),
         ("001,NDCV+1.23456E+0", None),  # from the data logger
@@ -136,58 +136,58 @@ DB = 5.7404  # 1.5 V against 0.7746 V
 @pytest.mark.parametrize(
     ("model", "panel", "asked", "sent", "expected"),
     [
-        ("197", {}, {}, "G0X", (NEW, "V", "2V")),
-        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0X", (NEW, "V", "2V")),
+        ("197", {}, {}, "G0X", (NEW, "V", 2)),
+        ("197", {"range": 3}, {"range": 2, "count": 3}, "R2G0X", (NEW, "V", 2)),
         # In auto the word has the range in use, and that can change as the call runs.
-        ("197", {"range": 3}, {"range": "auto"}, "R0G0X", (NEW, "V", "2V")),
-        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0X", (9, "V", "20V")),
-        ("197", {"DCV": 9.0}, {}, "G0X", (9, "V", "20V")),
-        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0X", (1e6, "ohm", "2Mohm")),
+        ("197", {"range": 3}, {"range": "auto"}, "R0G0X", (NEW, "V", 2)),
+        ("197", {"DCV": 9.0}, {"range": "auto"}, "R0G0X", (9, "V", 20)),
+        ("197", {"DCV": 9.0}, {}, "G0X", (9, "V", 20)),
+        ("175", {"function": OHM}, {"range": 2e6}, "R5G0X", (1e6, "ohm", 2e6)),
         # The three ranges of that button are 5, 6 and 7 in the word.
         (
             "197",
             {**OHMS, "OHM": 3e7},
-            {"range": "Mohm"},
+            {"range": 2e6},
             "R5G0X",
-            (3e7, "ohm", "200Mohm"),
+            (3e7, "ohm", 2e8),
         ),
         (
             "197",
             {**OHMS, "OHM": 1e9},
             {},
             "G0X",
-            (None, "ohm", "200Mohm"),
+            (None, "ohm", 2e8),
         ),  # open leads
-        ("197", {}, {"db": True}, "D1G0T0X", (DB, "dB", "200V")),  # another's trigger
-        ("197", {"range": 3}, {"db": True}, "D1G0X", (DB, "dB", "200V")),
+        ("197", {}, {"db": True}, "D1G0T0X", (DB, "dB", 200)),  # another's trigger
+        ("197", {"range": 3}, {"db": True}, "D1G0X", (DB, "dB", 200)),
         (
             "197",
             {"range": 3},
             {"db": False},
             "G0X",
-            (NEW, "V", "20V"),
+            (NEW, "V", 20),
         ),  # it's off already
-        ("197", {}, {"rel": True}, "Z0G0X|U0X|Z1X", (0, "V", "2V")),
-        ("197", {}, {"rel": False}, "Z0G0X", (NEW, "V", "2V")),
-        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0X", (None, "V", "2V")),
+        ("197", {}, {"rel": True}, "Z0G0X|U0X|Z1X", (0, "V", 2)),
+        ("197", {}, {"rel": False}, "Z0G0X", (NEW, "V", 2)),
+        ("197", {"DCV": OVER}, {"range": 2}, "R2G0X", (None, "V", 2)),
         # In amps the buttons choose the range.
         (
             "197",
             {"function": DCA, "range": 4},
             {"count": 2},
             "G0X",
-            (0.0123, "A", "200mA"),
+            (0.0123, "A", 0.2),
         ),
         (
             "197",
             {"function": DCA},
-            {"range": "2V"},
+            {"range": 2},
             None,
             "its buttons choose the range",
         ),
         ("197", {"function": DCA}, {"db": True}, None, "its buttons choose the range"),
-        ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
-        ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
+        ("197", {"function": OHM}, {"range": 2}, None, "2 isn't a range of ohms"),
+        ("197", {}, {"range": 2e3}, None, "2000 isn't a range of volts"),
         ("197", {"function": OHM}, {"db": True}, None, "dB works only in volts"),
     ],
 )
@@ -282,10 +282,10 @@ SAYS = {
 async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_again(
     tmp_path, what, model
 ):
-    asked = {"function": "VDC"} if model == "195A" else {}
-    asked |= {"range": "2V"} if what == "another range" else {}
+    asked = {"function": "dc_volts"} if model == "195A" else {}
+    asked |= {"range": 2} if what == "another range" else {}
     if what == "a refused code" and model == "197":
-        asked["range"] = "20V"
+        asked["range"] = 20
     async with bench(tmp_path, model) as b:
         b.meter.refuses = {"T0", "R3"} if what == "a refused code" else set()
         b.meter.speed, b.meter.filter = 6, 0  # as asked, so only the trigger can tell
@@ -334,8 +334,12 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
         ("195A", "1970000000000:", "model '197' isn't one this driver lists"),
         # Digits that the manuals don't have, as a real 197A's range had.
         ("197", "1973929900000:", ["unknown (3)", "unknown (9)", "REL unknown"]),
-        ("197", "1970800000000:", ["VDC", "range unknown (8)", "REL off"]),
-        ("195A", "195A 608200:020020603=:", ["VDC", "unknown (8)", "ZERO unknown"]),
+        ("197", "1970800000000:", ["dc_volts", "range unknown (8)", "REL off"]),
+        (
+            "195A",
+            "195A 608200:020020603=:",
+            ["dc_volts", "unknown (8)", "ZERO unknown"],
+        ),
         ("195A", "195A 870000200000040x=:", ["unknown (7)", "trigger unknown (8)"]),
         ("197", "197060000000:", "isn't how a Keithley 197/175 answers it"),
         ("195A", "195A 600000200010040=:", "isn't how a Keithley 195 answers it"),
@@ -348,7 +352,7 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
     tmp_path, model, first, says
 ):
     """On each connection, and nothing else reaches it before that."""
-    asked = {"function": "VDC"} if model.startswith("195") else {}
+    asked = {"function": "dc_volts"} if model.startswith("195") else {}
     async with bench(tmp_path, model) as b:
         assert b.meter.written == [b"U0X\n"]
         b.meter.written.clear()
@@ -361,7 +365,7 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
             b.meter.sends = [first.encode("latin-1")] * (1 + (model == "195A"))
             result = await b.call("measure", **asked)
             settings = [m for m in b.meter.written if m != b"U0X\n"]
-            known = says[0] == "VDC"  # and with an unknown function none goes out
+            known = says[0] == "dc_volts"  # and with an unknown function none goes out
             assert bool(settings) is known and result.is_error is not known, text(
                 result
             )
@@ -378,8 +382,8 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
             return
         said = (await b.call("status")).structured_content
         found = said["model"], said["function"], said["range"], said["trigger"]
-        in_use = "auto" if model.startswith("195") else "2V"
-        assert found == (model, "VDC", in_use, "continuous on talk")
+        in_use = "auto" if model.startswith("195") else 2
+        assert found == (model, "dc_volts", in_use, "continuous on talk")
     for name in ("keithley197", "keithley195"):
         for entry in sim_assumptions(name):
             assert not INTERNAL.search(entry), entry

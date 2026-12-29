@@ -20,10 +20,10 @@ This is what that left open. `keithley-first-after-t1` and `keithley-auto-overlo
 
 ## keithley197-megohms
 
-- **What we do:** 5, 6 and 7 for the range in ohms are called `2Mohm`, `20Mohm` and `200Mohm`. In AUTO that's right: a 197A had 5 with 1 MΩ, 6 with 10 MΩ and 7 with open leads.
-- **What isn't known:** Whether it's the same after `range="Mohm"`, which sends `R5`, or whether the word then has 5 whatever the meter uses.
-- **What settles it:** The sheet, step 10, with resistors of 1 MΩ and 10 MΩ and `range="Mohm"`.
-- **If it turns out fine:** Take the tags out, and settle the simulator's entry. If the word has 5 each time, call it `Mohm` after such a call.
+- **What we do:** 5, 6 and 7 for the range in ohms are given as 2e6, 2e7 and 2e8. In AUTO that's right: a 197A had 5 with 1 MΩ, 6 with 10 MΩ and 7 with open leads.
+- **What isn't known:** Whether it's the same after `range=2e6`, which sends `R5`, or whether the word then has 5 whatever the meter uses.
+- **What settles it:** The sheet, step 10, with resistors of 1 MΩ and 10 MΩ and `range=2e6`.
+- **If it turns out fine:** Take the tags out, and settle the simulator's entry. If the word has 5 each time, a call with `range=2e6` can't say which of the three it was.
 
 ## keithley197-amps
 

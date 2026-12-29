@@ -91,6 +91,11 @@ class StatusArgs(ToolInput):
     pass
 
 
+def shown(range: str | float | None) -> str:
+    """A range in a text: 2e+06 or auto."""
+    return f"{range:g}" if isinstance(range, float) else str(range)
+
+
 def _last_reading(reading: Reading) -> str:
     value = reading.validity
     if reading.value is not None:
