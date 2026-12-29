@@ -59,7 +59,7 @@
 <rect x="490" y="314.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="504" y="338.0" font-size="16" fill="#15231C" font-weight="600">A switch per output</text>
 <text x="504" y="357.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SeparateSwitchSupply</text>
-<text x="504" y="376.0" font-size="13" fill="#4A5B50">each turned on by itself</text>
+<text x="504" y="376.0" font-size="13" fill="#4A5B50">or one that turns on all</text>
 <rect x="238" y="167.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="252" y="191.0" font-size="16" fill="#15231C" font-weight="600">Power supply</text>
 <text x="252" y="210.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SupplyDriver</text>

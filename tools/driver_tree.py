@@ -23,7 +23,7 @@ CLASSES = {
     "Driver": ("Every instrument", "identity, approvals"),
     "SupplyDriver": ("Power supply", "limits, turn-on, turn-off"),
     "MainSwitchSupply": ("One main switch", "lights enabled channels"),
-    "SeparateSwitchSupply": ("A switch per output", "each turned on by itself"),
+    "SeparateSwitchSupply": ("A switch per output", "or one that turns on all"),
     "DigitalScope": ("Oscilloscope", "status, screenshots"),
     "CountingScope": ("Counts its records", "settings, captures, setups"),
     "UncountedScope": ("Doesn't count them", "settings, new ones by guess"),

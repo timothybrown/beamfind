@@ -162,7 +162,7 @@ class HPE3631A(SeparateSwitchSupply):
         if problem := self.line_problem(unit.model_dump()):
             raise ConfigError(f"instrument {unit.name}: {problem}")
         # untested: e3631a-line-pause
-        later = "power comes on within about 4 seconds, or later below 9600 baud"
+        later = "power comes on within about 8 seconds, or later below 9600 baud"
         comes_on = self.words.comes_on.replace("power comes on at once", later)
         self.words = self.words._replace(comes_on=comes_on)
         self.absent_next_step = (
