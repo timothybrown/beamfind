@@ -128,13 +128,19 @@ _NODE = re.compile(rf"(\[)?[: ]?({_SECOND_WORD})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
 # U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.
-# Or an HP 3478A's B, which asks for its status, and its two lowest ranges.
-_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}|B|R-[12]")
+# Or an HP 3478A's B, which asks for its status, and its two lowest ranges. Or SCDP, a Siglent
+# scope's question for its screen, which has no question mark.
+_CODE = re.compile(
+    r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}|B|R-[12]|SCDP"
+)
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0"), with one
 # capital after them ("P25V"), and then parts in capitals and digits after underscores
 # ("COMPOSITE_YT"), which both forms keep; or they are digits alone ("100000") or with one
-# capital after them ("20M").
-_VALUE = re.compile(r"[A-Z]+[a-z]*(?:[0-9]+[A-Z]?)?(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
+# capital after them ("20M", "1.4M").
+_VALUE = re.compile(
+    r"[A-Z]+[a-z]*(?:[0-9]+[A-Z]?)?(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?"
+    r"|[0-9]+\.[0-9]+[A-Z]"
+)
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 # Printable ASCII without spaces, but for the one before a second word.
@@ -275,6 +281,9 @@ class Argument(_Model):
     # Words that a number's place takes too, in capitals, such as HZ for High Z.
     # Serialized only when set, as ``nr3``.
     words: list[str] = Field(default=[], exclude_if=lambda words: not words)
+    # What an ``nr3`` number is always sent with, such as S for seconds, where the manual
+    # gives a unit and doesn't say what a number without one means. Serialized as ``nr3``.
+    suffix: str | None = Field(default=None, exclude_if=lambda unit: unit is None)
 
     @field_validator("values")
     @classmethod
@@ -319,6 +328,8 @@ class Argument(_Model):
             self.type is not ArgType.NUMBER or self.nr3 or self.decimals is not None
         ):
             raise ValueError("places and words are for plain numbers")
+        if self.suffix is not None and not (self.nr3 and self.suffix.isupper()):
+            raise ValueError("a suffix is in capitals, behind an nr3 number")
         if self.words and self.safety:
             raise ValueError("a safety argument takes numbers only, so no words")
         return self
@@ -508,7 +519,8 @@ class Entry(_Model):
 
     @property
     def unmarked_question(self) -> bool:
-        """Whether its query has no '?', as from before SCPI (Keithley's ``U0X``)."""
+        """Whether its query has no '?', as from before SCPI (Keithley's ``U0X``, or
+        ``SCDP`` for a Siglent scope's screen)."""
         return self.query is not None and "?" not in self.query.wire
 
     @model_validator(mode="after")

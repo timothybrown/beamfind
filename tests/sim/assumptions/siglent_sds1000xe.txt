@@ -1,0 +1,93 @@
+# What the simulator in src/beamfind/sim/siglent_sds1000xe.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. The pages are those of
+# Siglent's Digital Oscilloscopes Programming Guide, EN02E (SDS PG). Other editions count
+# differently. What the guide doesn't say is marked as a guess. It's the one that's harder
+# for a driver, except where the entry says otherwise. What an owner has published is
+# marked, too, and settles nothing. A name in brackets, such as (stale_s), is the field of
+# Answers that plays the other side. What isn't here is as on the simulated DS1000Z, whose
+# list is beside this one.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (SDS PG p.
+21). Owners have "Siglent Technologies", "SDS1104X-E" and versions like 8.2.6.1.37R9. Not
+yet settled on the bench.
+
+Form of the answers: the command's short name, a space and the value with its unit, until
+CHDR asks for the long name or for the bare value (SDS PG p. 24). A number has three
+digits, as in all the guide's examples (header). Guess: no command gives more. Not yet
+settled on the bench.
+
+Unknown commands: an owner's scope did nothing, said so nowhere, and gave a query like that
+no reply. One of these is SANU? as the guide has it (SDS PG p. 36). Not yet settled on the
+bench.
+
+A value that's out of range: the offset, the level and the delay become the nearest that
+the scope has (SDS PG pp. 45, 174 and 185). Guess: so does a scale, and any other value is
+ignored. Not yet settled on the bench.
+
+A lost reply: guess: it wedges the link until a clear, a replug or a power cycle
+(recovers_by). Owners had to reset or replug theirs. Not yet settled on the bench.
+
+Left out, so unknown here: every command that the catalog refuses, digital lines, math,
+measurements, zoom, roll, the sequence mode and the settings of every trigger but the edge.
+XY and the history can be set at the panel and read, and all else stays as it is. Guess: a
+driver has to refuse these two. Not yet settled on the bench.
+
+Voltage scale: 0.5 mV to 10 V a division at 1X, times the probe's ratio, in steps of 1, 2
+and 5 (SDS PG p. 49). An owner's scope moved the offset along with it. Not yet settled on
+the bench.
+
+Offset: 2 V either way up to 118 mV a division at 1X, 20 V up to 1.18 V and 200 V above
+(data sheet EN04D p. 9), times the probe's ratio. Guess: none of it changes by itself. Not
+yet settled on the bench.
+
+Trigger settings: level, slope and coupling belong to a channel (SDS PG pp. 184 to 194).
+Guess: those of a channel that isn't the source get no answer. Holdoff is 80 ns to 1.5 s (p.
+191). Not yet settled on the bench.
+
+Trigger mode: AUTO, NORM and SINGLE each start a stopped scope (SDS PG p. 187). Three owners' scopes say
+STOP once they're stopped (stopped_says). Not yet settled on the bench.
+
+A Single to one that waits: an owner's scope ended its wait, and then left SAST? without an
+answer until the next AUTO. Guess: NORM ends that too. Not yet settled on the bench.
+
+Status: Stop, Ready, Arm, Auto and Trig'd (SDS PG pp. 34 and 187, and owners). Guess: it
+still says Stop for a while after a start (stale_s). Not yet settled on the bench.
+
+A Stop while a Single waits: guess: nothing is left to read (stopped_memory). Not yet
+settled on the bench.
+
+Record length: 14K to 14M with one channel of each pair on, and 7K to 7M with both (SDS PG
+p. 33). An owner's scope ignored one of the other kind, and three owners' ignored any while
+stopped, as one did with the acquisition mode. Guess: a change of the channels halves or
+doubles it. Not yet settled on the bench.
+
+Sample rate: 1 GSa/s divided by 1, 2, 4, 10, 20, 50 and so on, the slowest that fills the
+memory, so a recording can be up to twice as long as its length. That fits an owner's
+list, whose longest was a quarter longer. Guess: a stopped scope gives the rate of its recording. Not yet settled on the bench.
+
+Times: TDIV and TRDL take a number with its unit (SDS PG pp. 173 and 174). Guess: one
+without a unit is ignored. Two owners' programs send none, so theirs may take it. Not yet
+settled on the bench.
+
+After a new time base: guess: every setting is lost for a while (deaf_s), as an owner of
+another of Siglent's scopes found. Not yet settled on the bench.
+
+The delay: a TRDL above 0 shows what comes before the trigger, as owners measured. The guide
+has it the other way round (SDS PG p. 174) (delay_shows). Guess: it goes from 7 divisions on
+one side to 5000 on the other. Not yet settled on the bench.
+
+Points: one byte each, signed, 25 a division, and 14 divisions of them, behind a few words
+and a block's length, with two line feeds at the end (SDS PG pp. 248 and 249). Guess: a
+signal is cut off at the ends of the byte. Not yet settled on the bench.
+
+A read with nothing recorded: two owners got the words without a block. Guess: it can also
+be a block of zero length (nothing_there). Not yet settled on the bench.
+
+Which points: WFSU sets every how many, how many and from which on, and stays (SDS PG p.
+255). Guess: each of the three works alone. An owner found that the first needs the second.
+Not yet settled on the bench.
+
+Picture: a bitmap of 800 by 480 points with 16 bits each and its three color masks, bare,
+with one line feed behind it (SDS PG p. 143, and an owner). Guess: its lines go from the
+bottom up. Not yet settled on the bench.

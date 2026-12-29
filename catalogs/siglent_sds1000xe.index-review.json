@@ -1,0 +1,27 @@
+{
+  "alphabetical": 193,
+  "group_tables": 185,
+  "corrections": {},
+  "only_in_alphabetical": [
+    ":ACQuire:CSWeep|ACQ:CSW",
+    ":MTESt:MASK:LOAD|MTES:MASK:LOAD",
+    ":MTESt:MASK:SAVE|MTES:MASK:SAVE",
+    "<channel>:ARbWaVe",
+    "<channel>:BaSic_WaVe",
+    "<channel>:OUTPut",
+    "<channel>:SYNC",
+    "VOLTPRT"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-29",
+  "notes": {
+    "method": "Siglent Digital Oscilloscopes Programming Guide, EN02E. Other editions have other pages. Built from the headings of the command pages (pp. 21 to 292) under DRIVERS.md section 5, not with tools/build_index.py, since the guide has no Group fields. A script read the guide as text. A heading is the line above a line that says Command, Query or both.",
+    "count": "The guide has 193 headings, and alphabetical counts those. Its own alphabetical list (pp. 328 to 335) has 185 of them, with the same pages, and group_tables counts those. TRACE and INVERTSET have two headings each, for two kinds of trace, which the list gives as one line with two pages. Both INVERTSETs are printed as <trace>:INVERTSET, and the one for math (p. 94) is MATH:INVERTSET here.",
+    "lists": "The list leaves out the headings named here: the generator module's commands (pp. 265 to 271), the two that load and save a mask (pp. 140, 141) and :ACQuire:CSWeep (p. 31). It spells some names in another way, such as INVERT_SET.",
+    "joins": "A setting and its query share one heading. The question mark of those that are only a query is left out. The long and the short name stand together, as in TIME_DIV|TDIV.",
+    "groups": "The word at the left of each heading, as printed. Obsolete is the guide's own group for its oldest commands.",
+    "spellings": "A command that needs a channel or another source in front has that here as its Syntax field prints it, such as <channel>:VOLT_DIV|VDIV. The headings leave it out."
+  }
+}

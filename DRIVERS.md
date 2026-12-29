@@ -196,7 +196,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | `CountingScope` | `tek_mso2000.py` | On `TekScope` (`_tek_scope.py`), which has what Tektronix's scopes speak alike |
 | | `tek_tds.py`, `tek_tds2000.py` | Behind a network adapter, and over USB. Both are on `TekTDSScope` (`_tek_tds.py`): records that say what they are, bitmaps as pictures and setups that go back setting by setting |
 | `UncountedScope` | `rigol_ds1000z.py`, `rigol_dho800.py` | On `RigolScope` (`_rigol_scope.py`), which has most of both |
-| | `siglent_sds.py` | It gives the scope's own samples, not the points of the screen |
+| | `siglent_sds.py`, `siglent_sds1000xe.py` | They give the scope's own samples, not the points of the screen |
 | `AnalogScope` | `tek_2400.py` | No recording |
 | `Multimeter` | `fluke45.py` | A serial line with prompts, and a command profile picked from the identified `MeterModelRow` |
 | | see [meter families](#meter-families) | |

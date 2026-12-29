@@ -153,8 +153,6 @@ class SDMMeasureArgs(MeasureArgs):
 
 class SiglentSDM(TruevoltLike):
     model = "siglent_sdm"
-    # Both links are marked, also so that setup asks for an SDG's driver and this one alike
-    # (``asks_alike``).
     # untested: sdm-network
     reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
     models = ROWS

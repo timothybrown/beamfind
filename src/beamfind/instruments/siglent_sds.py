@@ -297,6 +297,7 @@ class SiglentSDS(UncountedScope):
         "Each channel is the scope's own samples. If its settings were changed since the"
         " recording, by hand or while the scope waited, its volts and times can be wrong."
     )
+    own_samples = True
     bytes_a_point = 2
     # untested: sds800-most-points
     most_points = 1_250_000

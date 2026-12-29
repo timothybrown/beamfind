@@ -19,10 +19,11 @@ one device it means, which checks that with the port open (``checked_open``).
 """
 
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NoReturn
 
 from beamfind.catalog.model import Catalog, load_catalog
@@ -131,16 +132,26 @@ class AnswerRefused(ToolError):
 def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
     """Whether setup may ask through any of ``drivers``, as they'd all send the same:
     each declares the one sequence itself, over the same transport, and all of them or
-    none are barred from class requests."""
-    ways = [
-        (
-            declared_sequence(cls),
-            link_by(cls, "usbtmc"),
-            cls.no_class_requests is None,
-        )
-        for cls in drivers
-    ]
+    none are barred from class requests. How much they read at once and how long they
+    pause makes no difference, as ``gentlest`` opens it, nor whether anybody has tried it."""
+    ways = []
+    for cls in drivers:
+        if (link := link_by(cls, "usbtmc")) is not None:
+            how = {"max_request": None, "after_reply_s": 0.0, "after_set_s": 0.0}
+            link = replace(link, **how, untried=False)
+        ways.append((declared_sequence(cls), link, cls.no_class_requests is None))
     return ways[0][0] is not None and all(way == ways[0] for way in ways)
+
+
+def gentlest(drivers: Sequence[type[Driver]]) -> type[Driver]:
+    """The one of ``drivers`` that asks for the fewest bytes at once over USB. Its
+    transport suits them all, and the link of an instrument may break at more."""
+
+    def most(cls: type[Driver]) -> float:
+        link = link_by(cls, "usbtmc")
+        return (link and link.max_request) or math.inf
+
+    return min(drivers, key=most)
 
 
 def known_from(drivers: Sequence[type[Driver]], reply: str) -> FirstContact | None:

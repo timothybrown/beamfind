@@ -425,9 +425,10 @@ A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-11
 
 It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
 `bench_safe` (user manual 077-0724-00, p. 38), and so does the test signal of a Rigol DS1000Z,
-DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD or 2000X Plus. On those it's a best guess whether a recording is new:
-say so once, and point to `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md` or
-`guide/siglent-sds800x-hd.md`.
+DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD, 2000X Plus or SDS1000X-E. On
+those it's a best guess whether a recording is new: say so once, and point to
+`guide/rigol-ds1000z.md`, `guide/rigol-dho800.md`, `guide/siglent-sds800x-hd.md` or
+`guide/siglent-sds1000x-e.md`. An SDS1202X-E is added by its network port only.
 
 ## On a serial port: a meter, a load, or a Korad, OWON or E3631A supply
 

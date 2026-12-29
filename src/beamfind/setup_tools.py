@@ -156,6 +156,7 @@ from beamfind.first_contact import (
     Speeds,
     asks_alike,
     first_contact,
+    gentlest,
     known_from,
     not_alike,
 )
@@ -622,6 +623,9 @@ def _supported(app: App) -> list[SupportedModels]:
     several."""
     rows = []
     for cls in dict.fromkeys(app.driver_classes.values()):
+        not_by_usb = {
+            f"{row.idn_maker} {row.idn_model}" for row in cls.models if row.not_by_usb
+        }
         named: dict[str, list[str]] = {cls.model: []}
         manual: dict[str, list[str]] = {}
         for row in cls.models:
@@ -639,7 +643,7 @@ def _supported(app: App) -> list[SupportedModels]:
             SupportedModels(
                 driver=name,
                 connects_by=ENTRY_KINDS[kind].connects_by,
-                models=models,
+                models=[m for m in models if kind != "usbtmc" or m not in not_by_usb],
                 from_manual=manual.get(name),
                 speeds=cls.menu_speeds.get(name) if kind == "serial" else None,
                 **(_words_for(cls, name, kind) or {}),
@@ -1536,7 +1540,8 @@ def _ask(
             asking.may_be_asked(device)  # an edit may have added it meanwhile
 
         def open_transport() -> Transport:
-            transport = drivers[0].transport_to(node, asking.settings, still_the_one)
+            asks = gentlest(drivers)
+            transport = asks.transport_to(node, asking.settings, still_the_one)
             still_the_one()  # as late as it can be: opening a port can reset a board
             return transport
 

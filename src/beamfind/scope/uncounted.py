@@ -142,6 +142,10 @@ MEMORY = (
     " screen"
 )
 LONGEST_S = 30.0
+# How many times longer than the length that's set a recording can be, on a scope that says
+# its lengths. An owner's was a quarter longer. Its rate has steps of up to two and a half,
+# and the simulator's comes to twice.
+LONGER_BY = 2
 READING_S = 60.0
 
 type Value = bool | int | float | str
@@ -179,6 +183,8 @@ class ScopeDetails:
     points: int | None = None
     # What else is on that keeps the points from being one plain recording.
     other_mode: str | None = None
+    # The record lengths that it takes with the channels that are on, if it says which.
+    lengths: tuple[int, ...] = ()
 
 
 # What a call may ask
@@ -295,6 +301,7 @@ class ScreenStatus(ToolResult):
     _generation: int = PrivateAttr()
     _held: int | None = PrivateAttr(None)
     _other_mode: str | None = PrivateAttr(None)
+    _lengths: tuple[int, ...] = PrivateAttr(())
     model: str
     firmware: str
     health: Health
@@ -449,10 +456,20 @@ def _steps(value: float, ratio: float) -> tuple[float, float]:
     return low, min(step for step in steps if step >= value * (1 - 1e-6))
 
 
-def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> bool:
+def digits_hide(value: float, digits: int) -> float:
+    """How far off a number can be that was rounded to so many digits."""
+    return (
+        0.5 * 10.0 ** (math.floor(math.log10(abs(value))) - digits + 1) if value else 0
+    )
+
+
+def _took(
+    name: str, asked: Value, now: ScreenStatus, codes_per_div: int, digits: int | None
+) -> bool:
     """Whether a setting reads as asked, or as near as the scope's own grid: a code of
     the screen for an offset, a level and a time offset, and the next step for a scale.
-    With the fine scale on, a scale can read as anything between two steps."""
+    With the fine scale on, a scale can read as anything between two steps. A scope that
+    answers with few ``digits`` can't say it any nearer."""
     read = now.flat()[name]
     if isinstance(asked, bool | str) or not isinstance(read, int | float):
         return asked == read
@@ -472,6 +489,8 @@ def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> boo
             )
             scale = source and source.scale_per_div
         slack = 1.001 * (scale or 0.0) / codes_per_div
+        if digits:
+            slack += 1.001 * digits_hide(min(abs(asked), abs(read)), digits)
     return abs(asked - read) <= slack
 
 
@@ -492,6 +511,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     points_are: ClassVar[str] = (
         "Each channel is the points of the screen, not the scope's own samples."
     )
+    own_samples: ClassVar[bool] = False
     bytes_a_point: ClassVar[int] = 1
     most_points: ClassVar[int | None] = None
     # Whether it goes into roll by itself at a long time per division, and out at a shorter.
@@ -506,6 +526,18 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # Whether a model's row has every record length that it takes. Then another is refused
     # before anything is set.
     lengths_listed: ClassVar[bool] = False
+    # How many digits its answers have, if that's too few to read a setting back exactly.
+    digits_read: ClassVar[int | None] = None
+    # Whether it can say that the keys at its panel are locked.
+    says_if_locked: ClassVar[bool] = True
+    # Whether its zoom changes the points that are read.
+    zoom_matters: ClassVar[bool] = True
+    # Whether a running one already says how many points its next recording will have.
+    says_its_next_points: ClassVar[bool] = False
+    # Whether a stopped one ignores a new record length and acquisition mode, and doesn't say
+    # which trigger mode it had.
+    stop_ends_settings: ClassVar[bool] = False
+    left_stopped: ClassVar[str] = LEFT_STOPPED
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
@@ -586,7 +618,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             firmware=identity.firmware,
             health=ctx.unit.health,
             notices=[
-                *([] if lock == "unlocked" else [LOCKS[lock]]),
+                *([LOCKS[lock]] if lock != "unlocked" and self.says_if_locked else []),
                 *in_words(channels),
                 *ctx.unit.notices,
                 *([] if frozen is None else [frozen]),
@@ -621,6 +653,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         )
         result._generation = ctx.unit.generation
         result._held, result._other_mode = details.points, details.other_mode
+        result._lengths = details.lengths
         return result
 
     def _channel_out(
@@ -704,6 +737,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " run, set the trigger mode to auto or normal too",
                 unit=self.unit.name,
             )
+        if self.stop_ends_settings:
+            self._check_runs(args, before)
         timed = (time.seconds_per_div, time.offset_s) != (None, None)
         leaves_roll = self.rolls_by_itself and before.timebase.mode == "roll"
         if timed and before.timebase.mode != "yt" and not leaves_roll:
@@ -730,6 +765,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         starts &= before.running is False
         if starts and timed and self.stopped_keeps_its_time:
             self.run(ctx)
+            self._follow(ctx, running=True)
+        elif starts and self.stop_ends_settings:  # its mode has started it
             self._follow(ctx, running=True)
         for ch, asked in args.channels.items():
             change = ChannelChange(
@@ -771,6 +808,30 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self._follow(ctx, running=True)
         return self._outcome(args.asked(), before, self._status(ctx))
 
+    def _check_runs(self, args: SettingsIn, before: ScreenStatus) -> None:
+        """Refuse what a stopped scope of this kind would ignore. Nothing is sent."""
+        mode, stops = args.trigger.mode, args.run is False
+        stays = stops or (before.running is False and mode is None)
+        length = args.timebase.record_length is not None
+        why = None
+        if (length or args.acquisition.mode is not None) and stays:
+            why = "takes a new record_length or acquisition mode only while it runs"
+        elif args.run and before.running is False and mode is None:
+            why = "doesn't say which trigger mode it had"
+        elif stops and mode is not None:
+            why = "has no trigger mode, and a new one would start it"
+        if why is not None:
+            raise ToolError(
+                f"this scope, once stopped, {why}. Nothing was changed",
+                unit=self.unit.name,
+                next_step=(
+                    "stop it in a call of its own, after the rest"
+                    if stops
+                    else 'call again with run true and trigger {"mode": "auto"} or'
+                    ' {"mode": "normal"} too. That replaces what the scope holds'
+                ),
+            )
+
     def _follow(self, ctx: SequenceContext, *, running: bool) -> None:
         """Wait until the status shows it, but no longer than an old one can stand."""
         end = ctx.clock() + FOLLOWS_S
@@ -793,7 +854,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         wrong = [
             n
             for n, value in asked.items()
-            if not _took(n, value, after, self.codes_per_div)
+            if not _took(n, value, after, self.codes_per_div, self.digits_read)
             and not (
                 self.auto_reads_as_a_number
                 and value == "auto"
@@ -1059,6 +1120,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     else "change that, or let the scope run and read the screen"
                 ),
             )
+        if self.says_its_next_points and now.running:  # then nothing is lost
+            self._check_size(now._held, wanted, now)
         self._armed = None
         self.single(ctx)
         self.sleep(before_s + 0.5)
@@ -1069,7 +1132,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             # Only now does the scope say it: the depth is a limit, and its rate hangs on
             # the channels that are on. With none, or none read, the read itself says so.
             held = self.timebase_get(ctx).record_length_actual or 0
-            self._check_size(held, wanted, f". {FORCED_TO_SEE} {LEFT_STOPPED}")
+            more = f". {FORCED_TO_SEE} {self.left_stopped}"
+            self._check_size(held, wanted, now, more, stopped=True)
         points = self._points(ctx, wanted)
         # untested: dho800-read-twice
         # untested: ds1000z-read-twice
@@ -1155,9 +1219,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self.sleep(0.1)
 
     def _judge(
-        self, reference: _Reference, points: dict[str, bytes], after: ScreenStatus
+        self,
+        reference: _Reference,
+        points: dict[str, bytes],
+        at_first: ScreenStatus,
+        after: ScreenStatus,
     ) -> str | None:
-        """Why Beamfind can't tell that these points are new, or None if they are."""
+        """Why Beamfind can't tell that these points are new, or None if they are.
+        ``at_first`` is from just before they were read."""
         before = reference.status
         was, now = before.flat(), after.flat()
         # A Single changes these two itself.
@@ -1171,6 +1240,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         both = reference.points.keys() & points.keys()
         if turned:
             return f"the scope was changed meanwhile ({', '.join(turned)})."
+        if at_first.running is not False or after.running is not False:
+            return "the scope ran again before it was read."
         if not reference.steady:
             return "this scope gives different points for one recording."
         if not both:
@@ -1183,7 +1254,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """The channels to read, or a refusal where the screen's points would lack a time
         or a unit, or could get no answer."""
         time = now.timebase
-        if time.mode not in ("yt", "roll") or time.zoom is not False:
+        zoomed = self.zoom_matters and time.zoom is not False
+        if time.mode not in ("yt", "roll") or zoomed:
             what = (
                 "its time mode is XY"
                 if time.mode == "xy"
@@ -1220,9 +1292,16 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         return wanted
 
     def _check_size(
-        self, points: int | None, wanted: list[str], more: str = ""
+        self,
+        points: int | None,
+        wanted: list[str],
+        now: ScreenStatus,
+        more: str = "",
+        *,
+        stopped: bool = False,
     ) -> None:
-        """Refuse to read more than ``most_points``, where each channel has ``points``."""
+        """Refuse to read more than ``most_points``, where each channel has ``points``. If
+        the scope says which lengths it takes, the refusal has the call that helps."""
         if self.most_points is None:
             return
         if points is None:
@@ -1234,8 +1313,27 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 f"each channel has {points:,} points, and Beamfind reads"
                 f" {self.most_points:,} at most, of all channels together{more}",
                 unit=self.unit.name,
-                next_step="set a shorter record_length, or name fewer channels",
+                next_step=self._shorter(len(wanted), now, stopped)
+                or "set a shorter record_length, or name fewer channels",
             )
+
+    def _shorter(self, channels: int, now: ScreenStatus, stopped: bool) -> str | None:
+        """The call that sets the longest length that Beamfind reads, and before it the one
+        that lets a stopped scope run."""
+        most = (self.most_points or 0) / channels / LONGER_BY
+        if not (fits := [n for n in now._lengths if n <= most]):
+            return None
+        tool, starts = f"{self.unit.name}_configure", ""
+        if stopped or now.running is False:
+            mode = "normal" if now.trigger.mode == "normal" else "auto"
+            starts = (
+                f'first {tool} with {{"run": true, "trigger": {{"mode": "{mode}"}}}}, since a'
+                " stopped scope ignores a new length, and then "
+            )
+        return (
+            f'{starts}{tool} with {{"timebase": {{"record_length": {max(fits)}}}}}. Then take'
+            f" a new recording"
+        )
 
     def _screen(
         self,
@@ -1249,7 +1347,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         forced."""
         before = self._status(ctx)
         wanted = self._wanted(before, asked)
-        self._check_size(before._held, wanted)
+        self._check_size(before._held, wanted, before)
         most = self.bytes_a_point * (before._held or 0)
         store.check_space((64 * 1024 + most) * len(wanted))
         taken = self.services.wall()
@@ -1269,7 +1367,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     unit=self.unit.name,
                     next_step=NOTHING_TO_SEND,
                 )
-            why = None if single is None else self._judge(single[0], points, after)
+            why = (
+                None
+                if single is None
+                else self._judge(single[0], points, before, after)
+            )
             new = single is not None and why is None
             by: Literal["triggered", "forced", "reused"] = "reused"
             if single is not None and new:
@@ -1280,7 +1382,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             first = [f"{AGE} {points_are}"]
             if single is not None:
                 first = [NEW if new else f"{CANT_TELL}{why}"]
-                first += [UNTRIED, points_are, LEFT_STOPPED]
+                stopped = [self.left_stopped] if after.running is False else []
+                first += [UNTRIED, points_are, *stopped]
             if by == "triggered":
                 first.append(BY_TRIGGER)
             notes = [*first, *self._doubts, *left_out, *moments]
@@ -1347,7 +1450,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if self.sample_meaning(raw).unit == "V":
             channel["volts_per_div"] = channel.pop("scale_per_div")
             channel["offset_v"] = channel.pop("offset")
-        kept = {"points": "screen"} | channel
+        kept = {"points": "own" if self.own_samples else "screen"} | channel
+        if self._doubts:  # so that whoever reads a part of it knows them, too
+            kept["doubts"] = list(self._doubts)
         return self.keep_channel(stage, raw, self.to_waveform(raw), kept), raw.codes
 
     def _moments(
