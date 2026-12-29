@@ -300,9 +300,10 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 `fluke45.py` is the example, with what its tools take and give in `_fluke45_types.py`. By the range of a reading it
 also shows which jack has the lead.
 
-`src/beamfind/instruments/keysight34461a.py` is for a meter that speaks SCPI. Its driver doesn't select current yet.
+`src/beamfind/instruments/keysight34461a.py` is for a meter that speaks SCPI. A range in current also
+chooses one of its two jacks (`_range_steps`), and `_note_jack` says if the bench file's lead is in another one.
 The `_guard` of its base `ScpiMultimeter` (`_scpi_meter.py`) asks for the function right before each setting and
-each measurement. `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's
+each measurement, and sends neither if it can't read it. `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's
 (`TruevoltLike`), and shows how models with ranges and speeds of their own go into the rows of one driver.
 `keithley2000.py` is for a meter that measures all the time by itself: its `_fresh` throws away what may be older
 than the call, and its settings have fields of their own (`settings_type`).

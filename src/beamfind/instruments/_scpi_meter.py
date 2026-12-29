@@ -191,7 +191,8 @@ class ConfigureArgs(ToolInput):
         default=None,
         description=(
             '"auto", or 0.1, 1, 10, 100 or 1000 V (for frequency too), or 100 to 1e8'
-            " ohms in decades"
+            " ohms in decades. For current 1e-4, 0.001, 0.01, 0.1, 1 or 3 A on the 3 A"
+            ' jack, or 10 for the 10 A jack. "auto" takes the jack in the bench file'
         ),
     )
     nplc: float | None = Field(
@@ -330,10 +331,9 @@ class ScpiMultimeter(Multimeter):
         known = name in self.functions or name in CURRENT
         return name if known and self._answer == f'"{given}"' else None
 
-    # untested: k34461a-no-current
     # untested: sdm-no-current
     def _guard(self, ctx: SequenceContext, *, begun: bool) -> str:
-        """The function, asked now, if it isn't current. Nothing that changes the meter
+        """The function, asked now, if Beamfind knows it. Nothing that changes the meter
         or starts a measurement goes out without this right before it. ``begun`` says
         whether the call has done something already."""
         function = self._function(ctx)
@@ -342,7 +342,7 @@ class ScpiMultimeter(Multimeter):
         if function is None:
             where = (
                 "Beamfind couldn't read which function the meter is in (FUNC? gave"
-                f" {self._answer!r}), so it takes it for current."
+                f" {self._answer!r})."
             )
         else:
             now = self._settings(ctx)
@@ -356,14 +356,11 @@ class ScpiMultimeter(Multimeter):
             else "It sent no change of function and no new measurement."
         )
         raise ToolError(
-            f"{where} Beamfind doesn't switch this meter into or out of current, or"
-            " measure in it: that could disturb the circuit in its amps jack."
-            f" {sent}",
+            f"{where} {sent}",
             unit=self.unit.name,
             next_step=(
                 f"{'call bench_release, then ' if ctx.remote_hold() == 'held' else ''}"
-                "when the circuit can take it, have the user choose another function at"
-                " the meter, and call this again"
+                "have the user choose another function at the meter, and call this again"
             ),
         )
 
@@ -619,11 +616,9 @@ class ScpiMultimeter(Multimeter):
         if now.function is None:
             changed = [f"function {before.function} -> unknown"]
         if changed:
-            maybe = " It may have been taken in current."
             raise ConfigurationChanged(
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
                 f" give its reading: {'; '.join(changed)}."
-                f"{'' if now.function in self.functions else maybe}"
             )
         return now
 
@@ -702,6 +697,17 @@ class ScpiMultimeter(Multimeter):
             notes.append(_UNREAD)
         return notes
 
+    def _note_jack(self, ctx: SequenceContext, now: Settings) -> None:
+        """If current is measured on another jack than the bench file's lead is in."""
+        there, lead = now.amps_terminals, self.unit.current_jack
+        if now.function not in CURRENT or None in (there, lead) or there == lead:
+            return
+        where = f"in the {lead} jack" if lead != "none" else "in no amps jack"
+        ctx.note(
+            f"The meter measures on its {there} jack, and by the bench file the lead is"
+            f" {where}. Check the leads: a reading of 0 can mean that there's none."
+        )
+
     def _reading_notes(self, readings: list[Reading], now: Settings) -> list[str]:
         notes = []
         if any(r.validity in ("overload", "underload") for r in readings):
@@ -744,6 +750,7 @@ class ScpiMultimeter(Multimeter):
             state = [_UNREAD]
         for note in (*state, *self._reading_notes(result.readings, now)):
             ctx.note(note)
+        self._note_jack(ctx, now)
         return result
 
     # What the tools do
@@ -753,6 +760,7 @@ class ScpiMultimeter(Multimeter):
         assert now is not None
         for note in self._state_notes(now):
             ctx.note(note)
+        self._note_jack(ctx, now)
         ctx.note(
             f"The rear {self.pulse_from} ({self.unit.wiring['vm_comp']}) gives a"
             f" {self.pulse} pulse after each measurement, the panel's own ones too."
@@ -782,39 +790,45 @@ class ScpiMultimeter(Multimeter):
         result._rear = self.rear
         return result
 
+    def _unsent(self, what: str) -> ToolError:
+        return ToolError(f"{what} No setting was sent.", unit=self.unit.name)
+
+    def _range_steps(
+        self, kind: Function, wanted: str | float | None
+    ) -> list[tuple[str, str | float]]:
+        """The steps to this range. None leaves it as it is."""
+        if wanted is None:
+            return []
+        if kind.ranges is None:
+            raise self._unsent(f"Beamfind has no range to set for {kind.words}.")
+        if wanted == "auto":
+            return [(f"{kind.ranges}.range.auto", "ON")]
+        if wanted not in kind.takes:
+            known = listed((f"{r:g}" for r in kind.takes), "or")
+            raise self._unsent(f"The range for {kind.words} can be auto, {known}.")
+        return [(f"{kind.ranges}.range", wanted)]
+
     def _steps(
         self, args: ConfigureArgs, function: str
     ) -> list[tuple[str, str | float]]:
         """The settings asked for as catalog entries and values, in order."""
-
-        def refuse(what: str) -> ToolError:
-            return ToolError(f"{what} No setting was sent.", unit=self.unit.name)
-
         steps: list[tuple[str, str | float]] = []
         if args.function is not None:
             function = SELECTS[args.function]
             if function not in self.functions:
-                raise refuse("Beamfind doesn't choose current on this meter yet.")
+                raise self._unsent("Beamfind doesn't choose current on this meter yet.")
             steps.append(("function", self.spelled.get(function, function)))
         kind = self.functions[function]
-        if args.range is not None:
-            if kind.ranges is None:
-                raise refuse(f"Beamfind has no range to set for {kind.words}.")
-            if args.range == "auto":
-                steps.append((f"{kind.ranges}.range.auto", "ON"))
-            elif args.range in kind.takes:
-                steps.append((f"{kind.ranges}.range", args.range))
-            else:
-                known = listed((f"{r:g}" for r in kind.takes), "or")
-                raise refuse(f"The range for {kind.words} can be auto, {known}.")
+        if args.range is not None or args.function is not None:
+            steps += self._range_steps(kind, args.range)
         if args.nplc is not None:
             if not kind.speed:
-                raise refuse(
+                raise self._unsent(
                     f"nplc is for DC volts, DC current and ohms, not {kind.words}."
                 )
             if args.nplc not in self.resolution:
                 known = listed((f"{n:g}" for n in self.resolution), "or")
-                raise refuse(f"nplc can be {known}.")
+                raise self._unsent(f"nplc can be {known}.")
             steps.append((f"{kind.ranges}.nplc", args.nplc))
         if args.trigger is not None:
             steps += self.immediate

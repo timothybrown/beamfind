@@ -183,6 +183,9 @@ async def test_each_function_is_the_one_asked_for(
         assert (reading.unit, reading.value, reading.range) == (unit, 0.5, limit)
         if limit is None:
             return
+        if function == "ac_current":
+            with pytest.raises(ToolError, match="can be auto, 1 or 3. No setting"):
+                await configure(rig, range=0.1)
         if nplc:
             part = {0.02: 1e-4, 1: 3e-6, 100: 3e-7}[nplc]  # p. 57
             settled = await rig.read(mode="settled")

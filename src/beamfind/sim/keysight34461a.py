@@ -57,6 +57,7 @@ SETTINGS: dict[str, tuple[Any, tuple]] = {
     },
     "CURR:TERM": (3, (3, 10, None)),
     "CURR:AC:TERM": (3, (3, 10, None)),
+    "CURR:AC:BAND": (20.0, (3.0, 20.0, 200.0)),
     "VOLT:AC:BAND": (20.0, (3.0, 20.0, 200.0)),
     "VOLT:IMP:AUTO": (False, _SWITCH),
     "FREQ:APER": (0.1, (0.01, 0.1, 1.0)),
@@ -190,6 +191,7 @@ class Sim34461A:
         self.function = "VOLT"
         self.signal: dict[str, float] = dict.fromkeys(self.keeps, 0.0)
         self.rear, self.running = False, True
+        self.lead = 3  # the amps jack that a current comes in by, at the side in use
         self.remote = False
         self.last: float | None = None
         self.errors: deque[str] = deque()
@@ -421,7 +423,12 @@ class Sim34461A:
         self.pulses += 1
         if self.function == "DIOD":
             return OVERLOAD if value > 5.05 else value
-        if group is not None and self.function not in ("FREQ", "PER"):
+        if self.values.get(f"{group}:TERM", self.lead) != self.lead:
+            value = 0.0
+        if self.values.get(f"{group}:TERM") == 10:
+            if abs(value) > 12:
+                return OVERLOAD
+        elif group is not None and self.function not in ("FREQ", "PER"):
             ranges = self.settings[f"{group}:RANG"][1]
             if self.values[f"{group}:RANG:AUTO"]:
                 fits = (r for r in ranges if abs(value) <= 1.2 * r)

@@ -536,11 +536,10 @@ a serial cable.
 
 For a Keysight 34461A (`keysight34461a`):
 
-- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear.
+- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear. In current,
+  autorange measures on that jack. **A lead left in one may short what it touches.**
 - `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a
   3.3 V pulse after each measurement,** so ask what's connected to it.
-- Beamfind never selects current on it. In current it sends no setting and starts no
-  measurement, so have the user choose another function at the panel first.
 
 For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC or SDM3065X-SC:
 

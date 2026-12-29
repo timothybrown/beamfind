@@ -6,7 +6,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** the Keysight 34461A over USB, or by its own network port with [part 4](#part-4-by-its-own-network-port-10-minutes). Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13).
 
-**What it shows:** the meter gives its name as expected, Beamfind's settings and readings match the display, and in DC current Beamfind sends no setting and starts no measurement. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 minutes more. Only part 4 has approval prompts, for asking the meter who it is and for changing the bench file.
+**What it shows:** the meter gives its name as expected, and Beamfind's settings and readings match the display, in current too. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 minutes more. Only part 4 has approval prompts, for asking the meter who it is and for changing the bench file.
 
 **You need** two clip leads, a 1.5 V battery and a loose resistor of about 1 kΩ.
 
@@ -44,13 +44,15 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 8. **Take the battery off.** `meter_configure(function="ohms_2w", range="auto")`. **Expect:** the panel shows ohms. Then put the leads on the loose resistor, connected to nothing else. `meter_read(mode="settled")`. **Expect:** about its marked value.
 9. `bench_release`. Have the person press **Null** at the panel once, so that it's on. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `command_set` with `RES:NULL OFF`, and `meter_read()` again. **Expect:** the resistor's value.
 
-## Part 3: current, with nothing in the amps jacks
+## Part 3: current, from the battery through the resistor
 
-10. Every lead off. `bench_release`. Have the person choose DC current at the panel. `meter_status()`, then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** the status names DC current and the terminals. The other two are **Refused**, and the panel still shows DC current. **If not, stop.** **Ask:** "Does the panel react, or do you have to press Local?" <!-- untested: k34461a-panel-back -->
-11. The same with AC current, `bench_release` first. Then `bench_release` again, and have the person choose DC volts at the panel.
-12. Pull the USB cable, `meter_status()`, and plug it back in. Wait 10 seconds and call it again. Then switch the meter off and on, wait until it has started, and call it once more. **Expect:** it answers again both times. **Ask:** "Which function did it start in?"
+**Only these three in one loop: the battery, the 1 kΩ resistor and the meter.** Never the battery straight on an amps jack: that's a short circuit. The results say that the lead isn't where the bench file has it, which is right if `current_jack` is `none`.
 
-**Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope, and Beamfind doesn't measure current on this meter for that reason. <!-- untested: k34461a-no-current -->
+10. Every lead off, and the Front/Rear switch at the front. `meter_configure(function="dc_current", range=0.01)`. **Expect:** `stopped` is null, a note that this may have opened the circuit in the amps jack, and DC current at the panel, on the 3 A terminals. **If the panel shows something else, stop.** Then one lead goes from the battery's plus through the resistor to the **3 A** jack, and one from its minus to **LO**. `meter_read(mode="settled")`. **Expect:** about the battery's volts from step 6 divided by the resistor's ohms from step 8, so 1.5 mA with 1.5 V and 1 kΩ. Then `meter_configure(range="auto")` and `meter_read()`. **Expect:** about the same. <!-- untested: k34461a-current -->
+11. `meter_configure(range=10)`, then `meter_read()`. **Expect:** about 0, since the lead is in the other jack, a note on its 10 A jack, and the 10 A terminals at the panel. Move the lead from the 3 A jack to the **10 A** one, and `meter_read()`. **Expect:** about 0.0015 A. Then `meter_configure(function="ac_current", range=1)` and `meter_read()`. **Expect:** about 0. **Take both leads off, out of the amps jack first.** Then `meter_configure(function="dc_volts", range="auto")`.
+12. Pull the USB cable, `meter_status()`, and plug it back in. Wait 10 seconds and call it again. Then switch the meter off and on, wait until it has started, and call it once more. **Expect:** it answers again both times. **Ask:** "Which function did it start in?" Then `bench_restart()`, if they agree and nobody else needs the bench. It ends every session of Beamfind, so Claude Code may need `/mcp` afterwards. Once `bench_status()` finds the meter again, and before any other call, **ask:** "Does the panel react, or do you have to press Local?" <!-- untested: k34461a-panel-back -->
+
+**Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope.
 
 ## Part 4: by its own network port (10 minutes)
 

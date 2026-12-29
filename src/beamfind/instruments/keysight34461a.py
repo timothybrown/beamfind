@@ -3,14 +3,15 @@
 The pages are those of the Truevolt Series Operating and Service Guide (34460-90901,
 Edition 13).
 
-``ScpiMultimeter`` keeps it out of current. The manual doesn't say whether a circuit in an
-amps jack stays closed when the function, the range or the control changes.
+**A range in current belongs to one of its two amps jacks** (p. 322): 10 A to the 10 A one,
+at the front only, and the others to the 3 A one. So each choice of a range names the jack
+first, and "auto" takes the one in the bench file. The manual doesn't say whether the circuit
+there stays closed when the function or the range changes.
 
 Any query may put the meter in remote (p. 81 says so of its two larger sisters), so each
-call gives the panel back at its end, except in current or while a session holds the
-meter. No query tells whether it's in remote. The model's catalog has no command for a
-current setting, nor one that starts a measurement but ``READ?``, which is the driver's
-own.
+call gives the panel back at its end, except while a session holds the meter. No query tells
+whether it's in remote. The catalog has no command that starts a measurement but ``READ?``,
+which is the driver's own.
 """
 
 import time
@@ -22,12 +23,15 @@ from typing import Any, ClassVar
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._scpi_meter import (
+    FUNCTIONS,
     ConfigureArgs,
     ConfigureResult,
     Function,
+    Settings,
     StatusResult,
     TruevoltLike,
     _number,
+    amps,
 )
 from beamfind.instruments.base import CallContext, Identity, IdentitySequence, tool
 from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
@@ -69,10 +73,10 @@ ROWS = (
     _row(_NamedRow, AGILENT, "34460A"),
 )
 
-# untested: k34461a-no-current
+AMPS = (1e-4, 1e-3, 0.01, 0.1, 1.0, 3.0)  # p. 320
 NOT_GIVEN_BACK = (
-    "Beamfind doesn't give the meter's panel back now, since that might start it measuring"
-    " by itself. Press Local at the meter when the circuit can take it."
+    "Beamfind doesn't give the meter's panel back now, since it couldn't read the meter's"
+    " function. Press Local at the meter."
 )
 
 
@@ -91,7 +95,7 @@ class Keysight34461A(TruevoltLike):
         "Check the first readings against another meter. Before hazardous voltages, the"
         " manual asks for a full self-test at the panel with every lead off (p. 15)."
     )
-    # untested: k34461a-no-current
+    # untested: k34461a-current
     unsure = "whether a circuit in its amps jack stays closed as the function changes"
     # No instructions_paragraph: a bench with every family has no room for one more
     # (``beamfind.server``), so the tools' descriptions say it all.
@@ -116,6 +120,7 @@ class Keysight34461A(TruevoltLike):
         "0957:1a07": "It's probably an older 34461A, from Agilent. Beamfind knows only the"
         " newer USB ID, 2a8d:1301.",
     }
+    functions = FUNCTIONS | amps((*AMPS, 10.0), (*AMPS, 10.0))
     not_given_back = NOT_GIVEN_BACK
     diode_open = "5 V across the diode test"  # p. 244. p. 78 says 5 V.
     pulse = "3.3 V"  # p. 457
@@ -154,8 +159,8 @@ class Keysight34461A(TruevoltLike):
     def connection_notes(self, identity: Identity) -> list[str]:
         note = (
             "Asking the meter who it is may have put its panel in remote. The next call"
-            " gives the panel back, except in current, or press Local. Going back to"
-            " local clears its stored readings."
+            " gives the panel back, or press Local. Going back to local clears its stored"
+            " readings."
         )
         return [note]
 
@@ -173,16 +178,43 @@ class Keysight34461A(TruevoltLike):
             "autorange": False if fixed else None,
         }
 
+    def _no_jack(self, now: Settings) -> str | None:
+        if now.amps_terminals == "10A" and now.terminals == "rear":
+            return (
+                "the 10 A jack is chosen, which is at the front only, and the Front/Rear"
+                " switch is at the rear"
+            )
+        return None
+
+    def _range_steps(
+        self, kind: Function, wanted: str | float | None
+    ) -> list[tuple[str, str | float]]:
+        """The jack goes first. On the 10 A one there's nothing more to set."""
+        jack, now = self.unit.current_jack, self._seen
+        steps = super()._range_steps(kind, wanted)
+        if not (kind.ranges or "").startswith("current."):
+            return steps
+        assert now is not None
+        rear = now.terminals == "rear"
+        if wanted == 10 and rear:
+            raise self._unsent(
+                "The 10 A jack is at the front only, and the Front/Rear switch is at the"
+                " rear."
+            )
+        if wanted is None and jack == "none":
+            return steps
+        high = wanted == 10 or wanted in (None, "auto") and jack == "10A" and not rear
+        chosen = (f"{kind.ranges}.terminals", 10.0 if high else 3.0)
+        return [chosen] if high else [chosen, *steps]
+
     # The tools
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
         """Read the meter's function, terminals, range, trigger, null and scaling, and
-        show Beamfind's last reading. It works in a current function too and starts no
-        measurement.
+        show Beamfind's last reading. It starts no measurement.
         Like every call, it may put the meter in remote and gives the panel back at its
-        end. That can stop readings running at the panel and clears the stored ones. In
-        current it doesn't give the panel back: the user presses Local.
+        end. That can stop readings running at the panel and clears the stored ones.
         The meter can't say whether it's in remote or where the leads are. Check the
         wiring with the user. Null means unknown or not applicable."""
         return await self._passive(call, "status", self._status)
@@ -191,10 +223,11 @@ class Keysight34461A(TruevoltLike):
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take one or more readings in the function that the meter is in.
         "fresh" starts a measurement. "latest" gives the meter's last one, of unknown
-        age, and works in current too. "settled" (DC volts and ohms only) looks for three
+        age. "settled" (DC volts, DC current and ohms only) looks for three
         readings within three steps of the meter's resolution on one range. "burst" takes
         count fresh readings, with statistics. Both use timeout_s within a 60-second call.
-        In a current function, or if the function can't be read, only "latest" works.
+        If the function can't be read, only "latest" works. If current is measured on
+        another jack than the bench file's lead is in, the notes say so.
         A fresh reading is refused if the meter waits for a trigger or has a null that
         waits for its first reading.
         Resistance, continuity and diode tests pass up to about 1 mA through the circuit.
@@ -218,8 +251,10 @@ class Keysight34461A(TruevoltLike):
         1 mA through the circuit, depending on the range.
         Before hazardous voltages, go through the input's limits in guide/meter.md with
         the user. No range is a permission.
-        It never selects current, and refuses every change while the meter is in current:
-        then the user chooses another function at the panel first.
+        Current goes through an amps jack, in series: at most 3 A or 10 A, by the jack. A
+        lead left there may short what it touches in every function. A change into, within
+        or out of current can open that circuit. If something is connected there, ask the
+        user first.
         Each function keeps its own settings and null. 2-wire and 4-wire ohms share theirs.
         A change of function switches scaling off and clears the stored readings.
         Check sent, stopped and the settings read back."""

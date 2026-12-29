@@ -291,12 +291,12 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, amps, ohms, frequency, continuity and diodes, from its manual | — |
 | 34460A, 34465A, 34470A | | No | — |
 
 **Not tested yet.** [Its part of the guide](guide/meter.md#the-keysight-34461a), and its [bench sheet](bench-sheets/meter34461a.md).
 
-- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status`, the last reading and direct queries work. <!-- untested: k34461a-no-current -->
+- **Current:** up to 3 A or 10 A, by the jack. The range picks the jack, and autorange takes the one in the bench file. A change in current can open the circuit there, and the result says so. <!-- untested: k34461a-current -->
 - **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use. <!-- untested: k34461a-usb-id -->
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.

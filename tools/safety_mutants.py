@@ -3048,8 +3048,8 @@ MUTANTS = (
         "assert t.poisoned",
     ),
     Mutant(
-        "KEYSIGHT_CURRENT_UNGUARDED",
-        "a setting or a measurement goes to a 34461A that is in a current function",
+        "KEYSIGHT_FUNCTION_UNREAD_UNGUARDED",
+        "a setting or a measurement goes to a 34461A whose function can't be read",
         None,
         (
             (
@@ -3061,7 +3061,8 @@ MUTANTS = (
         (
             (
                 "tests/instruments/test_keysight34461a.py"
-                "::test_in_current_nothing_is_set_and_nothing_measured[dc]"
+                "::test_with_its_function_unread_nothing_is_set_and_nothing_measured"
+                "[another name]"
             ),
         ),
         "assert refused is not None and REFUSED in refused.what",

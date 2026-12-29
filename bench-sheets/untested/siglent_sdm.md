@@ -21,7 +21,7 @@
 - **What we do:** Beamfind has no command that selects current. While the meter is in current, it sends no setting and starts no measurement.
 - **What isn't known:** Whether a circuit in the amps jack stays closed when the function or the range changes. No manual of Siglent's says so.
 - **What settles it:** No step yet. It takes a circuit made for it and a scope.
-- **If it turns out fine:** Measuring current can be built. That's a task of its own: see `k34461a-no-current` in [the 34461A's list](keysight34461a.md).
+- **If it turns out fine:** Measuring current can be built. That's a task of its own: see `k34461a-current` in [the 34461A's list](keysight34461a.md).
 
 ## sdm-second-display
 

@@ -2,18 +2,18 @@
 
 [How to use this list](README.md). "The sheet" is [meter34461a.md](../meter34461a.md). The pages are those of Keysight's *Truevolt Series Operating and Service Guide*, 34460-90901, Edition 13. Some of the code is in the class that the HP 34401A's driver uses too.
 
-## k34461a-no-current
+## k34461a-current
 
-- **What we do:** Beamfind has no command that selects current. While the meter is in current, it sends no setting, starts no measurement and doesn't give the panel back.
-- **What isn't known:** Whether a circuit in an amps jack stays closed when the function, the range or the control changes. The guide doesn't say.
-- **What settles it:** No step yet. It takes a circuit made for it and a scope, as the sheet says after step 12.
-- **If it turns out fine:** Take the doubt out of `unsure` and off the page, and let the panel go back in current too. Measuring current can then be built. That's a task of its own: `fluke45.py` shows how a meter asks before it changes a current path, and CLAUDE.md has a rule on this meter that would change.
+- **What we do:** Beamfind measures current by the manual's commands and ranges, and picks the jack with `CURRent:…:TERMinals`. After each change into, within or out of current the result says that this may have opened the circuit in the amps jack.
+- **What isn't known:** Whether the readings and the choice of the jack are right, and whether a circuit there stays closed when the function, the range or the jack changes. The guide doesn't say.
+- **What settles it:** Steps 10 and 11 of the sheet for the readings and the jack. No step yet for the circuit: that takes one made for it and a scope.
+- **If it turns out fine:** If no change opens the circuit, take the doubt out of `unsure` and off the page, and the note off for this meter: `_send` in `_scpi_meter.py`.
 
 ## k34461a-panel-back
 
 - **What we do:** Beamfind gives the panel back after each call, also after one that only read. That clears the readings stored in the meter. When it has connected, a note says that the panel may be in remote.
 - **What isn't known:** Whether a question alone puts the meter in remote. The guide says so only of its two larger sisters (p. 81).
-- **What settles it:** The sheet, step 10. In current Beamfind only asks and doesn't give the panel back, so the keys show it.
+- **What settles it:** The sheet, step 12. After a restart Beamfind has only asked who the meter is and hasn't given the panel back, so the keys show it.
 - **If it turns out fine:** If the keys still react, a call that only read needn't give this meter's panel back, and its stored readings stay. `connection_notes` and the page's points on that go.
 
 ## k34461a-usb-clear
