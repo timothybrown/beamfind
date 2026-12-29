@@ -128,7 +128,8 @@ _NODE = re.compile(rf"(\[)?[: ]?({_SECOND_WORD})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, W10STI, which stores a number, or
 # U0X, whose X carries it out. Or a frame's command byte in hex, as X and two digits: X5F.
-_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}")
+# Or an HP 3478A's B, which asks for its status, and its two lowest ranges.
+_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]X?|W-?[0-9.]+ST[A-Z]|X[0-9A-F]{2}|B|R-[12]")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0"), with one
 # capital after them ("P25V"), and then parts in capitals and digits after underscores
 # ("COMPOSITE_YT"), which both forms keep; or they are digits alone ("100000") or with one
