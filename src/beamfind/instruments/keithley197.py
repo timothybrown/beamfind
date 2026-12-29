@@ -7,7 +7,7 @@ word lacks one for the data logger (1753 pp. 3-12 and 3-14).
 
 **The function is a button on the panel, and no code changes it.** Only the volts and ohms ranges,
 REL, dB and the trigger can be set (p. 4-4). So no message puts the meter into current or takes it
-out, or changes a current range. In current ``measure`` is refused, and ``read`` listens.
+out, or changes a current range. In current ``measure`` takes no range and no dB.
 
 **In ``T0`` it sends each reading once,** and the next one 0.32 s later (bench 2026-12-27).
 
@@ -287,12 +287,20 @@ class Keithley197(KeithleyX):
                 f"{what} No setting was sent.", unit=self.unit.name, next_step=step
             )
 
-        if now in ("DCA", "ACA") or now not in KINDS:
-            what = "current" if now in KINDS else UNKNOWN_FUNCTION
+        if now not in KINDS:
             refuse(
-                f"The meter is in {what}, where Beamfind only listens.",
+                f"The meter is in {UNKNOWN_FUNCTION}, where Beamfind only listens.",
                 f"use {self.unit.name}_read, or have the user choose volts or ohms at its panel",
             )
+        # untested: keithley197-amps
+        if now in ("DCA", "ACA"):
+            if args.range is not None or args.db:
+                refuse(
+                    "The meter is in current, where only its buttons choose the range, and"
+                    " there's no dB.",
+                    "leave range and db out, and have the user choose the range",
+                )
+            return
         kind = "ohms" if now == "OHM" else "volts"
         if args.range not in (None, *_choices(now)):
             refuse(
@@ -311,9 +319,9 @@ class Keithley197(KeithleyX):
     @tool(name="measure", title="Take a measurement", effect=Effect.CONFIGURE)
     async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
         """Take one or more readings, with their unit, each measured after this call began.
-        The function is a button on the meter's panel: DC or AC volts, or ohms. No message
-        can choose it, so ask the user to press it. In current this is refused: use the read
-        tool.
+        The function is a button on the meter's panel: DC or AC volts or amps, or ohms. No
+        message can choose it, so ask the user to press it. In amps the user chooses the
+        range too: leave range and db out.
         Check the wiring first, and take the leads off a source before the user chooses ohms.
         The input takes 1000 V DC or peak and 750 V rms, but on the 200mV and 2V ranges more
         than 300 V rms for no longer than 10 s in a minute. In ohms it takes 350 V rms. A range

@@ -312,8 +312,8 @@ than the call, and its settings have fields of their own (`settings_type`).
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
 own `read_sample` for that. `hp5335a.py`, a counter, does the same. `keithley197.py` and `keithley195.py`
 share `_keithley_x.py`: a status word in the place of `*IDN?`, strings of codes that `X` runs, and an order that
-the status word after it has to confirm. The 195A can measure current, so its driver looks at the function right
-before each string.
+the status word after it has to confirm. The 195A measures current only with an option, so its driver sends that
+function first and alone, and reads it back.
 
 A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
 

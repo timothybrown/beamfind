@@ -4,7 +4,7 @@
 
 ## keithley195-word
 
-- **What we do:** A status word is known by 195A or 195, a space and 18 characters. A digit that the manual's table doesn't have is given as unknown. Only an unknown function is refused, as current is.
+- **What we do:** A status word is known by 195A or 195, a space and 18 characters. A digit that the manual's table doesn't have is given as unknown. Only with an unknown function, or in temperature, no setting goes out.
 - **What isn't known:** What a real one sends there, whether the word always comes first after `U0X`, and whether every 195A says 195A. One owner's began with 195.
 - **What settles it:** The sheet, steps 1 and 2.
 - **If it turns out fine:** Set `name_seen` in the row, and take this entry out.
@@ -72,9 +72,16 @@
 - **What settles it:** The sheet, step 12.
 - **If it turns out fine:** Take out `FILTERED` and the page's point. If a reading comes much sooner, take 64 out of the time that's allowed too.
 
+## keithley195-current
+
+- **What we do:** `dmm_measure` measures current by the manual's codes and ranges. After each change into, within or out of current the result says that this may have opened the circuit in the AMPS jack.
+- **What isn't known:** Whether the readings are right, and whether each of those changes opens the circuit. Relays in it do move (pp. 7-12 to 7-14).
+- **What settles it:** The sheet, step 14, for the readings. No step yet for the circuit: that takes a scope on one made for it.
+- **If it turns out fine:** Take out this entry once the readings are confirmed.
+
 ## keithley195-no-option
 
-- **What we do:** If the meter doesn't go to AC volts, no reading is given, and the refusal names the Model 1950 option.
-- **What isn't known:** What `F1` does on a meter without it. The panel's AC key shows NO OP (p. 2-5).
+- **What we do:** If the meter doesn't go to AC volts or current, no reading is given, and the refusal names the Model 1950 option. For current the function goes out alone first, so that no range is set in another function.
+- **What isn't known:** What `F1`, `F3` and `F4` do on a meter without it. The panel's AC and AMPS keys show NO OP (p. 2-5).
 - **What settles it:** The sheet, step 13, on a 195A without the option.
 - **If it turns out fine:** Say in the refusal what the display shows then.

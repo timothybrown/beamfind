@@ -368,11 +368,11 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| 195, 195A | A GPIB adapter | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO in volts and ohms, from its manual | — |
+| 195, 195A | A GPIB adapter | Readings in volts, ohms and amps, and function, range, speed, filter and ZERO, from its manual | — |
 
 **Tried on one real 197A so far** (2026-12-27): DC and AC volts, ohms, ranges, REL and dB, through an adapter of our own. In DC and AC amps Beamfind only listened, as it should. So a 197 and a 197A are confirmed. A 175, 195 and 195A are not tested yet. We aren't sure yet whether a 195A's readings are new ones, and whether its keys work while Beamfind uses it. <!-- untested: keithley-first-after-t1 --> <!-- untested: keithley-remote-keys --> [Their page](guide/keithley-197-195.md) says what to look out for, and the [bench sheet](bench-sheets/meter-keithley.md) would confirm them.
 
-- **In current Beamfind only listens.** It has no command that selects it. On a 197 or 175 only the panel can.
+- **Current:** up to 2 A on a 195A with the Model 1950 option. A change in current can open the circuit, and the result says so. <!-- untested: keithley195-current --> On a 197 or 175 only the panel can choose it, and its range. <!-- untested: keithley197-amps -->
 - **A reading with REL or ZERO on says so,** since the meter doesn't tell the baseline.
 - **These meters give no serial number and no firmware,** so one report confirms a model on all of them.
 - **Not supported:** the 197's data logger, the 195A's buffer, and the 192, 193, 196 and 199.

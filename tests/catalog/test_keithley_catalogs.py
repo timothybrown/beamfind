@@ -24,11 +24,11 @@ FAMILIES = {
         {"keithley197": "1973-901-01", "keithley175": "1753-901-01"},
     ),
     "keithley195": (
-        """F0 F1 F2 R0 R1 R2 R3 R4 R5 R6 R7 S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 P0 P1 Z0 Z1 B0 G4
+        """F0 F1 F2 F3 F4 R0 R1 R2 R3 R4 R5 R6 R7 S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 P0 P1 Z0 Z1 B0 G4
         T0 X""",
-        # Current and temperature, a key press, the self-test, the display, the buffer, the
+        # Temperature, a key press, the self-test, the display, the buffer, the
         # multiplexer and the delay
-        "F3 F4 F5 F6 F3X H2 H2X J1 DX D1 Q01 A1 W250 P2 P3 T6 T7 U1 U5",
+        "F5 F6 F3X H2 H2X J1 DX D1 Q01 A1 W250 P2 P3 T6 T7 U1 U5",
         {"keithley195a": "195A-901-01", "keithley195": "195-901-01"},
     ),
 }

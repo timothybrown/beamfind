@@ -3,7 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "195A-901-01",
-  "notes": "<unit>_measure sends these codes together, in one message that ends in X, and only while the meter is in volts or ohms. None goes out by itself as a direct command. None selects current. <unit>_read takes a reading and sends no setting.",
+  "notes": "<unit>_measure sends these codes together, in one message that ends in X, and none while it's in temperature. None goes out by itself as a direct command. <unit>_read takes a reading and sends no setting.",
   "entries": [
     {
       "id": "common.idn",
@@ -62,6 +62,34 @@
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, as part of one message",
         "manual_by_profile": {"keithley195a": ["F2"], "keithley195": {"F2": "195-901-01 p. 4-14"}}
+      }
+    },
+    {
+      "id": "code.f3",
+      "header": "F3",
+      "page": "4-16",
+      "group": "Function",
+      "description": "DC current, which needs the Model 1950 option.",
+      "pattern": "F3",
+      "set": {
+        "wire": "F3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["F3"], "keithley195": {"F3": "195-901-01 p. 4-14"}}
+      }
+    },
+    {
+      "id": "code.f4",
+      "header": "F4",
+      "page": "4-16",
+      "group": "Function",
+      "description": "AC current, which needs the Model 1950 option.",
+      "pattern": "F4",
+      "set": {
+        "wire": "F4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, as part of one message",
+        "manual_by_profile": {"keithley195a": ["F4"], "keithley195": {"F4": "195-901-01 p. 4-14"}}
       }
     },
     {

@@ -2,7 +2,7 @@
 
 [How to use this list](README.md). "The sheet" is [meter-keithley.md](../meter-keithley.md), and [the page](../../guide/keithley-197-195.md) is for the 195A too. The pages are those of the 197's interface manual, 1973-901-01 Rev C. **One 197A has been tried** (2026-12-27 and 2026-12-28), in DC and AC volts, ohms, and DC and AC amps, with ranges, REL and dB, through our own adapter. That confirmed a 197 and a 197A. Nobody has tried a 175.
 
-This is what that left open. The first two are for the other old Keithley meters too, and what the 197A settled for itself alone is in the [195A's list](keithley195.md).
+This is what that left open. `keithley-first-after-t1` and `keithley-auto-overload` are for the other old Keithley meters too, and what the 197A settled for itself alone is in the [195A's list](keithley195.md).
 
 ## keithley-first-after-t1
 
@@ -24,3 +24,10 @@ This is what that left open. The first two are for the other old Keithley meters
 - **What isn't known:** Whether it's the same after `range="Mohm"`, which sends `R5`, or whether the word then has 5 whatever the meter uses.
 - **What settles it:** The sheet, step 10, with resistors of 1 MΩ and 10 MΩ and `range="Mohm"`.
 - **If it turns out fine:** Take the tags out, and settle the simulator's entry. If the word has 5 each time, call it `Mohm` after such a call.
+
+## keithley197-amps
+
+- **What we do:** In amps, chosen at the panel, `dmm_measure` orders readings as in volts. It sends no range and no dB, and says that the buttons choose the range. `rel` is taken.
+- **What isn't known:** Whether that works in amps. On the 197A Beamfind only listened there. Nor whether `Z0` and `Z1` work in amps.
+- **What settles it:** The sheet, step 14.
+- **If it turns out fine:** Take out this entry. If `rel` doesn't work there, refuse it like the range.

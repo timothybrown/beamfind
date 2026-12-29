@@ -60,12 +60,14 @@ here only the last one is kept. Guess, the stricter one: the reading that's stor
 as it is, though with a Z. Not yet settled on the bench.
 untested: keithley-rel-baseline
 
-It has the Model 1950 option. Without it the panel shows NO OP for AC and AMPS (p. 2-5), and what the
-command for AC volts does isn't said. Not yet settled on the bench.
+Without the Model 1950 option the panel shows NO OP for AC and AMPS (p. 2-5). Guess: it ignores
+the codes for those functions then, and takes the rest of the string. Not yet settled on the bench.
 untested: keithley195-no-option
 
-Any setting that comes while it's in current counts as one that touched the circuit. By pp. 7-12
-to 7-14 only the function and the range move relays there. Not yet settled on the bench.
+Current: the ranges of Table 4-12 (p. 4-17), where R1 isn't for AC. Guess: it takes R1 there for the
+200 uA one. What a change does to the circuit in the amps jack isn't simulated. Not yet settled
+on the bench.
+untested: keithley195-current
 
 The panel works while the meter is in remote. Not yet settled on the bench.
 untested: keithley-remote-keys

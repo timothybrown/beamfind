@@ -1,9 +1,10 @@
-"""What Keithley's 195A has beyond the 197: a function that a message can choose, and current
-that none may touch. The rest is in ``test_keithley197.py``."""
+"""What Keithley's 195A has beyond the 197: a function that a message can choose, current too if
+it has the option. The rest is in ``test_keithley197.py``."""
 
 import pytest
 
-from beamfind.sim.keithley_x import ACA, DCA, OHM
+from beamfind.meter.driver import MAY_HAVE_OPENED
+from beamfind.sim.keithley_x import DCA, DCV, OHM
 from tests.instruments.test_keithley197 import bench, text
 
 pytestmark = pytest.mark.anyio
@@ -43,6 +44,33 @@ pytestmark = pytest.mark.anyio
         ({"range_in_use": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "2V")),
         # FILTER at the panel: one from before the call takes 4 s, and is still under way.
         ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
+        # Into current the function goes alone, and then with all that's asked for.
+        (
+            {},
+            {"function": "ADC", "range": "2A"},
+            "F3X F3R6S6P0B0G4T0X",
+            (0.0123, "A", "2A"),
+        ),
+        (
+            {"ACA": 1.5e-4},
+            {"function": "AAC", "range": "200uA"},
+            "F4X F4R1S6P0B0G4T0X",
+            (1.5e-4, "A", "200uA"),
+        ),
+        (
+            {"function": DCA, "range": 2, "DCA": 1.5e-3},
+            {"function": "ADC", "range": "2mA"},
+            "F3R3S6P0B0G4T0X",
+            (1.5e-3, "A", "2mA"),
+        ),
+        (
+            {"function": DCA, "range": 3},
+            {"function": "ADC", "range": "2mA"},
+            "F3R3S6P0B0G4T0X",
+            None,
+        ),
+        ({"function": DCA}, {"function": "VDC"}, "F0R0S6P0B0G4T0X", (1.5, "V", "auto")),
+        ({}, {"function": "AAC", "range": "20uA"}, "", "20uA isn't a range of AAC"),
         ({}, {"function": "VAC", "range": "20mV"}, "", "20mV isn't a range of VAC"),
         (
             {},
@@ -65,8 +93,10 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": 1.5, "ACV": 120.0, "OHM": 1e6} | panel))
         b.meter.source = 1
-        if "function" in panel:  # which has a baseline, and what's asked for has none
-            b.meter.baseline = panel["function"], 5.0
+        if (
+            panel.get("function") == OHM
+        ):  # with a baseline, and what's asked for has none
+            b.meter.baseline = OHM, 5.0
         written = len(b.meter.written)
         result = await b.call("measure", **asked)
         messages = [m.decode().strip() for m in b.meter.written[written:]]
@@ -80,7 +110,12 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         assert all(messages[messages.index(m) - 1] == "U0X" for m in sent.split())
         said = result.structured_content
         [reading] = said["readings"]
-        value, unit, now = expected or (None, "V", "2V")
+        amps = asked["function"] == "ADC"
+        value, unit, now = expected or (None, *(("A", "2mA") if amps else ("V", "2V")))
+        # Not if it was in that function and range before.
+        moved = "F3X" in sent or "F4" in sent or panel.get("function") == DCA
+        moved &= panel.get("range") != 3 or not amps
+        assert (MAY_HAVE_OPENED in text(result)) is moved
         close = value and pytest.approx(value, rel=1e-4)
         assert reading["value"] == close
         assert (reading["unit"], said["range"]) == (unit, now)
@@ -89,46 +124,23 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
         assert ("was in OHMS" in text(result)) is (panel.get("function") == OHM)
 
 
-@pytest.mark.parametrize("function", [DCA, ACA])
-@pytest.mark.parametrize("when", [0, 1, 3, "temperature", "unreadable"])
-async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
-    tmp_path, when, function
+@pytest.mark.parametrize("why", ["temperature", "unreadable", "no option"])
+async def test_where_the_function_is_not_the_one_asked_for_no_other_setting_goes_out(
+    tmp_path, why
 ):
-    """AMPS is pressed before the call, before Z1 or after it."""
+    """A range of current would be one of volts then."""
     async with bench(tmp_path, "195A") as b:
-        say, talks = b.meter.say, []
-
-        def pressed(size, wait_s):
-            talks.extend([1] * (b.meter.trigger == 0))
-            if len(talks) == when:
-                b.meter.panel(function=function)
-            return say(size, wait_s)
-
-        b.meter.say = pressed
-        if isinstance(when, str):
-            digit = "6" if when == "temperature" else "x"
-            b.meter.sends = [f"195A 6{digit}00002000100403=:".encode()] * 2
-        elif not when:  # and the word after it is an old one
-            b.meter.panel(function=function)
-            now = b.meter._word().encode("latin-1")
-            b.meter.sends = [now, b"195A 6000002000100403=:"]
+        b.meter.option = why != "no option"
+        if b.meter.option:
+            digit = "6" if why == "temperature" else "x"
+            b.meter.sends = [f"195A 6{digit}00002000100403=:".encode()]
         written = len(b.meter.written)
-        refused = await b.call("measure", function="VDC", rel=True)
-        assert refused.is_error and not b.meter.disturbed, text(refused)
+        refused = await b.call("measure", function="ADC", range="20uA")
+        assert refused.is_error and not refused.structured_content, text(refused)
         sent = [m for m in b.meter.written[written:] if m != b"U0X\n"]
-        assert len(sent) == {1: 1, 3: 2}.get(when, 0)
-        # It says nothing of a Z1 that never went out.
-        assert "ZERO may still be on" not in text(refused)
-        if isinstance(when, str):
-            return
-        assert when or "in current, where Beamfind only listens" in text(refused)
-        b.meter.say, b.meter.sends = say, []
-        status = (await b.call("status")).structured_content
-        assert status["function"] == ("ADC" if function == DCA else "AAC")
-        [_, last] = (await b.call("read")).structured_content["readings"]
-        assert last["unit"] == "A" and last["may_be_arbitrarily_old"]
-        assert not b.meter.disturbed
-        assert b.meter.function == function
+        assert sent == ([] if b.meter.option else [b"F3X\n"])
+        says = "Beamfind only listens" if b.meter.option else "Model 1950 option"
+        assert says in text(refused) and b.meter.function == DCV
 
 
 @pytest.mark.parametrize(

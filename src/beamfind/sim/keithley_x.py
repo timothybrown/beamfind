@@ -246,8 +246,8 @@ class SimKeithley197:
 
 
 class SimKeithley195(SimKeithley197):
-    """A 195A or 195 with the Model 1950 option. ``disturbed`` is whether a setting reached
-    it in current, where one can open or close the circuit."""
+    """A 195A or 195. ``option`` says whether it has the Model 1950, without which it ignores the
+    functions for AC and current."""
 
     range_in_use = newest_waits = stored_is_zero = nines = shared_button = freezes = (
         False
@@ -261,7 +261,7 @@ class SimKeithley195(SimKeithley197):
     def __init__(self, model: str = "195A", *, clock: Callable[[], float]) -> None:
         # What it wakes up with (Table 4-10, p. 4-13)
         self.speed, self.filter, self.source, self.multiplex = 2, 3, 0, 0
-        self.disturbed = False
+        self.option = True
         self._settled_at = 0.0
         super().__init__(model, clock=clock)
         self.trigger = 6
@@ -285,17 +285,14 @@ class SimKeithley195(SimKeithley197):
             DCV: (0.02, 0.2, 2, 20, 200, 1000, 1000),
             ACV: (0.2, 0.2, 2, 20, 200, 700, 700),
             OHM: (20, 200, 2e3, 2e4, 2e5, 2e6, 2e7),
+            ACA: (2e-4, 2e-4, 2e-3, 0.02, 0.2, 2, 2),
         }.get(function, (2e-5, 2e-4, 2e-3, 0.02, 0.2, 2, 2))
-
-    def _carry_out(self, string: bytes) -> None:
-        in_current = self.function in (DCA, ACA)
-        if in_current and string.strip() != b"U0":
-            self.disturbed = True
-        super()._carry_out(string)
 
     def _set(self, letter: str, digit: int) -> None:
         if letter == "F":
             now = (DCV, ACV, OHM, DCA, ACA)[digit]
+            if now not in (DCV, OHM) and not self.option:
+                return
             if now != self.function:
                 self._settled_at = self._clock() + 2.0
             # Each function has a rate and a filter of its own at the panel (p. 2-5).

@@ -603,7 +603,8 @@ For a Keithley 197, 197A, 175 or 175A (`keithley197`), or a 195 or 195A (`keithl
 - `wiring` needs `input`: ask what its leads are on. There's no `current_jack`.
 - **On a 197A or 175A, have the user check that the CALIBRATION switch at the back is on
   DISABLED.**
-- Beamfind never puts one into current. There it only listens.
+- On a 197 or 175 only the user can choose amps, at the panel. A 195A needs its Model 1950
+  option for AC volts and amps. **A lead left in a jack for current may short what it touches.**
 - **The question put the meter in remote.** On a 197 the buttons for the function, AC/DC
   and the ranges work then, but its REL and dB keys do nothing: use `rel` and `db` in their
   place. On a 195A nobody has tried its keys. If they don't work, switching it off and on

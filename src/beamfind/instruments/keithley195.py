@@ -3,13 +3,14 @@
 It was written from the 195A's instruction manual, 195A-901-01 Rev F, whose pages are given
 here, and checked against the 195's, 195-901-01 Rev C.
 
-**With the Model 1950 option it measures current, and Beamfind leaves that alone.** Entering it,
-leaving it and changing its range move relays in the circuit (pp. 7-12 to 7-14). ``F3`` and
-``F4`` select it, and so could ``H``, which presses a key (p. 4-27): none is in the catalog.
-Every other ``F`` would leave it. So ``look_first`` asks for the function right before each
-string of settings, and none goes out unless the answer is volts or ohms. Somebody can still
-press AMPS between the answer and the string.
-In current ``read`` and ``status`` work, and ``measure`` is refused.
+**It measures AC and current only with the Model 1950 option,** and nothing tells whether it has
+one. Without it the range that follows would be set in another function. So for current the
+function goes out first and alone, and only a status word that has it lets the rest go
+(``_enter``). Entering current, leaving it and changing its range move relays in the circuit
+(pp. 7-12 to 7-14), and the result says so.
+
+``look_first`` asks for the function right before each string of settings. In temperature, or
+if it can't be read, none goes out, and only ``read`` and ``status`` work.
 
 **A string sets everything that changes a number,** in this order, since at the panel each
 function brings a rate and a filter of its own (p. 2-5): function, range, rate, filter, zero,
@@ -69,7 +70,7 @@ from beamfind.workers import SequenceContext
 _FUNCTIONS = ("VDC", "VAC", "OHMS", "ADC", "AAC", "TEMPERATURE", "TEMPERATURE")
 _LETTERS = {name: letters for letters, (name, _) in KINDS.items()}
 # By the number after R (Table 4-12, p. 4-17).
-_AMPS = ("auto", "20uA", "200uA", "2mA", "20mA", "200mA", "2A", "2A")
+_AMPS = ("2mA", "20mA", "200mA", "2A", "2A")
 _RANGES = {
     "VDC": ("auto", "20mV", "200mV", "2V", "20V", "200V", "1000V", "1000V"),
     "VAC": ("auto", "200mV", "200mV", "2V", "20V", "200V", "700V", "700V"),
@@ -77,8 +78,9 @@ _RANGES = {
         *("auto", "20ohm", "200ohm", "2kohm", "20kohm", "200kohm"),
         *("2Mohm", "20Mohm"),
     ),
-    "ADC": _AMPS,
-    "AAC": _AMPS,
+    # untested: keithley195-current
+    "ADC": ("auto", "20uA", "200uA", *_AMPS),
+    "AAC": ("auto", "200uA", "200uA", *_AMPS),  # it has no R1
 }
 # By the number after S: the digits worth reading and the samples averaged (Table 4-13).
 _RATES = (
@@ -110,18 +112,20 @@ NOT_ZEROED = (
     " then 2 at its panel changes that."
 )
 # untested: keithley195-no-option
-NO_OPTION = ". AC volts need the Model 1950 option, which not every 195A has"
+NO_OPTION = (
+    ". AC volts and current need the Model 1950 option, which not every 195A has"
+)
 
 
 class MeasureArgs(ToolInput):
-    function: Literal["VDC", "VAC", "OHMS"] = Field(
-        description="VAC needs the meter's Model 1950 option"
+    function: Literal["VDC", "VAC", "OHMS", "ADC", "AAC"] = Field(
+        description="VAC, ADC and AAC need the meter's Model 1950 option"
     )
     range: str = Field(
         default="auto",
         description="auto. For VDC also 20mV, 200mV, 2V, 20V, 200V or 1000V. VAC lacks"
         " 20mV and ends at 700V. For OHMS 20ohm, 200ohm, 2kohm, 20kohm, 200kohm, 2Mohm or"
-        " 20Mohm",
+        " 20Mohm. For ADC 20uA, 200uA, 2mA, 20mA, 200mA or 2A. AAC lacks 20uA",
     )
     digits: float = Field(
         default=5.5,
@@ -287,19 +291,32 @@ class Keithley195(KeithleyX):
 
     def look_first(self, ctx: SequenceContext) -> None:
         """The guard of the module docstring."""
-        self._refuse_current(self._word(ctx))
+        self._refuse_others(self._word(ctx))
 
-    def _refuse_current(self, word: re.Match[str]) -> None:
+    def _refuse_others(self, word: re.Match[str]) -> None:
         function = named(_FUNCTIONS, word["function"])
-        if function not in ("VDC", "VAC", "OHMS"):
-            current = "current" if function in ("ADC", "AAC") else UNKNOWN_FUNCTION
-            kind = "temperature" if function == "TEMPERATURE" else current
+        if function not in _RANGES:
+            kind = "temperature" if function == "TEMPERATURE" else UNKNOWN_FUNCTION
             raise ToolError(
                 f"The meter is in {kind}, where Beamfind only listens, so it sent no"
                 " setting.",
                 unit=self.unit.name,
                 next_step=f"use {self.unit.name}_read, or have the user choose volts or ohms"
-                " at its panel, once the circuit can take that",
+                " at its panel",
+            )
+
+    # untested: keithley195-no-option
+    def _enter(self, ctx: SequenceContext, function: str) -> None:
+        """Into current, with nothing else in the string."""
+        with self.noting_current(ctx, True):
+            self._send(ctx, f"F{_FUNCTIONS.index(function)}")
+        now = named(_FUNCTIONS, self._word(ctx)["function"])
+        if now != function:
+            raise ToolError(
+                f"The meter didn't go to {function}, and is in {now}. No other setting was"
+                " sent, and no reading is given.",
+                unit=self.unit.name,
+                next_step=f"look at its display{NO_OPTION}",
             )
 
     def _measure(
@@ -310,7 +327,7 @@ class Keithley195(KeithleyX):
         wall: Callable[[], float],
     ) -> MeasureResult:
         before = self._word(ctx)
-        self._refuse_current(before)
+        self._refuse_others(before)
         was = _said(before)
         # One from before the call may still be under way.
         rate_was = named(_RATES, before["rate"], (5.5, 8))
@@ -353,6 +370,9 @@ class Keithley195(KeithleyX):
             fixed = args.range in ("auto", now["range"])
             return fixed and now["function"] == args.function and word["source"] == "0"
 
+        amps = {args.function, was["function"]} & {"ADC", "AAC"}
+        if not same and args.function in amps:
+            self._enter(ctx, args.function)
         # untested: keithley195-overload-freeze
         taken, after = self._order(
             ctx,
@@ -367,6 +387,7 @@ class Keithley195(KeithleyX):
             range_code=ranges.index(args.range) or None,
             settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
             hint=NO_OPTION if args.function == "VAC" else "",
+            opens=bool(amps) and not (same and was["range"] == args.range),
         )
         said = _said(after)
         if was | asked != was:
@@ -392,12 +413,13 @@ class Keithley195(KeithleyX):
     async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
         """Take one or more readings in the function, range and rate you give, with their
         unit, each measured after this call began.
-        In current this is refused, and the meter is only listened to: use the read tool. No
-        call can put it into current or take it out. That's for the user at its panel.
         Check the wiring first, and take the leads off a source before a change to ohms. The
         input takes 1000 V DC or peak, and 700 V rms in VAC, but in OHMS only 250 V rms or
         360 V peak. A range is no permission. For ohms, switch the circuit off and discharge
         it first: the meter sends up to 2 mA through it.
+        Current goes through the AMPS jack, in series: at most 2 A, from no more than 250 V. A
+        change into, within or out of current can open that circuit. If something is
+        connected there, ask the user first.
         This overwrites what the user set at the panel, and the settings stay after the call.
         Leave rel out unless the user asks: they may have set a baseline by hand, and both
         true and false lose it.
@@ -442,8 +464,8 @@ class Keithley195(KeithleyX):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
         """Ask the meter for its model, function, range, rate, filter, ZERO and trigger, and
-        show the last reading that Beamfind took. This changes no setting, in current either,
-        but the meter's REMOTE light comes on and stays on. It can't tell which of its front
+        show the last reading that Beamfind took. This changes no setting, but
+        the meter's REMOTE light comes on and stays on. It can't tell which of its front
         and rear inputs is in use, its baseline or its firmware."""
 
         def ask(ctx: SequenceContext) -> StatusResult:

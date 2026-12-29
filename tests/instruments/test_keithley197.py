@@ -170,7 +170,22 @@ DB = 5.7404  # 1.5 V against 0.7746 V
         ("197", {}, {"rel": True}, "Z0G0X|U0X|Z1X", (0, "V", "2V")),
         ("197", {}, {"rel": False}, "Z0G0X", (NEW, "V", "2V")),
         ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0X", (None, "V", "2V")),
-        ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
+        # In amps the buttons choose the range.
+        (
+            "197",
+            {"function": DCA, "range": 4},
+            {"count": 2},
+            "G0X",
+            (0.0123, "A", "200mA"),
+        ),
+        (
+            "197",
+            {"function": DCA},
+            {"range": "2V"},
+            None,
+            "its buttons choose the range",
+        ),
+        ("197", {"function": DCA}, {"db": True}, None, "its buttons choose the range"),
         ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
         ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
         ("197", {"function": OHM}, {"db": True}, None, "dB works only in volts"),
@@ -346,7 +361,7 @@ async def test_only_one_of_its_models_by_its_status_word_gets_a_setting(
             b.meter.sends = [first.encode("latin-1")] * (1 + (model == "195A"))
             result = await b.call("measure", **asked)
             settings = [m for m in b.meter.written if m != b"U0X\n"]
-            known = says[0] == "VDC"  # and an unknown function counts as current
+            known = says[0] == "VDC"  # and with an unknown function none goes out
             assert bool(settings) is known and result.is_error is not known, text(
                 result
             )

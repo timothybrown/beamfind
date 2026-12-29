@@ -35,10 +35,9 @@ one that may be old. ``_order`` takes these steps:
    shows it.
 
 **A digit of the status word that no manual has** refuses nothing by itself, since a real 197A gave
-one. It's said as it is, and only an unknown function counts as current.
+one. It's said as it is, and only an unknown function lets no setting go out.
 
-``look_first`` runs right before each string, so that a family whose settings could reach a
-circuit in the amps jack can ask for the function there.
+``look_first`` runs right before each string, so that a family can ask for the function there.
 """
 
 import re
@@ -377,12 +376,14 @@ class KeithleyX(Multimeter):
         range_code: int | None = None,
         settles_s: float = ONE_S,
         hint: str = "",
+        opens: bool = False,
     ) -> tuple[ReadResult, re.Match[str]]:
         """``count`` readings in these settings, and the status word after them. ``before`` is
         the word before them, and ``chosen`` says whether one has what was asked for. Each
         reading has these ``letters``, and is relative if the word says so, which has to be
         ``rel`` unless that's None. ``hint`` is what else may be wrong if not. With
-        ``baseline``, what the input has now becomes the baseline first."""
+        ``baseline``, what the input has now becomes the baseline first. ``opens`` says
+        whether the settings can open the circuit in the amps jack."""
         if before["trigger"] != "0":
             settings = [*settings, "T0"]
 
@@ -419,7 +420,8 @@ class KeithleyX(Multimeter):
             ]
 
         try:
-            self._send(ctx, *settings)
+            with self.noting_current(ctx, opens):
+                self._send(ctx, *settings)
             # untested: keithley-first-after-t1
             self.sleep(settles_s)
             self._hear(ctx)
