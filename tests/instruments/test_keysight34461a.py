@@ -142,10 +142,10 @@ async def test_another_function_chosen_in_the_middle_ends_the_call(tmp_path):
 @pytest.mark.parametrize(
     "change,said",
     [
-        ({"function": "CURR"}, "function VOLT -> CURR"),
+        ({"function": "CURR"}, "function dc_volts -> dc_current"),
         ({"VOLT_NULL": True, "VOLT_NULL_VAL": 5.0}, "null False -> True"),
         ({"TRIG_DEL": 0.5}, "delay_s 0.2 -> 0.5"),
-        ({"garbled": {"FUNC": "?"}}, "function VOLT -> unknown"),
+        ({"garbled": {"FUNC": "?"}}, "function dc_volts -> unknown"),
     ],
     ids=["current", "null", "delay", "unreadable"],
 )
@@ -455,6 +455,7 @@ async def test_what_a_number_means(
         result = await rig.read()
         [reading] = result.readings
         assert (reading.validity, reading.unit) == (validity, unit)
+        assert reading.range is None or unit != "dBm"  # which would be one of volts
         assert reading.value == pytest.approx(value, abs=1e-6)
         assert said in notes(result) and bool(said) is bool(result.notes)
         # The number stays in the status when what made it what it is has been changed.
@@ -484,6 +485,7 @@ async def test_what_a_number_means(
         ("VOLT", None, "+0.0E+00 NO DATA", None),
         ("VOLT", None, "+5.0E+00 VDC,+6.0E+00 VDC", None),
         ("CURR:AC", None, "+5.0E+00 VDC", None),
+        ("VOLT", "?", "+2.2E+00 VDC", None),  # and that may be dBm
     ],
 )
 async def test_the_last_reading_counts_only_in_a_unit_that_fits(
@@ -493,6 +495,7 @@ async def test_the_last_reading_counts_only_in_a_unit_that_fits(
         sim = rig.sim
         sim.function, sim.values["CALC:SCAL"] = function, scaling is not None
         sim.garbled = {"DATA:LAST": reply}
+        sim.garbled |= {"CALC:SCAL": "?"} if scaling == "?" else {}
         rig.driver.forget()
         if validity is not None:
             [reading] = (await rig.read(mode="latest")).readings
@@ -501,7 +504,7 @@ async def test_the_last_reading_counts_only_in_a_unit_that_fits(
             given = reply.partition(" ")[2]
             assert not given or reading.unit == units[given]
             return
-        with pytest.raises(ToolError, match="isn't a reading in") as refused:
+        with pytest.raises(ToolError, match="That isn't") as refused:
             await rig.read(mode="latest")
         assert 'mode "fresh"' in refused.value.next_step
         assert rig.health is Health.OK

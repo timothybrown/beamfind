@@ -189,7 +189,10 @@ class Settings(_Record):
         return WORDS.get(name)
 
     def gives(self) -> tuple[str, ...]:
-        """What the meter may call the unit of a reading now."""
+        """What the meter may call the unit of a reading now. Nothing fits if the scaling
+        couldn't be read."""
+        if self.scaling is None:
+            return ()
         scaled = self.scaling if self.scaling != "off" else None
         kind = self.unit if self.function == "TEMP" else self.function
         return _GIVEN.get(scaled or kind or "", ())
@@ -282,13 +285,12 @@ def _differences(old: Settings, new: Settings) -> list[str]:
         return None not in (a, b) and a != b
 
     if differs("function"):
-        names = ["function"]
-    else:
-        names = [name for name in type(new).model_fields if differs(name)]
-        if old.autorange or new.autorange:
-            names = [name for name in names if name != "range"]
-        if old.auto_delay and new.auto_delay:  # it follows the range
-            names = [name for name in names if name != "delay_s"]
+        return [f"function {WORDS[old.function]} -> {WORDS[new.function]}"]
+    names = [name for name in type(new).model_fields if differs(name)]
+    if old.autorange or new.autorange:
+        names = [name for name in names if name != "range"]
+    if old.auto_delay and new.auto_delay:  # it follows the range
+        names = [name for name in names if name != "delay_s"]
     return [f"{name} {getattr(old, name)} -> {getattr(new, name)}" for name in names]
 
 
@@ -666,7 +668,7 @@ class ScpiMultimeter(Multimeter):
         now = self._seen = self._settings(ctx)
         changed = _differences(before, now)
         if now.function is None:
-            changed = [f"function {before.function} -> unknown"]
+            changed = [f"function {WORDS.get(before.function)} -> unknown"]
         if changed:
             raise ConfigurationChanged(
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
@@ -699,7 +701,8 @@ class ScpiMultimeter(Multimeter):
             ctx.poison(f"{reply!r} isn't one reading")
         now = self._unchanged(ctx, now)
         ranges = self.functions[now.function or ""].takes
-        reach = now.range if ranges else None  # frequency has one of volts
+        # In hertz, dB or dBm the range would be one of volts.
+        reach = now.range if ranges and now.scaling in ("off", None) else None
         judged = now.function in _JUDGED and now.scaling == "off"
         part = self.resolution.get(now.nplc or 0) if judged else None
         reading = self._reading(

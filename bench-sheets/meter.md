@@ -186,7 +186,7 @@ Steps 12 to 15 need a current jack declared in the bench file, in `jack.declared
 ## Put it back
 
 1. Every lead is off the meter, or back where the bench file says it belongs. Ask.
-2. `meter_configure` with the function, range and rate from step 2. If that was a current function, leave the meter on DC volts and tell the person.
+2. `meter_configure` with the function and rate from step 2, and `range="auto"` if autorange was on there, or else that range. If that was a current function, leave the meter on DC volts and tell the person.
 3. If the second display was on, `meter_configure(display="secondary", function=<from step 2>)`, unless that was a current function too.
 4. **Tell the person what else was on in step 2,** such as REL, MIN MAX, dB, Touch Hold or another trigger type, so they can set it again at the panel. A change of function or the power cycle can clear these.
 5. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["meter"])` in its own prompt. Or they can set the meter at the panel.

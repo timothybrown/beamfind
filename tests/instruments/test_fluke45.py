@@ -1614,6 +1614,7 @@ async def test_physical_fluke45_keeps_its_current_resolution(tmp_path):
         ("45", "dc_volts", "F", 10, None, "use 0.3, 3, 30, 300, 1000, or auto"),
         ("emulated", "dc_current", "S", 2, 3, None),
         ("emulated", "dc_current", "M", 2, None, "use auto"),
+        ("emulated", "dc_volts", "S", 1, None, "use auto"),
         ("DMM4020", "ac_volts", "S", 1000, None, "use 0.2, 2, 20, 200, 750, or auto"),
         ("DMM4020", "frequency", "S", 2e3, None, "use auto"),
         ("DMM4020", "continuity", "S", 200, None, "leave range out"),
@@ -1644,14 +1645,20 @@ async def test_a_range_is_the_one_asked_for_at_the_rate_of_the_same_call(
         assert result.stopped is None and f"RANGE {code}" in result.sent, result
         assert result.after.primary.range == asked
         [reading] = (await rig.read()).readings
-        # A Fluke 45 has two wires, and a DMM4020 those that were sent.
-        assert (reading.function, reading.range) == (function, asked)
+        # A Fluke 45 has two wires. On a DMM4020 the panel, which is back, has them.
+        word = function if model == "45" else function.replace("ohms_2w", "ohms")
+        assert (reading.function, reading.range) == (word, asked)
         spans = rig.sim._spans_of(rig.sim.state.function)
         assert spans[code - 1].full_scale == asked
         for name in ("VDC", "VAC", "VACDC", "ADC", "AAC", "AACDC", "OHMS"):
             known = _ranges(rig.worker.state.identity, rate, name)
             tops = tuple(span.full_scale for span in rig.sim._spans_of(name))
             assert known == tops or model == "emulated", name
+        if (model, function, rate) == ("45", "dc_volts", "S"):
+            # Diode tests run at F, and the meter's own rate is back only after them.
+            await rig.configure(function="diode")
+            result = await rig.configure(function="dc_volts", range=30)
+            assert "the range reads 10, not 30, at rate S" in result.stopped
 
 
 async def test_the_fluke45_underload_spelling(tmp_path):
@@ -1936,6 +1943,7 @@ async def test_a_modified_reading_names_its_modifier(tmp_path, asked, form, unit
             rig.sim._queries["MOD?"] = lambda t: "?"
         [reading] = (await rig.read()).readings
         assert (reading.unit, said in (reading.not_the_input or "")) == (unit, True)
+        assert reading.range is None or unit == "V"
 
 
 async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):

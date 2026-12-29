@@ -111,6 +111,7 @@ from beamfind.workers import (
 DMM4020_PROFILE = "dmm4020"
 FLUKE45_PROFILE = "fluke45"
 PROFILES = frozenset({DMM4020_PROFILE, FLUKE45_PROFILE})
+EMULATING = "2.5 D2.0"  # a DMM4020's firmware, under a Fluke 45's name
 
 ROWS: tuple[MeterModelRow, ...] = (
     # The bench's own meter (2026-12-13).
@@ -1314,7 +1315,7 @@ class Fluke45Family(Multimeter):
                     display=display,
                     function=self._word(ctx, side.function),
                     unit=_UNITS.get(unit or "", unit),
-                    range=side.range,
+                    range=None if unit in ("dBm", "W") else side.range,  # it's in volts
                     range_code=side.range_code,
                     value=value,
                     validity=validity,
@@ -1334,13 +1335,15 @@ class Fluke45Family(Multimeter):
         return readings
 
     def _word(self, ctx: SequenceContext, name: str | None) -> FunctionWord | None:
-        """The shared word for a function. How many wires ohms has can't be read: a Fluke 45
-        has two, and else it's what Beamfind sent last, if nothing changed since."""
+        """The shared word for a function. How many wires ohms has can't be read. A Fluke 45
+        has two. Else it's what Beamfind sent last, if the panel was locked since."""
         if name != "OHMS":
             return WORDS.get(name or "")
-        wires = self.wire_mode_as_sent
-        if ctx.unit.profile == FLUKE45_PROFILE:
-            wires = 2
+        held = ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back"
+        wires = self.wire_mode_as_sent if held else None
+        identity = ctx.unit.identity
+        if ctx.unit.profile == FLUKE45_PROFILE and identity is not None:
+            wires = None if identity.firmware == EMULATING else 2
         return {2: "ohms_2w", 4: "ohms_4w", None: "ohms"}[wires]
 
     # Writes, errors and recovery
@@ -1624,6 +1627,13 @@ class Fluke45Family(Multimeter):
                 stopped = _not_in_effect(
                     steps, state, _answers(after_read), _displays(after_read)
                 )
+                top, now = args.range, after_read.primary.range
+                if stopped is None and top not in (None, "auto", now):
+                    # Its code is another range if the function brought another rate.
+                    stopped = (
+                        f"the range reads {shown(now)}, not {shown(top)}, at rate"
+                        f" {after_read.rate or 'unknown'}: give the rate too"
+                    )
         notes = [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
         if stopped is not None:
             notes.append(
@@ -2032,8 +2042,8 @@ class Fluke45Family(Multimeter):
         takes 200 mA and the 10 A jack 10 A, and only the ranges of the jack with
         the lead can be set. On a Fluke 45 the mA jack takes 100 mA, and a fixed
         range picks the jack: only 10 is the 10 A one. A DMM4020 in its Fluke 45
-        mode takes 0.02 and 0.2 A on the mA jack and 2 and 10 A on the 10 A jack, and
-        only in DC at rate S.
+        mode takes 0.02 and 0.2 A on the mA jack and 2 and 10 A on the 10 A jack, in DC
+        at rate S, and otherwise only "auto".
         Check sent, stopped and the settings read back before continuing."""
         return await self._submit(
             call, "configure", lambda ctx: self._configure(ctx, args)
@@ -2073,7 +2083,7 @@ def _merged(old: MeterConfiguration, new: MeterConfiguration) -> MeterConfigurat
     primary = new.primary.model_copy(
         update={
             name: kept(getattr(old.primary, name), getattr(new.primary, name))
-            for name in ("function", "range_code", "autorange")
+            for name in ("function", "range", "range_code", "autorange")
         }
     )
     return new.model_copy(
@@ -2107,15 +2117,17 @@ def _sampling_reference(
     """
     old, new = before.primary, observed.primary
     auto = new.autorange if old.autorange is None else old.autorange
-    fixed = old.range_code if old.autorange is False else None
-    if fixed is None and new.autorange is False:
-        fixed = new.range_code
+    paired = [
+        s for s in (old, new) if s.autorange is False and s.range_code is not None
+    ]
+    fixed = paired[0] if paired else DisplayState(on=True)
     return MeterConfiguration(
         primary=DisplayState(
             on=True,
             function=old.function or new.function,
             autorange=auto,
-            range_code=fixed,
+            range=fixed.range,
+            range_code=fixed.range_code,
         ),
         secondary=observed.secondary
         if before.secondary.on is None
@@ -2138,14 +2150,22 @@ def _differences(
         if before is not None and after is not None and before != after:
             found.append(f"{name} {before} -> {after}")
 
-    differ("function", old.primary.function, new.primary.function)
+    def word(function: str | None) -> str | None:
+        return WORDS.get(function or "", function)
+
+    def top(side: DisplayState) -> str | None:
+        return shown(side.range) if side.range else f"code {side.range_code}"
+
+    differ("function", word(old.primary.function), word(new.primary.function))
     if old.secondary.on is not None and new.secondary.on is not None:
-        before = old.secondary.function if old.secondary.on else "off"
-        after = new.secondary.function if new.secondary.on else "off"
+        before = word(old.secondary.function) if old.secondary.on else "off"
+        after = word(new.secondary.function) if new.secondary.on else "off"
         differ("secondary", before, after)
     differ("autorange", old.primary.autorange, new.primary.autorange)
     if old.primary.autorange is False and new.primary.autorange is False:
-        differ("range", old.primary.range_code, new.primary.range_code)
+        codes = old.primary.range_code, new.primary.range_code
+        if None not in codes and codes[0] != codes[1]:
+            differ("range", top(old.primary), top(new.primary))
     differ("rate", old.rate, new.rate)
     differ("trigger", old.trigger, new.trigger)
     differ("modifiers", old.modifiers, new.modifiers)
@@ -2278,7 +2298,7 @@ def _ranges(
         return _DMM_RANGES.get(name, ())
     if rate is None or identity.row.profile != FLUKE45_PROFILE:
         return ()
-    if identity.firmware == "2.5 D2.0" and function in CURRENT:
+    if identity.firmware == EMULATING:
         return _EMULATED_RANGES if (function, rate) == ("ADC", "S") else ()
     return (_F45_RANGES_S if rate == "S" else _F45_RANGES_M).get(name, ())
 
@@ -2333,7 +2353,7 @@ def _resolution(
             return 0.01 if function == "CONT" else 0.0001
         table, shift = _DMM_S, 0 if rate == "S" else 1
     elif profile == FLUKE45_PROFILE:
-        if identity.firmware == "2.5 D2.0" and function in CURRENT:
+        if identity.firmware == EMULATING and function in CURRENT:
             if rate != "S":
                 return None
             table, shift = _EMULATED_CURRENT_S, 0
