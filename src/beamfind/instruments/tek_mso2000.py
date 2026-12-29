@@ -427,6 +427,7 @@ class TekMSO2000Family(TekScope):
     trigger_types = _TRIGGER_TYPES
     set_edge = "EDGe"
     channel_settings = UnitChannel
+    sets_unit = True
     vid = "0699"
     catalog_file = "tek_mso2000.json"
     stb_mode = StbMode.NONE

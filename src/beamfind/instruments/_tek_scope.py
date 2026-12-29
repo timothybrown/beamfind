@@ -626,6 +626,12 @@ class TekScope(CountingScope):
             )
         if change.probe_ratio is not None:
             self.require_probe_ratio(ctx, ch)
+        # The unit first: the numbers after it count in it.
+        if change.unit is not None:
+            ctx.send("channel.unit", {"x": n, "unit": change.unit})
+        if change.inverted is not None:
+            state = "ON" if change.inverted else "OFF"
+            ctx.send("channel.invert", {"x": n, "state": state})
         # At 50 ohms the largest scale is a smaller one.
         if change.impedance is not None:
             ohms = "FIFty" if change.impedance == "50ohm" else "MEG"

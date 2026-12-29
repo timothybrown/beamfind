@@ -102,8 +102,8 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "channel.gain": ("CH{X}:PROBE:GAIN", "CH{X}:PROBE:GAIN?"),
     "channel.probe_type": (None, "CH{X}:PROBE:ID:TYPE?"),
     "channel.bandwidth": ("CH{X}:BANDWIDTH", "CH{X}:BANDWIDTH?"),
-    "channel.invert": (None, "CH{X}:INVERT?"),
-    "channel.unit": (None, "CH{X}:YUNITS?"),
+    "channel.invert": ("CH{X}:INVERT", "CH{X}:INVERT?"),
+    "channel.unit": ("CH{X}:YUNITS", "CH{X}:YUNITS?"),
     "horizontal.scale": ("HORIZONTAL:SCALE", "HORIZONTAL:SCALE?"),
     "horizontal.delay_mode": ("HORIZONTAL:DELAY:MODE", "HORIZONTAL:DELAY:MODE?"),
     "horizontal.delay": ("HORIZONTAL:DELAY:TIME", "HORIZONTAL:DELAY:TIME?"),
@@ -153,6 +153,7 @@ ENUMS: dict[str, list[str]] = {
     "digital.select": ["ON", "OFF"],
     "channel.coupling": ["AC", "DC", "GND"],
     "channel.bandwidth": ["TWENTY", "FULL"],
+    "channel.invert": ["ON", "OFF"],
     "horizontal.delay_mode": ["ON", "OFF"],
     "horizontal.record": ["100000", "1000000"],
     "data.source": ["CH1", "CH2", "CH3", "CH4", "DIGITAL"],
@@ -198,8 +199,6 @@ SPECIAL_REPLIES = {
 OPEN = {
     ("common.idn", "query"),
     ("data.encoding", "query"),
-    ("channel.invert", "query"),
-    ("channel.unit", "query"),
     *((entry_id, "query") for entry_id in DIGITAL_HORIZONTAL),
     *(
         (entry_id, kind)
@@ -219,6 +218,8 @@ OPEN = {
             "channel.position",
             "channel.coupling",
             "channel.gain",
+            "channel.invert",
+            "channel.unit",
             "channel.bandwidth",
             "horizontal.scale",
             "horizontal.delay_mode",
@@ -423,7 +424,8 @@ def test_whole_numbers(cat, entry_id):
 
 def test_every_argument_is_typed_above(cat):
     """No number escapes the NR3 rule, and no argument goes unchecked here."""
-    pinned = set(ENUMS) | set(NUMBERS) | set(INTS) | {"setup.restore", "digital.label"}
+    pinned = set(ENUMS) | set(NUMBERS) | set(INTS) | {"setup.restore"}
+    pinned |= {"digital.label", "channel.unit"}  # any text of a length
     for entry, kind, form in forms(cat):
         if form.args:
             assert kind == "set" and entry.id in pinned, (entry.id, kind)

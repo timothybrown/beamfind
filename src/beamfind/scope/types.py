@@ -152,6 +152,7 @@ _CHANNEL = {
     "offset_v": "number",
     "scale_per_div": "positive",
     "offset": "number",
+    "amps_per_volt": "positive",
     "position_div": "number",
     "coupling": "word",
     "probe_ratio": "positive",
@@ -288,6 +289,13 @@ class ChannelSettings:
         return self.volts_per_div, self.offset_v, "V"
 
 
+# A channel's settings in its own unit, each with its name for volts.
+OWN_NAMES = {
+    "scale_per_div": "volts_per_div",
+    "offset": "offset_v",
+    "amps_per_volt": "probe_ratio",
+}
+IN_UNIT = {*OWN_NAMES, *OWN_NAMES.values()}
 # Left out of a result while it's None.
 _IfGiven = Annotated[float | None, Field(exclude_if=lambda value: value is None)]
 
@@ -306,24 +314,23 @@ class TerminatedChannel(ChannelSettings):
 class UnitChannel(ChannelSettings):
     """A channel of a scope that says its ``unit``, such as "V" or "A", and whether it's
     ``inverted``. In another unit than volts, or one that wasn't read, the scale and the
-    offset are ``scale_per_div`` and ``offset``, and what's named for volts is None."""
+    offset are ``scale_per_div`` and ``offset``, and what's named for volts is None. In amps
+    the probe's ratio is ``amps_per_volt``: 10 for one that gives 100 mV for each amp."""
 
     inverted: bool | None = None
     unit: str | None = None
     scale_per_div: _IfGiven = None
     offset: _IfGiven = None
+    amps_per_volt: _IfGiven = None
 
     def __post_init__(self, *readings: Any) -> None:
         super().__post_init__(*readings)
         if self.unit != "V":
-            for volts, own in (
-                ("volts_per_div", "scale_per_div"),
-                ("offset_v", "offset"),
-            ):
+            for own, volts in OWN_NAMES.items():
                 if (value := getattr(self, volts)) is not None:
-                    object.__setattr__(self, own, value)
+                    if own != "amps_per_volt" or self.unit == "A":
+                        object.__setattr__(self, own, value)
                     object.__setattr__(self, volts, None)
-            object.__setattr__(self, "probe_ratio", None)
 
     @property
     def numbers(self) -> tuple[float | None, float | None, str | None]:
@@ -357,6 +364,8 @@ class ChannelChange:
     probe_type: str | None = None
     bandwidth_limit: str | float | None = None
     impedance: str | None = None
+    inverted: bool | None = None
+    unit: str | None = None
 
     def __post_init__(self) -> None:
         _check(self, _CHANNEL)
@@ -426,10 +435,6 @@ class PlacedTimebase(Timebase):
     trigger_percent: float | None = None
     delay_s: Annotated[float | None, Field(exclude=True)] = None
     delay_on: Annotated[bool | None, Field(exclude=True)] = None
-
-
-# A channel's settings that count in its unit.
-IN_UNIT = {"volts_per_div", "offset_v", "probe_ratio", "scale_per_div", "offset"}
 
 
 def shown(settings: Any) -> dict[str, Any]:

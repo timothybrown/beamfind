@@ -76,7 +76,7 @@ async def test_volts_asked_of_a_channel_in_amps_are_refused_before_a_write(bench
         ):
             out, text = await call(client, "scope_configure", **change)
             assert (
-                out.is_error and "CH1 is set to A" in text and "CH1:SCAle 0.5" in text
+                out.is_error and "CH1 is set to A" in text and "scale_per_div" in text
             )
         assert not [
             w for w in tap.received if w.startswith(("CH", "TRIG")) and " " in w
@@ -90,6 +90,73 @@ async def test_volts_asked_of_a_channel_in_amps_are_refused_before_a_write(bench
         own = {"instrument": "scope", "command": "CH1:SCAle 0.5"}
         out, text = await call(client, "command_set", **own)
         assert not out.is_error and sim.channels["CH1"].scale == 0.5, text
+
+
+async def test_a_current_probe_is_set_up_in_one_call(bench):
+    """An A622 at 100 mV/A. The unit goes first, then the gain, and what counts in them."""
+    async with bench() as (client, sim, tap, _app, _clock):
+        at_the_panel(sim, SCAle="0.5")
+        probe = {"unit": "A", "amps_per_volt": 10, "scale_per_div": 2, "offset": 3}
+        ask = {
+            "channels": {"CH1": probe | {"inverted": True}},
+            "trigger": {"level": 2},
+        }
+        out, text = await call(client, "scope_configure", **ask)
+        assert not out.is_error, text
+        out = out.structured_content
+        for part, asked in (
+            (out["channels"]["CH1"], probe),
+            (out["trigger"], ask["trigger"]),
+        ):
+            assert {k: part[k]["accepted"] for k in asked} == asked
+        sent = [w for w in tap.received if w.startswith(("CH1", "TRIG")) and " " in w]
+        assert [w.partition(" ")[0] for w in sent] == [
+            "CH1:YUNits",
+            "CH1:INVert",
+            "CH1:PRObe:GAIN",
+            "CH1:SCAle",
+            "CH1:OFFSet",
+            "TRIGger:A:TYPe",
+            "TRIGger:A:LEVel:CH1",
+        ]
+        ch1 = (await call(client, "scope_status"))[0].structured_content["channels"][
+            "CH1"
+        ]
+        assert ch1["inverted"] and ch1["probe_ratio"] is None
+        assert {k: ch1[k] for k in probe} == probe
+        # And back, with a voltage probe's names.
+        volts = {"unit": "V", "probe_ratio": 1, "volts_per_div": 0.5, "offset_v": 0.1}
+        out, _ = await call(client, "scope_configure", channels={"CH1": volts})
+        back = out.structured_content["channels"]["CH1"]
+        assert {k: v["accepted"] for k, v in back.items()} == volts
+        # What's on a stopped scope's screen keeps its sign.
+        await call(client, "scope_configure", run=False)
+        turned = {"CH1": {"inverted": False}}
+        _, text = await call(client, "scope_configure", channels=turned)
+        assert "recording on the screen is from before" in text
+
+
+@pytest.mark.parametrize(
+    ("asked", "why"),
+    [
+        ({"CH1": {"amps_per_volt": 10}}, "CH1 is set to V"),
+        ({"CH1": {"unit": "A", "volts_per_div": 1}}, "CH1 is set to A"),
+        ({"CH1": {"unit": "A", "probe_ratio": 10}}, "CH1 is set to A"),
+        ({"CH1": {"offset": 1, "offset_v": 1}}, "not both"),
+        # 25 V is the most at the input, and 250 A with this probe.
+        (
+            {"CH1": {"unit": "A", "amps_per_volt": 10, "offset": 251}},
+            "±250 A at the probe",
+        ),
+    ],
+)
+async def test_another_units_numbers_are_refused_before_a_write(bench, asked, why):
+    async with bench() as (client, sim, tap, _app, _clock):
+        at_the_panel(sim, SCAle="1")
+        channels = {"CH2": {"volts_per_div": 0.1}} | asked
+        out, text = await call(client, "scope_configure", channels=channels)
+        assert out.is_error and why in text
+        assert not [w for w in tap.received if w.startswith("CH") and " " in w]
 
 
 async def test_a_restore_tells_the_unit_that_it_left(bench):

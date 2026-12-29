@@ -423,6 +423,8 @@ class DigitalScope(ScopeDriver):
     models: ClassVar[tuple[ScopeModelRow, ...]]
     # Whether the probe ratio is a voltage probe's alone, so that amps don't go by it.
     ratio_for_volts_alone: ClassVar[bool] = False
+    # Whether Beamfind sets a channel's unit and Invert, and reads its numbers in amps.
+    sets_unit: ClassVar[bool] = False
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
 
     @classmethod

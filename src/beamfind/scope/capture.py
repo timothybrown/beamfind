@@ -2094,6 +2094,7 @@ _SETTING_LABELS = {
     "volts_per_div": "scale",
     "offset_v": "offset",
     "scale_per_div": "scale",
+    "amps_per_volt": "amps per volt",
     "position_div": "vertical position",
     "probe_ratio": "probe ratio",
     "probe_type": "probe type",

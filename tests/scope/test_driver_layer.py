@@ -1106,10 +1106,12 @@ def test_types_default_to_not_read():
         "probe_type",
         "bandwidth_limit",
     ]
-    # Only a scope with 50 ohms reads an impedance (TerminatedChannel).
+    # Only some scopes read these (TerminatedChannel, UnitChannel).
     assert [f.name for f in dataclasses.fields(ChannelChange)] == [
         *(f.name for f in dataclasses.fields(ChannelSettings)),
         "impedance",
+        "inverted",
+        "unit",
     ]
     assert [f.name for f in dataclasses.fields(Timebase)] == [
         "seconds_per_div",

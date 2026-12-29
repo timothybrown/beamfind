@@ -7,7 +7,7 @@ type has a configure tool with arguments of its own, in the same frame
 import dataclasses
 import math
 from fractions import Fraction
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -23,6 +23,8 @@ from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.base import ImpedanceIn, unchanged
 from beamfind.scope.types import (
+    IN_UNIT,
+    OWN_NAMES,
     AcquisitionChange,
     AcquisitionMode,
     Channel,
@@ -33,6 +35,7 @@ from beamfind.scope.types import (
     TimebaseChange,
     TriggerChange,
 )
+from beamfind.words import listed
 
 if TYPE_CHECKING:
     from beamfind.scope.counting import CountingScope
@@ -42,6 +45,13 @@ if TYPE_CHECKING:
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 LENGTHS = {"100k": 100_000, "1m": 1_000_000}
 LABELS = {points: label for label, points in LENGTHS.items()}
+
+
+# The bench, 2026-12-29.
+TURNED = (
+    "If this changed Invert on {}, the recording on the screen is from before it. That keeps"
+    " its sign, though the screen shows it turned, and the acquisition count reads 0 now."
+)
 
 
 def _points(length: str | int | None) -> int | None:
@@ -60,6 +70,32 @@ class ChannelIn(ImpedanceIn):
     bandwidth_limit: Literal["20mhz", "250mhz", "full"] | None = Field(
         None, description="250mhz: TDS only"
     )
+    inverted: StrictBool | None = Field(None, description="MSO/DPO2000 only")
+    unit: Literal["V", "A"] | None = Field(
+        None, description="A for a current probe. MSO/DPO2000 only"
+    )
+    scale_per_div: Number | None = Field(
+        None, gt=0, description="In the channel's unit, as offset is"
+    )
+    offset: Number | None = None
+    amps_per_volt: Number | None = Field(
+        None, gt=0, description="With unit A, in place of probe_ratio: 10 for 100 mV/A"
+    )
+
+    @model_validator(mode="after")
+    def _one_name(self) -> ChannelIn:
+        for own, volts in OWN_NAMES.items():
+            if None not in (getattr(self, own), getattr(self, volts)):
+                raise ValueError(f"give {volts} or {own}, not both")
+        return self
+
+    def asked(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True, exclude={"max_v"})
+
+    def change(self) -> ChannelChange:
+        """The same with the driver's names, which are those for volts."""
+        asked = self.asked()
+        return ChannelChange(**{OWN_NAMES.get(k, k): v for k, v in asked.items()})
 
 
 Pod = Literal["D0-D7", "D8-D15"]
@@ -125,6 +161,7 @@ class TriggerIn(ToolInput):
     clock: ClockIn | None = None
     source: Channel | Line | Literal["line"] | None = None
     level_v: Number | None = None
+    level: Number | None = Field(None, description="In the source's unit")
     slope: Literal["rising", "falling"] | None = None
     mode: Literal["auto", "normal"] | None = None
     # Within the family's own limits, which check_request knows.
@@ -142,10 +179,12 @@ class TriggerIn(ToolInput):
 
     @model_validator(mode="after")
     def _check_fields(self):
+        if None not in (self.level_v, self.level):
+            raise ValueError("give level_v or level, not both")
         if self.type in ("pattern", "state"):
             if not self.pattern:
                 raise ValueError("give a pattern with at least one digital line")
-            if any(v is not None for v in (self.source, self.level_v, self.slope)):
+            if any(v is not None for v in (self.source, self.at, self.slope)):
                 raise ValueError("source, level_v and slope require an edge trigger")
             if self.type == "state":
                 if not self.clock or self.when is not None:
@@ -159,6 +198,11 @@ class TriggerIn(ToolInput):
         ):
             raise ValueError("pattern, when and clock require type pattern or state")
         return self
+
+    @property
+    def at(self) -> float | None:
+        """The level, by either name."""
+        return self.level if self.level_v is None else self.level_v
 
     def logic_change(self) -> LogicChange:
         assert self.pattern
@@ -236,11 +280,20 @@ def _settings(asked: dict, read) -> dict[str, Setting]:
 def _channel_settings(asked: dict, read: ChannelSettings) -> dict[str, Setting]:
     # Status can show individual readings. Confirm a change only if the
     # final read also established the range at that gain and scale.
-    if read.probe_ratio is None:
-        read = dataclasses.replace(read, volts_per_div=None, offset_v=None)
-    elif read.volts_per_div is None:
-        read = dataclasses.replace(read, offset_v=None)
-    return _settings(asked, read)
+    scale, offset, unit = read.numbers
+    if read.exact_probe_ratio is None:
+        scale = None
+    if scale is None:
+        offset = None
+    own = {"scale_per_div": scale, "offset": offset}
+    in_volts = {OWN_NAMES[k]: v if unit == "V" else None for k, v in own.items()}
+    found = own | in_volts
+    return {
+        name: _setting(
+            value, found[name] if name in found else getattr(read, name, None)
+        )
+        for name, value in asked.items()
+    }
 
 
 def _check_offset_limit(
@@ -253,11 +306,12 @@ def _check_offset_limit(
     evidence: str,
     gain: Fraction,
     next_step: str | None,
+    unit: str = "V",
 ) -> None:
     # Prog 2-102, 2-105. Select the band at the scope input and compare
     # in tip volts. Without a scale only the largest limit can rule it out.
     limit = driver.capabilities.offset_limit(input_scale)
-    offset = f"{ch}'s {source} offset {float(volts)} V"
+    offset = f"{ch}'s {source} offset {float(volts)} {unit}"
     if limit is None:
         raise ToolError(
             f"no offset range for {offset} with {evidence}", unit=driver.unit.name
@@ -265,7 +319,7 @@ def _check_offset_limit(
     tip = limit / gain
     if abs(volts) > tip:
         raise ToolError(
-            f"{offset} exceeds the limit of ±{tip:.17g} V at the probe tip"
+            f"{offset} exceeds the limit of ±{tip:.17g} {unit} at the probe tip"
             f" (±{float(limit)} V at the scope input) with {evidence}",
             unit=driver.unit.name,
             next_step=next_step,
@@ -275,7 +329,7 @@ def _check_offset_limit(
 def check_offset(
     driver: DigitalScope,
     ch: str,
-    change: ChannelIn | ChannelChange,
+    change: ChannelChange,
     current: ChannelSettings | None = None,
 ) -> None:
     """Check the decimal request, then account for wire rounding and any
@@ -288,10 +342,12 @@ def check_offset(
     exact_ratio = None if ratio is None else Fraction(str(ratio))
     scale = change.volts_per_div
     live_input = None
+    unit = change.unit or "V"
     if current is not None:
+        unit = change.unit or current.numbers[2] or "in a unit that wasn't read"
         # A new ratio cannot establish whether a scale read before that
         # change was possible at the old gain.
-        scale = scale or current.volts_per_div
+        scale = scale or current.numbers[0]
         if current.exact_probe_ratio is None or scale is None:
             missing = "probe ratio" if current.exact_probe_ratio is None else "scale"
             raise ToolError(
@@ -333,11 +389,11 @@ def check_offset(
         scale_text = "any scale"
         if exact_scale is not None:
             origin = "read" if change.volts_per_div is None else source
-            scale_text = f"{origin} scale {float(exact_scale)} V/div"
+            scale_text = f"{origin} scale {float(exact_scale)} {unit}/div"
             if wire_scale is not None:
                 predicted = driver.scale_for_offset(wire_scale)
                 if predicted != exact_scale:
-                    scale_text += f" truncated to {float(predicted)} V/div"
+                    scale_text += f" truncated to {float(predicted)} {unit}/div"
                     exact_scale = predicted
                     if (
                         ratio is not None
@@ -364,6 +420,7 @@ def check_offset(
             evidence=f"{probe} and {scale_text}",
             gain=1 / exact_ratio,
             next_step=next_step,
+            unit=unit,
         )
 
 
@@ -435,7 +492,7 @@ def check_averages(driver: DigitalScope, count: int | None) -> None:
 
 
 def _level_pod(args: ConfigureIn, source: str, unit: str) -> Pod | None:
-    level = args.trigger.level_v
+    level = args.trigger.at
     if level is None or not source.startswith("D"):
         return None
     # One threshold per eight inputs (User pp. 59–60, Prog 2-317).
@@ -486,14 +543,18 @@ def check_request(
     low, high = caps.holdoff_s
     if trigger.holdoff_s is not None and not low <= trigger.holdoff_s <= high:
         raise ToolError(f"holdoff_s must be from {low:g} to {high:g} s", unit=unit)
-    if trigger.source == "line" and trigger.level_v is not None:
+    if trigger.source == "line" and trigger.at is not None:
         raise ToolError(
             "a trigger level needs a channel source. The source is line", unit=unit
         )
     if trigger.source:
         _level_pod(args, trigger.source, unit)
     check_averages(driver, args.acquisition.averages)
-    for ch, change in args.channels.items():
+    for ch, asked in args.channels.items():
+        for name in ("inverted", "unit", "amps_per_volt"):
+            if getattr(asked, name) is not None and not driver.sets_unit:
+                raise ToolError(f"Beamfind doesn't set {name} on this scope", unit=unit)
+        change = asked.change()
         bw = change.bandwidth_limit
         if bw is not None and bw not in caps.bw_limits:
             raise ToolError(
@@ -526,17 +587,45 @@ def check_request(
             raise ToolError(
                 f"{ch}'s probe ratio is too small to send as a gain", unit=unit
             )
-        check_offset(driver, ch, change)
+        if asked.offset is None or asked.unit is not None:  # else its unit isn't known
+            check_offset(driver, ch, change)
 
 
-def _check_volts(driver: CountingScope, ctx: SequenceContext, ch: str) -> None:
-    """Refuse volts for a channel that would take them for amps."""
-    if (unit := driver.channel_unit(ctx, ch)) not in (None, "V"):
+def _check_unit(
+    driver: CountingScope,
+    ctx: SequenceContext,
+    ch: str,
+    names: set[str],
+    unit: str | None = None,
+) -> None:
+    """Refuse volts for a channel that would take them for amps, and amps for one in volts.
+    ``names`` are those asked for, and ``unit`` the one that this call sets."""
+    unit = unit or driver.channel_unit(ctx, ch)
+    volts = {"volts_per_div", "offset_v", "level_v", "probe_ratio"}
+    if driver.ratio_for_volts_alone:
+        volts -= {"probe_ratio"}
+    if unit in (None, "V"):
+        wrong = names & {"amps_per_volt"}
+        use = 'give unit "A" with it, or probe_ratio in its place'
+    elif driver.sets_unit:
+        wrong = names & (volts if unit == "A" else volts | {"amps_per_volt"})
+        use = (
+            "use scale_per_div, offset and the trigger's level, which are in the channel's"
+            ' unit, and amps_per_volt for the probe. Or set its unit to "V"'
+        )
+    else:
+        wrong = names & (volts | {"scale_per_div", "level"})
+        use = (
+            f"set it at the scope, or in {unit} with the scope's own command and"
+            f' command_set, such as "{ch}:SCAle 0.5"'
+        )
+    if wrong:
         raise ToolError(
-            f"{ch} is set to {unit}, and would take volts for {unit}; {unchanged(ctx)}",
+            f"{ch} is set to {unit or 'a unit that could not be read'}, so"
+            f" {listed(sorted(wrong))} would be taken for something else;"
+            f" {unchanged(ctx)}",
             unit=driver.unit.name,
-            next_step=f"set it at the scope, or in {unit} with the scope's own command and"
-            f' command_set, such as "{ch}:SCAle 0.5"',
+            next_step=use,
         )
 
 
@@ -544,20 +633,24 @@ def _check_live(
     driver: CountingScope, ctx: SequenceContext, args: ConfigureIn
 ) -> str | None:
     """Check every dependency before writing even the first channel."""
-    for ch, change in args.channels.items():
+    for ch, asked in args.channels.items():
+        change = asked.change()
         ratio, scale = change.probe_ratio, change.volts_per_div
-        counts = None if driver.ratio_for_volts_alone else ratio
-        if (counts, scale, change.offset_v) != (None, None, None):
-            _check_volts(driver, ctx, ch)
+        if names := asked.asked().keys() & IN_UNIT:
+            _check_unit(driver, ctx, ch, names, asked.unit)
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
-        if change.offset_v is not None and (ratio is None or scale is None):
+        if change.offset_v is not None and (
+            None in (ratio, scale) or asked.offset is not None
+        ):
             check_offset(driver, ch, change, driver.channel_get(ctx, ch))
     source = args.trigger.source
-    if args.trigger.level_v is not None and source is None:
+    if args.trigger.at is not None and source is None:
         source = driver.level_channel(ctx)
-    if args.trigger.level_v is not None and source.startswith("CH"):
-        _check_volts(driver, ctx, source)
+    if args.trigger.at is not None and source.startswith("CH"):
+        name = "level_v" if args.trigger.level is None else "level"
+        given = args.channels.get(source)
+        _check_unit(driver, ctx, source, {name}, given and given.unit)
     return source
 
 
@@ -571,20 +664,20 @@ def apply_changes(
     # An analog trigger level is held to about the screen, which moves with its
     # channel's position (assumed). A level asked for in this call goes after it.
     scales = driver.capabilities.scale_moves_level
+    changes = {ch: asked.change() for ch, asked in args.channels.items()}
     moved = {
         ch
-        for ch, c in args.channels.items()
+        for ch, c in changes.items()
         if c.position_div is not None
         or (scales and (c.volts_per_div or c.probe_ratio or c.impedance))
     }
     before = None
-    if moved and args.trigger.level_v is None:
+    if moved and args.trigger.at is None:
         before = driver.trigger_get(ctx)
     for ch, channel in args.channels.items():
-        asked = channel.model_dump(exclude_none=True, exclude={"max_v"})
+        asked, change = channel.asked(), changes[ch]
         if not asked:
             continue
-        change = ChannelChange(**asked)
         if change.offset_v is not None and (
             change.volts_per_div is not None or change.probe_ratio is not None
         ):
@@ -594,11 +687,14 @@ def apply_changes(
                 volts_per_div=change.volts_per_div,
                 probe_ratio=change.probe_ratio,
                 impedance=change.impedance,
+                inverted=change.inverted,
+                unit=change.unit,
             )
             read = driver.channel_set(ctx, ch, basis)
-            change = dataclasses.replace(
-                change, volts_per_div=None, probe_ratio=None, impedance=None
+            sent = dict.fromkeys(
+                ("volts_per_div", "probe_ratio", "impedance", "inverted", "unit")
             )
+            change = dataclasses.replace(change, **sent)
             check_offset(driver, ch, change, read)
         read = driver.channel_set(ctx, ch, change)
         result.channels[ch] = _channel_settings(asked, read)
@@ -614,7 +710,7 @@ def apply_changes(
             )
     old, unit = before.reading if before is not None else (None, "")
     if before is not None and before.source in moved and old is not None:
-        level, _ = driver.trigger_get(ctx).reading
+        level, now_in = driver.trigger_get(ctx).reading
         name, was = f"{before.source}'s trigger level", f"{old:g} {unit}"
         if level is None:
             result.notes.append(
@@ -622,7 +718,7 @@ def apply_changes(
             )
         elif level != old:
             result.notes.append(
-                f"{name} changed from {was} to {level:g} {unit} with these settings. The"
+                f"{name} changed from {was} to {level:g} {now_in} with these settings. The"
                 " scope rounds it and keeps it on the screen."
             )
 
@@ -678,13 +774,16 @@ def apply_changes(
                     f" {setting.requested} (times in seconds)."
                 )
     elif trigger := args.trigger.model_dump(exclude_none=True):
-        if trigger.keys() & {"source", "level_v", "slope"}:
+        if trigger.keys() & {"source", "level_v", "level", "slope"}:
             trigger.setdefault("type", "edge")
+        sent = {"level_v" if k == "level" else k: v for k, v in trigger.items()}
         expected = source if args.trigger.source is None else None
-        read = driver.trigger_set(
-            ctx, TriggerChange(**trigger, expected_source=expected)
+        read = driver.trigger_set(ctx, TriggerChange(**sent, expected_source=expected))
+        result.trigger = _settings(
+            {k: v for k, v in trigger.items() if k != "level"}, read
         )
-        result.trigger = _settings(trigger, read)
+        if "level" in trigger:
+            result.trigger["level"] = _setting(trigger["level"], read.reading[0])
         if (
             before is not None
             and read.source in moved
@@ -698,9 +797,9 @@ def apply_changes(
             result.notes.append(
                 f"The trigger level sets the threshold for all eight lines on {level_pod}."
             )
-            if read.level_v is not None and read.level_v != args.trigger.level_v:
+            if read.level_v is not None and read.level_v != args.trigger.at:
                 result.notes.append(
-                    f"{level_pod} threshold read back as {read.level_v} V instead of {args.trigger.level_v} V."
+                    f"{level_pod} threshold read back as {read.level_v} V instead of {args.trigger.at} V."
                 )
 
     if acquisition:
@@ -720,6 +819,9 @@ def apply_changes(
         _, running = driver.stop_and_check(ctx)
         result.run = _setting(False, running)
 
+    turned = [ch for ch, change in changes.items() if change.inverted is not None]
+    if turned and args.run is None and driver.running(ctx) is False:
+        result.notes.append(TURNED.format(listed(turned)))
     if args.run:
         driver.run(ctx)
         after = driver.stop_after(ctx)

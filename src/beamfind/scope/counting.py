@@ -96,6 +96,7 @@ from beamfind.scope.kept import SetupInfo, SetupScope
 from beamfind.scope.setups import SetupRecord
 from beamfind.scope.types import (
     IN_UNIT,
+    OWN_NAMES,
     DigitalSamples,
     LearnCheck,
     Line,
@@ -583,7 +584,9 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
         Use digital.lines to turn lines on or off and label them, and
         digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
         In one call, set a group's threshold there or with level_v, not both.
-        Probe ratio is attenuation (10 for a 10× probe). position_div moves a
+        Probe ratio is attenuation (10 for a 10× probe). For a current probe, unit "A"
+        and amps_per_volt (10 for 100 mV/A), with scale_per_div, offset and level,
+        which are in the channel's unit. position_div moves a
         trace up or down (by 4 divisions, TDS more), so that channels don't
         overlap. A new recording has less room on that side before it's cut off.
         The first change in a lease saves the setup. Compare requested with accepted, the read-back or "not read".
@@ -1344,7 +1347,7 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
         for name, value in shown(settings).items():
             # Each of these is there in volts or in another unit.
             none = units[ch] is not None and name in IN_UNIT and value is None
-            none &= (name in ("scale_per_div", "offset")) is (ch not in amps)
+            none &= (name in OWN_NAMES) is (ch not in amps)
             flat[f"{ch}.{name}"] = DOESNT_APPLY if none else value
     for name, part in (
         ("timebase", status.timebase),

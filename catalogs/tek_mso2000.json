@@ -803,9 +803,14 @@
       "header": "CH<x>:INVert",
       "page": "2-101",
       "group": "Vertical",
-      "description": "Reads whether channel <x> is shown upside down.",
+      "description": "Turns channel <x> upside down, or reads whether it is (0 or 1). A new recording is turned over too, and the trigger isn't. On the bench a change zeroed NUMACq.",
       "pattern": "CH<x>:INVert",
       "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:INVert",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}]
+      },
       "query": {
         "wire": "CH{x}:INVert?",
         "effect": "PASSIVE",
@@ -819,9 +824,14 @@
       "header": "CH<x>:YUNits",
       "page": "2-110",
       "group": "Vertical",
-      "description": "Reads what channel <x>'s numbers are in, such as V or A.",
+      "description": "Sets or reads what channel <x>'s numbers are in: \"V\", or \"A\" for a current probe. The numbers themselves stay as they are.",
       "pattern": "CH<x>:YUNits",
       "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:YUNits",
+        "effect": "CONFIGURE",
+        "args": [{"name": "unit", "type": "string", "max_len": 1}]
+      },
       "query": {
         "wire": "CH{x}:YUNits?",
         "effect": "PASSIVE",

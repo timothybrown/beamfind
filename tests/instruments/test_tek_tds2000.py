@@ -182,6 +182,8 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
         ({"acquisition": {"averages": 10}}, "one of 4, 16, 64, 128"),
         ({"trigger": {"level_v": 0.1}}, "The source is ext"),
         ({"channels": {"CH2": {"volts_per_div": 1}}}, "CH2 is set to A"),
+        ({"channels": {"CH2": {"scale_per_div": 1}}}, "CH2 is set to A"),
+        ({"channels": {"CH1": {"inverted": True}}}, "doesn't set inverted"),
         ({"trigger": {"source": "CH2", "level_v": 0.1}}, "CH2 is set to A"),
     ],
 )

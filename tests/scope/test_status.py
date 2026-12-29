@@ -561,9 +561,11 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
             ("TriggerSettings", status["trigger"]),
             ("AcquisitionSettings", status["acquisition"]),
         ]:
-            # These two are only there in another unit than volts.
+            # These three are only there in another unit than volts.
             fields = schema["$defs"][name]["properties"].keys()
-            assert fields - {"scale_per_div", "offset"} == reading.keys()
+            assert (
+                fields - {"scale_per_div", "offset", "amps_per_volt"} == reading.keys()
+            )
 
         lines = {"D0": {"enabled": True}}
         result = await client.call_tool(
