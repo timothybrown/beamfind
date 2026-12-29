@@ -71,13 +71,13 @@ _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _MODES: Final = {"0": "UR", "1": "CC", "2": "CV", "3": "UR"}  # pp. 114, 121
 # Chosen here: how many old answers there may be, and how long to listen for one.
 OLD_MAX = 5
+_OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 # The serial line (pp. 67, 72), as delivered, and the frames and speeds that it can have. It
 # has 300 and 600 baud too, but a call would run out of time.
 LINE: Final = {"baud": 9600, "data_bits": 8, "parity": "none"}
 LINE |= {"stop_bits": 2, "flow_control": "none"}
 _BAUDS = (1200, 2400, 4800, 9600)
 _FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
-_OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
 
 @dataclass(frozen=True)
@@ -161,7 +161,7 @@ class HPE3631A(SeparateSwitchSupply):
         if problem := self.line_problem(unit.model_dump()):
             raise ConfigError(f"instrument {unit.name}: {problem}")
         # untested: e3631a-line-pause
-        later = "power comes on after about 4 seconds, or more below 9600 baud"
+        later = "power comes on within about 4 seconds, or later below 9600 baud"
         comes_on = self.words.comes_on.replace("power comes on at once", later)
         self.words = self.words._replace(comes_on=comes_on)
         self.absent_next_step = (

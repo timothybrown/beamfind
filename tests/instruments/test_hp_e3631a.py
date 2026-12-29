@@ -1,5 +1,6 @@
 """The E3631A on the supply class, with one switch for its three outputs, behind a pretend
-adapter and on a serial line. The supply check judges every test, from a log in its own words (``hp_e3631a_log``)."""
+adapter and on a serial line. The supply check judges every test, from a log in its own
+words (``hp_e3631a_log``)."""
 
 import random
 from collections import deque
