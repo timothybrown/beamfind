@@ -10,7 +10,7 @@ somebody can still choose current between the answer and the command. The settin
 read again after each measurement, and one during which they changed isn't given.
 
 Each family has its own catalog, with the same IDs, and its own tools. The attributes and
-abstract methods of ``NoCurrentMeter`` say what differs. It knows only fresh readings.
+abstract methods of ``ScpiMultimeter`` say what differs. It knows only fresh readings.
 ``TruevoltLike`` adds what the 34461A shares with meters that took over its commands. The
 pages here are the Truevolt guide's (see ``keysight34461a.py``).
 """
@@ -238,7 +238,7 @@ def _differences(old: Settings, new: Settings) -> list[str]:
 _UNREAD = "Beamfind couldn't read whether null or scaling changes readings."
 
 
-class NoCurrentMeter(Multimeter):
+class ScpiMultimeter(Multimeter):
     """See the module docstring."""
 
     # What differs from one family to the next.
@@ -820,7 +820,7 @@ class NoCurrentMeter(Multimeter):
         )
 
 
-class TruevoltLike(NoCurrentMeter):
+class TruevoltLike(ScpiMultimeter):
     """One that speaks as the 34461A does: a null of its own for each function, dB and dBm
     by ``CALCulate:SCALe``, and ``DATA:LAST?``, which gives the last reading's unit too."""
 

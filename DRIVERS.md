@@ -301,7 +301,7 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 also shows which jack has the lead.
 
 `src/beamfind/instruments/keysight34461a.py` is for a meter that speaks SCPI. Its driver doesn't select current yet.
-The `_guard` of its base `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and
+The `_guard` of its base `ScpiMultimeter` (`_scpi_meter.py`) asks for the function right before each setting and
 each measurement. `hp34401a.py` is on the same base. `siglent_sdm.py` shares more with the 34461A's
 (`TruevoltLike`), and shows how models with ranges and speeds of their own go into the rows of one driver.
 `keithley2000.py` is for a meter that measures all the time by itself: its `_fresh` throws away what may be older

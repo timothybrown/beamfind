@@ -3053,7 +3053,7 @@ MUTANTS = (
         None,
         (
             (
-                "src/beamfind/instruments/_no_current.py",
+                "src/beamfind/instruments/_scpi_meter.py",
                 "        if function in self.functions:\n            return function\n",
                 "        return function\n",
             ),

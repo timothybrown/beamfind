@@ -3,7 +3,7 @@
 The pages are those of the Truevolt Series Operating and Service Guide (34460-90901,
 Edition 13).
 
-``NoCurrentMeter`` keeps it out of current. The manual doesn't say whether a circuit in an
+``ScpiMultimeter`` keeps it out of current. The manual doesn't say whether a circuit in an
 amps jack stays closed when the function, the range or the control changes.
 
 Any query may put the meter in remote (p. 81 says so of its two larger sisters), so each
@@ -21,7 +21,7 @@ from typing import Any, ClassVar
 
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments._no_current import (
+from beamfind.instruments._scpi_meter import (
     ConfigureArgs,
     ConfigureResult,
     Function,

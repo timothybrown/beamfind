@@ -32,7 +32,7 @@ from pydantic import Field
 
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments._no_current import (
+from beamfind.instruments._scpi_meter import (
     FUNCTIONS,
     ConfigureArgs,
     ConfigureResult,
@@ -53,7 +53,7 @@ from beamfind.workers import SequenceContext
 @dataclass(frozen=True)
 class SDMRow(MeterModelRow):
     """One without ``functions`` is a model that Beamfind only knows by name. ``steps`` has
-    each speed and its last digit, as ``NoCurrentMeter.resolution``. ``card`` says whether
+    each speed and its last digit, as ``ScpiMultimeter.resolution``. ``card`` says whether
     it can have a scanner card."""
 
     functions: Mapping[str, Function] = field(default_factory=dict)

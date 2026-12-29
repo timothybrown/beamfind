@@ -1,6 +1,6 @@
 """Keithley's 2000 multimeter behind a network adapter or on a serial cable, from its manual.
 
-The pages are those of the User's Manual (2000-900-01 Rev. F). ``NoCurrentMeter`` keeps it
+The pages are those of the User's Manual (2000-900-01 Rev. F). ``ScpiMultimeter`` keeps it
 out of current: one relay picks the shunt that a circuit in its amps jack runs through
 (p. 2-15 of the Repair Manual, 2000-902-01 Rev. B). The 2010 and the 2015 aren't supported:
 their manuals have more functions and ranges, and the 2015 an output.
@@ -31,14 +31,14 @@ from pydantic import Field
 from beamfind.catalog.model import Form
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments._no_current import (
+from beamfind.instruments._scpi_meter import (
     _LAST_UNITS,
     _UNREAD,
     FUNCTIONS,
     ConfigureArgs,
     ConfigureResult,
     Function,
-    NoCurrentMeter,
+    ScpiMultimeter,
     Settings,
     StatusResult,
     _number,
@@ -137,7 +137,7 @@ class K2000ConfigureArgs(ConfigureArgs):
     )
 
 
-class Keithley2000(NoCurrentMeter):
+class Keithley2000(ScpiMultimeter):
     model = "keithley2000"
     models = (
         MeterModelRow(

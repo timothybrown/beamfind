@@ -1,6 +1,6 @@
 """HP's 34401A multimeter behind a network adapter or on a serial cable, from its manual.
 
-The pages are those of the User's Guide (34401-90004, Edition 10). ``NoCurrentMeter`` keeps
+The pages are those of the User's Guide (34401-90004, Edition 10). ``ScpiMultimeter`` keeps
 it out of current: another range can change the shunt that a circuit in its one amps jack
 runs through (p. 217), and another function probably does.
 
@@ -32,13 +32,13 @@ from pydantic import Field
 
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments._no_current import (
+from beamfind.instruments._scpi_meter import (
     _UNREAD,
     FUNCTIONS,
     ConfigureArgs,
     ConfigureResult,
     Function,
-    NoCurrentMeter,
+    ScpiMultimeter,
     Settings,
     StatusResult,
     _number,
@@ -116,7 +116,7 @@ class HPConfigureArgs(ConfigureArgs):
     )
 
 
-class HP34401A(NoCurrentMeter):
+class HP34401A(ScpiMultimeter):
     model = "hp34401a"
     models = (
         MeterModelRow(
