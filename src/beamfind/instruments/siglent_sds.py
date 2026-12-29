@@ -315,7 +315,11 @@ class SiglentSDS(UncountedScope):
         record_divisions=DIVISIONS,
     )
 
+    lengths_listed = True
     _wavegen = False  # until it has said which model it is
+    _unlocks = (
+        False  # whether a read may have locked the panel, and nothing has undone it
+    )
 
     @staticmethod
     def simulator(
@@ -339,9 +343,9 @@ class SiglentSDS(UncountedScope):
         return f"{said}: it may only know Siglent's older commands" if older else said
 
     def check_identity(self, reply: str) -> Identity:
-        found = _new_enough(super().check_identity(reply), self.unit.name)
-        self._wavegen = _SERIES[found.row.profile].wavegen
-        return found
+        found = super().check_identity(reply)
+        self._wavegen = _SERIES[found.row.profile].wavegen  # refused or not
+        return _new_enough(found, self.unit.name)
 
     @classmethod
     def found_identity(cls, reply: str) -> Identity:
@@ -400,6 +404,9 @@ class SiglentSDS(UncountedScope):
     def on_connect(self, ctx: SequenceContext) -> None:
         """The scope gives three digits unless it's told otherwise (p. 41), which would
         round what was set. This changes only the form of its answers."""
+        if self._unlocks and not ctx.taken_back:  # the read lost its answer
+            self.panel_release(ctx)
+            self._unlocks = False
         found = _DIGITS.fullmatch(self._reply(ctx, "format.digits"))
         if found is not None and int(found[1]) < DIGITS and not ctx.taken_back:
             ctx.send("format.digits", {"precision": "CUSTom", "digits": DIGITS})
@@ -509,13 +516,6 @@ class SiglentSDS(UncountedScope):
     def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
         """The depth last, and nothing right after a new time base, which can be lost."""
         depth = change.record_length_nominal
-        depths = _series(ctx).depths
-        if depth is not None and depth not in depths:
-            raise ToolError(
-                f"the scope has no record_length {depth}. It has"
-                f" {', '.join(map(str, depths))}, the longest with fewer channels on",
-                unit=self.unit.name,
-            )
         if change.seconds_per_div is not None:
             ctx.send("timebase.scale", {"seconds_per_div": change.seconds_per_div})
             # untested: sds800-waits
@@ -709,6 +709,7 @@ class SiglentSDS(UncountedScope):
         before = self._about(ctx, ch)
         with ctx.busy(70, f"reading {ch}'s points"):
             self._check_on(ctx, ch)
+            self._unlocks = lock == "unlocked"
             reply = ctx.query_bytes("waveform.data")
         # untested: sds800-panel-lock
         # An owner's scope locked its panel at a read.
@@ -719,6 +720,7 @@ class SiglentSDS(UncountedScope):
                 self.panel_release(ctx)
                 if self.panel_lock_state(ctx) != "unlocked":
                     ctx.note(STILL_LOCKED)
+        self._unlocks = False
         codes = _block(reply, points, 1 if narrow else 2)
         self._check_on(ctx, ch)
         said = _preamble(_block(ctx.query_bytes("waveform.preamble")), narrow)
@@ -764,6 +766,12 @@ class SiglentSDS(UncountedScope):
         }
         # A recording is kept in two bytes, with the high one first.
         read = np.frombuffer(codes, dtype="i1" if narrow else "<i2").astype(">i2")
+        if _series(ctx).eight_bits and not narrow and (read & 63).any():
+            # The guide has 10 bits at the left end of 16 (p. 1036).
+            raise Turned(
+                "its points don't have the 10 bits that the scope is set to. If that was"
+                " changed since the recording, change it back"
+            )
         turned = (read * 256 if narrow else read).astype(">i2").tobytes()
         return RawWaveform(ch, kept, turned, width, None)
 

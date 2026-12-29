@@ -503,6 +503,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # Whether it answers with the number that it took while its record length is automatic.
     # untested: dho800-read-back
     auto_reads_as_a_number: ClassVar[bool] = False
+    # Whether a model's row has every record length that it takes. Then another is refused
+    # before anything is set.
+    lengths_listed: ClassVar[bool] = False
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
@@ -662,6 +665,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         def check(row: ScopeModelRow | None) -> None:
             source = {args.trigger.source} - {None, "line"}
             check_models(self, row, channels=(*args.channels, *source))
+            length = args.timebase.record_length
+            lengths = row.record_lengths if row and self.lengths_listed else (length,)
+            if length is not None and length not in lengths:
+                raise ToolError(
+                    f"the scope has no record_length {length}. It has"
+                    f" {', '.join(map(str, lengths))}, the longest with fewer channels on",
+                    unit=self.unit.name,
+                )
             for ch, asked in args.channels.items():
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
                 taken = ratio in ratios

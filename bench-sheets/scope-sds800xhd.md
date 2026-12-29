@@ -42,7 +42,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
        run=true)
    ```
 
-   On a scope with four channels, switch CH3 and CH4 off, too. **Expect:** each `accepted` is what was asked, or close to it. **If the record length wasn't taken, that's an answer that we need: write it down.**
+   On a scope with four channels, switch CH3 and CH4 off, too. **A 2000X has other lengths with one channel on:** ask it for a `record_length` of 200000 here and in step 16, and for 20000 at the end of step 16. **Expect:** each `accepted` is what was asked, or close to it. **If the record length wasn't taken, that's an answer that we need: write it down.**
 5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
 6. `scope_capture()`. **Expect:** `new`, and the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id`, the numbers and all its notes. <!-- untested: sds800-volts -->
 7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s.

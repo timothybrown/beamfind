@@ -156,6 +156,17 @@ def stop(sim):
             None,
             "nothing on the screen could be read. CH1 is left out: its numbers don't fit",
         ),
+        (
+            {},
+            {
+                "record": "on_screen",
+                "model": "SDS2104X Plus",
+                "resolution": "8Bits",
+                "then": "10Bits",
+            },
+            None,
+            "could be read. CH1 is left out: its points don't have the 10 bits",
+        ),
     ],
 )
 async def test_a_recording_is_called_new_only_if_it_is(
@@ -201,6 +212,8 @@ async def test_a_recording_is_called_new_only_if_it_is(
             clock.sleep(2)
             ask = {"record": before["record"]}
             sim.panel_set(time_scale=before.get("turned", 1e-3))
+            if "then" in before:
+                sim.panel_set(resolution=before["then"])
         out = await call("scope_capture", fails=fails, **ask)
         on = [channel.on for channel in sim.settings.channels]
         assert on == [True, True, False, False]
@@ -321,8 +334,12 @@ async def test_50_ohms_go_on_for_a_voltage_that_they_take(bench):
         for volts in ({}, {"max_v": 5.1}):
             on = channel(impedance="50ohm", **volts)
             assert "max_v" in await call("scope_configure", fails=True, **on)
-        assert sim.settings.channel("C1").impedance == "ONEMeg"
         on = channel(impedance="50ohm", max_v=5)
+        no_such = on | {"timebase": {"record_length": "auto"}}
+        assert "no record_length auto" in await call(
+            "scope_configure", fails=True, **no_such
+        )
+        assert sim.settings.channel("C1").impedance == "ONEMeg"
         out = await call("scope_configure", **on)
         assert out["settings"]["CH1 impedance"]["accepted"] == "50ohm"
         assert out["also_changed"]["CH1 scale_per_div"]["after"] == 1

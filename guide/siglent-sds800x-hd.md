@@ -78,6 +78,8 @@ You choose that at the scope, and Beamfind reads what it's set to. It never chan
        run=true)
    ```
 
+   On a 2000X with one channel on, ask for a `record_length` of 200000.
+
 4. Then `scope_capture()`. Claude can now measure the signal in the saved points.
 
 ## Settings
