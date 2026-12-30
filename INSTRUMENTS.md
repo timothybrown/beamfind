@@ -268,6 +268,21 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
 - **Not supported:** digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
+### Rigol MSO5000 (`rigol_mso5000` and `rigol_mso5000_s` drivers)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `MSO5072`, `MSO5074` | 2, 4 | 70 MHz | `1ab1:0515` | — |
+| `MSO5102`, `MSO5104` | 2, 4 | 100 MHz | The same | — |
+| `MSO5204` | 4 | 200 MHz | The same | — |
+| `MSO5354` | 4 | 350 MHz | The same | — |
+
+**Not tested yet.** [Its page](guide/rigol-mso5000.md), and its [bench sheet](bench-sheets/scope-mso5000.md). It connects over USB or its own network port.
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **Its generator is an option,** and [you say whether it's there](guide/rigol-mso5000.md#first-does-it-have-a-generator). With the `rigol_mso5000_s` driver it's read and switched off, by `bench_safe` too, and never turned on. <!-- untested: mso5000-no-generator-option -->
+- **Not supported:** digital lines, and the scope's whole memory.
+
 ### Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus (`siglent_sds` driver)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
