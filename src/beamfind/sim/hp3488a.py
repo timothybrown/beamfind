@@ -36,7 +36,7 @@ class Sim3488A:
     close, and ``contacts`` those whose contacts really are closed. ``sticks`` never open
     again once they're closed, and ``dead`` never close. ``joined`` is every pair of channels
     on one common that were closed at the same time. ``says`` has another answer for a
-    command, or None for silence."""
+    command, or None for silence. Asked to talk with nothing to say, it sends a line feed."""
 
     clock: Callable[[], float]
     cards: dict[int, str] = field(
@@ -61,7 +61,8 @@ class Sim3488A:
     display: str | None = None  # a message, or None for what it shows by itself
 
     def __post_init__(self) -> None:
-        self._message, self._reply, self._ready_at = b"", b"", 0.0
+        self._message, self._ready_at = b"", 0.0
+        self._reply: bytes | None = b""
 
     # What happens without Beamfind
 
@@ -92,8 +93,10 @@ class Sim3488A:
 
     def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
         after = max(0.0, self._ready_at - self.clock())
-        if self.off or not self._reply or after > wait_s:
+        if self.off or self._reply is None or after > wait_s:
             return None
+        if not self._reply:
+            return after, b"\n", True
         part, self._reply = self._reply[:size], self._reply[size:]
         return after, part, not self._reply
 
@@ -105,10 +108,10 @@ class Sim3488A:
             said = self._command(*(command.split(" ", 1) + [""])[:2])
         except _Failed as failed:
             self.errors |= failed.args[0]
-            self._reply = b""  # a refused question isn't answered
+            self._reply = b""  # a refused question has no answer
             return
         if command in self.says:
-            self._reply = self.says[command] or b""
+            self._reply = self.says[command]
         elif said is not None:  # a new answer throws an unread one away (p. 49)
             self._reply = said.encode() + b"\r\n"
 

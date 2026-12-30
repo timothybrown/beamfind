@@ -26,7 +26,11 @@ for closed ones. After an OPEN it doesn't look (SM p. 8-18). A 44472A has no suc
 (p. 42). Good cards gave no error. Nobody has seen a relay that sticks. Not yet settled on the bench.
 untested: hp3488a-checked
 
-Guess, the stricter one: a question that it refuses gets no answer. Not yet settled on the bench.
+Asked to talk with nothing to say, it sends a line feed alone, with the end signal. Settled on the
+bench (2026-12-30) for one switch.
+
+Guess: a question that it refuses has no answer, so that line feed comes in its place. Not yet
+settled on the bench.
 
 Guess, the stricter one: of a list with a channel that it hasn't, those before that one have
 moved. Beamfind sends no lists. Not yet settled on the bench.

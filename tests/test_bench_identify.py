@@ -956,8 +956,9 @@ async def test_behind_a_usbgpib_the_driver_that_the_call_names_is_asked_for(
         for driver in (None, "hp66xx", "nothing"):
             asked = await ask_behind(client, driver)
             assert asked["outcome"] == "not_asked" and not sim.told, asked
-        # A wrong one gets its own question, and can be put right without a replug.
-        assert (await ask_behind(client, "hp34401a"))["outcome"] == "no_answer"
+        # A wrong one gets its own question, and can be put right without a replug. A 3488A
+        # sends an empty line then.
+        assert (await ask_behind(client, "hp34401a"))["outcome"] == "not_usable"
         said = await ask_behind(client, "hp3488a")
         assert [message for _, message in sim.heard] == [b"*IDN?\n", b"ID?\n"]
         entry = {"driver": "hp3488a", "usb_serial": CHIP, "link": "gpib0,9"}
