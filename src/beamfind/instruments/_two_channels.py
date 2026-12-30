@@ -159,6 +159,10 @@ class TwoChannelGenerator(GeneratorDriver):
     # The channel and what it read right before its last mode came on.
     _came_on = "", {}
 
+    def at(self, channel: str) -> dict[str, Any]:
+        """What a command needs beside its value to reach this channel."""
+        return {"n": int(channel[2:])}
+
     @property
     def _row(self) -> TwoChannelRow:
         row = self._configured_row(self.unit)
@@ -241,16 +245,16 @@ class TwoChannelGenerator(GeneratorDriver):
     # What goes out
 
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
-        ctx.send("output.state", {"n": int(channel[2:]), "state": False})
+        ctx.send("output.state", {**self.at(channel), "state": False})
 
     def send_on(self, ctx: SequenceContext, channel: str) -> None:
         if ctx.op_id is None:
             raise Refused("The output is turned on only after the call's commit.")
-        ctx.send("output.state", {"n": int(channel[2:]), "state": True})
+        ctx.send("output.state", {**self.at(channel), "state": True})
 
     def set_load(self, ctx: SequenceContext, channel: str, load: Load) -> None:
         ohms = self.high_z if load == "high_z" else load
-        ctx.send("output.load", {"n": int(channel[2:]), "load": ohms})
+        ctx.send("output.load", {**self.at(channel), "load": ohms})
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """The catalog has a form only for what Beamfind may send."""
@@ -313,7 +317,7 @@ class TwoChannelGenerator(GeneratorDriver):
         form = catalog.entry(entry).set
         assert form is not None
         try:
-            sent = re.split("[ ,]", render(form, {"n": 1, **args}))[-1]
+            sent = re.split("[ ,]", render(form, {**self.at("CH1"), **args}))[-1]
         except CommandRefused as error:
             raise Refused(error.reason) from error
         if name in self.words:
@@ -336,7 +340,7 @@ class TwoChannelGenerator(GeneratorDriver):
         if not value and any(current[mode] for mode in others):
             return set()
         entry, args = self._argument(name, value)
-        ctx.send(entry, {"n": int(channel[2:]), **args})
+        ctx.send(entry, {**self.at(channel), **args})
         if name in self.modes and value:
             self._came_on = channel, current
         if name == "shape" and (ended := [m for m in self.modes if current[m]]):

@@ -9,7 +9,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | Class | Families | What they're an example of |
 |---|---|---|
 | `GeneratorDriver` | `tek_afg.py`, `tek_afg3000.py` | One channel. The second is a subclass of the first, from its manuals |
-| | `siglent_sdg.py`, `rigol_dg1000z.py` and, on that one, `rigol_dg800.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`) |
+| | `siglent_sdg.py`, `rigol_dg1000z.py` and, on that one, `rigol_dg800.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`). Rigol's are asked for each value by itself, on `ScpiGenerator` (`_scpi_generator.py`) |
 
 ## Generator families
 
@@ -32,7 +32,8 @@ every supported mode fit the class's [peak calculation](../guide/generator.md#us
 For two channels, subclass `TwoChannelGenerator` (`_two_channels.py`) and give each model a `TwoChannelRow`. It
 has the ranges, the order of settings, reading back, and what goes for a sweep, bursts and FM. The family gives
 its words and the lists of what it takes, what can change only while the output is off and what can go past the
-levels, as `SiglentSDG` and `RigolDG1000Z` do.
+levels, as `SiglentSDG` and `RigolDG1000Z` do. If each value has a question of its own in SCPI, subclass
+`ScpiGenerator` in its place. It asks them, reads the error list, and sets back what a mode has from its last use.
 
 Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
 reply formats and recovery procedures in the family and its transport. For example,

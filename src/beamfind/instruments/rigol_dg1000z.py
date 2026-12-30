@@ -18,19 +18,15 @@ was on and its level changed. So no level goes out then.
 It sweeps and gives bursts, by itself or on request, and has FM by its inner source. Its other
 modes are only read."""
 
-import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
-from functools import partial
 from math import radians
 from typing import Any, ClassVar, Final
 
-from beamfind.catalog.scpi import render
 from beamfind.config import UnitConfig
 from beamfind.generator.levels import Load, Setting, Settings, at_load, load_text
-from beamfind.generator.types import InstrumentError
+from beamfind.instruments._scpi_generator import ScpiGenerator
 from beamfind.instruments._two_channels import (
     ENDS,
     MODES,
@@ -41,7 +37,7 @@ from beamfind.instruments._two_channels import (
     TwoChannelRow,
     with_modes,
 )
-from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.instruments.base import IdentitySequence, OutputState
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import Usbtmc, Vxi11
@@ -188,7 +184,6 @@ _NOT_PEAKS: Final = {
     f" moment. Set it to Auto under {_OUTPUT_SET} at the generator.",
 }
 _COUPLED: Final = ("frequency coupling", "phase coupling", "amplitude coupling")
-_MOST_ERRORS = 64  # the guide doesn't say how long the list is
 _GATED = (
     "Its output mode is Gated, so a signal at the rear panel, or none, may let its signal"
     f" out while its switch is off. Set the mode to Normal under {_OUTPUT_SET}, then read"
@@ -262,7 +257,7 @@ _ROWS = tuple(
 )
 
 
-class RigolDG1000Z(TwoChannelGenerator):
+class RigolDG1000Z(ScpiGenerator):
     model = "rigol_dg1000z"
     reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
     models = _ROWS
@@ -276,6 +271,16 @@ class RigolDG1000Z(TwoChannelGenerator):
         " output that's gated"
     )
     bench_sheet = "rigol-dg1000z"
+    guide = "Rigol's guide"
+    number = _NUMBER
+    switch = _SWITCH
+    sources = _SOURCES
+    spacings = _SPACINGS
+    as_new = _AS_NEW
+    # An owner's gave no answer for 0.35 s after a new waveform, and nobody knows it for a mode.
+    # untested: dg1000z-new-waveform
+    # untested: dg1000z-new-mode
+    new_wave_s = 0.5
     settings = _SETTINGS
     words = _WORDS
     high_z = "INF"
@@ -341,36 +346,6 @@ class RigolDG1000Z(TwoChannelGenerator):
         return SimRigolDG1000Z(serial=unit.instrument_serial, clock=clock)
 
     # Answers
-
-    def _ask(
-        self, ctx: SequenceContext, entry: str, form: str, channel: str | None = None
-    ) -> re.Match[str] | None:
-        """The answer, or None if it hasn't this form."""
-        args = {} if channel is None else {"n": int(channel[2:])}
-        reply = ctx.query(entry, args)
-        if (found := re.fullmatch(form, reply)) is None:
-            asked = render(ctx._form(entry, "query"), args)
-            ctx.note(
-                f"{self.unit.name} answered {asked} with {reply!r}. Rigol's guide has no"
-                " such answer, so nothing in it counts."
-            )
-        return found
-
-    def _word[T](
-        self,
-        ctx: SequenceContext,
-        entry: str,
-        words: Mapping[str, T],
-        channel: str | None = None,
-    ) -> T | None:
-        found = self._ask(ctx, entry, "|".join(words), channel)
-        return None if found is None else words[found[0]]
-
-    def _number(
-        self, ctx: SequenceContext, entry: str, channel: str, form: str = _NUMBER
-    ) -> float | None:
-        found = self._ask(ctx, entry, form, channel)
-        return None if found is None else float(found[0])
 
     # untested: dg1000z-gated-unknown
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
@@ -486,30 +461,6 @@ class RigolDG1000Z(TwoChannelGenerator):
         settings["fm_shape"] = self._word(ctx, "source.fm.shape", _FM_SHAPES, channel)
         return settings
 
-    def _sweep(self, ctx: SequenceContext, channel: str) -> Settings:
-        """Whether it's on, and only then its parts. Without its source or its ends, which the
-        levels hang on, it counts as unread."""
-        if not (on := self._word(ctx, "source.sweep", _SWITCH, channel)):
-            return {"sweep": on}
-        start, stop, time_s = (
-            self._number(ctx, f"source.sweep.{part}", channel)
-            for part in ("start", "stop", "time")
-        )
-        spacing = self._word(ctx, "source.sweep.spacing", _SPACINGS, channel)
-        source = self._word(ctx, "source.sweep.source", _SOURCES, channel)
-        if None in (start, stop, source):
-            return {"sweep": None}
-        return {
-            "sweep": True,
-            "sweep_start": start,
-            "sweep_stop": stop,
-            "sweep_time": time_s,
-            "sweep_spacing": spacing,
-            "sweep_direction": "down" if start > stop else "up",
-            "sweep_source": source,
-            "sweep_mode": {"internal": "auto", "manual": "manual"}.get(source),
-        }
-
     def _burst(self, ctx: SequenceContext, channel: str) -> Settings:
         """As ``_sweep``. Its timer, its delay and where it waits can be None by themselves."""
         if not (on := self._word(ctx, "source.burst", _SWITCH, channel)):
@@ -556,49 +507,6 @@ class RigolDG1000Z(TwoChannelGenerator):
         words = {"DEFAULT": "default", "LAST": "last"}
         return self._word(ctx, "system.power_on", words)
 
-    def read_errors(
-        self, ctx: SequenceContext, connecting: bool
-    ) -> list[InstrumentError]:
-        """PG p. 2-199. SCPI's -500 only says that it was switched on."""
-        errors = []
-        for _ in range(_MOST_ERRORS):
-            reply = ctx.query("system.error")
-            found = re.fullmatch(r'\s*([+-]?\d+)\s*,\s*"(.*)"\s*', reply)
-            if found is None:
-                said = f"{self.unit.name} answered with {reply!r} in place of an error"
-                return [*errors, InstrumentError("fault", said)]
-            if (code := int(found[1])) == 0:
-                return errors
-            if code != -500:
-                kind = "refusal" if -300 < code < -99 else "fault"
-                errors.append(InstrumentError(kind, reply))
-        said = f"{self.unit.name}'s list of errors didn't end"
-        return [*errors, InstrumentError("fault", said)]
-
-    # What it hasn't got
-
-    def panel_locked(self, ctx: SequenceContext) -> bool | None:
-        return None
-
-    def read_limits(
-        self, ctx: SequenceContext, channel: str
-    ) -> dict[str, float | None]:
-        return {}
-
-    # What goes out
-
-    def enter_write(self, ctx: SequenceContext, turning_off: bool) -> None:
-        """No command ends the remote mode, only the Help key (UG p. 1-9)."""
-        ctx.record_remote("unknown")
-
-    def leave_write(self, ctx: SequenceContext) -> None:
-        ctx.record_remote("unknown")
-
-    release_panel = TwoChannelGenerator._never  # it's never locked
-
-    def set_vpp(self, ctx: SequenceContext, channel: str) -> None:
-        ctx.send("source.unit", {"n": int(channel[2:]), "unit": "VPP"})
-
     # untested: dg1000z-fm-switch
     def _argument(self, name: str, value: Setting) -> tuple[str, dict[str, Setting]]:
         """FM has a switch of its own. The one for every modulation brings back the kind that
@@ -617,55 +525,13 @@ class RigolDG1000Z(TwoChannelGenerator):
         value: Setting,
         current: Settings,
     ) -> set[str]:
-        """An owner's gave no answer for 0.35 s after a new waveform, and nobody knows it for
-        a mode. The guide doesn't say that a new waveform ends one, so Beamfind does."""
-        n = int(channel[2:])
-        for mode in [m for m in self.modes if name == "shape" and current[m]]:
-            entry, args = self._argument(mode, False)
-            ctx.send(entry, {"n": n, **args})
-            self.sleep(0.5)
-            if (now := self._word(ctx, entry, _SWITCH, channel)) is not False:
-                raise self._astray(mode, False, now)
-        moved = super().write_setting(ctx, channel, name, value, current)
-        # untested: dg1000z-new-waveform
-        # untested: dg1000z-new-mode
-        if name == "shape" or name in self.modes:
-            self.sleep(0.5)
-        for what, entry, args, fits, words in _AS_NEW[name] if value is True else ():
-            # What the status shows may stay.
-            if current[name] and current.get(what) is not None:
-                continue
-            read = partial(self._number, ctx, entry)
-            if words is not None:
-                read = partial(self._word, ctx, entry, words)
-            if read(channel) not in fits:
-                ctx.send(entry, {"n": n, **args})
-                if (now := read(channel)) not in fits:
-                    raise self._astray(what, *args.values(), now)
         # untested: dg1000z-align-phase
         if name == "phase":  # UG p. 2-9
             ctx.note(
                 "Between CH1 and CH2 this phase is only certain once somebody presses Align"
                 " Phase at the generator."
             )
-        return moved
-
-    def _astray(self, name: str, sent: Setting, read: Setting | None) -> ToolError:
-        """For what no call asked for, in the class's words."""
-        return ToolError(
-            f"{name} did not read back as requested. Sent {sent!r}, read {read!r}."
-            f" Check {self.unit.name}_status."
-        )
-
-    # untested: dg1000z-level-steps
-    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
-        """An amplitude has steps of 0.1 mVpp or four digits, whichever is more (UG p. 5-3).
-        The guides don't say whether a program's is rounded to them, or another level."""
-        if name not in SWING or None in (after[name], after["amplitude"]):
-            return super().setting_matches(name, value, after)
-        most = Decimal(str(max(abs(value), after["amplitude"])))
-        step = max(1e-4, 10.0 ** (most.adjusted() - 3))
-        return abs(after[name] - value) <= step * 1.001
+        return super().write_setting(ctx, channel, name, value, current)
 
     def level_problem(
         self, changes: dict[str, Setting], settings: Settings, shape: str
