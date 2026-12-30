@@ -1639,8 +1639,11 @@ class Driver:
             return _behind_adapter(self, reply)
         expected = self.unit.instrument_serial
         behind_adapter = self.unit.link is not None  # which has been checked
+        own_port = self.unit.address is not None and not behind_adapter
 
         def serial_problem(serial: str) -> str | None:
+            if own_port and only_zeros(serial):
+                return f"serial {serial!r}. {ONLY_ZEROS}"
             if behind_adapter or serial == expected:
                 return None
             return f"serial: expected {expected!r}, found {serial!r}"
@@ -1955,12 +1958,22 @@ class NotAName(ToolError):
     model, so setup doesn't suggest asking for its support."""
 
 
+ONLY_ZEROS = (
+    "It gives only zeros for its serial number, so on a network Beamfind couldn't tell it"
+    " from another one that has its address later. Connect it by USB, if its driver can"
+)
+
+
+def only_zeros(serial: str) -> bool:
+    return not serial.strip("0")
+
+
 def known_by_cable(cls: type[Driver], serial: str) -> bool:
     """Whether only its cable tells an instrument from another of its kind, since its serial
     number is nothing but zeros, as every HP 34401A's is. Never for one with outputs: its
     timers, its limits and the journal go by the serial number."""
     has_outputs = cls.output_bearing or cls.limits_model is not None
-    return not has_outputs and not serial.strip("0")
+    return not has_outputs and only_zeros(serial)
 
 
 def fields_in(driver: Driver | type[Driver], reply: str) -> list[str]:

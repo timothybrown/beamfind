@@ -34,6 +34,7 @@ from beamfind.first_contact import (
 )
 from beamfind.instruments.base import (
     NOT_REPORTED,
+    ONLY_ZEROS,
     CallContext,
     Driver,
     Identity,
@@ -41,6 +42,7 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    only_zeros,
     shown_name,
 )
 from beamfind.journal import JournalError
@@ -309,6 +311,9 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                 firmware = asked.identity.firmware
                 if shown_name(firmware) != firmware:  # Claude reads it, as anybody's
                     said = f"Beamfind can't show its firmware: {firmware[:40]!r}."
+                    raise AnswerRefused(ToolError(said), asked.reply, error_left=False)
+                if only_zeros(asked.identity.serial):
+                    said = f"{ONLY_ZEROS}."
                     raise AnswerRefused(ToolError(said), asked.reply, error_left=False)
             else:
                 how = {"answers": cls.first_listen is None}

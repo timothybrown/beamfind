@@ -80,7 +80,7 @@ CH2 = { volts = 8, amps = 1 }
 [units.out.wiring]
 CH1 = "nothing"
 """,
-    sim=lambda clock: SimRigolDP800("DP821", serial="0", clock=clock.monotonic),
+    sim=lambda clock: SimRigolDP800("DP821", serial="1", clock=clock.monotonic),
     on=lambda sim, names=("CH1", "CH2"): [sim._switch_one(n, True) for n in names],
     live=lambda sim: any(sim.channel(name).output for name in ("CH1", "CH2")),
     set_up=("configure", {"channel": "CH1", "volts": 5, "amps": 0.5}),
@@ -91,11 +91,11 @@ CH1 = "nothing"
     asks_on=b"OUTPut? CH1",
     is_on=lambda message: message.upper().endswith("CH1,ON"),
     is_off=lambda message: message.upper().endswith("CH1,OFF"),
-    another="RIGOL TECHNOLOGIES,DS1054Z,0,00.04.04",
+    another="RIGOL TECHNOLOGIES,DS1054Z,1,00.04.04",
     # Its own name, but for the firmware that a bad line has spoiled
-    spoiled="RIGOL TECHNOLOGIES,DP821,0,00.\xff1.17",
+    spoiled="RIGOL TECHNOLOGIES,DP821,1,00.\xff1.17",
     # Another one there: with other outputs, with the same, and of the same model
-    others={"other": ("DP832", "0"), "same": ("DP821A", "0"), "serial": ("DP821", "7")},
+    others={"other": ("DP832", "1"), "same": ("DP821A", "1"), "serial": ("DP821", "7")},
     another_there=lambda clock, model, serial: SimRigolDP800(
         model, serial=serial, clock=clock.monotonic
     ),
@@ -105,7 +105,7 @@ CH1 = "nothing"
 )
 
 
-def generator_there(clock, model, serial="0"):
+def generator_there(clock, model, serial="1"):
     """``_replies`` come before its own."""
     kind = SimTekAFG if model == "AFG2021" else SimAFG3021B
     sim = kind(clock.monotonic, serial=serial)
@@ -140,8 +140,8 @@ CH1 = "nothing"
         asks_on=b"OUTPut1?",
         is_on=lambda message: message == "OUTPut1 ON",
         is_off=lambda message: message == "OUTPut1 OFF",
-        another="TEKTRONIX,MSO2024B,0,CF:91.1CT FV:v1.56",
-        spoiled=f"TEKTRONIX,{model},0,SCPI:99.0 FV:\xff{firmware}",
+        another="TEKTRONIX,MSO2024B,1,CF:91.1CT FV:v1.56",
+        spoiled=f"TEKTRONIX,{model},1,SCPI:99.0 FV:\xff{firmware}",
         others={  # and neither driver supports another model with one output
             "other": ("AFG3102", "0"),
             "same": (model, "8"),
@@ -194,7 +194,7 @@ class ScopeOnPort(RigolDHO800S):
 
 def scope_there(clock):
     """A scope's generator, on the scope's own port. Beamfind never turns it on."""
-    sim = SimRigolDHO800("DHO914S", serial="0", clock=clock.monotonic)
+    sim = SimRigolDHO800("DHO914S", serial="1", clock=clock.monotonic)
     sim.name = "RIGOL TECHNOLOGIES,DHO914S"
     return sim
 
@@ -221,7 +221,7 @@ class OtherScopeOnPort(RigolDS1000ZS):
 
 
 def other_scope_there(clock):
-    sim = SimRigolDS1000Z("DS1104Z-S Plus", serial="0", clock=clock.monotonic)
+    sim = SimRigolDS1000Z("DS1104Z-S Plus", serial="1", clock=clock.monotonic)
     sim.name = "RIGOL TECHNOLOGIES,DS1104Z-S Plus"
     return sim
 
@@ -318,7 +318,7 @@ def bench_fixture(tmp_path):
         path = tmp_path / "bench.toml"
         way = f'link = "{LINK}"\ngateway_serial = "{SERIAL}"'
         if bus.rig.link != LINK:
-            way = 'instrument_serial = "0"'
+            way = 'instrument_serial = "1"'
         path.write_text(
             f'state_dir = "{tmp_path / "state"}"\n[units.out]\ndriver = "onbus"\n'
             f'address = "{ADDRESS}"\n{way}\n'
