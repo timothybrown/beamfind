@@ -23,6 +23,7 @@ class DG1000ZLog(TwoChannelLog):
     off_only = frozenset(
         ("shape", "inverted", "load", "unit", "amplitude", "offset", "dc", "mode")
     )
+    named = _NAMED
     question = re.compile(r"[*:][A-Za-z\d:]+\?")
     forms = (  # by Rigol's programming guide pp. 2-56 to 2-187
         (r":OUTPut([12]) (ON|OFF)", "OUTPut{0} {1}"),
@@ -41,7 +42,7 @@ class DG1000ZLog(TwoChannelLog):
         if asked := re.fullmatch(r":OUTPut([12])\?", sent):
             gated = self.sim.channels[f"CH{asked[1]}"].gated
             return {"ON": "1", "OFF": answer if gated else "0"}.get(answer, answer)
-        if sent == "*IDN?" and (found := _NAMED.fullmatch(answer)):
+        if sent == "*IDN?" and (found := self.named.fullmatch(answer)):
             return f"TEKTRONIX,AFG2021,{found[1]},{found[2]}"
         return answer
 

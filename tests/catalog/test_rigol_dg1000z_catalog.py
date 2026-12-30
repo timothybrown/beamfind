@@ -1,4 +1,4 @@
-"""The catalog of Rigol's DG1000Z, from its programming guide alone."""
+"""The catalogs of Rigol's DG1000Z and DG800, from their programming guides alone."""
 
 from pathlib import Path
 
@@ -7,9 +7,10 @@ import pytest
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import CommandRefused, parse, render
 from beamfind.command_tools import classify
+from beamfind.sim.rigol_dg800 import SimRigolDG800
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 
-CATALOG = Path(__file__).resolve().parents[2] / "catalogs/rigol_dg1000z.json"
+CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 # All that goes out, each with its page in chapter 2. What's set has values, and is a
 # question too, but for what ends in "!". What starts with a letter stands behind :SOURce1:
 # or :SOURce2:.
@@ -34,6 +35,26 @@ SENT = """22 :COUPling? | 30 *IDN? | 57 :OUTPut{}:MODE? | 58 :OUTPut{} ON OFF
 182 VOLTage 0.001 20 | 183 VOLTage:HIGH -10 10 | 184 VOLTage:LOW -10 10
 185 VOLTage:OFFSet -10 10 | 186 VOLTage:RANGe:AUTO? | 187 VOLTage:UNIT VPP
 199 :SYSTem:ERRor? | 201 :SYSTem:POWeron?"""
+DG800 = """17 :COUPling{}? | 18 :COUPling{}:TRIgger? | 23 *IDN? | 44 :OUTPut{} ON OFF
+43 :OUTPut{}:LOAD 1 10000 INF | 44 :OUTPut{}:POLarity NORMAL INVERTED | 51 APPLy?
+62 BURSt ON OFF | 59 BURSt:INTernal:PERiod 0.0000020166 500 | 60 BURSt:MODE TRIGGERED
+61 BURSt:NCYCles 1 1000000 | 61 BURSt:PHASe 0 | 62 BURSt:TDELay 0 | 63 BURSt:TRIGger!
+64 BURSt:TRIGger:SOURce INTERNAL MANUAL | 65 BURSt:IDLE BOTTOM CENTER TOP
+70 FREQuency 0.000001 100000000 | 81 FUNCtion:RAMP:SYMMetry 0 100 | 86 FUNCtion:SEQuence?
+87 FUNCtion SINUSOID SQUARE RAMP PULSE DC | 88 FUNCtion:SQUare:DCYCle 0.01 99.99
+91 HARMonic? | 120 MOD OFF | 121 MOD:TYPe?
+102 FM 0 100000000 | 103 FM:INTernal:FREQuency 0.002 1000000 | 104 FM:SOURce INTERNAL
+104 FM:INTernal:FUNCtion SINUSOID SQUARE TRIANGLE RAMP NRAMP | 105 FM:STATe! ON
+123 PHASe 0 360 | 124 PULSe:DCYCle 0.001 99.999
+125 PULSe:TRANsition 0.000000008 | 125 PULSe:TRANsition:TRAiling 0.000000008
+126 PULSe:WIDTh 0.000000016 | 128 SUM? | 132 SWEep:STATe ON OFF | 137 TRACK?
+71 FREQuency:STARt 0.000001 100000000 | 72 FREQuency:STOP 0.000001 100000000
+129 SWEep:HTIMe:STARt 0 | 130 SWEep:HTIMe 0 | 130 SWEep:RTIMe 0 | 134 SWEep:TRIGger!
+131 SWEep:SPACing LINEAR LOGARITHMIC | 133 SWEep:TIME 0.001 500
+135 SWEep:TRIGger:SOURce INTERNAL MANUAL
+138 VOLTage 0.001 20 | 139 VOLTage:HIGH -10 10 | 139 VOLTage:LOW -10 10
+140 VOLTage:OFFSet -10 10 | 141 VOLTage:UNIT VPP
+144 :SYSTem:CHANnel:NUMber? | 150 :SYSTem:ERRor? | 152 :SYSTem:POWeron?"""
 EFFECTS = dict.fromkeys((":OUTPut{} ON", ":OUTPut{} OFF"), "ENERGIZE")
 EFFECTS[":SYSTem:ERRor?"] = "CONFIGURE"
 # Without a channel's number the generator would take CH1.
@@ -42,9 +63,22 @@ REFUSED = """:OUTP OFF|:OUTP3 OFF|:SOUR:VOLT 1|:FREQ?|:SOUR1:FUNC NOIS|:SOUR1:VO
 *TRG|:TRIG1|:SOUR1:BURS:IDLE FPT|:SOUR1:BURS:MODE GAT|:SOUR1:BURS:TDEL 1|:SOUR1:SWE:TRIG:SOUR EXT|:SOUR1:SWE:SPAC STE|:SOUR1:SWE:RTIM 1"""
 
 
-def test_only_questions_go_out_directly_and_each_command_has_its_page_and_channel():
-    catalog, pages, cited = load_catalog(CATALOG), {}, {}
-    for page, header, *values in map(str.split, SENT.replace("\n", "|").split("|")):
+DG800_REFUSED = """:PA?|:OUTP1:MODE?|:OUTP1:VOLL ON|:SOUR1:APPL:SEQ|:SOUR1:FUNC:SEQ ON
+:SOUR1:FUNC:PRBS:BRAT 3000|:COUP1:TRI ON|:SOUR1:FUNC:PULS:HOLD?|:SYST:PRES:REC USER1"""
+
+
+@pytest.mark.parametrize(
+    "name,simulator,given,refused",
+    [
+        ("dg1000z", SimRigolDG1000Z, SENT, REFUSED),
+        ("dg800", SimRigolDG800, DG800, f"{REFUSED}|{DG800_REFUSED}"),
+    ],
+)
+def test_only_questions_go_out_directly_and_each_command_has_its_page_and_channel(
+    name, simulator, given, refused
+):
+    catalog, pages, cited = load_catalog(CATALOGS / f"rigol_{name}.json"), {}, {}
+    for page, header, *values in map(str.split, given.replace("\n", "|").split("|")):
         header = header if header[0] in ":*" else f":SOURce{{}}:{header}"
         ask = header.removesuffix("?") + "?"
         alone, header = header[-1] == "!", header.removesuffix("!")
@@ -56,15 +90,16 @@ def test_only_questions_go_out_directly_and_each_command_has_its_page_and_channe
                 form = (got := parse(catalog, text)).form
                 assert (render(form, got.args), form.effect.name) == (text, effect)
                 status = classify(catalog, got.entry, got.kind, form, manual=True)[0]
-                alone = effect == "PASSIVE" and ask != ":OUTPut{}?"  # not all of it
+                gated = name == "dg1000z" and ask == ":OUTPut{}?"  # not all of it
+                alone = effect == "PASSIVE" and not gated
                 assert (status == "executable") is alone, text
-                pages[form.cited_as(text)] = f"DG1000Z PG p. 2-{page}"
-                (sim := SimRigolDG1000Z()).handle(text.encode())
+                pages[form.cited_as(text)] = f"{name.upper()} PG p. 2-{page}"
+                (sim := simulator()).handle(text.encode())
                 assert sim.log[-1].kind != "unknown", text
     for entry in catalog.entries:
         for form in filter(None, (entry.set, entry.query)):
-            cited |= form.manual_by_profile.get("dg1000z", {})
+            cited |= form.manual_by_profile.get(name, {})
     assert pages == cited
-    for text in REFUSED.replace("\n", "|").split("|"):
+    for text in refused.replace("\n", "|").split("|"):
         with pytest.raises(CommandRefused):
             parse(catalog, text)

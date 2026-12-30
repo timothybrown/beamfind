@@ -1,0 +1,15 @@
+{
+  "alphabetical": 250,
+  "group_tables": 250,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Rigol DG800 Programming Guide, July 2018, PGB11100-1110. A script read each heading of chapter 2 (pp. 2-3 to 2-158) from the PDF's text, with its section's title as the group and the page number printed at the foot of the page where the heading stands. alphabetical counts those headings. group_tables counts the Command Lists at the start of the sections, which have the same ones.",
+    "headers": "As the headings print them. Two commands that share a description have a heading each, such as :OUTPut[<n>]:IMPedance and :OUTPut[<n>]:LOAD (p. 2-43).",
+    "discrepancies": "The DG900's guide (PGB10100-1110, August 2018) has the same commands but for *OPT? and the four for the license, up to three pages earlier. The introduction to the output commands names an output mode and a gate, and has no command for either (p. 2-43). The level limit is on at the factory on p. 2-47, and off in the user's guide (p. 2-98). The load at the factory is 50 ohms on p. 2-43 and High Z in the user's guide (p. 2-98). The USB ID in both guides is the DG1000Z's, and five owners have another one."
+  }
+}

@@ -1,0 +1,37 @@
+# What the simulator in src/beamfind/sim/rigol_dg800.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: PG is Rigol's DG800
+# Programming Guide, PGB11100-1110, UG the DG800 User's Guide, UGB11102-1110, and DS the two
+# data sheets. What it takes over from the DG1000Z's is in rigol_dg1000z.txt.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (PG p. 2-23), as
+owners posted it for a DG811 and a DG992, with firmware in five parts. Not yet settled on the
+bench.
+
+Channels: a DG811, DG821 or DG831 has one until an option adds the other, and
+:SYSTem:CHANnel:NUMber? says how many (PG pp. 2-24 and 2-144). Guess: a question about a
+channel that isn't there gets no answer, and *IDN? stays the same with the option. Not yet
+settled on the bench.
+
+Output: the switch alone lets the signal out or stops it (PG p. 2-44, UG p. 2-81). Not yet
+settled on the bench.
+
+Advanced waveforms: Sequence, PRBS or RS232 on one channel puts the other on it too (UG p.
+2-30). Guess: in PRBS and RS232 :FUNCtion? names them. In Sequence it goes on giving the
+waveform from before, and so does :APPLy? in all three, the harder way. A new waveform on one
+channel ends it on both. Not yet settled on the bench.
+
+A pulse: the guide doesn't say whether its width or its duty cycle stays as the frequency
+changes. The simulator does either (hold). Not yet settled on the bench.
+
+Ranges: the highest frequencies are in PG p. 2-50, those of a burst in DS p. 9, and the levels
+in DS p. 8, where they fall above 10, 30 and 60 MHz. One that's too high is clipped without an
+error (PG pp. 2-138 and 2-140). Guess: a burst that comes on brings its frequency down as well.
+Not yet settled on the bench.
+
+Words: a polarity reads NORM or INV, tracking INV, and a falling ramp NRAM (PG pp. 2-44, 2-104
+and 2-137). Not yet settled on the bench.
+
+Waits: a new waveform keeps it busy for 0.35 s, and an output that comes on right behind a
+setting gives the old signal, as on a DG1022Z. The data sheets have 10 ms for a new waveform
+over USB, as typical (DS p. 11). Not yet settled on the bench.

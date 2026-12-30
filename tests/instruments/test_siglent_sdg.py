@@ -11,6 +11,7 @@ import pytest
 from sdg_log import SDGLog
 
 from beamfind import daemon
+from beamfind.sim.rigol_dg800 import SimRigolDG800
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP, SimSiglentSDG
 from beamfind.sim.vxi11 import SimGateway, SimOnLink
@@ -587,6 +588,8 @@ async def test_an_old_off_is_never_shown_as_a_new_one(
 FAMILIES = [
     ("siglent_sdg", SimSiglentSDG, "SDG1032X", "f4ec", "ee38"),
     ("rigol_dg1000z", SimRigolDG1000Z, "DG1032Z", "1ab1", "0642"),
+    ("rigol_dg800", SimRigolDG800, "DG822", "1ab1", "0643"),
+    ("rigol_dg800", SimRigolDG800, "DG992", "1ab1", "0642"),  # as Rigol's guide has it
 ]
 
 

@@ -24,6 +24,7 @@ from beamfind import cli, daemon, doctor, setup_tools
 from beamfind.instruments.hp3488a import HP3488A
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.keysight34461a import Keysight34461A
+from beamfind.instruments.rigol_dg800 import RigolDG800
 from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
 from beamfind.instruments.rigol_dho800 import RigolDHO800
 from beamfind.instruments.rigol_dp800 import RigolDP800
@@ -262,6 +263,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         RigolDP800,
         RigolDS1000Z,
         RigolDG1000Z,
+        RigolDG800,
         RigolDHO800,
         SiglentSDG,
         SiglentSDM,
