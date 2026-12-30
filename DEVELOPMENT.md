@@ -65,13 +65,13 @@ Every pull request, and every push to `main`, runs the four checks at the light 
 ### Checking a meter change
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_example_bench.py`, and the test files of any other meter driver that your change reaches.
-The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test uses the example bench. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
+The [conformance checks](drivers/meter.md#a-meters-tests) exercise a worker over the serial simulator. The bridge test uses the example bench. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
 
 The scope property machine shares the example bench, meter included, and separates meter traffic from scope commands. One rule drives the meter there, in short random episodes of its calls and of changes at its panel, power switch, lead and link. `tests/meter_check.py` checks the meter's safety rules (K2 to K6) from the simulator's own log and a log of what crossed the link, without using the meter's code. It runs over the scope machine's meter at every step, and over each `meter_rig` test in `tests/meter/` and `tests/instruments/test_fluke45.py` that finishes without an error. It knows only the Fluke 45 family's identities (DMM4020, 8808A, Fluke 45). `tests/test_meter_check.py` shows it failing each rule on hand-written logs.
 
 ### Checking a generator change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg*.py tests/instruments/test_siglent_sdg*.py tests/instruments/test_rigol_dg1000z.py tests/sim/test_sim_tek_afg.py tests/e2e/test_example_bench.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg*.py tests/instruments/test_siglent_sdg*.py tests/instruments/test_rigol_dg1000z.py tests/sim/test_sim_tek_afg.py tests/e2e/test_example_bench.py`. The family tests run the [generator conformance checks](drivers/generator.md#generator-families). The bridge test uses the example bench with the simulated daemon.
 
 With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection.
 
@@ -79,7 +79,7 @@ Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` 
 
 ### Checking a load change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/instruments/test_bk_8500.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover, the limits frame and `src/beamfind/output/` are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_output_readings.py`, `tests/test_approved.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/instruments/test_bk_8500.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](drivers/load.md#load-families). The service timer, the cover, the limits frame and `src/beamfind/output/` are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_output_readings.py`, `tests/test_approved.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
 
 With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts in local with its input off and nothing connected.
 

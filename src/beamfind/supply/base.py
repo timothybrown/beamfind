@@ -6,7 +6,7 @@
 
 The two types differ in what a switch means: what is on, what an ON lights, what is sent
 for it and what an OFF reaches. Each has sequences of its own, and shares what
-``DRIVERS.md`` lists under "Supply families"."""
+``drivers/supply.md`` lists under "Supply families"."""
 
 from typing import ClassVar, Final, Literal
 

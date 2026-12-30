@@ -10,7 +10,7 @@
   - `C1:BSWV FRQ,2000` and `C1:BSWV AMP,2`, then `C1:BSWV?`: did it take both?
   - With CH1 on, `C1:BSWV WVTP,SQUARE` and `C1:OUTP OFF`, then `C1:OUTP?`: is it off?
   - With both on, `C1:OUTP OFF` and `C2:OUTP OFF`, then `C1:OUTP?` and `C2:OUTP?`: are both off?
-- **If it turns out fine:** If no OFF got lost, take `off_gap_s` out of the driver, and the page's point on it. Rigol's DG1000Z sets it too, so the class and DRIVERS.md keep it until `dg1000z-off-gap` is settled as well. If no setting got lost either, take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. Beamfind still reads the channel after each setting, since the generator cuts a value off without a word.
+- **If it turns out fine:** If no OFF got lost, take `off_gap_s` out of the driver, and the page's point on it. Rigol's DG1000Z sets it too, so the class and drivers/generator.md keep it until `dg1000z-off-gap` is settled as well. If no setting got lost either, take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. Beamfind still reads the channel after each setting, since the generator cuts a value off without a word.
 
 ## sdg-shape-off-only
 
@@ -52,7 +52,7 @@
 - **What we do:** If the question for harmonics gets no answer, that call fails, and after a turn-off Beamfind goes on without it, until it's restarted or another firmware answers. The status and each approval then say that harmonics can't be read. A call under a grant is refused.
 - **What isn't known:** Whether every firmware answers it. An SDG2042X on 2.01.01.38R4 didn't, and its owner doesn't say with which waveform: the guide has the question for a sine only (PG p. 130). Two SDG2122X, on 39R7 and 39R7T2, did.
 - **What settles it:** The sheet, step 1, on firmware 2.01.01.38R4 with a sine on both channels.
-- **If it turns out fine:** If it's answered there too, take `_silent`, `_answers` and `unseen` out of the driver, and the sentences off the page and out of step 1 of the sheet. No other driver needs them, so the class can lose `unseen`, `_unseen` and `_require_shown`, and DRIVERS.md its sentence. The question itself stays.
+- **If it turns out fine:** If it's answered there too, take `_silent`, `_answers` and `unseen` out of the driver, and the sentences off the page and out of step 1 of the sheet. No other driver needs them, so the class can lose `unseen`, `_unseen` and `_require_shown`, and drivers/generator.md its sentence. The question itself stays.
 
 ## sdg-5v-above-step
 

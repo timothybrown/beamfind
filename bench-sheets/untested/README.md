@@ -18,4 +18,4 @@ Some of what a driver does is there only because nobody has tried it on a real i
 - **What we do:** A model whose commands come from its manual has stricter rules. It needs `unconfirmed = true`, no grant covers it, and a notice stands. This entry is for all of them, so it isn't in their lists.
 - **What isn't known:** Whether its commands do what the manual says.
 - **What settles it:** The model's bench sheet, if its report ends with "Every cited query was answered, with no error".
-- **If it turns out fine:** Follow [Confirm a model from a report](../../DRIVERS.md#confirm-a-model-from-a-report). The rules then end by themselves for that model and firmware, and this entry stays for the others.
+- **If it turns out fine:** Follow [Confirm a model from a report](../../drivers/from-manual.md#confirm-a-model-from-a-report). The rules then end by themselves for that model and firmware, and this entry stays for the others.

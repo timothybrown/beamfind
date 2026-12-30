@@ -14,7 +14,7 @@
 - **What we do:** Each turn-on waits half a second first. Only then does it read all that it goes by. It sends no setting after that, so with the wrong load or unit it's refused.
 - **What isn't known:** How long an output that's turned on right behind a setting gives the old signal. One owner's DG1022Z did that, on firmware 03.01.12, and half a second in between cured it.
 - **What settles it:** No step yet. Beamfind always waits, so the sheet can't show it. It takes a scope on CH1 that catches the first moment, and a small program: a square of 1 MHz, then a sine of 1 kHz, then the ON after 0, 0.1, 0.2 and 0.5 s, ten times each. Which one comes out, and for how long?
-- **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and DRIVERS.md can lose it too, and a turn-on puts the load and the unit right by itself again. The page has a section on the wait.
+- **If it turns out fine:** Shorten `settle_s`, or take it out. No other generator sets it, so the class and drivers/generator.md can lose it too, and a turn-on puts the load and the unit right by itself again. The page has a section on the wait.
 
 ## dg1000z-levels-off-only
 
@@ -135,7 +135,7 @@
 - **What settles it:** No step yet. Beamfind always waits, so steps 7 and 10 of the sheet only show that both go off. It takes a small program, with nothing but a scope connected. Each of these goes out without a pause in between, ten times from the same start:
   - With both on, `:OUTP1 OFF` and `:OUTP2 OFF`, then half a second later `:OUTP1?` and `:OUTP2?`: are both off?
   - With CH1 on, `:SOUR1:FUNC SQU` and `:OUTP1 OFF`, then half a second later `:OUTP1?`: is it off?
-- **If it turns out fine:** Take `off_gap_s` out of the driver, and the page's point on it. Take the first half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. The Siglent's driver sets it too, so the class and DRIVERS.md keep it until `sdg-off-gap` is settled as well.
+- **If it turns out fine:** Take `off_gap_s` out of the driver, and the page's point on it. Take the first half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. The Siglent's driver sets it too, so the class and drivers/generator.md keep it until `sdg-off-gap` is settled as well.
 
 ## dg1000z-rear-sockets
 
