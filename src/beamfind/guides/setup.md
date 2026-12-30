@@ -275,9 +275,9 @@ are those of its User's Guide, E3631-90002. It has three outputs, `P6V`, `P25V` 
 
 ### Korad KA3005P and its kin (`korad_ka`)
 
-A Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535 or 72-2540, on its
-USB port or by RS-232. See "On a serial port" for asking it: 9600 baud, 8 data bits, no parity, 1
-stop bit, no flow control.
+A Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535, 72-2540 or
+72-2550, on its USB port or by RS-232. See "On a serial port" for asking it: 9600 baud, 8 data
+bits, no parity, 1 stop bit, no flow control.
 
 - **Say first that we haven't tested this driver on a real supply, and that nobody has compared
   its "off" with a meter yet.** After a turn-off, the user looks at its OUT light or a meter.
@@ -296,10 +296,11 @@ stop bit, no flow control.
 
 ### OWON SPE (`owon_spe`)
 
-An OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 or SPE6103 on its USB cable. See "On a serial
-port" for asking it: 115200 baud, 8 data bits, no parity, 1 stop bit, no flow control. The scan
-shows only a USB-serial chip, `1a86:7523`, which many things have, so ask the user which it is. One
+An OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 or SPE6103, or a Kiprim DC310S, on its USB
+cable. See "On a serial port" for asking it: 115200 baud, 8 data bits, no parity, 1 stop bit, no
+flow control. The scan shows only a USB-serial chip, `1a86:7523`, which many things have, so ask the user which it is. One
 with a LAN port in its place can't be used. UM is OWON's *SPE Series User Manual*, V1.0.6.
+The DC310S has the same keys.
 
 - **Say first that we haven't tested this driver on a real supply, and that nobody has compared
   its "off" with a meter yet.** After a turn-off, the user looks at the light of its On/Off key or
@@ -309,7 +310,7 @@ with a LAN port in its place can't be used. UM is OWON's *SPE Series User Manual
   shows **List** at the top, they hold **Memory** for 3 seconds: the next "on" would run a list with
   volts and amps of its own (UM pp. 13, 14).
 - `usb_port`, never `usb_serial`, since its USB chip gives no number.
-- It has one output, `CH1`. Give `volts` and `amps`, up to 30 V for an SPE3 and 60 V for an SPE6,
+- It has one output, `CH1`. Give `volts` and `amps`, up to 30 V for an SPE3 or a DC310S and 60 V for an SPE6,
   and 5 A for an SPE3051 or SPE6053 and 10 A for the others.
 - **Propose `supply_volts_cap` and `supply_amps_cap`.** Its two shutoffs are always on, from the
   factory above what it can give. With these, a turn-on sets them to the limits.

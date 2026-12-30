@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind supports too, since version 0.5.0.</em>
 </p>
 
-Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter or an instrument's own port, and either has to speak VXI-11. An AR488, a GPIB adapter on USB, works for two instruments so far, and nobody has tried a real one yet. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter or an instrument's own port, and either has to speak VXI-11. An AR488, a GPIB adapter on USB, works for two instruments so far, and nobody has tried a real one yet. A UsbGpib, another one, works for those two and three Tektronix scopes, and nobody has tried that either. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -40,19 +40,19 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A | USB or, [less safely](guide/rigol-dp800.md#over-your-network), its network port | [Not yet](bench-sheets/rigol-dp800.md) |
 | | [HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C](guide/hp66xx.md) | GPIB | [Not yet](bench-sheets/hp66xx.md) |
 | | [HP, Agilent and Keysight E3631A](guide/hp-e3631a.md). One switch turns all three outputs on and off | RS-232 or GPIB | [Not yet](bench-sheets/hp-e3631a.md) |
-| | [Korad KA3003P, KA3005P and KA6003P](guide/korad-ka3005p.md), RND 320-KA3005P, Tenma 72-2535 and 72-2540 | USB or RS-232 | [Not yet](bench-sheets/korad-ka3005p.md) |
-| | [OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103](guide/owon-spe.md) | USB | [Not yet](bench-sheets/owon-spe.md) |
+| | [Korad KA3003P, KA3005P and KA6003P](guide/korad-ka3005p.md), RND 320-KA3005P, Tenma 72-2535, 72-2540 and 72-2550 | USB or RS-232 | [Not yet](bench-sheets/korad-ka3005p.md) |
+| | [OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103](guide/owon-spe.md), Kiprim DC310S | USB | [Not yet](bench-sheets/owon-spe.md) |
 | | [Siglent SPD3303X and SPD3303X-E](guide/siglent-spd3303x.md), CH1 and CH2. CH3 can only be turned off, not read | USB | [Not yet](bench-sheets/siglent-spd3303x.md) |
 | **Oscilloscope** | [Tektronix MSO/DPO2000 and 2000B](guide/scope.md) | USB or, with a DPO2CONN, its network port | MSO2024B, over USB |
 | | [Tektronix TDS 540C, 754C and 784C](guide/tek-tds.md) | GPIB | TDS 784C |
 | | [Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B](guide/tek-tds2000.md) | USB | [Not yet](bench-sheets/scope-tds2000.md) |
 | | [Tektronix 2445B, 2455B, 2465B and 2467B](guide/tek-2465b.md) with Option 10. They're analog, so without recordings | GPIB | 2465B |
-| | [Rigol DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1074Z-S Plus and DS1104Z-S Plus](guide/rigol-ds1000z.md) | USB | [Not yet](bench-sheets/scope-ds1000z.md) |
-| | [Rigol DHO802, DHO804, DHO812, DHO814, DHO914, DHO924, DHO914S and DHO924S](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
+| | [Rigol DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1202Z-E, DS1102Z-E, DS1074Z-S Plus and DS1104Z-S Plus](guide/rigol-ds1000z.md) | USB or its network port | [Not yet](bench-sheets/scope-ds1000z.md) |
+| | [Rigol DHO802, DHO804, DHO812, DHO814, DHO824, DHO914, DHO924, DHO914S and DHO924S](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
 | | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
-| | [Siglent SDS1104X-E, SDS1204X-E and SDS1202X-E](guide/siglent-sds1000x-e.md) | Its network port or USB, and the SDS1202X-E its network port only | [Not yet](bench-sheets/scope-sds1000xe.md) |
+| | [Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U](guide/siglent-sds1000x-e.md) | Its network port or USB, and the SDS1202X-E its network port only | [Not yet](bench-sheets/scope-sds1000xe.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
-| | [Keysight 34461A](guide/meter.md#the-keysight-34461a) | USB or its network port | [Not yet](bench-sheets/meter34461a.md) |
+| | [Keysight 34460A, 34461A, 34465A and 34470A](guide/meter.md#the-keysight-34461a) | USB or its network port. The 34470A by its network port only, so far | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
 | | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
 | | [HP 3478A](guide/meter.md#the-hp-3478a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3478a.md) |
@@ -68,7 +68,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | **Relay switch** | [HP 3488A](guide/hp3488a.md) with its cards 44470A, 44471A and 44472A. **Closing a relay never asks you,** whatever is wired to it | GPIB | HP 3488A, with all three |
 
 - **Not yet** means that we wrote the driver from the maker's manual, its turn-off included, and nobody has tried it on a real one. Beamfind asks you before it uses such a driver. **If you have one, please run its bench test with your Claude:** that's the link. And if something's off, [tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
-- **GPIB** takes an adapter on your network that speaks VXI-11. We've only used our own. The HP 34401A and the HP 3488A can also be behind [an AR488](guide/bench-file.md#an-instrument-behind-an-ar488) on USB. We aren't sure yet that it works with a real one: please tell us.
+- **GPIB** takes an adapter on your network that speaks VXI-11. We've only used our own. The HP 34401A and the HP 3488A can also be behind [an AR488](guide/bench-file.md#an-instrument-behind-an-ar488) on USB. We aren't sure yet that it works with a real one: please tell us. Those two and the TDS 540C, 754C and 784C can also be behind [a UsbGpib](guide/bench-file.md#an-instrument-behind-a-usbgpib). We aren't sure yet about that one either.
 - **RS-232** takes a USB-serial cable.
 - **The Rigol and Siglent scopes** can't say whether a recording is new. Beamfind compares the screen before and after, and says when it can't tell.
 - **[INSTRUMENTS.md](INSTRUMENTS.md) has every model,** what exactly was tried and on which firmware, and what isn't supported. Another model or firmware is accepted with a warning.
@@ -183,4 +183,4 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **Guides:** [safety](guide/safety.md), [install and update](guide/install.md), [bench file](guide/bench-file.md), [simulator and testing](guide/simulator.md)
 - **By instrument:** the links in [the table above](#is-my-instrument-supported)
 
-**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Siglent, Tektronix, Fluke, HP, Agilent, Keysight, OWON, BK Precision, ITECH, Korad, RND and Tenma are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.
+**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Siglent, Tektronix, Fluke, HP, Agilent, Keysight, OWON, BK Precision, ITECH, Korad, RND, Tenma and Kiprim are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.
