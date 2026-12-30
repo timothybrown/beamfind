@@ -1626,18 +1626,14 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def _look_further(
         self, ctx: SequenceContext, readings: dict[str, OutputState], notes: list[str]
     ) -> dict[str, str]:
-        """What a stop could do without: the voltage left on the outputs, what can turn
-        one on again, one error, and then the outputs again, into ``readings``. It gives
-        way to another stop. If it cost a stop its link or got an odd answer, the next
-        ones leave it out. Returns the lines on the voltage."""
+        """What a stop could do without: what can turn an output on again, one error, and
+        then the outputs again, into ``readings``, each with the voltage left on it, which
+        falls until then. It gives way to another stop. If it cost a stop its link or got an
+        odd answer, the next ones leave it out. Returns the lines on the voltage."""
         voltages, seen = {}, None
         if self._odd is None and not (ctx.set_aside or self._unanswered):
             self._unanswered = True  # until every reply has come
             with suppress(TurnOffFirst), ctx.optional_io([]):
-                for output in [o for o, live in readings.items() if live == "off"]:
-                    volts = self.read_measured(ctx, output, False).volts
-                    if line := self._voltage_line(output, volts, None):
-                        voltages[output] = line
                 again = [
                     f"{line} can turn an output on again by itself. Stop it at the panel"
                     " or switch the supply off."
@@ -1646,6 +1642,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 error = self.read_error(ctx)
                 for output, live in self._each(ctx, [*readings]):
                     readings[output] = live
+                    if live == "off":
+                        volts = self.read_measured(ctx, output, False).volts
+                        if line := self._voltage_line(output, volts, None):
+                            voltages[output] = line
                 seen = again if error is None else [*again, error]
             self._unanswered = self._odd is not None
         if seen is None:

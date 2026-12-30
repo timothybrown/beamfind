@@ -358,6 +358,14 @@ async def test_a_stop_of_a_supply_with_one_output_is_one_off(
         said = " ".join(report["notes"])
         assert (siglent_spd1000x.OFF_CAVEAT in said) is (reads == "off"), said
         assert ("held for a second" in found.text) is stays, found.text
+        # The volts that are left are the last that it measured, as they still fall. A stop
+        # after a lost answer leaves them out.
+        took = [e.detail for e in r.log.seen if e.kind == "took"]
+        volts = [d["reply"] for d in took if d["command"].text.startswith(":MEASure")]
+        left = re.findall(r"but (\S+) V is still", said)
+        told = reads == "off" and before != "a lost answer"
+        some = [volts[-2]] if told and float(volts[-2]) >= 0.1 else []
+        assert [*map(float, left)] == [*map(float, some)], (volts, said)
         r.sim.locked, r.sim.sides = False, Sides()  # as the rig ends, it turns it off
 
 
