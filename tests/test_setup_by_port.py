@@ -123,6 +123,7 @@ HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
         ),
         (BOARD.replace("gpib0,9", "gpib0,0"), "an address from 1 to 30, not 'gpib0,0'"),
         (BOARD + ON_BOARD.replace("0,9", "0,8"), "are on one AR488"),
+        (BOARD.replace('link = "gpib0,9"\n', ""), "link, such as gpib0,9"),
     ],
 )
 def test_a_driver_that_takes_a_port_needs_one_identifier(tmp_path, lines, says):

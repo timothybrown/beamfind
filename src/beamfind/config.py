@@ -339,6 +339,14 @@ class UnitConfig(_Model):
     @classmethod
     def _missing_serial(cls, fields: object) -> object:
         if isinstance(fields, dict) and not fields.keys() & {*NETWORK_FIELDS}:
+            if "usb_vid" in fields and not fields.keys() & {
+                "instrument_serial",
+                *LINE_FIELDS,
+            }:
+                raise ValueError(
+                    "it needs link, such as gpib0,9, for an instrument behind an AR488, or"
+                    " instrument_serial and the line settings for one on a serial cable"
+                )
             return {"instrument_serial": None, **fields}
         return fields
 
