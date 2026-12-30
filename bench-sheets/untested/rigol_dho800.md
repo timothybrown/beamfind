@@ -93,6 +93,13 @@
 - **What settles it:** The sheet, step 1, with a DHO900 on USB.
 - **If it turns out fine:** Take the paragraph off the page. If it's another ID, give those rows their own `pid`, and correct INSTRUMENTS.md.
 
+## dho824
+
+- **What we do:** A DHO824 is taken like any other DHO800, with the family's USB ID and time per division. The page says that only the Chinese edition of Rigol's guide has it.
+- **What isn't known:** Its USB ID, and its fastest time per division, which the guide leaves open (PG p. 292). Some owners put its firmware on a DHO804, which then presumably calls itself DHO824. Beamfind can't tell.
+- **What settles it:** The sheet, step 1, with a real DHO824 on USB, and its fastest time as the panel shows it.
+- **If it turns out fine:** Take the tag out. If it's another USB ID, give that row its own `pid`, and correct INSTRUMENTS.md.
+
 ## dho800-network
 
 - **What we do:** The scope's own network port is marked as not tried, and the page says so.

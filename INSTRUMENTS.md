@@ -245,6 +245,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 |---|---:|---:|---|---|
 | `DHO802`, `DHO804` | 2, 4 | 70 MHz | `1ab1:044d` | — |
 | `DHO812`, `DHO814` | 2, 4 | 100 MHz | The same | — |
+| `DHO824` | 4 | 200 MHz | The same | — |
 | `DHO914`, `DHO914S` | 4 | 125 MHz | The same | — |
 | `DHO924`, `DHO924S` | 4 | 250 MHz | The same | — |
 
@@ -252,7 +253,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
-- **Not supported:** the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
+- **Not supported:** digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
 ### Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus (`siglent_sds` driver)
 

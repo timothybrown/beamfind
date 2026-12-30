@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a DHO802, DHO804, DHO812, DHO814, DHO914, DHO924, DHO914S or DHO924S, over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+**For:** a DHO802, DHO804, DHO812, DHO814, DHO824, DHO914, DHO924, DHO914S or DHO924S, over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, and gives the points of its screen with the right volts and times. Part 3 answers what we'd most like to know: how good Beamfind's guess is that a recording is new.
 

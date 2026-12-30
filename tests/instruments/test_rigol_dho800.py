@@ -64,9 +64,9 @@ async def test_conformance(check, tmp_path, family):
     "name,why",
     [
         ("DHO802", None),
+        ("DHO824", None),
         ("DHO924", None),
         ("DHO914S", "its driver is rigol_dho800_s"),
-        ("DHO824", "doesn't name it"),
         ("NK DHO924S", "isn't Rigol's own"),
     ],
 )

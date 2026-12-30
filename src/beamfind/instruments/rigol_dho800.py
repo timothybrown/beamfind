@@ -1,8 +1,10 @@
-"""Rigol's DHO800 and DHO900 oscilloscopes: the DHO802, 804, 812, 814, 914 and 924. The
+"""Rigol's DHO800 and DHO900 oscilloscopes: the DHO802, 804, 812, 814, 824, 914 and 924. The
 DHO914S and DHO924S have a generator too, and a driver of their own.
 
 Nobody on the project owns one. Every command is from Rigol's DHO800/DHO900 Programming
-Guide PGA39106-1110 (DHO PG), and what owners have published is marked as theirs.
+Guide PGA39106-1110 (DHO PG), and what owners have published is marked as theirs. Only the
+Chinese edition of April 2025 has the DHO824 (its pp. 2, 17 and 18). Each command here has
+the same parameters and replies in it, on other pages.
 
 It reads the 1000 points of the screen and never the scope's memory, which came under
 another channel's name for one owner. No measurement of the scope's own is asked for:
@@ -32,7 +34,7 @@ from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
 # P. 20. The scope takes the longer ones only with fewer channels on, and the last only a
-# DHO900. An owner's refused 5000000 and took 5M.
+# DHO824 or DHO900. An owner's refused 5000000 and took 5M.
 _DEPTHS = {1000: "1000", 10_000: "10000", 100_000: "100000", 1_000_000: "1M"}
 _DEPTHS |= {5_000_000: "5M", 10_000_000: "10M", 25_000_000: "25M", 50_000_000: "50M"}
 ROLLS_FROM_S = 0.05  # a division, p. 297
@@ -76,11 +78,10 @@ def _row(model: str, channels: int, megahertz: int) -> ScopeModelRow:
         profile="dho800",
         analog_channels=channels,
         bandwidth_hz=megahertz * 1e6,
-        record_lengths=lengths if model.startswith("DHO9") else lengths[:-1],
-        seconds_per_div=(
-            5e-9,
-            500.0,
-        ),  # the DHO800's data sheet. The DHO900's isn't here
+        record_lengths=lengths if megahertz > 100 else lengths[:-1],
+        # The DHO800's data sheet, which doesn't have the DHO824. The DHO900's isn't here.
+        # untested: dho824
+        seconds_per_div=(5e-9, 500.0),
     )
 
 
@@ -90,6 +91,7 @@ _ROWS = (
     _row("DHO804", 4, 70),
     _row("DHO812", 2, 100),
     _row("DHO814", 4, 100),
+    _row("DHO824", 4, 200),
     _row("DHO914", 4, 125),
     _row("DHO924", 4, 250),
 )
@@ -191,8 +193,6 @@ class RigolDHO800(RigolScope):
         said = super().unlisted(maker, model, reply)
         if maker.upper().startswith("NK"):
             return f"{said}: this firmware isn't Rigol's own, and may answer otherwise"
-        if model.upper() == "DHO824":
-            return f"{said}: Rigol's programming guide doesn't name it"
         return said
 
     # Time

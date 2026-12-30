@@ -67,7 +67,7 @@ p. 292). Guess: a stopped scope takes the same. Not yet settled on the bench.
 
 Memory depth: 1k to 25M points, 10M with two channels on and 5M with more (DHO PG p. 20).
 An owner found that a longer one was cut without an error. The other side: it's refused
-(deep_depth). A DHO900 takes more, which isn't modelled. Guess: a recording has as many
+(deep_depth). A DHO824 or DHO900 takes more, which isn't modelled. Guess: a recording has as many
 points as the fastest sampling gives over the screen, but no more than the depth. Not yet
 settled on the bench.
 
