@@ -297,14 +297,20 @@ class HP3488A(SwitchDriver):
         return seen
 
     def open_cards(self, ctx: SequenceContext) -> list[CardOpened]:
-        found = []
+        """Every card first, and only then its relays are read: a lost answer about one ends
+        the call, and must leave none closed on a card behind it."""
+        cards: dict[str, tuple[str, str, str | None]] = {}
         for slot in "12345":
             card, words = self._card(ctx, slot)
-            relays: Opened = "not touched"
             why = None if card else "its answer about the card isn't clear"
             if card in _NUMBERS:
                 ctx.send("card.reset", {"slot": int(slot)})
                 why = self.trouble(ctx)
+            cards[slot] = card, words, why
+        found = []
+        for slot, (card, words, why) in cards.items():
+            relays: Opened = "not touched"
+            if card in _NUMBERS:
                 # untested: hp3488a-checked
                 relays = (
                     "open, checked" if card in _CHECKED else "open, as the switch says"

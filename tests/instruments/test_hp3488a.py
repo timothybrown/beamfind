@@ -229,6 +229,9 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
             none,
             none,
         ]
+        b.unit.panel(205, 300)
+        b.unit.says = {"VIEW 205": None}  # a lost answer, after every card's reset
+        assert (await b.call("open_all")).is_error and not b.unit.contacts
         b.unit.received.clear()
         b.unit.sticks |= {300}
         b.unit.panel(103, 300)
