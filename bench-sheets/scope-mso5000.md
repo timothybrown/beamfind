@@ -49,7 +49,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 ## The rest
 
-10. `scope_configure(run=false)`, then `scope_configure(timebase={"record_length": 100000})`. **Expect: refused,** only while it runs. The same with `run=true`. **Expect:** it's taken. **At the scope:** stop it, and change the memory depth there. **Write down** whether the scope takes it. <!-- untested: mso5000-stopped-settings -->
+10. `scope_configure(run=false)`, then `scope_configure(timebase={"record_length": 100000})`. **Expect: refused,** only while it runs. The same with `trigger={"mode": "auto"}, run=true`. **Expect:** it's taken. **At the scope:** stop it, and change the memory depth there. **Write down** whether the scope takes it. <!-- untested: mso5000-stopped-settings -->
 11. `scope_configure(channels={"CH2": {"enabled": true, "scale_per_div": 0.5, "offset": 0.5}})`. **Expect:** all three are taken. Then CH2 off, and `scope_configure(channels={"CH2": {"scale_per_div": 2}})`. **Write down** whether it's taken. <!-- untested: mso5000-hidden-channel -->
 12. `scope_screenshot()`. **Expect:** a whole picture with the right colours. **Write down** how long it took. <!-- untested: mso5000-picture --> <!-- untested: mso5000-usb-reads --> <!-- untested: mso5000-answers-in-time -->
 

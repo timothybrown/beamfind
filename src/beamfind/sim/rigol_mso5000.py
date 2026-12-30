@@ -114,6 +114,7 @@ class SimRigolMSO5000(SimRigolDHO800):
 
     family = "MSO5000"
     mains = "ACL"  # which has a sine of 50 Hz on it here
+    level_divisions = 5  # p. 2-182
     commands = _COMMANDS
     probes = tuple(float(f"{s}e{p}") for p in range(-4, 5) for s in (1, 2, 5))
     points_as = "BYTE"

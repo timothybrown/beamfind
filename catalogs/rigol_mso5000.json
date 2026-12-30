@@ -767,13 +767,13 @@
       "header": ":TRIGger:EDGE:LEVel",
       "page": "2-181",
       "group": ":TRIGger:EDGE Commands",
-      "description": "The edge trigger's level, in its source's unit. The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones.",
+      "description": "The edge trigger's level, in its source's unit. For an analog channel it can be 5 divisions either way of zero, less the channel's offset (p. 2-182). The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones.",
       "pattern": "TRIGger:EDGE:LEVel",
       "set": {
         "wire": ":TRIGger:EDGE:LEVel",
         "effect": "CONFIGURE",
         "args": [
-          {"name": "volts", "type": "number", "unit": "V", "min": -7250000, "max": 7250000, "nr3": true}
+          {"name": "volts", "type": "number", "unit": "V", "min": -7500000, "max": 7500000, "nr3": true}
         ],
         "internal": "use <unit>_configure",
         "manual_by_profile": {"mso5000": [":TRIGger:EDGE:LEVel"]}

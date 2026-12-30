@@ -689,7 +689,7 @@
       "header": ":TRIGger:HOLDoff",
       "page": "332",
       "group": ":TRIGger Commands",
-      "description": "How long the scope waits before it can trigger again, 8 ns to 10 s. Not for the types video, timeout, setup/hold, Nth edge, RS232, I2C, SPI, CAN and LIN. The answer reads like 2.000000E-7.",
+      "description": "How long the scope waits before it can trigger again, 8 ns to 10 s. Not for the types video, timeout, Nth edge and the serial buses (p. 333). The answer reads like 2.000000E-7.",
       "pattern": "TRIGger:HOLDoff",
       "set": {
         "wire": ":TRIGger:HOLDoff",
