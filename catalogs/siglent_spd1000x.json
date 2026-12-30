@@ -1,0 +1,249 @@
+{
+  "model": "siglent_spd1000x",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "SPD1000X UM E03B",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. Always name the channel, as in CH1:VOLTage?. The commands are from Siglent's user manual, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "54",
+      "group": "Common Commands",
+      "description": "Reads the maker, the model, the serial number, the software version and the hardware version. The manual's example has Siglent for the maker, and owners' supplies answer Siglent Technologies.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "status",
+      "header": "SYSTem:STATus?",
+      "page": "59",
+      "group": "SYSTem subsystem",
+      "description": "Reads one word in hex, such as 0x30 (its bits are on p. 60). Bit 4 (0x10) is the output, with 1 for on. Bit 0 is 1 while the current limit holds it, bit 5 (0x20) in 4-wire sense, bit 6 while its timer is on and bit 8 while the screen shows the waveform. Nothing in it says that something tripped. On Siglent's SPD3303X some of these bits mean something else. <unit>_status asks for more than this.",
+      "pattern": "SYSTem:STATus",
+      "query": {
+        "wire": "SYSTem:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["SYSTem:STATus?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "59",
+      "group": "SYSTem subsystem",
+      "description": "Reads an error's number and text, 0 No Error if there's none, as owners saw. Whether reading takes it away isn't said.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading may take the error away, so only Beamfind reads it: use <unit>_status",
+        "manual_by_profile": {"spd1305x, spd1168x": ["SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "59",
+      "group": "SYSTem subsystem",
+      "description": "Reads the software version.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["SYSTem:VERSion?"]}
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUTPut",
+      "page": "58",
+      "group": "OUTPut subsystem",
+      "description": "Turns the output on or off. There's no question for it: SYSTem:STATus? has a bit. One that follows another command too soon may change only what the status says, as an owner of an SPD3303X found.",
+      "pattern": "OUTPut",
+      "set": {
+        "wire": "OUTPut",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn it on, use <unit>_output_on",
+        "manual_by_profile": {"spd1305x, spd1168x": ["OUTPut"]}
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "<SOURce>:VOLTage",
+      "page": "56",
+      "group": "VOLTage",
+      "description": "The voltage setpoint in volts, up to 30 V on an SPD1305X and 16 V on an SPD1168X (p. 16).",
+      "pattern": "CH<n>:VOLTage",
+      "infixes": {"n": [1, 1]},
+      "set": {
+        "wire": "CH{n}:VOLTage",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"spd1305x, spd1168x": ["CH1:VOLTage"]}
+      },
+      "query": {
+        "wire": "CH{n}:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["CH1:VOLTage?"]}
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "<SOURce>:CURRent",
+      "page": "56",
+      "group": "CURRent",
+      "description": "The current limit in amps, up to 5 A on an SPD1305X and 8 A on an SPD1168X (p. 16). It isn't the level of the over-current shutoff.",
+      "pattern": "CH<n>:CURRent",
+      "infixes": {"n": [1, 1]},
+      "set": {
+        "wire": "CH{n}:CURRent",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 8, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"spd1305x, spd1168x": ["CH1:CURRent"]}
+      },
+      "query": {
+        "wire": "CH{n}:CURRent?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["CH1:CURRent?"]}
+      }
+    },
+    {
+      "id": "measure.voltage",
+      "header": "MEASure:VOLTage?",
+      "page": "55",
+      "group": "MEASure subsystem",
+      "description": "Measures the volts. An owner of an SPD1168X saw a new value every 0.34 seconds.",
+      "pattern": "MEASure:VOLTage",
+      "query": {
+        "wire": "MEASure:VOLTage?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["MEASure:VOLTage? CH1"]}
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "MEASure:CURRent?",
+      "page": "55",
+      "group": "MEASure subsystem",
+      "description": "Measures the amps. With nothing connected it's 0 while the output is on, too.",
+      "pattern": "MEASure:CURRent",
+      "query": {
+        "wire": "MEASure:CURRent?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["MEASure:CURRent? CH1"]}
+      }
+    },
+    {
+      "id": "measure.power",
+      "header": "MEASure:POWEr?",
+      "page": "55",
+      "group": "MEASure subsystem",
+      "description": "Measures the watts.",
+      "pattern": "MEASure:POWEr",
+      "query": {
+        "wire": "MEASure:POWEr?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1"]}],
+        "reply": "line",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"spd1305x, spd1168x": ["MEASure:POWEr? CH1"]}
+      }
+    },
+    {
+      "id": "source.voltage.selected",
+      "header": "<SOURce>:VOLTage",
+      "page": "56",
+      "group": "VOLTage",
+      "description": "The same without a channel.",
+      "pattern": "VOLTage",
+      "refused": "never sent without the channel. Name it, as in CH1:VOLTage?"
+    },
+    {
+      "id": "source.current.selected",
+      "header": "<SOURce>:CURRent",
+      "page": "56",
+      "group": "CURRent",
+      "description": "The same without a channel.",
+      "pattern": "CURRent",
+      "refused": "never sent without the channel. Name it, as in CH1:CURRent?"
+    },
+    {
+      "refused": "never sent because there's only one output to select",
+      "commands": ["INSTrument"]
+    },
+    {
+      "refused": "never sent because it overwrites or deletes one of the five setups that somebody has saved",
+      "commands": ["*SAV", "*DEL"]
+    },
+    {
+      "refused": "never sent because it changes the volts, the amps, the 4-wire sense and the timer at once (p. 40), and nobody knows whether the output comes on with it",
+      "commands": ["*RCL"]
+    },
+    {
+      "refused": "never sent because the output's volts change with it (p. 37), and its sense leads have to be right first. The user switches it with the Vsense key",
+      "commands": ["MODE:SET"]
+    },
+    {
+      "refused": "never sent because an older firmware doesn't know it and gives no answer, and nothing says whether that shutoff has tripped. Set it at the panel",
+      "commands": ["OVP", "OCP"]
+    },
+    {
+      "refused": "never sent because nobody knows whether the output comes on again with it. The user looks at the message on the screen first",
+      "commands": ["OUTPut:RESEt:PROTect"]
+    },
+    {
+      "refused": "never sent because a timer changes the volts and amps of the output by itself (pp. 43 to 45). Set and start one at the panel",
+      "commands": ["TIMEr", "TIMEr:SET"]
+    },
+    {
+      "refused": "never sent because it can take the keys from the user, and may stop what comes over USB too (p. 63)",
+      "commands": ["*LOCK", "*UNLOCK"]
+    },
+    {
+      "refused": "never sent because no work at the bench needs it. The waveform display is a view at the panel",
+      "commands": ["OUTPut:WAVE"]
+    },
+    {
+      "refused": "never sent because Beamfind uses this supply over USB. Its network settings are set at its panel",
+      "commands": ["IPaddr", "MASKaddr", "GATEaddr", "DHCP"]
+    }
+  ]
+}

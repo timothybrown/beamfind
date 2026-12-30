@@ -197,7 +197,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
         optional = "restarters", "read_trips", "write_trip", "clear_trip", "why_unknown"
-        optional += ("refuses",)
+        optional += ("refuses", "caution")
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
@@ -898,7 +898,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         and the text that the person approves."""
         lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
         port = [self.own_port] if self.own_port and self.on_own_port else []
-        port += [self.off_caveat] if self.off_caveat else []
+        port += filter(None, (self.off_caveat, self.caution()))
         words = self.words
         if self.on_own_port:
             # untested: dp800-answer-time

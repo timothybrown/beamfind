@@ -91,6 +91,11 @@ class SupplyHooks(ABC):
         if the family can tell. No I/O."""
         return None
 
+    def caution(self) -> str | None:
+        """What a turn-on's prompt warns of, by how the supply was read last, such as that it
+        senses at the load. No I/O."""
+        return None
+
     def refuses(
         self, ctx: SequenceContext, output: str, volts: float | None
     ) -> tuple[str, str] | None:

@@ -15,6 +15,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | | `hp_e3631a.py` | One switch for all outputs (`one_switch`), an output with negative volts, and two links: behind a network adapter, or a serial line where it's known by its cable and may have to be put in remote first |
 | | `korad_ka.py` | A serial line, and known by its cable (`known_by_its_cable`): a stop sends its OFF before it asks who's there |
 | | `siglent_spd.py` | A USB link that keeps pauses, and an output that nothing can read: a stop of all others sends that one its OFF too |
+| | `siglent_spd1000x.py` | A sister of the last one with one output: its status word has other places, which its rows say |
 | | `owon_spe.py` | A serial line that ends each answer with a line feed. It gives a serial number, so it's asked who it is once on each connection |
 
 ## Supply families
@@ -60,7 +61,7 @@ every turn-off. Your family translates. It never decides whether something may g
 entries, and refuses an override of the class's own methods. Leave `limits_model` alone. A row without
 `channels` is a model that Beamfind only recognises.
 
-Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four rows have a
+Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last five rows have a
 default, for a supply that says what it lacks, has nothing that restarts an output or can't say more.
 
 | Hooks | What they do |
@@ -75,6 +76,7 @@ default, for a supply that says what it lacks, has nothing that restarts an outp
 | `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. One that can't be switched off reads as on. Clear one only by a command that leaves the output off |
 | `restarters` | Those of the `movers` that can turn an output on again after an OFF |
 | `refuses` | Why an output may not be set, or go on or up to these volts, beyond what the class checks, and what a person does then. For harm that this family's own shutoff can do, as `hp66xx.py`'s does to a battery |
+| `caution` | What a turn-on's prompt warns of, by how the supply was read last, such as that it senses at the load. No I/O |
 | `why_unknown` | Why the last read of an output came out unknown, if the family can tell, and what a person does then. A refusal, a stop and the status show it. No I/O |
 
 Say what holds for your family alone in these class attributes. A family that forgets one it needs
@@ -117,7 +119,7 @@ supplies that lack each of these things, and an `Adapter` for one of them. What 
 
 **A supply with one or two outputs isn't run through the conformance suite yet,** since most of its
 checks name three. Nor is `hp_e3631a.py`, whose three outputs share one switch. For these two kinds, `korad_ka.py`,
-`hp66xx.py`, `hp_e3631a.py`, `siglent_spd.py` and `owon_spe.py`, the supply check judges every
+`hp66xx.py`, `hp_e3631a.py`, `siglent_spd.py`, `siglent_spd1000x.py` and `owon_spe.py`, the supply check judges every
 test and a random play over all tools instead, from a log that writes what went over the line down in
 the check's words (`tests/korad_log.py`, `tests/hp66xx_log.py`, `tests/hp_e3631a_log.py`, `tests/spd_log.py`, `tests/spe_log.py`). They share a rig,
 `supply_served` in `tests/instruments/korad_rig.py`.

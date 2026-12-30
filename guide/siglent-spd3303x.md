@@ -54,4 +54,4 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 - **Whether its keys work while Beamfind uses it.** <!-- untested: spd-keys -->
 - **Which USB ID yours has:** `f4ec:1430` or `0483:7540`. Beamfind takes both. <!-- untested: spd-usb-ids -->
 
-**Not supported:** the SPD3303C, SPD1168X and SPD1305X, and the RS PRO and Teledyne LeCroy supplies that look the same. Beamfind refuses them by name.
+**Not supported:** the SPD3303C, and the RS PRO and Teledyne LeCroy supplies that look the same. Beamfind refuses them by name. The SPD1305X and SPD1168X have [a driver of their own](siglent-spd1000x.md).

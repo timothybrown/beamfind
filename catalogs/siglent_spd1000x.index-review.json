@@ -1,0 +1,16 @@
+{
+  "alphabetical": 27,
+  "group_tables": 27,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Written by hand from the text of Siglent's SPD1000X User Manual UM0501X-E03B, chapter 3 (pp. 51 to 63). Each page is the one printed at the foot, where the command's format stands. A script wrote the files.",
+    "scope": "Every command of the chapter. One that sets and asks has one header, without the question mark. TIMEr:SET's question is on the page after its format (p. 59).",
+    "headers": "As the format lines print them. The groups are those of the list on p. 53, but for the common commands.",
+    "discrepancies": "The question for the volts is printed as <SOURce>:CURRent? in its format and as CH1:VOLTage? in its example (pp. 56 and 57). The example of the status word, 0x0224, has bits that the table on p. 60 doesn't name. The questions for the mask and the gateway have the same format line (p. 61). The edition E02A of 2020 lacks *DEL, OVP, OCP and OUTPut:RESEt:PROTect."
+  }
+}

@@ -66,6 +66,7 @@ INDEXED = [
     "rigol_dg1000z",
     "rigol_dg800",
     "siglent_spd",
+    "siglent_spd1000x",
     "keithley2000",
     "bk_8500",
     "hp3488a",

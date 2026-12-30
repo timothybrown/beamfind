@@ -170,6 +170,9 @@ RATED |= {"E3631A": {"CH1": (6, 5), "CH2": (25, 1), "CH3": (25, 1)}}
 SPDS = "SPD3303X", "SPD3303X-E"
 RATED |= {model: {"CH1": (32, 3.2), "CH2": (32, 3.2)} for model in SPDS}
 PAIRS |= dict.fromkeys(SPDS, ("CH1", "CH2"))  # in series and parallel, pp. 14 and 15
+# Siglent's SPD1000X user manual E03B, p. 16. They use the same log.
+SPD1000S = {"SPD1305X": (30, 5), "SPD1168X": (16, 8)}
+RATED |= {model: {"CH1": rated} for model, rated in SPD1000S.items()}
 # OWON's product page for the series, and for Kiprim's twin its manual p. 15. Their log uses
 # the DP800's words (``spe_log``).
 SPES = {"SPE3051": (30, 5), "SPE3102": (30, 10), "SPE3103": (30, 10)}
@@ -260,6 +263,9 @@ _SPD = {"LOOK": [*["output?", "track?", "timer?", "other?"] * 2, "volts?", "amps
 _SPD |= {"LOST": LOST | {"other?", "track?", "timer?"}}
 _SPD |= {"QUERIES": QUERIES | {"timer": rf":TIMEr\? {_CH}"}}
 TABLES |= dict.fromkeys(SPDS, _SPD)
+# With one output its word has no mode.
+_ONE = {"LOOK": [*["output?", "timer?", "other?"] * 2, "volts?", "amps?"]}
+TABLES |= dict.fromkeys(SPD1000S, _SPD | _ONE)
 # An SPE says what it measures and its trips in one answer, which a stop asks for after a lost
 # reply too. Its shutoffs have no switch.
 _SPE = {"LOOK": ["output?", "other?", "output?", "volts?", "amps?", "ovp?", "ocp?"]}

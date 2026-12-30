@@ -68,6 +68,7 @@ async def test_instrument_wording(tmp_path):
         "rigol_dg1000z",
         "rigol_dg800",
         "siglent_spd",
+        "siglent_spd1000x",
         "siglent_sdm",
         "rigol_dho800",
         "rigol_dho800_s",

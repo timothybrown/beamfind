@@ -342,6 +342,27 @@ Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
   Otherwise press the On/Off key below the number of each output whose light is on, and only
   those. It toggles. Don't use All On/Off: it can turn everything on (QS p. 5).
 
+### Siglent SPD1305X and SPD1168X (`siglent_spd1000x`)
+
+Over USB alone, not by its network port. UM is Siglent's *SPD1000X User Manual*, E03B.
+
+- **Say first that we haven't tested this driver on a real supply, and that nobody has compared
+  its "off" with a meter yet.** After a turn-off, the user looks at the light of its On/Off key
+  or a meter.
+- Give `volts` and `amps` for `CH1`, up to 30 V and 5 A on an SPD1305X and 16 V and 8 A on an
+  SPD1168X. `supply_volts_cap` and `supply_amps_cap` aren't possible.
+- **Ask whether its Vsense key is lit.** That's 4-wire sense. Then its sense leads have to be at the
+  load before each turn-on, or the output can go up to 1 V too high (UM p. 38).
+- **Ask whether a battery will ever be on it.** One with about the volts its output is set to, or
+  more, keeps that from reading off. Once the timer has run out, Beamfind sends it an OFF every 10
+  seconds, until the battery is off.
+- **Have the user see that the supply's own timer is off.** With it on, Beamfind sets nothing and
+  turns nothing on.
+- **Beamfind runs its timer.** The output stays on if the computer, the service or the cable fails.
+- **Stopping it at the panel:** if unsure, or if a lock shows on the screen, use the power switch.
+  Otherwise press On/Off briefly, and only if it's lit. It toggles, and held for a second it
+  switches the supply's own timer (UM p. 23).
+
 ## Generator
 
 The first points are a Tektronix's. A Siglent SDG and a Rigol DG have two channels and no

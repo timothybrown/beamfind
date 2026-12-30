@@ -16,6 +16,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [korad-ka3005p.md](korad-ka3005p.md) | Korad KA3003P, KA3005P and KA6003P, RND 320-KA3005P, Tenma 72-2535, 72-2540 and 72-2550 | 15 min | 35 min | A multimeter |
 | [owon-spe.md](owon-spe.md) | OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103 supplies, and the Kiprim DC310S | 20 min | 45 min | A multimeter; for one step a 1.5 V cell |
 | [siglent-spd3303x.md](siglent-spd3303x.md) | Siglent SPD3303X and SPD3303X-E | 15 min | 45 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
+| [siglent-spd1000x.md](siglent-spd1000x.md) | Siglent SPD1305X and SPD1168X | 15 min | 40 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1202Z-E, DS1102Z-E, DS1074Z-S Plus and DS1104Z-S Plus scopes | 15 min | 40 min | A probe |

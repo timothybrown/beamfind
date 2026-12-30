@@ -179,13 +179,10 @@ _ROWS = tuple(
         ("SPD3303X-E", "spd3303xe", "0.01"),
     )
 )
-_ONE_OUTPUT = "it has one output, and nobody has built that in yet"
 _TWIN = "it looks like Siglent's SPD3303X, and nobody has compared the two yet"
 # Models known by name only, and why Beamfind doesn't drive them.
 REFUSED: Final = {
     "SPD3303C": "its status has another form, by a quick start of its own",
-    "SPD1168X": _ONE_OUTPUT,
-    "SPD1305X": _ONE_OUTPUT,
     "RSPD3303X": _TWIN,
     "RSPD3303X-E": _TWIN,
     "T3PS3000": _TWIN,
@@ -198,6 +195,8 @@ class SiglentSPD(SeparateSwitchSupply):
     model = "siglent_spd"
     unread = UNREAD
     refused = REFUSED
+    # Which driver has which of its sisters. Their status words have other places.
+    others = ("siglent_spd1000x", ("SPD1168X", "SPD1305X"))
     # untested: spd-usb-only
     # untested: spd-pauses
     reached_by = (Usbtmc(after_reply_s=0.1, after_set_s=0.3),)
@@ -282,6 +281,9 @@ class SiglentSPD(SeparateSwitchSupply):
 
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        driver, models = cls.others
+        if model in models:
+            return f"The {model} has a driver of its own, {driver}"
         if model in cls.refused:
             return f"Beamfind doesn't drive the {model}, since {cls.refused[model]}"
         return super().unlisted(maker, model, reply)

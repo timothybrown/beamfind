@@ -1,4 +1,5 @@
-"""The service with one simulated Siglent SPD3303X on USB, and a person at the bench."""
+"""The service with one simulated Siglent SPD3303X or SPD1000X on USB, and a person at the
+bench."""
 
 import time
 from collections import Counter
@@ -26,6 +27,10 @@ CH2 = { volts = 14, amps = 2 }
 CH1 = "nothing"
 CH2 = "nothing"
 """
+
+# The same for one of the two supplies with one output.
+ONE = "\n".join(line for line in BENCH.splitlines() if not line.startswith("CH2"))
+ONE = ONE.replace('"siglent_spd"', '"siglent_spd1000x"')
 
 
 def astray(log):
@@ -111,9 +116,10 @@ class SPDRig(Rig):
 
 
 @asynccontextmanager
-async def spd_rig(tmp_path, monkeypatch, *, bench=BENCH, **how):
+async def spd_rig(tmp_path, monkeypatch, *, bench=None, **how):
     clock = FakeClock()
     sim = SimSiglentSPD(clock=clock.monotonic, **how)
+    bench = bench or (BENCH if "CH2" in sim.names else ONE)
     log = SPDLog(sim, "psu", serial="1234567", wall=clock.wall)
 
     def rig(app, people):

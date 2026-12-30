@@ -1,5 +1,6 @@
-"""What goes to a simulated Siglent SPD3303X over USB, written down in the words of the supply
-check (``supply_check``), which knows a DP800's. So its rules judge this driver as they are.
+"""What goes to a simulated Siglent SPD3303X or SPD1000X over USB, written down in the words of
+the supply check (``supply_check``), which knows a DP800's. So its rules judge these drivers as
+they are.
 
 It asks nothing of the driver. What was sent and answered comes from the USB port, and what
 the supply held, before and after each command, from the simulator. A command without words of
@@ -16,6 +17,9 @@ its own goes in as it was sent, which the check calls a finding.
 - **Any other word** is asked for what can move an output, and doesn't say whether one is on.
   So a driver that asks for CH2's volts, or for none, can't call CH1 off by it.
 - One that was lost or garbled goes in once, so that it counts as one break.
+
+**An SPD1000X has CH1 alone.** Its word has no mode, so it isn't asked for one, and bit 5 of it
+is the 4-wire sense, which answers none of these questions.
 
 **An output counts as on** if it gives power, or if the supply takes it for on, as it may after
 an over-current trip. The trip itself isn't in the log, since no answer says it.
@@ -55,8 +59,8 @@ def answer_in_its_words(sent: str, answer: str) -> str:
     return answer
 
 
-def _alone(word: str) -> bool:
-    return int(word, 16) & 0x0C == 0x04
+def _alone(word: str, names: tuple[str, ...]) -> bool:
+    return len(names) == 1 or int(word, 16) & 0x0C == 0x04
 
 
 def _said(asked: str, answer: str, dead: bool) -> str:
@@ -66,7 +70,7 @@ def _said(asked: str, answer: str, dead: bool) -> str:
         return answer
     word, nth = int(answer, 16), PAIR.index(asked[-3:])
     if "TRACk" in asked:
-        return "OFF" if _alone(answer) else "ON"
+        return "OFF" if _alone(answer, PAIR) else "ON"
     if word & (0x40 if "TIMEr" in asked else 0x10) << nth:
         return "ON"
     return "OFF" if dead or "TIMEr" in asked else "off, but it gives something"
@@ -80,7 +84,9 @@ def _answer(exchange: list[Seen], sent: str) -> str | None:
     return said[0].strip() if said else ""
 
 
-def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[list[int], bool]:
+def _read_from(
+    exchanges: list[list[Seen]], channel: str, names: tuple[str, ...]
+) -> tuple[list[int], bool]:
     """Where the status words behind the first are that belong to one read of this output,
     each behind its volts and amps, and whether the last of those speak for off: no amps, and
     volts that are next to nothing or clearly below what it's set to, if that was asked."""
@@ -94,7 +100,8 @@ def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[list[int], bo
         behind = exchanges[at : at + 1]
         if set_to := behind and _answer(behind[0], f"{channel}:VOLTage?"):
             at += 1
-            if NUMBER.fullmatch(set_to) and word.startswith("0x") and _alone(word):
+            sound = NUMBER.fullmatch(set_to) and word.startswith("0x")
+            if sound and _alone(word, names):
                 most = max(0.5, float(set_to) * 0.99 - 0.2)
         dead = all(map(NUMBER.fullmatch, (volts, amps))) and (
             float(volts) < most and abs(float(amps)) < 0.02
@@ -102,24 +109,24 @@ def _read_from(exchanges: list[list[Seen]], channel: str) -> tuple[list[int], bo
     return words, dead
 
 
-def _told_apart(events: list[Seen]) -> list[Seen]:
+def _told_apart(events: list[Seen], names: tuple[str, ...]) -> list[Seen]:
     """These, with each status word as the questions that it's asked for."""
     starts = [at for at, event in enumerate(events) if event.kind == "write"]
     ends = [*starts[1:], len(events)]
     exchanges = [events[at:end] for at, end in zip(starts, ends, strict=True)]
     found = events[: starts[0]] if starts else [*events]
-    moves, about = (":OUTPut:TRACk?", ":TIMEr?"), {}
+    moves, about = (":OUTPut:TRACk?", ":TIMEr?") if names == PAIR else (":TIMEr?",), {}
     for nth, exchange in enumerate(exchanges):
         if exchange[0].detail["sent"] != STATUS:
             found += exchange
             continue
-        for channel in PAIR if nth not in about else ():
-            words, dead = _read_from(exchanges[nth:], channel)
+        for channel in names if nth not in about else ():
+            words, dead = _read_from(exchanges[nth:], channel, names)
             for word in [0, *words] if words else ():
                 whole = (":OUTPut?", *moves) if word in (0, words[-1]) else moves
                 asks = [f"{ask} {channel}" for ask in whole]
                 about[nth + word] = asks, dead or not word
-        both = [f"{ask} {channel}" for ask in moves for channel in PAIR], False
+        both = [f"{ask} {channel}" for ask in moves for channel in names], False
         asks, dead = about.get(nth, both)
         one = {event.kind: event.detail for event in reversed(exchange)}
         whole = {"took", "read"} <= one.keys()
@@ -149,11 +156,12 @@ def _as_asked(event: Seen, ask: str, dead: bool) -> Seen:
 
 
 class SPDLog(SupplyLog):
-    """The log of one simulated SPD3303X."""
+    """The log of one simulated SPD3303X or SPD1000X."""
 
     def __init__(self, sim: Any, unit: str, *, serial: str, wall: Any) -> None:
         self.sim, self.unit, self.serial, self.wall = sim, unit, serial, wall
-        self.seen, self.outputs = [], dict.fromkeys(PAIR).keys()
+        self.names = tuple(name for name in sim.names if name != "CH3")
+        self.seen, self.outputs = [], dict.fromkeys(self.names).keys()
         self._lock = threading.Lock()
         self._checker = _Checker(unit, serial)
         self.excused = self._checker.excused
@@ -188,7 +196,7 @@ class SPDLog(SupplyLog):
         if (event.origin, event.kind) != ("panel", "change"):
             return
         setting = {"on": "output", "mode": "track"}.get(event.detail, event.detail)
-        for channel in PAIR if event.channel is None else (event.channel,):
+        for channel in self.names if event.channel is None else (event.channel,):
             self.note("panel", setting=setting, channel=channel)
 
     def state(self) -> dict[str, Any]:
@@ -229,5 +237,6 @@ class SPDLog(SupplyLog):
 
     def check(self) -> list[str]:
         with self._lock:
-            self.seen[self._judged :] = _told_apart(self.seen[self._judged :])
+            new = self.seen[self._judged :]
+            self.seen[self._judged :] = _told_apart(new, self.names)
         return super().check()

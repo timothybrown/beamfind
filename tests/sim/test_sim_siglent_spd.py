@@ -1,5 +1,5 @@
-"""The simulated Siglent SPD3303X, against the quick start, what owners have reported and
-the guesses made where nobody says (``SIM_ASSUMPTIONS``)."""
+"""The simulated Siglent SPD3303X and SPD1000X, against their guides, what owners have reported
+and the guesses made where nobody says (``SIM_ASSUMPTIONS``)."""
 
 import pytest
 from conftest import FakeClock
@@ -42,6 +42,10 @@ class Bench:
                     sim.panel_mode(rest[0])
                 case "trip-at":
                     sim.panel_set("CH1", trips_at=float(rest[0]))
+                case "sense":
+                    sim.panel_sense()
+                case "measures":
+                    assert self.ask("MEASure:VOLTage? CH1") == rest[0]
                 case "timer":
                     sim.panel_timer("CH1", (3, 1, 10), (4, 1, 10))
                 case "load":
@@ -115,11 +119,20 @@ TRIP = f"load 2/trip-at 0.5/{ON}"
         # The cable and the power switch
         (f"{ON}/cable", "0x14", "CH1", 5),
         (f"{BOTH}/OUTPut CH3,ON/mode series/lock/mains", "0x4", "", 0),
+        # One with one output: no mode, and bit 5 is the 4-wire sense
+        ("SPD1305X", "0x0", "", 0),
+        (f"SPD1305X/{BOTH}/OUTPut CH3,OFF", "0x10", "CH1", 5),
+        (f"SPD1305X/sense/{ON}/OUTPut CH1,OFF/wait 2", "0x20", "", 0),
+        (f"SPD1305X/timer/{ON}/wait 9", "0x50", "CH1", 3),
+        # What it says it measures is up to 0.34 s old
+        (f"SPD1305X/{ON}/wait 1/OUTPut CH1,OFF!/measures 5.000", "0x0", "", 4.6),
     ],
 )
 def test_what_it_says_and_what_it_does_when_told(steps, word, live, volts):
-    bench = Bench()
-    bench.do(steps)
+    model, _, rest = steps.partition("/")
+    one = model.startswith("SPD")
+    bench = Bench(model=model if one else "SPD3303X")
+    bench.do(rest if one else steps)
     assert bench.seen() == (word, live, pytest.approx(volts, abs=0.011))
 
 
@@ -137,6 +150,7 @@ def test_what_it_says_and_what_it_does_when_told(steps, word, live, volts):
         ({"series": 0x00}, "mode series", "0xc ", "0x0 "),
         ({"after_trip": "off"}, TRIP, "0x14 ", "0x4 "),
         ({"digits": 4}, ON, "0x14 CH1", "0x0014 CH1"),
+        ({"lock": "remote too"}, f"{ON}/lock/OUTPut CH1,OFF", "0x4 ", "0x14 CH1"),
     ],
 )
 def test_the_other_side_of_each_open_question(side, steps, usual, other):

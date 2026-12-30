@@ -5,7 +5,9 @@
 # Siglent's own page "SPD programming tips". A is an owner of an SPD3303X-E who wrote in a
 # forum in 2019 and 2020. B is github.com/wannessels/siglent-spd-mcp/issues/2, an SPD3303X-E
 # on 1.01.01.02.05 over the network. Where an open question has two sides, the default is
-# the harder one, and Sides has the others.
+# the harder one, and Sides has the others. UM is Siglent's user manual for the SPD1305X and
+# SPD1168X, E03B. What isn't said of these two is as for the others. C is an owner of an
+# SPD1168X on 2.1.1.9R1, whose program says what they saw.
 
 Identity: *IDN? gives the maker, the model, the serial number, the software and the
 hardware, five fields, with a space behind all but the last comma (QS p. 27). The default
@@ -125,3 +127,28 @@ untested: spd-power-on
 
 The cable: guess: without it the outputs stay as they are, and an answer that nobody has read
 is lost. Not yet settled on the bench.
+
+One output: an SPD1305X and an SPD1168X have CH1 alone (UM p. 16). A command for another output
+is an unknown one (guess). Not yet settled on the bench.
+
+Status with one output: bit 0 is the current limit, bit 4 the output, bit 5 the 4-wire sense and
+bit 6 the timer (UM p. 60). Guess: bits 2 and 3 are always 0, though UM prints 0x0224 as an
+example too, which has bit 2 (p. 60). Not yet settled on the bench.
+
+How old a measurement is: C saw the measured volts and amps change every 0.34 s, so MEASure can
+give what was there before an OFF. Guess: both change together, on both models, at fixed times.
+Of the SPD3303X nobody has said it. Not yet settled on the bench.
+untested: spd-volts-fall
+
+4-wire sense: a key switches it (UM pp. 24 and 38). Guess: it works with the output on too. What
+the output does without its sense leads isn't simulated. Not yet settled on the bench.
+untested: spd1000x-sense
+
+A lock and the link: UM's command for the lock stops local or remote settings (p. 63), and its
+key the other keys (p. 47). Guess: a lock doesn't stop commands, the easier guess. The other
+side: it stops each that isn't a question. Not yet settled on the bench.
+untested: spd1000x-lock
+
+An old firmware: Siglent fixed something in 2.1.1.9 about the character that ends a command, by a
+dealer's post. Guess: that's the ignored line feed above. Not yet settled on the bench.
+untested: spd1000x-line-feed

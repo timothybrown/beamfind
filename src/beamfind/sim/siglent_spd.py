@@ -1,10 +1,14 @@
-"""Siglent's SPD3303X and SPD3303X-E supplies over USB, simulated from Siglent's quick start
-and from what owners have reported. Nobody on the project has one.
+"""Siglent's SPD3303X, SPD3303X-E, SPD1305X and SPD1168X supplies over USB, simulated from
+Siglent's quick start, for the last two from their user manual E03B, and from what owners have
+reported. Nobody on the project has one.
 
 **What the supply says about an output and what the output does can part.** An ``OUTPut``
 that comes too soon changes only the first, and an over-current trip only the second. So a
 test can ask for each: which outputs are ``live``, the ``status`` word, and what a ``meter``
 at the terminals shows. No answer says anything about CH3.
+
+**An SPD1305X and an SPD1168X have CH1 alone,** and other places in their status word: bit 5
+is the 4-wire sense there, not CH2 (``Model``).
 
 ``Sides`` has a setting for each open question. Its defaults are the sides that are harder
 for a driver. ``SIM_ASSUMPTIONS`` lists each behaviour with its page or its owner, in
@@ -26,9 +30,26 @@ ANSWER_S = 0.02
 AFTER_SET_S, AFTER_ANSWER_S = 0.3, 0.1  # an OUTPut that comes sooner is too soon
 # With nothing connected, 32 V are down to 0.5 V after a second.
 CAPACITOR_F, BLEED_OHMS = 470e-6, 530.0
-# The step of each model's volts and amps, and what CH1 and CH2 take at most.
-MODELS = {"SPD3303X": Decimal("0.001"), "SPD3303X-E": Decimal("0.01")}
-TOPS = {"volts": Decimal(32), "amps": Decimal("3.2")}
+
+
+@dataclass(frozen=True)
+class Model:
+    """The step of its volts and amps, the most that it takes of each, its outputs, and how old
+    what it says that it measures can be."""
+
+    step: str = "0.001"
+    volts: str = "32"
+    amps: str = "3.2"
+    outputs: tuple[str, ...] = ("CH1", "CH2", "CH3")
+    renews_s: float = 0.0
+
+
+MODELS = {
+    "SPD3303X": Model(),
+    "SPD3303X-E": Model(step="0.01"),
+    "SPD1305X": Model(volts="30", amps="5", outputs=("CH1",), renews_s=0.34),
+    "SPD1168X": Model(volts="16", amps="8", outputs=("CH1",), renews_s=0.34),
+}
 NO_ERROR = "0 No Error"
 
 _SETPOINT = re.compile(
@@ -60,6 +81,7 @@ class Sides:
     series: Literal[0x0C, 0x00] = 0x0C  # the two mode bits in series
     after_trip: Literal["on", "off"] = "on"  # what the status says then
     digits: Literal[1, 4] = 1  # the fewest in the status word
+    lock: Literal["keys", "remote too"] = "keys"  # what a lock stops
 
 
 @dataclass(frozen=True)
@@ -85,8 +107,8 @@ class SimEvent:
 class Output:
     """``on`` is whether it gives power, and ``says`` what the supply takes it for."""
 
+    amps: Decimal
     volts: Decimal = Decimal(0)
-    amps: Decimal = TOPS["amps"]
     on: bool = False
     says: bool = False
     trips_at: Decimal | None = None  # None: no over-current shutoff
@@ -122,7 +144,10 @@ class SimSiglentSPD:
         self.clock = clock
         self.model, self.serial = model, serial
         self.firmware, self.hardware = firmware, hardware
-        self.step = MODELS[model]
+        what = MODELS[model]
+        self.step, self.names = Decimal(what.step), what.outputs
+        self.tops = {"volts": Decimal(what.volts), "amps": Decimal(what.amps)}
+        self.renews_s = what.renews_s
         self.sides = sides
         self._log: list[SimEvent] = []
         self._unplugged = False
@@ -131,17 +156,24 @@ class SimSiglentSPD:
         self._answer: tuple[float, bytes] | None = None
         self._ready_for_switch = 0.0  # before this an OUTPut is too soon
         self._slide = Decimal("3.3")  # CH3's switch at the front
-        self.loads = dict.fromkeys(("CH1", "CH2", "CH3"), NOTHING)
+        self.loads = dict.fromkeys(self.names, NOTHING)
         self._power_up()
 
     def _power_up(self) -> None:
         self._powered, self.locked = True, False
         self.mode: Mode = "independent"
+        self.sense = False  # the 4-wire one of a supply with one output
         self.error = NO_ERROR
         self._outputs = {
-            name: Output(volts=self._slide if name == "CH3" else Decimal(0), load=load)
+            name: Output(
+                self.tops["amps"],
+                volts=self._slide if name == "CH3" else Decimal(0),
+                load=load,
+            )
             for name, load in self.loads.items()
         }
+        self._measured: dict[str, tuple[float, float]] = {}
+        self._renewed = -1  # which of its measurements that was
 
     # --- What tests ask ---------------------------------------------------------
 
@@ -196,14 +228,21 @@ class SimSiglentSPD:
             volts += (output.was - volts) * fallen
         return volts, amps
 
+    def _renew(self, at: float) -> None:
+        """What it measured last, before anything changes at this time."""
+        if not self.renews_s or (nth := int(at / self.renews_s)) == self._renewed:
+            return
+        self._renewed, then = nth, nth * self.renews_s
+        self._measured = {n: self._terminals(o, then) for n, o in self._outputs.items()}
+
     def _follows(self, name: str) -> bool:
         """Whether CH1 drives it, so that neither its commands nor its keys do anything."""
         return name == "CH2" and self.mode != "independent"
 
     def _status(self) -> int:
         modes = {"independent": 0x04, "parallel": 0x08, "series": self.sides.series}
-        word = modes[self.mode]
-        for bit, name in enumerate(("CH1", "CH2")):
+        word = modes[self.mode] if len(self.names) > 1 else self.sense << 5
+        for bit, name in enumerate(self.names[:2]):
             output = self._outputs[name]
             word |= self._target(output)[2] << bit
             word |= output.says << (4 + bit) | output.timer << (6 + bit)
@@ -212,6 +251,7 @@ class SimSiglentSPD:
     def _change(self, at: float, origin: Origin, name: str, **new: Any) -> None:
         """Change these of one output, and of CH2 what follows CH1 in series and in
         parallel. Then see to its timer and to its trip."""
+        self._renew(at)
         output = self._outputs[name]
         output.was, output.changed_at = self._terminals(output, at)[0], at
         for key, value in new.items():
@@ -309,14 +349,18 @@ class SimSiglentSPD:
             said = self.firmware if what == "VERS" else self.error
             self.error = self.error if what == "VERS" else NO_ERROR
             return said
-        if found := _MEASURE.fullmatch(text):
+        found = _MEASURE.fullmatch(text)
+        if found and found[2].upper() in self.names:
             what, name = found[1][0].upper(), found[2].upper()
             if name == "CH1" and not self.sides.measures_ch1:
                 return ""
-            volts, amps = self._terminals(self._outputs[name], self.clock())
+            self._renew(self.clock())
+            now = self._terminals(self._outputs[name], self.clock())
+            volts, amps = self._measured.get(name, now)
             value = {"V": volts, "C": amps, "P": volts * amps}[what]
             return f"{Decimal(value).quantize(self.step):.3f}"
-        if (found := _SETPOINT.fullmatch(text)) and found[3] is None:
+        found = _SETPOINT.fullmatch(text)
+        if found and found[3] is None and found[1].upper() in self.names:
             output = self._outputs[found[1].upper()]
             return f"{output.volts if found[2][0] in 'Vv' else output.amps:.3f}"
         return None
@@ -324,14 +368,16 @@ class SimSiglentSPD:
     def _take(self, at: float, text: str, soon: bool) -> None:
         """Carry out what isn't a question."""
         found = _SWITCH.fullmatch(text.strip()) or _SETPOINT.fullmatch(text.strip())
-        if found is None:
+        if found is None or found[1].upper() not in self.names:
             return self._note(at, "unknown", text)
         name = found[1].upper()
+        if self.locked and self.sides.lock == "remote too":
+            return self._note(at, "ignored", text, name)
         follows = self._follows(name)
         if found.re is _SETPOINT:
             key = "volts" if found[2][0] in "Vv" else "amps"
             value = Decimal(found[3]).quantize(self.step)
-            if follows or value > TOPS[key]:
+            if follows or value > self.tops[key]:
                 return self._note(at, "ignored", text, name)
             self._note(at, "set", text, name)
             return self._change(at, "remote", name, **{key: value})
@@ -390,6 +436,13 @@ class SimSiglentSPD:
         if works := self._key(name) and not self._follows(name):
             on = not self._outputs[name].on
             self._change(self.clock(), "panel", name, on=on, says=on)
+        return works
+
+    @_up_to_now
+    def panel_sense(self) -> bool:
+        """The Vsense key of a supply with one output."""
+        if works := self._key("Vsense"):
+            self.sense = not self.sense
         return works
 
     @_up_to_now

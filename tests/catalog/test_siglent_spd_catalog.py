@@ -1,5 +1,5 @@
-"""The catalog of Siglent's SPD3303X and SPD3303X-E. The quick start EN_02A is the only source
-of its commands."""
+"""The catalogs of Siglent's SPD3303X and SPD3303X-E, whose commands are all from the quick
+start EN_02A, and of the SPD1305X and SPD1168X, whose are from the user manual E03B."""
 
 import re
 from pathlib import Path
@@ -73,25 +73,78 @@ REFUSED = {
     "MEASure:VOLTage?": "takes 1 argument",
     "MEASure:VOLTage? CH3": "CH1, CH2",
 }
+SPD3303X = ("siglent_spd", "SPD3303X QS EN_02A", ("spd3303x", "spd3303xe"))
+SPD3303X += ({"CH2"}, SETS, QUERIES, REFUSED)
+# The same for one of the two with one output.
+SETS_1000X = {
+    "CH1:VOLTage 30": 56,
+    "CH1:CURRent 0.12": 56,
+    "OUTPut CH1,ON": 58,
+    "OUTPut CH1,OFF": 58,
+}
+QUERIES_1000X = {
+    "*IDN?": (54, "Siglent Technologies, SPD1305X, 1234567, 1.01.01.02.05,V3.0"),
+    "SYSTem:STATus?": (59, "0x0"),
+    "SYSTem:VERSion?": (59, "1.01.01.02.05"),
+    "SYSTem:ERRor?": (59, "0 No Error"),
+    "CH1:VOLTage?": (56, "30.000"),
+    "CH1:CURRent?": (56, "0.120"),
+    "MEASure:VOLTage? CH1": (55, "0.000"),
+    "MEASure:CURRent? CH1": (55, "0.000"),
+    "MEASure:POWEr? CH1": (55, "0.000"),
+}
+REFUSED_1000X = {
+    "*SAV 1": "overwrites or deletes one",
+    "*DEL 1": "overwrites or deletes one",
+    "*RCL 1": "whether the output comes on",
+    "INSTrument CH1": "only one output",
+    "VOLTage 5": "without the channel",
+    "MODE:SET 4W": "sense leads",
+    "OVP 16": "older firmware",
+    "OCP?": "older firmware",
+    "OUTPut:RESEt:PROTect": "comes on again",
+    "OUTPut:WAVE CH1,ON": "no work at the bench",
+    "TIMEr CH1,ON": "by itself",
+    "TIMEr:SET? CH1,2": "by itself",
+    "*LOCK": "take the keys",
+    "*UNLOCK": "take the keys",
+    "DHCP OFF": "network settings",
+    "OUTPut? CH1": "no query form",
+    "OUTPut CH3,OFF": "CH1",
+    "OUTPut CH2,ON": "CH1",
+    "CH2:VOLTage 5": "use 1 to 1",
+    "CH1:VOLTage 30.1": "above the maximum",
+    "CH1:CURRent 8.01": "above the maximum",
+    "MEASure:VOLTage? CH2": "CH1",
+}
+SPD1305X = ("siglent_spd1000x", "SPD1000X UM E03B", ("spd1305x", "spd1168x"))
+SPD1305X += (set(), SETS_1000X, QUERIES_1000X, REFUSED_1000X)
 
 
-def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused():
-    catalog = load_catalog(CATALOGS / "siglent_spd.json")
+@pytest.mark.parametrize(
+    "name,guide,profiles,live,sets,queries,refused",
+    [SPD3303X, SPD1305X],
+    ids=["SPD3303X", "SPD1305X"],
+)
+def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused(
+    name, guide, profiles, live, sets, queries, refused
+):
+    catalog = load_catalog(CATALOGS / f"{name}.json")
     clock = FakeClock()
     times = {"clock": clock.monotonic, "sleep": clock.sleep}
-    sim = SimSiglentSPD(clock=clock.monotonic)
+    sim = SimSiglentSPD(profiles[0].upper(), clock=clock.monotonic)
     link = LINK.over(Driver, None, lambda: SimKernelPort(sim, **times), **times)
     link.open()
     pages = {}
-    for text in (*SETS, *QUERIES):
+    for text in (*sets, *queries):
         parsed = parse(catalog, text)
         form = parsed.form
         assert render(form, parsed.args) == text
-        for profile in ("spd3303x", "spd3303xe"):
+        for profile in profiles:
             assert catalog.unverified(form, text, profile, manual=True) is None
         link.send(text, clock.now + 9)
-        if text in SETS:
-            pages[text.partition(" ")[0]] = SETS[text]
+        if text in sets:
+            pages[text.partition(" ")[0]] = sets[text]
             switch = text.startswith("OUTPut")
             assert form.effect is (Effect.ENERGIZE if switch else Effect.CONFIGURE)
             assert switch or [arg.safety for arg in form.args] == [True]
@@ -99,7 +152,7 @@ def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused():
                 with pytest.raises(ToolError, match="psu_"):
                     check_form(tool, catalog, parsed, "psu", manual=True)
             continue
-        pages[text], answer = QUERIES[text]
+        pages[text], answer = queries[text]
         if text == "SYSTem:STATus?":
             clock.sleep(2)  # until CH1 has emptied
         contract = ReplyContract(form.reply, form.max_bytes, form.deadline_s)
@@ -107,20 +160,20 @@ def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused():
         if text != "SYSTem:ERRor?":  # which may take the error away
             assert form.effect is Effect.PASSIVE
             check_form("command_query", catalog, parsed, "psu", manual=True)
-    assert sim.live() == {"CH2"}
+    assert sim.live() == live
     assert {event.kind for event in sim.log} == {"set", "ask", "change"}
     # Those are all, each on its page, and the rest is refused.
-    cited = {"spd3303x": {}, "spd3303xe": {}}
-    index = {e.header: e for e in load_index(CATALOGS / "siglent_spd.index.json")}
+    cited = {profile: {} for profile in profiles}
+    index = {e.header: e for e in load_index(CATALOGS / f"{name}.index.json")}
     for entry in catalog.entries:
         listed = index[entry.header]
         assert (entry.page, entry.group) == (listed.page, listed.group)
         for form in filter(None, (entry.set, entry.query)):
             for profile, texts in form.manual_by_profile.items():
                 cited[profile] |= texts
-    named = {text: f"SPD3303X QS EN_02A p. {page}" for text, page in pages.items()}
-    assert cited == {"spd3303x": named, "spd3303xe": named}
+    named = {text: f"{guide} p. {page}" for text, page in pages.items()}
+    assert cited == dict.fromkeys(profiles, named)
     assert index.keys() == {entry.header for entry in catalog.entries}
-    for text, why in REFUSED.items():
+    for text, why in refused.items():
         with pytest.raises(CommandRefused, match=re.escape(why)):
             parse(catalog, text)

@@ -119,9 +119,20 @@ The ratings come from OWON's product page, since its manuals have none, and from
 |---|---|---|---|---|
 | `SPD3303X`, `SPD3303X-E` | 32 V, 3.2 A | 2.5, 3.3 or 5 V, 3.2 A | `f4ec:1430` or `0483:7540` <!-- untested: spd-usb-ids --> | — |
 
-The ratings come from Siglent's quick start (EN_02A, pp. 12 and 13). **Not supported:** series and parallel, the supply's own timer, and the SPD3303C, SPD1168X, SPD1305X and the RS PRO and Teledyne LeCroy supplies that look the same.
+The ratings come from Siglent's quick start (EN_02A, pp. 12 and 13). **Not supported:** series and parallel, the supply's own timer, and the SPD3303C and the RS PRO and Teledyne LeCroy supplies that look the same.
 
 - **CH3 can't be read.** Beamfind never turns it on. A stop of CH1 and CH2 turns it off too.
+
+### Siglent SPD1305X and SPD1168X (`siglent_spd1000x` driver)
+
+**Not tested yet.** [Its page](guide/siglent-spd1000x.md) says why to look at its light or a meter after a turn-off, and what 4-wire sense asks for. [Bench sheet](bench-sheets/siglent-spd1000x.md). It connects over USB, not by its network port.
+
+| Model | CH1 | USB ID | Bench-checked firmware |
+|---|---|---|---|
+| `SPD1305X` | 30 V, 5 A | `f4ec:1410` <!-- untested: spd1000x-usb-id --> | — |
+| `SPD1168X` | 16 V, 8 A | The same | — |
+
+The ratings come from Siglent's user manual (UM0501X-E03B, p. 16). **Not supported:** the supply's own timer and shutoffs, and Teledyne LeCroy's supplies that look the same.
 
 ## Oscilloscopes
 
