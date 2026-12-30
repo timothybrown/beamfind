@@ -41,7 +41,8 @@ from pathlib import Path
 
 from beamfind.config import Part, UnitConfig
 from beamfind.instruments.base import NOT_REPORTED, IdentitySequence, ToolError
-from beamfind.sim.hp3488a import sim_adapter
+from beamfind.sim.ar488 import SimAr488
+from beamfind.sim.hp3488a import Sim3488A, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.switch.driver import (
     CardOpened,
@@ -52,7 +53,7 @@ from beamfind.switch.driver import (
     SwitchDriver,
     SwitchModelRow,
 )
-from beamfind.transports.open import Vxi11
+from beamfind.transports.open import Ar488, Vxi11, gpib_address, kind_of
 from beamfind.workers import SequenceContext
 
 MUX, RELAYS, VHF = "44470", "44471", "44472"
@@ -115,7 +116,8 @@ class HP3488A(SwitchDriver):
         ),
     )
     vid = None
-    reached_by = (Vxi11(behind_adapter=True),)
+    # untested: ar488-switch
+    reached_by = (Vxi11(behind_adapter=True), Ar488(untried=True))
     identity_sequence = IdentitySequence(question="ID?")
     catalog_file = "hp3488a.json"
     family_label = "HP 3488A"
@@ -141,8 +143,12 @@ class HP3488A(SwitchDriver):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway:
-        assert unit.link is not None and unit.gateway_serial is not None
+    ) -> SimGateway | SimAr488:
+        assert unit.link is not None
+        if kind_of(unit, HP3488A) == "ar488":
+            there = {gpib_address(unit.link): Sim3488A(clock)}
+            return SimAr488(there, unit.gateway_serial)
+        assert unit.gateway_serial is not None
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )

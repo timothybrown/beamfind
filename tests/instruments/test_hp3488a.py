@@ -11,6 +11,7 @@ import pytest
 
 from beamfind import daemon
 from beamfind.config import ConfigError, load_bench
+from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.hp3488a import sim_adapter
 from tests import test_adapter_asks as asks
 from tests.conftest import INTERNAL, FakeClock, sim_assumptions
@@ -28,6 +29,15 @@ address = "192.0.2.10"
 link = "{LINK}"
 gateway_serial = "{SERIAL}"
 wiring_date = 2026-12-28
+"""
+BOARD = f"""
+[units.switch]
+driver = "hp3488a"
+usb_vid = "1a86"
+usb_pid = "7523"
+usb_port = "1-2"
+link = "{LINK}"
+wiring_date = 2026-12-30
 """
 PARTS = """
 [units.switch.parts.meter]
@@ -58,13 +68,17 @@ ASKED = ("VIEW", "ERROR", "CTYPE", "CPAIR", "REV", "ID?", "DISP", "DON")
 
 
 @asynccontextmanager
-async def bench(tmp_path, parts=PARTS, off=False):
-    """The service with the relay switch alone in its bench file, and a client."""
+async def bench(tmp_path, parts=PARTS, off=False, board=False):
+    """The service with the relay switch alone in its bench file, and a client. ``board``
+    puts it behind an AR488."""
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
-    server.devices[LINK].off = off
+    unit = server.devices[LINK]
+    unit.off = off
+    if board:
+        server = SimAr488({3: unit})
     app = daemon.build_app(
-        write_bench(tmp_path, ENTRY + parts),
+        write_bench(tmp_path, (BOARD if board else ENTRY) + parts),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
         sims={"switch": server},
@@ -83,13 +97,13 @@ async def bench(tmp_path, parts=PARTS, off=False):
             await settle(app)
             return result
 
-        unit = server.devices[LINK]
-
         def moves():
             """What was sent that isn't a question."""
             return [c for c in unit.received if not c.startswith(ASKED)]
 
-        yield SimpleNamespace(app=app, unit=unit, clock=clock, call=call, moves=moves)
+        yield SimpleNamespace(
+            app=app, server=server, unit=unit, clock=clock, call=call, moves=moves
+        )
 
 
 @pytest.mark.parametrize(
@@ -227,11 +241,16 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         assert "CRESET 4" not in b.unit.received
 
 
-async def test_status_reads_every_position_again(tmp_path):
-    async with bench(tmp_path, off=True) as b:
+@pytest.mark.parametrize("board", [False, True])
+async def test_status_reads_every_position_again(tmp_path, board):
+    async with bench(tmp_path, off=True, board=board) as b:
         assert (await b.call("status")).is_error
         assert "switched off" in b.app.workers["switch"].state.health_reason
         b.unit.off = False  # and the next call works
+        if board:  # also after one that got no answer, since it's alone there
+            b.unit.says["ID?"] = None
+            assert (await b.call("status")).is_error
+            b.unit.says.clear()
 
         async def positions():
             got = (await b.call("status")).structured_content
@@ -259,6 +278,16 @@ async def test_status_reads_every_position_again(tmp_path):
         why = [p["why"] or "" for p in got["parts"]]
         assert "306 (+6 V), 307 (+18 V)" in why[0] and "slot 1 has no relay" in why[1]
         assert "201 isn't clear" in why[2]
+        if not board:
+            return
+        b.unit.says.clear()
+        b.unit.received.clear()
+        b.server.unplugs = b"CLOSE 205"  # it closed, and the answer to that is lost
+        assert (await b.call("select", part="reset", position="closed")).is_error
+        assert (await b.call("status")).is_error
+        b.server.gone = False
+        at, _ = await positions()
+        assert at["reset"] == "closed" and b.unit.received.count("CLOSE 205") == 1
 
 
 @pytest.mark.parametrize(
@@ -431,4 +460,5 @@ async def test_setup_adds_the_unit_and_then_names_its_parts(tmp_path, monkeypatc
 
 
 def test_the_assumptions_are_for_everybody():
-    assert not [entry for entry in sim_assumptions("hp3488a") if INTERNAL.search(entry)]
+    for simulator in ("hp3488a", "ar488"):  # and of the adapter it can be behind
+        assert not [e for e in sim_assumptions(simulator) if INTERNAL.search(e)]

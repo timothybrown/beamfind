@@ -18,7 +18,7 @@ from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.line import LineTransport
-from beamfind.transports.open import Serial, Usbtmc, Vxi11, kind_of
+from beamfind.transports.open import Ar488, Serial, Usbtmc, Vxi11, kind_of
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
@@ -263,6 +263,7 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
         ((Usbtmc(), Usbtmc()), "two links of one kind"),
         ((Usbtmc(), Vxi11(behind_adapter=True)), "say over_network"),
         ((Usbtmc(), Vxi11()), "say over_network"),
+        ((Usbtmc(), Ar488()), "has outputs, so for now"),
         ((), "a tuple of links"),
         ((Usbtmc(), "serial"), "a tuple of links"),
         (Usbtmc(), "a tuple of links"),  # a comma forgotten

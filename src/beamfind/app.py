@@ -203,15 +203,25 @@ from beamfind.setup_tools import (
     removed_refusal,
     setup_tool_specs,
 )
+from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway, SimOnLink
 from beamfind.stores import make_directories, sync_directory
+from beamfind.transports import ar488
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
-from beamfind.transports.open import OWN_PORT, Serial, Vxi11, kinds_of, link_of
+from beamfind.transports.open import (
+    OWN_PORT,
+    Ar488,
+    Serial,
+    Vxi11,
+    gpib_address,
+    kinds_of,
+    link_of,
+)
 from beamfind.transports.usbtmc import (
     ForeignTransport,
     _without_class_requests,
@@ -282,7 +292,8 @@ class App:
         config: BenchConfig,
         *,
         simulate: bool = False,
-        sims: dict[str, SimDevice | SimLineDevice | SimGateway] | None = None,
+        sims: dict[str, SimDevice | SimLineDevice | SimGateway | SimAr488]
+        | None = None,
         sim_state_dir: Path | None = None,
         sim_kill_after: str | None = None,
         sim_stall_after: str | None = None,
@@ -402,7 +413,7 @@ class App:
         # Each unit's catalog: the instance its worker uses, which direct commands
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
-        self.sims: dict[str, SimDevice | SimLineDevice | SimGateway] = {}
+        self.sims: dict[str, SimDevice | SimLineDevice | SimGateway | SimAr488] = {}
         # Each session's newest stimulus stamp on each unit (``_stamp``),
         # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
         # stamps kept, so that of two at one time the later one wins; and the label
@@ -494,7 +505,7 @@ class App:
         unit: UnitConfig,
         kill_after: str | None,
         stall_after: str | None,
-    ) -> SimDevice | SimLineDevice | SimGateway:
+    ) -> SimDevice | SimLineDevice | SimGateway | SimAr488:
         """The unit's simulated device, built once (it reads a state file that
         exists, but writes nothing until it is used), on the App's clock if its
         builder takes one."""
@@ -2108,7 +2119,7 @@ def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
 
 
 def _sim_opener(
-    sim: SimDevice | SimLineDevice | SimGateway,
+    sim: SimDevice | SimLineDevice | SimGateway | SimAr488,
     cls: type[Driver],
     unit: UnitConfig,
     clock: Callable[[], float],
@@ -2133,7 +2144,14 @@ def _sim_opener(
             sim = SimGateway(at, clock=clock, sleep=sleep)
         return partial(link.to_unit, cls, unit, connect=sim.connect, sleep=sleep, **how)
     how |= {"sleep": sleep, "usb_path": usb_path}
-    if isinstance(link, Serial):
+    if isinstance(link, Ar488):
+        if not isinstance(sim, SimAr488):
+            port = SimOnLink(sim, clock=clock, sleep=sleep)
+            sim = SimAr488({gpib_address(unit.link): port}, unit.gateway_serial)
+
+        def open_port() -> Any:
+            return SimSerialPort(sim, ar488.LINE, clock=clock, sleep=sleep)
+    elif isinstance(link, Serial):
         settings = cls.line_settings_for(unit)
 
         def open_port() -> Any:

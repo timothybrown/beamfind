@@ -3730,8 +3730,10 @@ class InstrumentWorker:
         approved ``bench_identify_network`` that knows it (``ask_again``). One that has
         said who it is since the last restart may just be busy, and is asked again until
         four fields name another, or always if it has outputs, which it's asked about at
-        each call. So is one that didn't take the question, since it was probably off."""
-        if not getattr(self._transport, "asks_behind", False):
+        each call. So is one that didn't take the question, since it was probably off. One
+        that's alone behind its adapter is asked by each call, since that disturbs no other."""
+        shares = not getattr(self._transport, "alone", False)
+        if not (shares and getattr(self._transport, "asks_behind", False)):
             return
         from beamfind.instruments.base import ToolError, fields_in
 

@@ -61,7 +61,7 @@ class EntryKind:
     say it, ``may`` those that a driver of this kind can also take, and ``fixed`` those
     that are changed only by removing the instrument and adding it again."""
 
-    connects_by: Literal["USB", "serial cable", "network"]
+    connects_by: Literal["USB", "serial cable", "network", "AR488"]
     how: str
     needs: tuple[str, ...]
     may: tuple[str, ...]
@@ -103,19 +103,29 @@ ENTRY_KINDS = {
         may=(),
         fixed=("gateway_serial",),
     ),
+    "ar488": EntryKind(
+        "AR488",
+        "through an AR488 on USB",
+        needs=("usb_vid", "usb_pid", "link"),
+        may=("usb_serial", "usb_port", "gateway_serial"),
+        fixed=("usb_serial", "usb_vid", "usb_pid", "link", "gateway_serial"),
+    ),
 }
 
-Kind = Literal["usbtmc", "serial", "network", "adapter"]
+Kind = Literal["usbtmc", "serial", "network", "adapter", "ar488"]
 # What a prompt says can fail between Beamfind and an instrument. Any other link is USB.
 CAN_FAIL = {
     "network": ("the network",),
     "adapter": ("the network", "the GPIB adapter"),
+    "ar488": ("USB", "the GPIB adapter"),
 }
 
 
 def entry_kind(given: Iterable[str]) -> Kind:
     """The kind of link that an entry with these fields is for."""
     names = set(given)
+    if "link" in names and names & {"usb_vid", "usb_pid", "usb_port"}:
+        return "ar488"
     if names & {"link", "gateway_serial"}:
         return "adapter"
     if "address" in names:
@@ -181,6 +191,9 @@ def _gpib_link(link: str) -> str:
 
 
 GpibLink = Annotated[StrictStr, AfterValidator(_gpib_link)]
+# What an AR488 can call: it has one bus, and address 0 itself.
+AR488_LINK = re.compile(r"gpib0,([1-9]|[12]\d|30)")
+AR488_LINK_IS = "behind an AR488, link is gpib0 and an address from 1 to 30"
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]
@@ -332,8 +345,13 @@ class UnitConfig(_Model):
     @property
     def known_as(self) -> str:
         """What a record on disk knows the instrument by: its serial number, or for one
-        behind a network adapter, which has none here, the adapter's and its address."""
-        return self.instrument_serial or f"{self.gateway_serial} {self.link}"
+        behind an adapter, which has none here, the adapter's and its address. An AR488 goes
+        by its board's USB IDs, and its USB serial number or port."""
+        adapter = self.gateway_serial
+        if self.usb_vid is not None:
+            cable = self.usb_serial.strip() or self.usb_port
+            adapter = f"{self.usb_vid}:{self.usb_pid} {cable}"
+        return self.instrument_serial or f"{adapter} {self.link}"
 
     @field_validator("usb_serial", "instrument_serial", mode="before")
     @classmethod
@@ -393,6 +411,17 @@ class BenchConfig(_Model):
             if entries > 1:
                 at = address if link is None else f"{address}, link {link}"
                 raise ValueError(f"two instruments have address {at}")
+        boards: dict[tuple, UnitConfig] = {}
+        for unit in self.units.values():
+            if unit.usb_vid is None:
+                continue
+            cable = unit.usb_vid, unit.usb_pid, unit.usb_serial.strip(), unit.usb_port
+            other = boards.setdefault(cable, unit)
+            if other is not unit and (other.link or unit.link):
+                raise ValueError(
+                    f"{other.name} and {unit.name} are on one AR488, which can have one"
+                    " instrument for now"
+                )
         return self
 
 

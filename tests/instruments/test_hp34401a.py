@@ -40,7 +40,19 @@ on_a_line.entry = {
     "instrument_serial": "0",
     "unconfirmed": True,
 }
-LINKS = pytest.mark.parametrize("make_sim", [Sim34401A, on_a_line])
+
+
+def on_an_ar488(*, clock):
+    return Sim34401A(clock)
+
+
+on_an_ar488.entry = {
+    "usb_vid": "2341",
+    "usb_pid": "0043",
+    "usb_serial": "A1B2C3D4",
+    "link": "gpib0,22",
+}
+LINKS = pytest.mark.parametrize("make_sim", [Sim34401A, on_a_line, on_an_ar488])
 REMOTE, BACK = "SYSTem:REMote", "SYSTem:LOCal"
 
 
@@ -69,10 +81,15 @@ async def test_conformance(check, make_sim, tmp_path):
 
 @pytest.mark.parametrize("header", ["READ", "FUNC", "SYST:VERS", "TRIG:DEL"])
 @pytest.mark.parametrize("unread", ["whole", "alone", "stray", "gone"])
-async def test_an_old_reply_is_never_taken_for_a_new_one(tmp_path, unread, header):
+@pytest.mark.parametrize("make_sim", [Sim34401A, on_an_ar488])
+async def test_an_old_reply_is_never_taken_for_a_new_one(
+    tmp_path, make_sim, unread, header
+):
     """A reply that came too late waits in the meter for the next question."""
-    async with rig_for(tmp_path) as rig:
+    async with rig_for(tmp_path, make_sim) as rig:
         sim = rig.sim
+        if make_sim is on_an_ar488:
+            rig.server.restarts = False  # so nothing is cleared as it's opened again
         sim.unread, sim.running, sim.signal["VOLT:DC"] = unread, False, 5.0
         # Another program's, from before the first call on the connection.
         sim.hear(b"TRIG:DEL?\n", True)

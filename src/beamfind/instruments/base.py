@@ -64,6 +64,8 @@ from beamfind.bridge import is_turn_off
 from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
+    AR488_LINK,
+    AR488_LINK_IS,
     BAUD_RATES,
     CAN_FAIL,
     ENTRY_KINDS,
@@ -93,6 +95,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.open import (
+    Ar488,
     Link,
     Serial,
     Usbtmc,
@@ -472,9 +475,9 @@ class IdentitySequence:
 def sequence_over(
     sequence: IdentitySequence | None, kind: Kind
 ) -> IdentitySequence | None:
-    """What goes out over this kind of link. Over a network that's the question, once,
-    whatever ``sequence`` has for a driver's other links."""
-    if sequence is None or kind not in ("network", "adapter"):
+    """What goes out over this kind of link. Over a network or through an AR488 that's the
+    question, once, whatever ``sequence`` has for a driver's other links."""
+    if sequence is None or kind not in ("network", "adapter", "ar488"):
         return sequence
     return IdentitySequence(question=sequence.question)
 
@@ -892,7 +895,7 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, ``Vxi11()``. Each has the
+      a network port of its own, ``Vxi11()``, or behind an AR488 ``Ar488()``. Each has the
       family's own transport if its wire isn't the plain one. With several, the fields of
       the entry in the bench file pick one. It opens the instrument for the worker, setup
       and the simulator alike.
@@ -1596,7 +1599,7 @@ class Driver:
         if self.first_listen is not None:  # it can't be asked itself
             return _behind_adapter(self, reply)
         expected = self.unit.instrument_serial
-        behind_adapter = self.unit.gateway_serial is not None  # which has been checked
+        behind_adapter = self.unit.link is not None  # which has been checked
 
         def serial_problem(serial: str) -> str | None:
             if behind_adapter or serial == expected:
@@ -1606,7 +1609,7 @@ class Driver:
         identity = _identity_in(
             self, reply, self.unit.name, serial_problem, self.row_problem
         )
-        networked = self.unit.address is not None  # where anybody could answer
+        networked = self.unit.address or self.unit.link  # where anybody could answer
         if networked and shown_name(identity.firmware) != identity.firmware:
             raise ToolError(
                 f"{self.unit.name}'s {self.identity_question()} gives a firmware that"
@@ -2128,7 +2131,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     if len(set(kinds)) != len(kinds):
         raise TypeError(f"{name}.reached_by has two links of one kind: {kinds}")
     for link in cls.reached_by:
-        if isinstance(link, Vxi11):
+        if isinstance(link, Vxi11 | Ar488):
             continue
         by_usb = isinstance(link, Usbtmc)
         if issubclass(link.transport, UsbtmcTransport) is not by_usb:
@@ -2146,7 +2149,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 f" can't keep class requests from {link.transport.__name__}"
             )
     by_usb = "usbtmc" in kinds  # too, so its USB IDs are its own
-    if {"network", "adapter"} & {*kinds}:
+    if {"network", "adapter", "ar488"} & {*kinds}:
         _check_network_links(cls, name, kinds)
         if not by_usb and "serial" not in kinds:
             return
@@ -2210,6 +2213,11 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     else:
         sequence = declared_sequence(cls)
         asked = sequence is not None and sequence == sequence_over(sequence, "network")
+    if "ar488" in kinds and (cls.output_bearing or cls.limits_model is not None):
+        raise TypeError(
+            f"{name} has outputs, so for now it can't be behind an AR488: a stop would wait"
+            " until a read is over, and a message that broke off could spoil it"
+        )
     if not asked and kinds != ("adapter",):
         raise TypeError(
             f"{name} is {where}, so it must declare identity_sequence ="
@@ -2279,13 +2287,11 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         )
     if sequence.remote is not None and not sequence.again_if_silent:
         problems.append("give remote only with again_if_silent")
-    if sequence.question != IDENTITY and kinds_of(cls) not in (
-        ("adapter",),
-        ("serial",),
-    ):
+    behind = {*kinds_of(cls)} <= {"adapter", "ar488"}
+    if sequence.question != IDENTITY and not behind and kinds_of(cls) != ("serial",):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
-            " network adapter or on a serial line may have another question"
+            " network adapter or an AR488, or on a serial line, may have another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
@@ -2359,8 +2365,10 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         picked = kind_of(unit, cls)
     except ConfigError as error:
         raise ConfigError(f"{where}: {error}") from None
-    if picked in ("network", "adapter"):
+    if picked in ("network", "adapter", "ar488"):
         _check_network_unit(cls, unit, where, ENTRY_KINDS[picked])
+        if picked == "ar488":
+            _check_board(unit, where)
     elif cls.allow_usb_port and picked == "serial":
         if unit.usb_port is None and not unit.usb_serial.strip():
             if "usb_serial" in unit.model_fields_set:
@@ -2445,6 +2453,16 @@ def _check_network_unit(
         given.append("current_jack")
     if given := sorted({*given}):
         raise ConfigError(f"{how}, so the bench file can't give {', '.join(given)}")
+
+
+def _check_board(unit: UnitConfig, where: str) -> None:
+    """An AR488's entry names its board in one way, and an address that it can call."""
+    if bool(unit.usb_serial.strip()) == bool(unit.usb_port):
+        raise ConfigError(
+            f"{where}: give either a non-blank usb_serial or usb_port for the AR488"
+        )
+    if not AR488_LINK.fullmatch(unit.link or ""):
+        raise ConfigError(f"{where}: {AR488_LINK_IS}, not {unit.link!r}")
 
 
 # The equipment classes (``equipment_class``), such as DigitalScope.

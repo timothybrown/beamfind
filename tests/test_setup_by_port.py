@@ -91,6 +91,16 @@ def twice(table: str, name: str, old: str, new: str) -> str:
     return table + table.replace(f"units.{name}", "units.spare").replace(old, new)
 
 
+BOARD = """
+[units.meter]
+driver = "hp3488a"
+usb_vid = "2341"
+usb_pid = "0043"
+usb_serial = "A1"
+link = "gpib0,9"
+wiring_date = 2026-12-30
+"""
+ON_BOARD = BOARD.replace("units.meter", "units.spare")
 HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
 
 
@@ -105,6 +115,14 @@ HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
         (['usb_serial = " "'], "give a non-blank usb_serial or usb_port"),
         (['usb_serial = "1234567"', BY_PORT], "never both"),
         (['usb_serial = ""', BY_PORT], "never both"),
+        # An AR488's board, which any driver behind it can find by its port.
+        (BOARD.replace('usb_serial = "A1"\n', ""), "either a non-blank usb_serial or"),
+        (
+            BOARD.replace('"A1"\n', '"A1"\nusb_port = "1-2"\n'),
+            "give either a non-blank",
+        ),
+        (BOARD.replace("gpib0,9", "gpib0,0"), "an address from 1 to 30, not 'gpib0,0'"),
+        (BOARD + ON_BOARD.replace("0,9", "0,8"), "are on one AR488"),
     ],
 )
 def test_a_driver_that_takes_a_port_needs_one_identifier(tmp_path, lines, says):

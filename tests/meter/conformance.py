@@ -114,9 +114,11 @@ from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.types import ReadArgs, StatusArgs
+from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.transports import ar488
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.open import kind_of, kinds_of, link_of
 from beamfind.transports.usbtmc import UsbtmcTransport
@@ -192,10 +194,11 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
-    if kind == "adapter":
+    if kind in ("adapter", "ar488"):
         own = ("name", "driver", "limits", "wiring", *overrides)
         fields = {k: v for k, v in fields.items() if k in own}
         place = {"address": "192.0.2.10", "link": "gpib0,22", "gateway_serial": SERIAL}
+        place = {} if kind == "ar488" else place  # which ``overrides`` have
         # Not from the tests' own bench file, whose supply has a USB serial number.
         fields |= {"wiring_date": "2026-12-26", "unconfirmed": True}
         return UnitConfig(**fields, **place)
@@ -222,7 +225,8 @@ class MeterRig:
         self.settings = family.line_settings_for(self.unit) if by_line else None
         # A serial line with a prompt, which is what the meter check knows.
         self.serial = self.settings is not None and bool(self.settings.framing.prompts)
-        self.network = kind == "adapter"
+        self.network = kind in ("adapter", "ar488")
+        self.server: Any = None
         self.sim = make_sim(
             clock=self.clock.monotonic,
             **({} if self.network else {"serial": self.unit.instrument_serial}),
@@ -260,6 +264,17 @@ class MeterRig:
         self.hold = "taken_back"
         return []
 
+    def _behind_ar488(self) -> Transport:
+        """One board for all of the rig's time, which goes on after each opening."""
+        board = self.server = self.server or SimAr488({22: self.sim})
+        time = {"clock": self.clock.monotonic, "sleep": self.clock.sleep}
+        return link_of(self.family, self.unit).over(
+            self.family,
+            self.unit,
+            lambda: SimSerialPort(board, ar488.LINE, **time),
+            **time,
+        )
+
     def _behind_adapter(self) -> Vxi11Transport:
         says = f"ACME,GPIB adapter,{self.unit.gateway_serial},1.0\n".encode()
         clock, sleep = self.clock.monotonic, self.clock.sleep
@@ -276,6 +291,8 @@ class MeterRig:
     def open_transport(self) -> Transport:
         """As the family's own ``open_transport`` builds it: at the unit's line
         settings, with the family's stream test. On USBTMC it's a plain one."""
+        if kind_of(self.unit, self.family) == "ar488":
+            return self._behind_ar488()
         if self.network:
             return self._behind_adapter()
         if self.settings is None:

@@ -13,8 +13,11 @@ A link is ``untried`` while nobody has used the driver over it (``link_untried``
 with one leaves that out: whoever confirms the model confirms the link.
 """
 
+import fcntl
+import termios
 import time
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -27,7 +30,8 @@ from beamfind.config import (
     UnitConfig,
     entry_kind,
 )
-from beamfind.transports import discovery
+from beamfind.transports import ar488, discovery
+from beamfind.transports.ar488 import Ar488Transport
 from beamfind.transports.base import Transport, TransportError, checked_open
 from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
 from beamfind.transports.serial import LineSettings, SerialTransport, open_serial_port
@@ -100,6 +104,22 @@ class Usbtmc:
         return self._suited(self.transport(open_port, cls.stb_mode, **how))
 
 
+def _cable(unit: UnitConfig, called: str) -> DeviceNode:
+    """The entry's cable, looked up on every open: one plugged in again gets a new node."""
+    assert unit.usb_vid is not None and unit.usb_pid is not None
+    node = discovery.find_serial(
+        unit.usb_vid, unit.usb_pid, unit.usb_serial, usb_port=unit.usb_port
+    )
+    if node is None:
+        which = f"with serial {unit.usb_serial!r} is plugged in"
+        if unit.usb_port is not None:
+            which = f"is plugged in at USB port {unit.usb_port}"
+        gone = TransportError(f"no {called} {unit.usb_vid}:{unit.usb_pid} {which}")
+        gone.nobody = True
+        raise gone
+    return node
+
+
 @dataclass(frozen=True)
 class Serial:
     """A USB-serial cable, by its USB IDs and its serial number or port. ``called`` is what
@@ -111,20 +131,7 @@ class Serial:
     kind: ClassVar[Literal["serial"]] = "serial"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
-        """Looked up on every open: one plugged in again gets a new node."""
-        assert unit.usb_vid is not None and unit.usb_pid is not None
-        node = discovery.find_serial(
-            unit.usb_vid, unit.usb_pid, unit.usb_serial, usb_port=unit.usb_port
-        )
-        if node is None:
-            which = f"with serial {unit.usb_serial!r} is plugged in"
-            if unit.usb_port is not None:
-                which = f"is plugged in at USB port {unit.usb_port}"
-            missing = f"no {self.called} {unit.usb_vid}:{unit.usb_pid} {which}"
-            gone = TransportError(missing)
-            gone.nobody = True
-            raise gone
-        return self._at(node, cls.line_settings_for(unit), None)
+        return self._at(_cable(unit, self.called), cls.line_settings_for(unit), None)
 
     def to_node(
         self,
@@ -201,7 +208,72 @@ class Vxi11:
         )
 
 
-Link = Usbtmc | Serial | Vxi11
+@dataclass(frozen=True)
+class Ar488:
+    """An AR488 on USB, by its board's USB IDs and its USB serial number or port, with one
+    instrument behind it, at the address in the entry's ``link``. Its line settings are always
+    the same. For an instrument that says who it is and has no outputs."""
+
+    untried: bool = False
+    kind: ClassVar[Literal["ar488"]] = "ar488"
+
+    def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
+        assert unit.link is not None
+        node, number = _cable(unit, "AR488"), unit.gateway_serial
+        return self.at(node, unit.link, None, number)
+
+    def at(
+        self,
+        node: DeviceNode,
+        link: str,
+        check: Callable[[], None] | None,
+        serial: str | None = None,
+    ) -> Transport:
+        """The transport to the instrument at ``link`` behind the board at ``node``, unopened
+        (``Driver.transport_to``)."""
+
+        def open_port() -> Any:
+            port: Any = open_serial_port(node, ar488.LINE)
+            # Another program's line would be a command, or an answer for this one. The
+            # port can keep that after it's closed, and would then refuse this one too.
+            fcntl.ioctl(port.fileno(), termios.TIOCEXCL)
+            close = port.close
+
+            def give_up() -> None:
+                with suppress(OSError):  # it may be unplugged
+                    fcntl.ioctl(port.fileno(), termios.TIOCNXCL)
+                close()
+
+            port.close = give_up
+            return port
+
+        return Ar488Transport(
+            checked_open(open_port, check),
+            gpib_address(link),
+            serial=serial,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            node=str(node.path),
+            usb_path=node.usb_path,
+        )
+
+    def over(
+        self,
+        cls: type[Driver],
+        unit: UnitConfig,
+        open_port: Callable[[], Any],
+        **how: Any,
+    ) -> Transport:
+        assert unit.link is not None
+        address = gpib_address(unit.link)
+        return Ar488Transport(open_port, address, serial=unit.gateway_serial, **how)
+
+
+def gpib_address(link: str) -> int:
+    return int(link.partition(",")[2])
+
+
+Link = Usbtmc | Serial | Vxi11 | Ar488
 
 
 def link_by(cls: type[Driver], kind: Kind) -> Link | None:

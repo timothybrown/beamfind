@@ -33,6 +33,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [meter-keithley.md](meter-keithley.md) | Keithley 197, 197A, 175, 175A, 195 and 195A, behind a network adapter | 15 min | 30 min | Clip leads, a 1.5 V cell, a 9 V battery, a 1 kΩ resistor |
 | [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [hp3488a.md](hp3488a.md) | HP 3488A relay switch with a 44470A, 44471A or 44472A, behind a network adapter | 20 min | 35 min | A meter with ohms, clip leads, a 1.5 V cell, a 1 kΩ resistor |
+| [ar488.md](ar488.md) | An HP 3488A behind an AR488, the GPIB adapter built from an Arduino | 15 min | 25 min | Nothing |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [siglent-sdg.md](siglent-sdg.md) | Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X generators | 15 min | 60 min | A scope, two BNC cables |
 | [rigol-dg1000z.md](rigol-dg1000z.md) | Rigol DG1022Z, DG1032Z and DG1062Z generators | 15 min | 95 min | A scope, two BNC cables; for step 18 a signal of 3.3 to 5 V, if you have one |
