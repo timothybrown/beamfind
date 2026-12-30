@@ -147,7 +147,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 
 | Instrument | What to connect, and to look at first |
 |---|---|
-| **Anything on GPIB** | An adapter that speaks VXI-11 and answers `*IDN?` itself. We've tried only our own, so we can't name one to buy. Tell Claude its IPv4 address, such as `192.0.2.10`, and the GPIB address set on the instrument. The scan shows nothing of it. [More](bench-file.md#an-instrument-behind-a-network-adapter) |
+| **Anything on GPIB** | An adapter that speaks VXI-11 and answers `*IDN?` itself. We've tried only our own, so we can't name one to buy. Tell Claude its IPv4 address, such as `192.0.2.10`, and the GPIB address set on the instrument. The scan shows nothing of it. [More](bench-file.md#an-instrument-behind-a-network-adapter). An HP 3488A or 34401A can be behind [an AR488](bench-file.md#an-instrument-behind-an-ar488) on USB, which nobody has tried yet <!-- untested: ar488-switch --> |
 | **Anything on its own network port** | Tell Claude its IPv4 address, from its network menu. [More](bench-file.md#an-instrument-on-its-own-network-port) |
 | Rigol DS1000Z, DHO800 and DHO900, Siglent SDS800X HD, 1000X HD, 2000X HD, 2000X Plus and SDS1000X-E | USB, or for all but the DS1000Z its network port. An SDS1202X-E has only that. Whether a recording is new is a best guess on these, and each result says so. The generator in some of them isn't switched off by Beamfind. Their pages: [DS1000Z](rigol-ds1000z.md), [DHO](rigol-dho800.md), [Siglent](siglent-sds800x-hd.md), [SDS1000X-E](siglent-sds1000x-e.md) |
 | Tektronix AFG2021, AFG3021B | Trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them |
