@@ -679,6 +679,9 @@ class Catalog(_Model):
     notes: Annotated[Reason, Field(max_length=CATALOG_NOTES_LIMIT)] | None = None
     # The manual that the page of a text listed without one is in, such as "DP800 PG".
     guide: Reason | None = None
+    # Whether a wire may be in the short form too, for an instrument on which only that has
+    # been seen to work.
+    short_wires: bool = False
     entries: list[Entry]
 
     _by_id: dict[str, Entry] = PrivateAttr(default_factory=dict)
@@ -750,8 +753,9 @@ class Catalog(_Model):
         return self
 
     def _check_parses_back(self, entry: Entry, kind: str, form: Form) -> None:
-        """The wire spells its own pattern in long form, and a form that can be sent
-        matches no other entry, so parsing its wire finds this entry and form.
+        """The wire spells its own pattern in long form, or in either with ``short_wires``,
+        and a form that can be sent matches no other entry, so parsing its wire finds this
+        entry and form.
 
         The wire may be in any case, such as Tek's capitals for the short form
         (``HORizontal:RECOrdlength?``): it is sent as written, and its upper case is
@@ -764,10 +768,12 @@ class Catalog(_Model):
                 header = header.upper()
             header = header.removesuffix(form.glued)
             header = header.removeprefix(":").removesuffix("?")
-            if match_header(entry.pattern, header, long_only=True) != filled:
+            long_only = not self.short_wires
+            if match_header(entry.pattern, header, long_only) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
-                    f" {entry.pattern} in long form (in any case)"
+                    f" {entry.pattern} in {'long' if long_only else 'either'} form (in any"
+                    " case)"
                 )
             if entry.refused is not None or form.refused is not None:
                 continue

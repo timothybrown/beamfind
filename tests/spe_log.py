@@ -8,22 +8,22 @@ from korad_log import STEPS, KoradLog
 
 _FIXED = {
     "*IDN?": "*IDN?",
-    "OUTPut?": ":OUTPut? CH1",
-    "OUTPut ON": ":OUTPut CH1,ON",
-    "OUTPut OFF": ":OUTPut CH1,OFF",
-    "VOLTage?": ":SOURce1:VOLTage?",
-    "CURRent?": ":SOURce1:CURRent?",
-    "VOLTage:LIMit?": ":OUTPut:OVP:VALue? CH1",
-    "CURRent:LIMit?": ":OUTPut:OCP:VALue? CH1",
+    "OUTP?": ":OUTPut? CH1",
+    "OUTP ON": ":OUTPut CH1,ON",
+    "OUTP OFF": ":OUTPut CH1,OFF",
+    "VOLT?": ":SOURce1:VOLTage?",
+    "CURR?": ":SOURce1:CURRent?",
+    "VOLT:LIM?": ":OUTPut:OVP:VALue? CH1",
+    "CURR:LIM?": ":OUTPut:OCP:VALue? CH1",
 }
 # One answer has what it measures and its trips. The supply's own state says those.
 _FIXED |= dict.fromkeys(
-    ("MEASure:ALL:INFO?", "MEASure:VOLTage?", "MEASure:CURRent?"), ":MEASure:ALL? CH1"
+    ("MEAS:ALL:INFO?", "MEAS:VOLT?", "MEAS:CURR?"), ":MEASure:ALL? CH1"
 )
-_SETS = {"VOLTage": ":SOURce1:VOLTage ", "CURRent": ":SOURce1:CURRent "}
+_SETS = {"VOLT": ":SOURce1:VOLTage ", "CURR": ":SOURce1:CURRent "}
 _SETS |= {
-    "VOLTage:LIMit": ":OUTPut:OVP:VALue CH1,",
-    "CURRent:LIMit": ":OUTPut:OCP:VALue CH1,",
+    "VOLT:LIM": ":OUTPut:OVP:VALue CH1,",
+    "CURR:LIM": ":OUTPut:OCP:VALue CH1,",
 }
 
 
@@ -35,7 +35,7 @@ def in_its_words(sent: str) -> str:
 
 def answer_in_its_words(sent: str, answer: bytes) -> str:
     text = answer.decode("latin-1").strip()
-    if sent == "OUTPut?":
+    if sent == "OUTP?":
         return {"1": "ON", "0": "OFF"}.get(text, text)
     if sent == "*IDN?" and text.startswith(("OWON,", "KIPRIM,")):
         return f"RIGOL TECHNOLOGIES,{text.partition(',')[2]}"

@@ -3,6 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "OWON PM",
+  "short_wires": true,
   "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. The commands are from OWON's Single Channel DC Power Supply Programming Manual, and none has been tried here.",
   "entries": [
     {
@@ -42,14 +43,14 @@
       "description": "The volts at the terminals. An owner saw them renewed about every 0.3 s.",
       "pattern": "MEASure:VOLTage",
       "query": {
-        "wire": "MEASure:VOLTage?",
+        "wire": "MEAS:VOLT?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "MEASure:VOLTage?"
+            "MEAS:VOLT?"
           ]
         }
       }
@@ -62,14 +63,14 @@
       "description": "The amps that it gives.",
       "pattern": "MEASure:CURRent",
       "query": {
-        "wire": "MEASure:CURRent?",
+        "wire": "MEAS:CURR?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "MEASure:CURRent?"
+            "MEAS:CURR?"
           ]
         }
       }
@@ -82,14 +83,14 @@
       "description": "The watts that it gives.",
       "pattern": "MEASure:POWer",
       "query": {
-        "wire": "MEASure:POWer?",
+        "wire": "MEAS:POW?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "MEASure:POWer?"
+            "MEAS:POW?"
           ]
         }
       }
@@ -102,14 +103,14 @@
       "description": "Volts, amps and watts in one answer. Owners' supplies left the watts out.",
       "pattern": "MEASure[:SCALar]:ALL[:DC]",
       "query": {
-        "wire": "MEASure:ALL?",
+        "wire": "MEAS:ALL?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "MEASure:ALL?"
+            "MEAS:ALL?"
           ]
         }
       }
@@ -122,14 +123,14 @@
       "description": "Volts, amps and watts, then whether it has shut itself off by too many volts, too many amps or too much heat, then its state: 0 for standby, 1 for constant voltage, 2 for constant current and 3 for a failure (p. 7).",
       "pattern": "MEASure[:SCALar]:ALL[:DC]:INFO",
       "query": {
-        "wire": "MEASure:ALL:INFO?",
+        "wire": "MEAS:ALL:INFO?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 128,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "MEASure:ALL:INFO?"
+            "MEAS:ALL:INFO?"
           ]
         }
       }
@@ -142,7 +143,7 @@
       "description": "Turns the output on or off, and tells which it is. By the manual the answer is 1 or 0. Owners' supplies said ON or OFF.",
       "pattern": "OUTPut",
       "set": {
-        "wire": "OUTPut",
+        "wire": "OUTP",
         "effect": "ENERGIZE",
         "args": [
           {
@@ -153,19 +154,19 @@
         "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
         "manual_by_profile": {
           "spe": [
-            "OUTPut"
+            "OUTP"
           ]
         }
       },
       "query": {
-        "wire": "OUTPut?",
+        "wire": "OUTP?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "OUTPut?"
+            "OUTP?"
           ]
         }
       }
@@ -178,7 +179,7 @@
       "description": "The current limit in amps. No model here is rated above 10 A.",
       "pattern": "CURRent",
       "set": {
-        "wire": "CURRent",
+        "wire": "CURR",
         "effect": "CONFIGURE",
         "args": [
           {
@@ -193,19 +194,19 @@
         "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
         "manual_by_profile": {
           "spe": [
-            "CURRent"
+            "CURR"
           ]
         }
       },
       "query": {
-        "wire": "CURRent?",
+        "wire": "CURR?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "CURRent?"
+            "CURR?"
           ]
         }
       }
@@ -218,7 +219,7 @@
       "description": "The level of the over-current shutoff in amps. It's always on. Two owners report that writing it while current flows can trip it.",
       "pattern": "CURRent:LIMit",
       "set": {
-        "wire": "CURRent:LIMit",
+        "wire": "CURR:LIM",
         "effect": "ENERGIZE",
         "args": [
           {
@@ -233,19 +234,19 @@
         "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "spe": [
-            "CURRent:LIMit"
+            "CURR:LIM"
           ]
         }
       },
       "query": {
-        "wire": "CURRent:LIMit?",
+        "wire": "CURR:LIM?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "CURRent:LIMit?"
+            "CURR:LIM?"
           ]
         }
       }
@@ -258,7 +259,7 @@
       "description": "The voltage setpoint in volts. No model here is rated above 60 V.",
       "pattern": "VOLTage",
       "set": {
-        "wire": "VOLTage",
+        "wire": "VOLT",
         "effect": "CONFIGURE",
         "args": [
           {
@@ -273,19 +274,19 @@
         "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
         "manual_by_profile": {
           "spe": [
-            "VOLTage"
+            "VOLT"
           ]
         }
       },
       "query": {
-        "wire": "VOLTage?",
+        "wire": "VOLT?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "VOLTage?"
+            "VOLT?"
           ]
         }
       }
@@ -298,7 +299,7 @@
       "description": "The level of the over-voltage shutoff in volts. It's always on.",
       "pattern": "VOLTage:LIMit",
       "set": {
-        "wire": "VOLTage:LIMit",
+        "wire": "VOLT:LIM",
         "effect": "ENERGIZE",
         "args": [
           {
@@ -313,19 +314,19 @@
         "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "spe": [
-            "VOLTage:LIMit"
+            "VOLT:LIM"
           ]
         }
       },
       "query": {
-        "wire": "VOLTage:LIMit?",
+        "wire": "VOLT:LIM?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 64,
         "deadline_s": 1.0,
         "manual_by_profile": {
           "spe": [
-            "VOLTage:LIMit?"
+            "VOLT:LIM?"
           ]
         }
       }

@@ -42,7 +42,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 **1. Look at the panel first.** **Ask:** "Does the display show List at the top?" If so, hold **Memory** for 3 seconds until it's gone. "Did the output come on by itself when you switched the supply on?" If so, hold **On/Off** for 3 seconds, switch the supply off and on, and look again.
 
 **2. Read everything.** `bench_status()`, then `psu_status(full=true)`, then `psu_preview_output_on(channels=["CH1"])`.
-- **Expect:** the model and firmware, and CH1 `off`. **Write down** from the log the replies to `OUTPut?`, `MEASure:ALL:INFO?`, `VOLTage:LIMit?` and `CURRent:LIMit?`. <!-- untested: spe-answers -->
+- **Expect:** the model and firmware, and CH1 `off`. **Write down** from the log the replies to `OUTP?`, `MEAS:ALL:INFO?`, `VOLT:LIM?` and `CURR:LIM?`. <!-- untested: spe-answers -->
 - **Ask:** "Is the On/Off key dark? What does the meter show?" **Write down** the volts, the amps, OVP and OCP on the display, to put back at the end.
 - **If not:** if CH1 is on, **Stop**.
 
@@ -60,7 +60,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 **5. A trip. Prompt.** Turn it on as in step 4. Then the person presses **OVP** and turns its level down to 2 V, which is below what the output gives.
 - **Expect:** it cuts the output. **Ask:** "What does the display say? Is the key still lit? What does the meter show?"
-- `psu_status()`. **Expect:** it names the over-voltage shutoff. **Write down** the replies to `OUTPut?` and `MEASure:ALL:INFO?`. <!-- untested: spe-trip-state -->
+- `psu_status()`. **Expect:** it names the over-voltage shutoff. **Write down** the replies to `OUTP?` and `MEAS:ALL:INFO?`. <!-- untested: spe-trip-state -->
 - `psu_output_off()`, then `psu_status()`. **Write down** both replies again. **Does it still show the trip? That decides whether each trip costs a power cycle, so it's one of the most useful things here.**
 - The person sets OVP back to what step 2 wrote down. `psu_preview_output_on(channels=["CH1"])`. **Expect:** arguments, or a refusal that says that it tripped. Turn nothing on.
 - **If it's refused,** that's an answer too. Do step 11 now, since the power button can leave an error in the log. Then the person switches the supply off and on at its power button and waits 5 seconds. The preview once more. **Expect:** arguments. What the later steps show goes to the issue as a comment.

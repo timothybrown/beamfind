@@ -4,22 +4,22 @@
 
 ## spe-off-witness
 
-- **What we do:** An output is off only if `OUTPut?` says so twice and it measures less than 0.5 V and 0.02 A in between. That's asked again while the volts still fall, up to 3 s. A battery on it keeps it from ever reading off. The prompt and each turn-off say that nobody has compared its "off" with a meter.
+- **What we do:** An output is off only if `OUTP?` says so twice and it measures less than 0.5 V and 0.02 A in between. That's asked again while the volts still fall, up to 3 s. A battery on it keeps it from ever reading off. The prompt and each turn-off say that nobody has compared its "off" with a meter.
 - **What isn't known:** Whether "off" is off at the terminals, and what it measures while something else holds them up.
 - **What settles it:** The sheet, steps 4 and 8.
 - **If it turns out fine:** Take out `OFF_CAVEAT` and the first half of `unsure`. The three answers stay.
 
 ## spe-answers
 
-- **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip. The same goes for one that takes only the short form of that question. A setting or a shutoff's level counts only with three decimals, as an SPE6103 and one of Kiprim's twins gave them.
-- **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms. On a Kiprim DC310S with V3.3.0 `MEAS:ALL:INFO?` was answered. We've seen that answer only with the output off, and none to its long form. Another model could say `5.00`, and then every turn-on is refused.
+- **What we do:** Every command goes out in its short form, as owners' programs sent it to an SPE6053, an SPE6103 and Kiprim's twins. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEAS:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip. A setting or a shutoff's level counts only with three decimals, as an SPE6103 and one of Kiprim's twins gave them.
+- **What isn't known:** Which of these a real one says on which firmware. We haven't seen an SPE6103 asked for `MEAS:ALL:INFO?`, and a DC310S's answer only with the output off. Another model could say `5.00`, and then every turn-on is refused.
 - **What settles it:** The sheet, step 2.
 - **If it turns out fine:** Keep the forms that were seen, and take the way around `ERR` out if every model knows the question. If one gives two decimals, take those as well in `_HELD`.
 
 ## spe-trip-state
 
 - **What we do:** After a trip its switch may still read on, which counts as on. A turn-on is refused for as long as the supply shows a trip. If an OFF doesn't take that away, we send the person to its power button.
-- **What isn't known:** What `OUTPut?` says after a trip, and what takes the sign away. If only an "on" does, the power button is needed after each trip.
+- **What isn't known:** What `OUTP?` says after a trip, and what takes the sign away. If only an "on" does, the power button is needed after each trip.
 - **What settles it:** The sheet, step 5.
 - **If it turns out fine:** If an OFF takes it away, take the power button out of `no_clear`. If only an "on" does, let a new turn-on clear it, as on the Rigol. Set `trip_reads_on` by what it said.
 

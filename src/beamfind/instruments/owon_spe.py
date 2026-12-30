@@ -3,7 +3,8 @@ serial line.
 
 Nobody on the project owns one. The commands are from OWON's Single Channel DC Power Supply
 Programming Manual (PM), and what holds at the panel from its SPE Series user manual V1.0.6
-(UM). How a real one behaves is what owners have reported.
+(UM). They go out in their short form, which is what owners have shown on real ones. How those
+behave is what owners have reported.
 
 **The DC310S is an SPE3103 under Kiprim's name.** Kiprim's own manual (KM) shows the same
 panel (pp. 8 to 12) and no commands. Two owners found that OWON's work on it, and it answers
@@ -256,7 +257,7 @@ class OwonSPE(SeparateSwitchSupply):
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """An OFF always passes, and an ON or a shutoff's level only for an approved
         turn-on."""
-        off = form.wire == "OUTPut" and args.get("state") is False
+        off = form.wire == "OUTP" and args.get("state") is False
         if form.effect is Effect.ENERGIZE and not (off or self.energizing):
             raise ToolError(f"Only {self.unit.name}_output_on sends {form.wire}.")
 

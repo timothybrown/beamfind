@@ -27,12 +27,12 @@ def any_supply(rnd):
 
 class Player(korad_play.Player):
     behind = (
-        "OUTPut?",
-        "MEASure:ALL:INFO?",
-        "CURRent?",
-        "CURRent:LIMit?",
-        "OUTPut ON",
-        "VOLTage?",
+        "OUTP?",
+        "MEAS:ALL:INFO?",
+        "CURR?",
+        "CURR:LIM?",
+        "OUTP ON",
+        "VOLT?",
     )
     places = ("at once", "pause")
 

@@ -405,7 +405,7 @@ class FormHit(BaseModel):
     kind: Literal["set", "query"]
     wire: str = Field(
         description=(
-            "What is sent, before its arguments: the canonical long form ({x} is an"
+            "What is sent, before its arguments: the catalog's own spelling ({x} is an"
             " infix's number)"
         )
     )
@@ -519,7 +519,7 @@ class SearchResult(ToolResult):
 class QueryResult(ToolResult):
     unit: str
     command: str = Field(description="The command as given")
-    sent: str = Field(description="What was sent: the catalog's own long form")
+    sent: str = Field(description="What was sent: the catalog's own spelling")
     reply: str
     errors: list[str] = Field(description="The instrument's errors after the command")
 
@@ -527,7 +527,7 @@ class QueryResult(ToolResult):
 class SetResult(ToolResult):
     unit: str
     command: str = Field(description="The command as given")
-    sent: str = Field(description="What was sent: the catalog's own long form")
+    sent: str = Field(description="What was sent: the catalog's own spelling")
     reply: str | None = Field(description="null: a set form has no reply")
     errors: list[str] = Field(description="The instrument's errors after the command")
     before: dict[str, Any] | None = Field(

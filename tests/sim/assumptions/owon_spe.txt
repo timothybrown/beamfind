@@ -11,8 +11,8 @@ The line: 115200 baud, 8 data bits, no parity, 1 stop bit (UM p. 16). A command 
 an answer in CR and LF (K). Its USB chip is inside, so the port goes away with the power. Not
 yet settled on the bench.
 
-Words are taken long or short and in any case (PM pp. 1, 2). Owners sent the short ones, and
-one program the long ones. Not yet settled on the bench.
+Words are taken long or short and in any case (PM pp. 1, 2). Owners sent the short ones (X, K,
+D, T), as Beamfind does, and to a DC310S the long ones too (M). Not yet settled on the bench.
 untested: spe-answers
 
 *IDN? gives OWON, or KIPRIM for a DC310S (M), then the model, the serial number and FV: with the

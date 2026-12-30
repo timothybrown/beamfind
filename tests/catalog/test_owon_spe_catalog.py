@@ -17,24 +17,24 @@ CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 # Each question with its page, and the answer after the sets below.
 QUERIES = {
     "*IDN?": ("4", "OWON,SPE6103,1234567,FV:V5.2.0"),
-    "MEASure:VOLTage?": ("5", "0.000"),
-    "MEASure:CURRent?": ("5", "0.000"),
-    "MEASure:POWer?": ("6", "0.000"),
-    "MEASure:ALL?": ("6", "0.000,0.000"),
-    "MEASure:ALL:INFO?": ("6", "0.000,0.000,0.000,OFF,OFF,OFF,0"),
-    "OUTPut?": ("7", "OFF"),
-    "CURRent?": ("8", "2.225"),
-    "CURRent:LIMit?": ("8", "3.500"),
-    "VOLTage?": ("9", "20.500"),
-    "VOLTage:LIMit?": ("9", "24.000"),
+    "MEAS:VOLT?": ("5", "0.000"),
+    "MEAS:CURR?": ("5", "0.000"),
+    "MEAS:POW?": ("6", "0.000"),
+    "MEAS:ALL?": ("6", "0.000,0.000"),
+    "MEAS:ALL:INFO?": ("6", "0.000,0.000,0.000,OFF,OFF,OFF,0"),
+    "OUTP?": ("7", "OFF"),
+    "CURR?": ("8", "2.225"),
+    "CURR:LIM?": ("8", "3.500"),
+    "VOLT?": ("9", "20.500"),
+    "VOLT:LIM?": ("9", "24.000"),
 }
 # What only the driver sends, with its page, its effect and the most that it takes.
 SETS = {
-    "CURRent 2.225": ("8", Effect.CONFIGURE, 10),
-    "CURRent:LIMit 3.5": ("8", Effect.ENERGIZE, 10),
-    "VOLTage 20.5": ("9", Effect.CONFIGURE, 60),
-    "VOLTage:LIMit 24": ("9", Effect.ENERGIZE, 60),
-    "OUTPut OFF": ("7", Effect.ENERGIZE),
+    "CURR 2.225": ("8", Effect.CONFIGURE, 10),
+    "CURR:LIM 3.5": ("8", Effect.ENERGIZE, 10),
+    "VOLT 20.5": ("9", Effect.CONFIGURE, 60),
+    "VOLT:LIM 24": ("9", Effect.ENERGIZE, 60),
+    "OUTP OFF": ("7", Effect.ENERGIZE),
 }
 REFUSED = {
     "*RST": "nobody says",

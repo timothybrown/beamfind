@@ -48,9 +48,9 @@ async def turned_on(r):
         ),
         ("OFF", "-12.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "it measures -12.00 V"),
         ("OFF ON", "0.000,0.000,0.000,OFF,OFF,OFF,0", "on", None),  # a key in between
-        ("OFF", "0.000,0.000", "unknown", "answered MEASure:ALL:INFO?"),
-        ("ERR", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTPut?"),
-        ("OFF,", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTPut?"),
+        ("OFF", "0.000,0.000", "unknown", "answered MEAS:ALL:INFO?"),
+        ("ERR", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTP?"),
+        ("OFF,", "0.000,0.000,0.000,OFF,OFF,OFF,0", "unknown", "answered OUTP?"),
     ],
 )
 async def test_only_two_answers_that_agree_say_off(
@@ -58,7 +58,7 @@ async def test_only_two_answers_that_agree_say_off(
 ):
     async with spe_rig(tmp_path, monkeypatch, judged=False) as r:
         await r.wait(1)
-        says = {"OUTPut?": switch.split(), "MEASure:ALL:INFO?": [info]}
+        says = {"OUTP?": switch.split(), "MEAS:ALL:INFO?": [info]}
 
         def spoil(asked, answer):
             """The last one again and again."""
@@ -81,9 +81,9 @@ async def test_only_two_answers_that_agree_say_off(
         (Sides(), [], [], 0),
         (DIGITS, [], [], 0),
         (Sides(info=False), [], [], 0),
-        (Sides(), ["OUTPut OFF"], [], 0),
-        (Sides(), [], ["OUTPut?"], 0),
-        (Sides(), ["MEASure:ALL:INFO?"], [], 0),
+        (Sides(), ["OUTP OFF"], [], 0),
+        (Sides(), [], ["OUTP?"], 0),
+        (Sides(), ["MEAS:ALL:INFO?"], [], 0),
         (Sides(), [], [], 1),  # a lost answer in the call before
     ],
 )
@@ -95,13 +95,13 @@ async def test_a_stop_reads_off_what_it_turned_off(
         await r.wait(3)
         r.sim.sides = sides
         if lasts:
-            r.clean, r.lose = False, ["OUTPut?"]
+            r.clean, r.lose = False, ["OUTP?"]
             assert (await r.call("psu_status")).error
         r.lose, r.garbled = [*lose], [*garble]
         r.clean = r.clean and not garble
         began, r.sent = r.clock.now, []
         found = await r.call(stop)
-        first = next(t for t, text in r.sent if text == "OUTPut OFF")
+        first = next(t for t, text in r.sent if text == "OUTP OFF")
         assert first - began <= 0.7, r.sent
         said = f"{found.text} {found.data}"
         assert "'CH1': 'off'" in said and not r.sim.on, said
@@ -115,11 +115,11 @@ async def test_a_stop_waits_for_no_volts(tmp_path, monkeypatch):
     async with spe_rig(tmp_path, monkeypatch) as r:
         r.sim.connect(BATTERY)
         await r.wait(1)
-        asked = r.stop_behind("bench_safe", "MEASure:ALL:INFO?")
+        asked = r.stop_behind("bench_safe", "MEAS:ALL:INFO?")
         await r.call("psu_status")
         [(began, call)] = asked
         assert "such as a battery" in str((await call).data)
-        assert next(t for t, text in r.sent if text == "OUTPut OFF") - began <= 0.2
+        assert next(t for t, text in r.sent if text == "OUTP OFF") - began <= 0.2
 
 
 @pytest.mark.parametrize("after,ends", [("on", "an on"), ("off", "an off")])
@@ -178,16 +178,16 @@ async def test_its_shutoffs_are_set_only_while_it_is_off(tmp_path, monkeypatch):
         ):
             assert words in said, said
         # Too hot since the preview, so the last look finds it, and no ON goes out.
-        r.behind, r.act = ["VOLTage:LIMit 14"], lambda: r.sim.shut_off("otp")
+        r.behind, r.act = ["VOLT:LIM 14"], lambda: r.sim.shut_off("otp")
         found = await r.turn_on()
-        assert found.error and "too hot" in found.text and "OUTPut ON" not in r.texts
+        assert found.error and "too hot" in found.text and "OUTP ON" not in r.texts
         r.sim.switch_off()
         r.sim.switch_on()
         r.sim.panel_set(volts=5, amps=0.5, ovp=62, ocp=10.2)
         await r.wait(3)
         r.clean, r.garbled, r.garble = (
             False,
-            ["VOLTage?"],
+            ["VOLT?"],
             b"5.00\r\n",
         )  # a digit got lost
         found = await r.call("psu_preview_output_on", channels=["CH1"])
@@ -202,7 +202,7 @@ async def test_its_shutoffs_are_set_only_while_it_is_off(tmp_path, monkeypatch):
         found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0, amps=0.4)
         assert not found.error and r.sim.on, found.text
         sent = [text for _, text in r.sent if " " in text]
-        assert sent == ["CURRent 0.4", "VOLTage 6"]
+        assert sent == ["CURR 0.4", "VOLT 6"]
         await r.wait(3)
         found = await r.call("psu_status")
         gives = found.data["outputs"]["CH1"]
@@ -210,12 +210,12 @@ async def test_its_shutoffs_are_set_only_while_it_is_off(tmp_path, monkeypatch):
             gives["regulation"] == "CV" and gives["volts"] == 6 and gives["amps"] == 0.3
         )
         # One that got lost is noticed before the next goes out.
-        r.lose = ["CURRent 0.35"]
+        r.lose = ["CURR 0.35"]
         r.sent.clear()
         live = LIVE | {"expect_before": {"volts": 6.0, "amps": 0.4}}
         found = await r.call("psu_set_live", **live, timer_s=60.0, volts=7.0, amps=0.35)
         assert found.error and "It's 0.4 now" in found.text, found.text
-        assert "VOLTage 7" not in r.texts
+        assert "VOLT 7" not in r.texts
 
 
 @pytest.mark.parametrize(
@@ -271,7 +271,7 @@ async def test_one_that_was_off_works_once_it_is_on_and_only_if_it_is_the_right_
             r.sim.switch_on()
             await r.wait(3)
             r.sim.panel_output()
-            r.clean, r.lose = False, ["OUTPut?"]
+            r.clean, r.lose = False, ["OUTP?"]
             assert (await r.call("psu_status")).error
             r.lose, r.garble, r.garbled = lose, garble, ["*IDN?"] * bool(garble)
             found = await r.call("bench_safe")
