@@ -638,7 +638,9 @@ class Fluke45Family(Multimeter):
         """Give the panel back: the start every sequence has (after a power cycle
         it sends nothing more, as the meter powers up local), then LOCS, recorded
         "unknown" before and "local" after, so a failure in between leaves the
-        hand-back to finish it."""
+        hand-back to finish it. The wire mode is unknown from here on: no query tells it,
+        and the panel can change it."""
+        self.wire_mode_as_sent = None
         if self._start(ctx, "hand_back") is None:
             return
         self._to_local(ctx)

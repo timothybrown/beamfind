@@ -1170,22 +1170,35 @@ async def test_a_reconnect_while_held_keeps_the_baseline(tmp_path):
         assert rig.worker.takeovers() == 1
 
 
-async def test_a_reconnect_while_held_forgets_the_wire_mode_as_sent(tmp_path):
+@pytest.mark.parametrize("ended", ["the hold", "the connection"])
+async def test_the_wire_mode_as_sent_is_forgotten_once_the_panel_was_free(
+    tmp_path, ended
+):
     # The baseline is kept across a held reconnect, but the wire mode as last sent
-    # is unknown after any reconnect: the panel may have changed it meanwhile.
+    # is unknown after any reconnect: the panel may have changed it meanwhile. So it is
+    # after a release, also for the hold after that.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         rig.hold = "held"
         await rig.configure(function="ohms_4w")
         assert rig.driver.wire_mode_as_sent == 4
         assert (await rig.read()).readings[0].function == "ohms_4w"
-        rig.sim.gone = True
-        with pytest.raises(Exception):  # noqa: B017 - it went away
-            await rig.query("FUNC1?")
-        assert rig.health is Health.ABSENT
-        rig.sim.gone = False
+        if ended == "the hold":
+            rig.hold = "free"
+            rig.worker.request_hand_back()
+            await rig.settle()
+            rig.sim.turn("wires", 2)
+            rig.hold = "held"
+            await rig.configure(rate="M")
+        else:
+            rig.sim.gone = True
+            with pytest.raises(Exception):  # noqa: B017 - it went away
+                await rig.query("FUNC1?")
+            assert rig.health is Health.ABSENT
+            rig.sim.gone = False
         status = await rig.status()
         assert status.wire_mode_as_sent is None
         assert status.configuration.primary.function == "OHMS"
+        assert (await rig.read()).readings[0].function == "ohms"
         assert rig.worker.takeovers() == 0  # nothing else changed: the hold stays
 
 
