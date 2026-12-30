@@ -117,8 +117,8 @@ def _row(model: str, pid: str | None, *more: Any, seen: bool = False) -> SDMRow:
 
 
 # The guide has no USB ID. Owners saw ee38 on an SDM3055, which some SDG generators have too,
-# and 1208 on two SDM3065X-SC. Nobody named the SDM3045X's, or that of an SDM3055 with
-# firmware from 2019 on.
+# and 1208 on two SDM3065X-SC. Nobody named the SDM3045X's. ``other_ids`` are from owners'
+# programs for an SDM3055.
 # untested: sdm-usb-ids
 ROWS = (
     _row("SDM3045X", None, _SDM3045X, _STEPS_3045X),
@@ -158,6 +158,7 @@ class SiglentSDM(TruevoltLike):
     models = ROWS
     vid = "f4ec"
     # untested: sdm-usb-ids
+    other_ids = ("f4ec:1201", "f4ec:1206")
     unlisted_ids = (
         "It may be one of Siglent's SDM meters. Beamfind knows the USB IDs of only some"
         " SDM3055 and SDM3065X. An SDM3045X, SDM3055 or SDM3065X with another one works by"

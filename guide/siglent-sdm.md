@@ -27,7 +27,7 @@ On this page, PG is Siglent's *SDM Series Programming Guide* (EN02A), UM the *SD
 
 **By its network port.** Press **Utility**, then **I/O Config**, switch it on, and open **LAN Settings** (UM p. 60, UM45 p. 48). The address from the factory is 10.11.11.104, which won't fit most networks, so set one yourself. Tell Claude that address. The [bench file page](bench-file.md#an-instrument-on-its-own-network-port) has the rest. **Anybody on that network can operate the meter too.** Nobody has tried Beamfind over this port yet. <!-- untested: sdm-network -->
 
-**By USB,** plug it in, and Claude looks for it with `bench_scan`. Siglent's guide has no USB IDs. Beamfind knows two that owners have seen: `f4ec:ee38` on an SDM3055 and `f4ec:1208` on two SDM3065X-SC. **An SDM3045X, or an SDM3055 with firmware from 2019 on, may have another one.** Then the scan doesn't know it. Use the network port, and please send us the scan's `support_request`. <!-- untested: sdm-usb-ids -->
+**By USB,** plug it in, and Claude looks for it with `bench_scan`. Siglent's guide has no USB IDs. Beamfind knows four from owners: `f4ec:ee38`, `f4ec:1201` and `f4ec:1206` for an SDM3055, and `f4ec:1208` for an SDM3065X. **An SDM3045X may have another one, and so may a newer SDM3055.** Then the scan doesn't know it. Use the network port, and please send us the scan's `support_request`. <!-- untested: sdm-usb-ids -->
 
 `f4ec:ee38` is also the ID of some of Siglent's generators. So the scan names both, and `bench_identify` asks the instrument which it is.
 

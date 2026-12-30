@@ -53,10 +53,10 @@
 
 ## sdm-usb-ids
 
-- **What we do:** Over USB, Beamfind looks for the meter under `f4ec:ee38` and `f4ec:1208`. For another ID of Siglent's, setup says that an SDM works by its own network port.
-- **What isn't known:** The ID of the SDM3045X, and of an SDM3055 with firmware from 2019 on, when Siglent changed it. PG has none. Owners saw the first on an SDM3055 and the second on two SDM3065X-SC.
+- **What we do:** Over USB, Beamfind looks for the meter under `f4ec:ee38`, `f4ec:1208`, `f4ec:1201` and `f4ec:1206`. For another ID of Siglent's, setup says that an SDM works by its own network port.
+- **What isn't known:** The ID of the SDM3045X, and which SDM3055 has which. Siglent changed it with the firmware of 2019. PG has none. Owners saw the first on an SDM3055 and the second on two SDM3065X-SC. The last two are only in owners' programs for an SDM3055: `1201` in two, one of which tells the model by its serial number alone, and `1206` in one.
 - **What settles it:** The sheet, step 1 over USB. For a meter that isn't found, the `support_request` of `bench_scan`.
-- **If it turns out fine:** Add the IDs to `ROWS`, to the page and to INSTRUMENTS.md. Take out `unlisted_ids` once every model has one.
+- **If it turns out fine:** Add the IDs to `ROWS`, or note there who has `other_ids`, to the page and to INSTRUMENTS.md. Take out `unlisted_ids` once every model has one.
 
 ## sdm-settled
 

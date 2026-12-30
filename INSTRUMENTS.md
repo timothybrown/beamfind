@@ -349,7 +349,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
 | `SDM3045X` | Its own network port (VXI-11), or USB if its ID is one of those below | Volts, amps, ohms, frequency, continuity and diodes, from Siglent's programming guide | — |
-| `SDM3055`, `SDM3055-SC` | The same, or USB, ID `f4ec:ee38` | The same | — |
+| `SDM3055`, `SDM3055-SC` | The same, or USB, ID `f4ec:ee38`, `f4ec:1201` or `f4ec:1206` | The same | — |
 | `SDM3065X`, `SDM3065X-SC` | The same, or USB, ID `f4ec:1208` | The same | — |
 | `SDM3055X-E`, `SDM3055A` | | No | — |
 

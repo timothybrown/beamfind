@@ -278,6 +278,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
     known = [(cls.vid, pid, cls) for cls in families for pid in cls.pids()]
     known += [("1ab1", pid, Keithley2230) for pid in Keithley2230.pids()]
     known += [("0483", "7540", SiglentSPD)]  # its second pair
+    known += [("f4ec", pid, SiglentSDM) for pid in ("1201", "1206")]
     known += [("03eb", "2065", HP3488A)]  # a UsbGpib
     for vid, pid, cls in known:
         ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'

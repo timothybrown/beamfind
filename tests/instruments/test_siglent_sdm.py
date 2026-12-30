@@ -69,18 +69,21 @@ async def test_setup_tells_it_from_a_generator_and_adds_it_only_with_a_yes(
     tmp_path, monkeypatch
 ):
     """An SDM3055 and an SDG can have the same USB ID. So the scan names both, and one
-    question tells."""
+    question tells. The other IDs of an SDM3055 are no generator's."""
     bus = Bus(tmp_path, monkeypatch)
     meter, other = SimSiglentSDM(serial="7000001"), SimSiglentSDM(serial="7000002")
     other.identity = other.identity.replace("SDM3055", "SDM3055X-E")
     sims = {"2-1": meter, "2-2": other}
     for minor, (path, sim) in enumerate(sims.items()):
-        bus.plug(minor, path, sim, vid="f4ec", pid="ee38", serial=f"A{minor}")
+        pid = ("ee38", "1201")[minor]
+        bus.plug(minor, path, sim, vid="f4ec", pid=pid, serial=f"A{minor}")
     bus.plug(2, "2-3", SimSiglentSDM(), vid="f4ec", pid="1999", serial="A2")
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = bus.root
         scanned = edited(await client.call_tool("bench_scan"))["devices"]
         assert {"SDM3055", "SDG2042X"} <= {*scanned[0]["models"]}
+        assert "SDM3055" in scanned[1]["models"] and SiglentSDM.rows_for_pid("1206")
+        assert "SDG2042X" not in scanned[1]["models"]
         assert "works by its own network port" in scanned[2]["note"]
         ours, theirs = await identify(client, *sims)
         assert theirs["add"] is None
