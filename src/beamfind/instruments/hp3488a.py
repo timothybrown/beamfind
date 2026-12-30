@@ -122,10 +122,9 @@ class HP3488A(SwitchDriver):
         ),
     )
     vid = None
-    # untested: ar488-switch
     reached_by = (
         Vxi11(behind_adapter=True),
-        Ar488(untried=True),
+        Ar488(),
         UsbGpib(untried=True),  # untested: usbgpib-instruments
     )
     identity_sequence = IdentitySequence(question="ID?")

@@ -144,7 +144,7 @@ class HP34401A(ScpiMultimeter):
     reached_by = (
         Vxi11(behind_adapter=True, untried=True),
         Serial(LineTransport, untried=True),
-        Ar488(untried=True),
+        Ar488(untried=True),  # untested: ar488-switch
         UsbGpib(untried=True),  # untested: usbgpib-instruments
     )
     allow_usb_port = True  # many cables have no serial number

@@ -1,8 +1,9 @@
 """The AR488, a GPIB adapter built from an Arduino, on a USB serial port. Its settings are lines
 that begin with ``++``, and any other line goes to the instrument.
 
-It was written from the source of firmware 0.53.46, which has also run in an emulated board.
-Nobody has tried a real one (``bench-sheets/untested/ar488.md``).
+It was written from the source of firmware 0.53.46, and one Arduino Uno with that firmware and
+an HP 3488A behind it has been through the bench sheet (2026-12-30). What that left open is in
+``bench-sheets/untested/ar488.md``.
 
 **Its version's text ends every exchange.** The adapter does one thing after the other, and by
 itself reports nothing. So each message and each read is followed by ``++ver real``, and the
@@ -82,7 +83,6 @@ RESET_S = 0.1  # DTR off before it goes on
 START_S = 2.0  # before the first question, for a board that restarts
 TRIES = 3  # of the question, a second apart
 QUIET_S = 0.2  # without a byte before the settings go
-# untested: ar488-patience
 SEND_S = 3.0  # how long the adapter waits for the instrument to take a byte
 _SHORTEST_S = 0.3  # less than that isn't worth beginning
 _SPARE_S = 0.25  # of a read's time, for the version to come after it

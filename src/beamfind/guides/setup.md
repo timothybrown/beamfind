@@ -611,8 +611,9 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 That's a GPIB adapter that people build from an Arduino. It's on USB, and shows under
 `serial_ports` as a board or a cable. For now an HP 3488A and an HP 34401A can be behind one.
 
-- **Say first that nobody has tried this with a real one yet,** and that opening its port
-  restarts the board, so the instrument may go back to local. A 3488A's relays stay as they are.
+- **For an HP 34401A, say first that nobody has tried it this way yet.** For both, say that
+  opening its port restarts the board, so the instrument may go back to local. A 3488A's relays
+  stay as they are.
 - **Only this one instrument may be on the adapter,** and no other controller. Ask, and don't
   go on before that's so.
 - Its firmware has to be 0.53.20 or later. Have the user close every other program that uses

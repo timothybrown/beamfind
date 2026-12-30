@@ -310,7 +310,7 @@ An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`,
 
 ## An instrument behind an AR488
 
-An [AR488](https://github.com/Twilight-Logic/AR488) is a GPIB adapter that you build from an Arduino. It plugs into the lab machine by USB. **Nobody has tried Beamfind with a real one yet.** <!-- untested: ar488-switch --> Its firmware has run with Beamfind in an emulated Arduino Uno only. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). For now two instruments can be behind one: the [HP 3488A](hp3488a.md) and the [HP 34401A](meter.md#the-hp-34401a). `/mcp__beamfind__setup` adds it with you, and the entry looks like this:
+An [AR488](https://github.com/Twilight-Logic/AR488) is a GPIB adapter that you build from an Arduino. It plugs into the lab machine by USB. We've tried it with an HP 3488A on one Arduino Uno without driver chips, with firmware 0.53.46. **Nobody has tried an HP 34401A behind one, or another board, yet.** <!-- untested: ar488-switch --> If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). For now two instruments can be behind one: the [HP 3488A](hp3488a.md) and the [HP 34401A](meter.md#the-hp-34401a). `/mcp__beamfind__setup` adds it with you, and the entry looks like this:
 
 ```toml
 [units.switch]
@@ -324,12 +324,12 @@ wiring_date = 2026-12-30
 
 - **Only this one instrument may be on the adapter,** and no other controller. Beamfind can't see what else is there, and a message could reach the wrong one.
 - **It needs firmware 0.53.20 or later.** Older ones can lose characters, and Beamfind refuses them. It has to be set up as a controller, as it comes.
-- **Opening its port restarts most boards.** <!-- untested: ar488-restart --> That ends remote control for a moment and resets the bus. No device clear goes out, so a 3488A's relays stay as they are. Beamfind opens the port when it starts, and again after a fault.
+- **Beamfind restarts the board each time it opens the port,** if the board can be restarted that way. <!-- untested: ar488-restart --> That ends remote control for a moment and resets the bus. No device clear goes out, so a 3488A's relays stay as they are. Beamfind opens the port when it starts, and again after a fault.
 - **Beamfind never has the adapter save a setting.** Once it's unplugged, it's as you left it.
 - **A board with no USB serial number is known by its USB port.** Many copies with a CH340 chip have none. Then another board in that port would pass, but the instrument still has to say that it's the right model. If you gave the adapter a number of its own with `++id serial` and saved it, `gateway_serial = "000000042"` has Beamfind check that too, with all nine digits.
 - **On a board without driver chips, take the GPIB plug off before the USB plug,** or switch the instrument off first. Otherwise the instrument feeds the board through its pins, which can harm it.
 - **Keep other programs off its port.** ModemManager asks new ports whether they're a modem, and the adapter would pass that on to the instrument. `beamfind udev-rule --cable ttyACM0` keeps it away. Put that rule in before you connect the instrument.
-- **If a message isn't taken within 3 seconds,** Beamfind says that it may not have arrived, and sends nothing again by itself. <!-- untested: ar488-patience -->
+- **If a message isn't taken within 3 seconds,** Beamfind says that it may not have arrived, and sends nothing again by itself.
 - **No supply, generator or load yet,** since a turn-off could have to wait until the adapter is done reading.
 - **No line setting, `address` or `instrument_serial`** goes with these.
 
