@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind supports too, since version 0.5.0.</em>
 </p>
 
-Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter or an instrument's own port, and either has to speak VXI-11. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter or an instrument's own port, and either has to speak VXI-11. An AR488, a GPIB adapter on USB, works for two instruments so far, and nobody has tried a real one yet. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -68,7 +68,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | **Relay switch** | [HP 3488A](guide/hp3488a.md) with its cards 44470A, 44471A and 44472A. **Closing a relay never asks you,** whatever is wired to it | GPIB | HP 3488A, with all three |
 
 - **Not yet** means that we wrote the driver from the maker's manual, its turn-off included, and nobody has tried it on a real one. Beamfind asks you before it uses such a driver. **If you have one, please run its bench test with your Claude:** that's the link. And if something's off, [tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
-- **GPIB** takes an adapter on your network that speaks VXI-11. We've only used our own.
+- **GPIB** takes an adapter on your network that speaks VXI-11. We've only used our own. The HP 34401A and the HP 3488A can also be behind [an AR488](guide/bench-file.md#an-instrument-behind-an-ar488) on USB. We aren't sure yet that it works with a real one: please tell us.
 - **RS-232** takes a USB-serial cable.
 - **The Rigol and Siglent scopes** can't say whether a recording is new. Beamfind compares the screen before and after, and says when it can't tell.
 - **[INSTRUMENTS.md](INSTRUMENTS.md) has every model,** what exactly was tried and on which firmware, and what isn't supported. Another model or firmware is accepted with a warning.
@@ -148,7 +148,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - change a live supply output, or give a live generator a new range
 - loosen a limit, or change the load declared for a generator
 - edit the bench file, take control again after you took a panel back, or overwrite a saved setup or waveform
-- open a serial port during setup, to ask what's on it who it is
+- open a serial port during setup, to ask what's on it, or behind an AR488 on it, who it is
 - connect to an instrument or an adapter on your network during setup, to ask who it is
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
