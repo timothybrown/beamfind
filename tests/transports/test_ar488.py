@@ -131,6 +131,21 @@ def test_a_message_goes_out_once_or_may_have(message, how, phase):
     assert len(sim.heard) <= 1
 
 
+@pytest.mark.parametrize("half", [b"", b"A?"])
+def test_nothing_is_left_for_the_instrument_once_the_plug_was_out(half):
+    """The board has its own power, so it still has half a line, and a stray byte comes."""
+    link, sim, _, clock = adapter()
+    link.open()
+    sim.receive_bytes(half, clock.monotonic())
+    sim.gone = True
+    link.close()
+    sim.gone = False
+    link.open()
+    assert sim.heard == []
+    link.send("A?", clock.monotonic() + 10)
+    assert link.receive(REPLY, clock.monotonic() + 10) == b"+1.5"
+
+
 @pytest.mark.parametrize(
     ("how", "saved", "refused"),
     [

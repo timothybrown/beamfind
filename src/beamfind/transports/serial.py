@@ -147,6 +147,7 @@ class SerialPort(Protocol):
     timeout: float | None  # how long read() waits; 0 returns at once
     write_timeout: float | None  # how long write() waits; past it, an OSError
     baudrate: int  # setting it changes an open port's speed, and not DTR or RTS
+    dtr: bool  # the DTR line, on once it's open. An OSError if there's none
 
     @property
     def in_waiting(self) -> int:

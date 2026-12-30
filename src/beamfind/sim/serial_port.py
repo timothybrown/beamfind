@@ -30,6 +30,7 @@ Ctrl-C bytes (0x03) handed to the device.
 
 import errno
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from typing import Protocol
 
@@ -47,7 +48,9 @@ class SimLineDevice(Protocol):
     """A simulated instrument on a serial line, as the simulated port drives it.
 
     A device may optionally implement ``port_opened(now)``. Each new port calls
-    it once at construction with the opening time on the shared clock.
+    it once at construction with the opening time on the shared clock. One may also have
+    ``dtr_set(on, now)``, for the DTR line, which closing the port switches off. A device
+    that's unplugged then doesn't hear of that.
     """
 
     gone: bool  # the cable is unplugged; tests set it, and clear it to plug it back
@@ -73,6 +76,9 @@ class SimSerialPort:
     pass a FakeClock's ``monotonic`` and ``sleep`` to both.
     """
 
+    closed = True  # until it's open
+    _dtr = True
+
     def __init__(
         self,
         device: SimLineDevice,
@@ -95,6 +101,23 @@ class SimSerialPort:
         port_opened = getattr(device, "port_opened", None)
         if port_opened is not None:
             port_opened(clock())
+
+    @property
+    def dtr(self) -> bool:
+        return self._dtr
+
+    @dtr.setter
+    def dtr(self, on: bool) -> None:
+        if self.closed:  # it's how the line will be once the port opens
+            self._dtr = on
+            return
+        self._check()
+        self._set_dtr(on)
+
+    def _set_dtr(self, on: bool) -> None:
+        self._dtr = on
+        if (dtr_set := getattr(self.device, "dtr_set", None)) is not None:
+            dtr_set(on, self._clock())
 
     @property
     def baudrate(self) -> int:
@@ -155,6 +178,9 @@ class SimSerialPort:
         self._received.clear()
 
     def close(self) -> None:
+        if not (self.closed or self.device.gone or self.hung_up):
+            with suppress(OSError):  # it may have no such line
+                self._set_dtr(False)
         self.closed = True
 
     def _take_output(self, until: float | None = None) -> None:

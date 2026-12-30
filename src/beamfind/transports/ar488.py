@@ -22,8 +22,12 @@ runs out can lose its first characters, and still looks whole at the next one.
 **The address goes with every message and every read,** since an adapter that has restarted is
 back at the one that's saved in it.
 
-**Opening the port restarts most boards.** The remote line drops for that time, and the bus is
-reset (IFC). No device clear goes out. Beamfind never has the adapter save a setting.
+**Each opening restarts the board,** if its DTR line can. The remote line drops for that time,
+and the bus is reset (IFC). No device clear goes out. Beamfind never has the adapter save a
+setting. DTR goes off for a moment first, since only its going on restarts a board, and it stayed
+on if the plug came out with the port open. An Uno with a power supply of its own then still had
+the instrument's address, and a stray byte from its USB chip in front of our first line. That
+line went to the instrument, which noted a syntax error (bench, 2026-12-30).
 
 **After a lost reply the port is opened again,** as a network connection is, so the worker
 treats it as one (``networked``). From the first byte of a message on, a port that vanishes
@@ -33,6 +37,7 @@ makes it ambiguous, so nothing goes out twice.
 import math
 import re
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Literal
 
 from beamfind.transports.base import (
@@ -72,6 +77,7 @@ _SETTINGS = (
     *("idn 0", "srqauto 0", "flags 0"),
 )
 _MARK = b"255"
+RESET_S = 0.1  # DTR off before it goes on
 # untested: ar488-restart
 START_S = 2.0  # before the first question, for a board that restarts
 TRIES = 3  # of the question, a second apart
@@ -125,6 +131,10 @@ class Ar488Transport(Transport):
             raise TransportError("already open")
         self.poisoned, self.opening_clear = False, None
         self._port = self._open_port()
+        with suppress(*_PORT_ERRORS):  # a port with no DTR, or one that's gone by now
+            self._port.dtr = False
+            self._sleep(RESET_S)
+            self._port.dtr = True
         self._sleep(START_S)
         self.opening_clear = ClearAttempt(OPENING)
         try:

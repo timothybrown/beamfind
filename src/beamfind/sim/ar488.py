@@ -1,10 +1,11 @@
 """An AR488 at the far end of a ``SimSerialPort``, with pretend instruments behind it: the same
 ones as at a link of ``SimGateway`` (``SimLinkDevice``).
 
-It does what the source of firmware 0.53.46 does, which has run in an emulated board. What that
-doesn't settle is in ``tests/sim/assumptions/ar488.txt``.
+It does what the source of firmware 0.53.46 does, which has run in an emulated board and in a
+real Uno. What that doesn't settle is in ``tests/sim/assumptions/ar488.txt``.
 """
 
+import errno
 from collections.abc import Mapping
 
 from beamfind.sim.vxi11 import SimLinkDevice
@@ -27,13 +28,16 @@ _DEFAULTS = {
 }
 _WAITING_MAX = 64  # bytes, while it does something else
 _LINE_MAX = 128
+STRAY = b"\xf0"  # from the USB chip, as the port sets its speed
 
 
 class SimAr488:
     """``devices`` by their GPIB addresses. ``serial`` is its own number, ``saved`` what a
-    restart brings back. ``restarts`` says whether opening the port restarts it, as on an Uno,
-    ``boot_s`` for how long. ``adds`` are bytes that come 50 ms behind the next version, and
-    ``unplugs`` the ones after which the cable is pulled out."""
+    restart brings back. ``restarts`` says whether DTR restarts it as it goes on, as on an Uno,
+    ``boot_s`` for how long. That happens as the port opens, unless the plug came out with it
+    open: then DTR was still on, and ``STRAY`` stands in front of the first line. ``adds`` are
+    bytes that come 50 ms behind the next version, and ``unplugs`` the ones after which the
+    cable is pulled out."""
 
     def __init__(
         self,
@@ -65,7 +69,15 @@ class SimAr488:
 
     def port_opened(self, now: float) -> None:
         self._out.clear()
+        if self.restarts:
+            self.dtr_set(True, now)
+            self.receive_bytes(STRAY, now)
+
+    def dtr_set(self, on: bool, now: float) -> None:
         if not self.restarts:
+            raise OSError(errno.ENOTTY, "no such line")
+        before, self._dtr = self._dtr, on
+        if before or not on:
             return
         self.starts += 1
         self.set, self._waiting, self._line = dict(self.saved), b"", b""
@@ -75,7 +87,7 @@ class SimAr488:
             if hasattr(device, "remote"):
                 device.remote = False  # the remote line drops
 
-    _boots_until = 0.0
+    _boots_until, _dtr = 0.0, False
 
     def line_settings_match(self, settings: LineSettings) -> bool:
         return (settings.baud, settings.data_bits) == (LINE.baud, LINE.data_bits)
