@@ -24,13 +24,16 @@ from beamfind.cli import render_status
 from beamfind.doctor import _claims
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
+from beamfind.sim.hp3488a import Sim3488A
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.siglent_spd import SimSiglentSPD
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.stores import PublishUncertain
 from beamfind.transports import discovery, tek_afg
+from beamfind.transports import usbgpib as usbgpib_wire
 from beamfind.transports.base import TransportError
 from tests.conftest import FakeClock, FakeSysfs, ScriptedDevice
 from tests.test_adapter_asks import ADDRESS, LINK, SERIAL, behind_one, reachable
@@ -115,7 +118,7 @@ class Bus(FakeSysfs):
     def open(self, node):
         self.as_it_opens()
         sim = self.behind[node]
-        sleep = time.sleep if isinstance(sim, SimTekAFG) else None
+        sleep = time.sleep if isinstance(sim, SimTekAFG | SimUsbGpib) else None
         return SimKernelPort(sim, sleep=sleep)
 
     def plug(self, minor, usb_path, sim, **ids):
@@ -879,3 +882,80 @@ async def test_an_instrument_that_gave_no_answer_cant_be_added(tmp_path, bus):
                 added = edited(await edit(client, "scope2", after=unchecked))
                 assert "didn't check" in added["notes"][0]
     assert other.received == []
+
+
+CHIP = "GPIB_09_0123456789ABCDEF0123"
+
+
+def usbgpib(bus, serial=CHIP, maker="XyphroLabs", caps="1", vid="03eb"):
+    """A UsbGpib with an HP 3488A at address 9."""
+    there = {9: Sim3488A(time.monotonic)}
+    sim = SimUsbGpib(there, clock=time.monotonic)
+    ids = {"vid": vid, "pid": "2065", "serial": serial, "product": "GpibUsb"}
+    bus.plug(0, "2-1", sim, **ids)
+    (bus.bus_devices / "2-1" / "manufacturer").write_text(f"{maker}\n")
+    interface = bus.bus_devices / "2-1:1.0"
+    (interface / "device_capabilities").write_text(f"{caps}\n")
+    return sim
+
+
+async def ask_behind(client, driver):
+    named = {"usb_path": "2-1", "devnum": 10}
+    named |= {} if driver is None else {"driver": driver}
+    result = await client.call_tool("bench_identify", {"devices": [named]})
+    return edited(result)["devices"][0]
+
+
+async def test_behind_a_usbgpib_the_driver_that_the_call_names_is_asked_for(
+    tmp_path, bus, monkeypatch
+):
+    monkeypatch.setattr(usbgpib_wire, "SEND_S", 0.4)
+    sim = usbgpib(bus)
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        [found] = edited(await client.call_tool("bench_scan"))["devices"]
+        assert "address 9" in found["note"] and found["support_request"] is None
+        for driver in (None, "hp66xx", "nothing"):
+            asked = await ask_behind(client, driver)
+            assert asked["outcome"] == "not_asked" and not sim.told, asked
+        # A wrong one gets its own question, and can be put right without a replug.
+        assert (await ask_behind(client, "hp34401a"))["outcome"] == "no_answer"
+        said = await ask_behind(client, "hp3488a")
+        assert [message for _, message in sim.heard] == [b"*IDN?\n", b"ID?\n"]
+        entry = {"driver": "hp3488a", "usb_serial": CHIP, "link": "gpib0,9"}
+        assert said["add"] == entry and said["serial"] is None and not sim.clears
+        log = edited(await client.call_tool("bench_log", {"limit": 20}))["records"]
+        sent = [r["command"] for r in log if r.get("unit") == "2-1"]
+        assert sent == [usbgpib_wire.OPENING, "*IDN?", usbgpib_wire.OPENING, "ID?"]
+        after = entry | {"wiring_date": "2026-12-30"}
+        for wrong, why in (
+            ({"link": "gpib0,8"}, "is at gpib0,9"),
+            ({"driver": "tek_tds", "wiring": {}}, "only once it has said"),
+        ):
+            refused = await edit(client, "gpib", after=after | wrong)
+            assert why in text(refused)
+        edited(await edit(client, "gpib", after=after))
+        assert "are on one Us" in text(await edit(client, "other", after=after))
+        moved = {"before": {"link": "gpib0,9"}, "after": {"link": "gpib0,8"}}
+        assert "remove it and add it" in text(await edit(client, "gpib", **moved))
+
+
+@pytest.mark.parametrize(
+    ("how", "why"),
+    [
+        ({"serial": "HP3488A"}, "has AutoID on"),
+        ({"serial": CHIP[:20]}, "a short USB serial number"),
+        ({"maker": "Somebody"}, "isn't a UsbGpib"),
+        ({"caps": "0"}, "older than V2.0"),
+        ({"vid": "05e6"}, "leave out driver"),
+    ],
+)
+async def test_an_adapter_that_isnt_right_gets_nothing(tmp_path, bus, how, why):
+    sim = usbgpib(bus, **how)
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        asked = await ask_behind(client, "hp3488a")
+        assert asked["outcome"] == "not_asked" and why in asked["reason"]
+        [found] = edited(await client.call_tool("bench_scan"))["devices"]
+        assert not found["can_be_asked"] or how.keys() & {"maker", "caps"}
+    assert not sim.told and not sim.heard and not sim.aborts

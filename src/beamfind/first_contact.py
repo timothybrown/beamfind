@@ -42,7 +42,7 @@ from beamfind.instruments.base import (
     sequence_over,
     shown_name,
 )
-from beamfind.transports.ar488 import OPENING
+from beamfind.transports import ar488, usbgpib
 from beamfind.transports.base import (
     AmbiguousIO,
     ClearAttempt,
@@ -128,6 +128,10 @@ class AnswerRefused(ToolError):
         named = [[field.strip() for field in line] for line in lines if len(line) == 4]
         fields = [shown_name(field) for field in named[0]] if len(named) == 1 else []
         self.maker, self.model, _, self.firmware = fields or [None] * 4
+
+
+# What opening a link sends to the GPIB adapter itself, before the instrument is asked.
+_ASKED_FIRST = {"ar488": ar488.OPENING, "usbgpib": usbgpib.OPENING}
 
 
 def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
@@ -223,8 +227,8 @@ def first_contact(
         deadline = clock() + PREPARE_S  # for all of it, as a connection has
         transport = open_transport()
         _check_link(cls, transport, sequence.opening)
-        if kind == "ar488":  # which asks the adapter first
-            _open(transport, OPENING, record)
+        if kind in _ASKED_FIRST:
+            _open(transport, _ASKED_FIRST[kind], record)
         elif speeds is None:
             _open(transport, sequence.opening, record)
         else:

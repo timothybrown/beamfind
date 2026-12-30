@@ -209,6 +209,14 @@ AR488_LINK_IS = "behind an AR488, link is gpib0 and an address from 1 to 30"
 # A UsbGpib's USB serial number with its AutoID off: the instrument's address and all of the
 # chip's own number. Shortened, two chips of one lot could have the same.
 USBGPIB_SERIAL = re.compile(r"GPIB_(0[1-9]|[12]\d|30)_[0-9A-F]{20}")
+
+
+def usbgpib_link(usb_serial: str) -> str | None:
+    """Where the instrument behind the UsbGpib with this USB serial number is, or None."""
+    found = USBGPIB_SERIAL.fullmatch(usb_serial.strip())
+    return None if found is None else f"gpib0,{int(found[1])}"
+
+
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]

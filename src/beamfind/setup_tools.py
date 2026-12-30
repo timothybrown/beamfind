@@ -127,6 +127,7 @@ from beamfind.config import (
     AR488_LINK,
     AR488_LINK_IS,
     BAUD_RATES,
+    BEHIND_ADAPTER,
     ENTRY_KINDS,
     LINE_FIELDS,
     NETWORK_FIELDS,
@@ -149,6 +150,7 @@ from beamfind.config import (
     UsbPort,
     Words,
     ipv4,
+    usbgpib_link,
 )
 from beamfind.effects import Effect
 from beamfind.first_contact import (
@@ -188,22 +190,25 @@ from beamfind.scope.driver import DigitalScope
 from beamfind.setup_record import Asked, RecordUnreadable
 from beamfind.supply.base import SupplyDriver
 from beamfind.transports import ar488
-from beamfind.transports.base import DeviceGone, Transport
+from beamfind.transports.base import DeviceGone, Transport, TransportError
 from beamfind.transports.discovery import (
+    USBGPIB_IDS,
     DeviceNode,
     DiscoveryError,
     ScannedNode,
     SysfsUsb,
     UsbDevice,
     _usb_device_above,
+    check_usbgpib,
     find_serial,
     find_usbtmc,
     list_usbtmc,
     serial_matches,
     serial_on,
+    usbgpib_problem,
     usbtmc_on,
 )
-from beamfind.transports.open import Ar488, kind_for, kind_of, kinds_of
+from beamfind.transports.open import Ar488, UsbGpib, kind_for, kind_of, kinds_of
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
 from beamfind.workers import TURN_OFF_UNTESTED, Authority, Cancelled
 
@@ -234,7 +239,7 @@ SERIALS_REFUSAL = (
     "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
-BOARD_REFUSAL = "to change the GPIB address behind an AR488, remove it and add it again"
+BOARD_REFUSAL = "to change the GPIB address behind an AR488 or a UsbGpib, remove it and add it again"
 LINK_REFUSAL = (
     "Another link leads to another instrument, and this one's outputs and timers go by it."
     " So remove the entry, which needs every output read off, and add it again with"
@@ -495,7 +500,8 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
         when = f"It said who it is {_when(app, before[1])}."
         found = f"{when} bench_identify gives that again and sends it nothing."
     about = [found or "bench_identify can ask it who it is."]
-    if drivers and can_open is False:
+    adapter = (node.vid, node.pid) == USBGPIB_IDS
+    if (drivers or adapter) and can_open is False:
         about = [found, NO_ACCESS] if found else [NO_ACCESS]
     elif drivers and can_open is None:
         trying = found or "bench_identify can try to ask it who it is."
@@ -507,12 +513,15 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
         ScannedDevice,
         **asdict(node),
         can_open=can_open,
-        can_be_asked=problem is None and can_open is not False,
+        can_be_asked=can_open is not False
+        and (problem is None or adapter and problem == _adapter_note(node.usb_serial))
+        and not (adapter and usbgpib_problem(node.usb_serial)),
         note=" ".join(about),
     )
     if not drivers:
-        request = None if device is None else _support_request(node)
-        return scanned(driver=None, models=[], unit=None, support_request=request)
+        request = None if device is None or adapter else _support_request(node)
+        unit = _entry_for(app, app.file_config, device) if device and adapter else None
+        return scanned(driver=None, models=[], unit=unit, support_request=request)
 
     # A drop-in can share USB IDs with a built-in driver.
     driver = next(iter(drivers))
@@ -983,6 +992,11 @@ _BEFORE = {
 
 
 class DeviceToAsk(ToolInput):
+    driver: StrictStr | None = Field(
+        None,
+        description="Only for a UsbGpib: the driver for the instrument that the user says"
+        " is behind it, such as hp3488a",
+    )
     usb_path: UsbPort = Field(description="The instrument's usb_path in bench_scan")
     devnum: StrictInt = Field(
         ge=1,
@@ -1081,6 +1095,14 @@ class NewBoardEntry(BaseModel):
     link: str
 
 
+class NewAdapterEntry(BaseModel):
+    """The same for one behind a UsbGpib."""
+
+    driver: str
+    usb_serial: str
+    link: str
+
+
 UNSUPPORTED = "Beamfind doesn't support the {} yet."
 COPY_INTO_AFTER = (
     "Copy these into after in bench_file_edit. It also needs what add_also_needs names,"
@@ -1109,7 +1131,7 @@ class AskedDevice(BaseModel):
         description="The model's channels. Ask the user what each is wired to.",
     )
     suggested_name: str | None = None
-    add: NewEntry | None = Field(None, description=COPY_INTO_AFTER)
+    add: NewEntry | NewAdapterEntry | None = Field(None, description=COPY_INTO_AFTER)
     add_also_needs: list[str] = Field(
         default_factory=list,
         description="The rest that after needs to add it. Ask the user for each.",
@@ -1200,6 +1222,7 @@ class _OnUsb:
     answer: ClassVar = AskedDevice
     line: ClassVar[None] = None  # no line settings: its answer on record stands for it
     link: ClassVar[None] = None
+    via: ClassVar[None] = None
     settings: ClassVar[None] = None
     speeds: ClassVar[None] = None
     reports_no_serial: ClassVar = "it reports no USB serial number"
@@ -1230,6 +1253,80 @@ class _OnUsb:
 
 
 @dataclass(frozen=True)
+class _OnAdapter(_OnUsb):
+    """The same for the instrument behind a UsbGpib, through the driver that the call names.
+    It's asked afresh each time, so that a wrong name can be put right."""
+
+    named: DeviceToAsk
+
+    via: ClassVar = UsbGpib()
+    another: ClassVar = "another UsbGpib"
+    if_silent: ClassVar = (
+        "Ask the user whether the instrument is on, whether it's the one that driver is for,"
+        " and whether nothing else is on that adapter. Then call bench_identify once more."
+    )
+    if_unusable: ClassVar = f"the user can ask for support at {SUPPORT_FORM}"
+    if_unrecorded: ClassVar = "Call bench_identify again before adding it."
+
+    @cached_property
+    def link(self) -> str:
+        link = usbgpib_link(self.find()[0].serial)
+        assert link is not None
+        return link
+
+    @property
+    def line(self) -> dict[str, str]:
+        return {"link": self.link}
+
+    def find(self) -> tuple[UsbDevice, DeviceNode]:
+        device, node = super().find()
+        root = self.app.scan_root
+        assert root is not None
+        if (device.vid, device.pid) != USBGPIB_IDS:
+            raise NothingSent("It isn't a UsbGpib, so leave out driver.")
+        try:
+            check_usbgpib(node, root)
+        except TransportError as e:
+            raise NothingSent(f"{str(e)[:1].upper()}{str(e)[1:]}.") from e
+        return device, node
+
+    def may_be_asked(self, device: UsbDevice) -> tuple[type[Driver], ...]:
+        _not_held(self.app, device)
+        name = self.named.driver
+        assert name is not None
+        cls = _loaded(self.app, name)
+        if "usbgpib" not in kinds_of(cls):
+            raise NothingSent(
+                f"The {name} driver can't reach its instrument through a UsbGpib."
+            )
+        return (cls,)
+
+    def entry(self, device: UsbDevice, found: FirstContact) -> NewAdapterEntry:
+        return NewAdapterEntry(
+            driver=_driver_name(found.driver, found.identity.row.idn_model),
+            usb_serial=device.serial,
+            link=self.link,
+        )
+
+    def look_up(self, driver: type[Driver], entry: NewAdapterEntry) -> None:
+        vid, pid = USBGPIB_IDS
+        root = self.app.scan_root
+        assert root is not None
+        find_usbtmc(vid, (pid,), entry.usb_serial, sysfs_root=root)
+
+
+def _loaded(app: App, name: str) -> type[Driver]:
+    """The driver that a call names."""
+    if (cls := app.driver_classes.get(name)) is None:
+        raise NothingSent(
+            f"Beamfind hasn't loaded a driver {name!r}. bench_scan lists the drivers under"
+            " supported. One that was put in place since Beamfind started needs"
+            " bench_restart first."
+        )
+    return cls
+
+
+@dataclass(frozen=True)
 class _OnPort:
     """The same for what's on a serial port, with what the user approved for this call.
     It's asked afresh each time: the cable's far end can be moved to another instrument,
@@ -1242,6 +1339,7 @@ class _OnPort:
     another: ClassVar = "another cable"
     if_unusable: ClassVar = f"the user can ask for support at {SUPPORT_FORM}"
     if_unrecorded: ClassVar = "Call bench_identify_port again before adding it."
+    via: ClassVar[Ar488 | None] = None
 
     @property
     def link(self) -> str | None:
@@ -1370,14 +1468,7 @@ class _OnPort:
     def _named_driver(self, device: UsbDevice) -> type[Driver]:
         """The driver that the call names, once the cable is known to be free."""
         _cable_is_free(self.app, device)
-        cls = self.app.driver_classes.get(self.args.driver)
-        if cls is None:
-            raise NothingSent(
-                f"Beamfind hasn't loaded a driver {self.args.driver!r}. bench_scan lists"
-                " the drivers under supported. One that was put in place since Beamfind"
-                " started needs bench_restart first."
-            )
-        return cls
+        return _loaded(self.app, self.args.driver)
 
     def _in_our_words(self, sends: str, note: str) -> None:
         if (self.args.sends, self.args.note) != (sends, note):
@@ -1419,6 +1510,7 @@ class _OnPort:
 class _OnBoard(_OnPort):
     """The same for the instrument behind an AR488 on that port."""
 
+    via: ClassVar = Ar488()
     another: ClassVar = "another board"
     if_silent: ClassVar = (
         "Ask the user whether the instrument is on, whether its GPIB address is the one in"
@@ -1666,8 +1758,8 @@ def _ask(
             asking.may_be_asked(device)  # an edit may have added it meanwhile
 
         def open_transport() -> Transport:
-            if asking.link is not None:
-                transport = Ar488().at(node, asking.link, still_the_one)
+            if asking.via is not None:
+                transport = asking.via.at(node, asking.link, still_the_one)
             else:
                 asks = gentlest(drivers)
                 transport = asks.transport_to(node, asking.settings, still_the_one)
@@ -1692,7 +1784,7 @@ def _ask(
                 audit=audit,
                 speeds=asking.speeds,
                 before_next=still_the_one,
-                kind="usbtmc" if asking.link is None else "ar488",
+                kind="usbtmc" if asking.via is None else asking.via.kind,
             )
         except NothingSent:
             keep(None if afresh else before)
@@ -1829,10 +1921,24 @@ def _not_held(app: App, device: UsbDevice) -> None:
         raise NothingSent(f"Beamfind connects to it as `{unit}`.")
 
 
+def _adapter_note(usb_serial: str) -> str:
+    """What to do about a UsbGpib with this USB serial number."""
+    if problem := usbgpib_problem(usb_serial):
+        return f"{problem[:1].upper()}{problem[1:]}."
+    address = (usbgpib_link(usb_serial) or "").partition(",")[2]
+    return (
+        "This is a UsbGpib, a GPIB adapter, with an instrument at GPIB address"
+        f" {address} behind it. Ask the user which one that is, and whether nothing else"
+        " is on the adapter. Then call bench_identify with its driver."
+    )
+
+
 def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     """The drivers that claim ``device``, or NothingSent with why it isn't asked. That
     they all ask alike is ``first_contact``'s to check."""
     _not_held(app, device)
+    if (device.vid, device.pid) == USBGPIB_IDS:
+        raise NothingSent(_adapter_note(device.serial))
     drivers = _loaded_for(app, device)
     if not drivers:
         perhaps = {
@@ -2094,7 +2200,7 @@ async def _bench_identify(call: CallContext, args: IdentifyArgs) -> IdentifyResu
             _identify_one,
             app,
             call.authority.session,
-            _OnUsb(app, named),
+            (_OnUsb if named.driver is None else _OnAdapter)(app, named),
             taken,
             limiter=app.identify_limiter,
         )
@@ -2526,7 +2632,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         except ConfigError as error:
             raise ToolError(f"to add {unit}: {error}") from None
         kind = None if picked is None else ENTRY_KINDS[picked]
-        networked = picked in ("network", "adapter", "ar488")
+        networked = picked in ("network", *BEHIND_ADAPTER)
         needed = (
             ("driver", *kind.needs, "wiring_date", "wiring") if networked else _TO_ADD
         )
@@ -2599,7 +2705,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     if "gateway_serial" in named:
         raise ToolError(ADAPTER_REFUSAL)
     filed = app.file_config.units.get(unit)
-    if "link" in named and filed is not None and filed.usb_vid is not None:
+    if "link" in named and filed and filed.link and filed.address is None:
         raise ToolError(BOARD_REFUSAL)
     if "link" in named and _has_outputs(app, unit):
         raise ToolError(LINK_REFUSAL)
@@ -2694,6 +2800,9 @@ def _check_against_instrument(
             return [f"{UNCHECKED} {not_alike([cls])}"]
         identity = _check_port(app, driver, root)
         return _check_accepted(driver, identity) if adding else []
+    if kind == "usbgpib":
+        identity = _check_adapter(app, driver, root)
+        return _check_accepted(driver, identity) if adding else []
     if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
         known = entry.link and not cls.known_by_its_cable  # else by its name alone
@@ -2761,6 +2870,38 @@ def _check_against_instrument(
             next_step="call bench_restart, then add it",
         )
     return device
+
+
+def _check_adapter(app: App, driver: Driver, root: Path) -> Identity:
+    """Refuse the entry of an instrument behind a UsbGpib unless it has said who it is since
+    the adapter was plugged in, through this driver. It asks nothing."""
+    entry, (vid, pid) = driver.unit, USBGPIB_IDS
+    try:
+        node = find_usbtmc(vid, (pid,), entry.usb_serial, sysfs_root=root)
+        device = None if node is None else SysfsUsb(root).device_at(node.usb_path)
+    except (DiscoveryError, OSError, ValueError) as e:
+        raise ToolError(f"{UNCHANGED} Beamfind can't find its UsbGpib: {e}") from e
+    if device is None:
+        raise ToolError(
+            f"{UNCHANGED} Its UsbGpib isn't plugged in, or its instrument is off."
+        )
+    said, ask = _answer_on_record(app, device), f"bench_identify with {entry.driver}"
+    if said is None or (said.driver, said.line) != (
+        type(driver).model,
+        {"link": entry.link},
+    ):
+        restart = ""
+        if (
+            _entry_for(app, app.config, device)
+            or entry.driver not in app.driver_classes
+        ):
+            restart = "call bench_restart, which has to come first. Then "
+        raise ToolError(
+            f"{UNCHANGED} Beamfind adds an instrument behind a UsbGpib only once it has"
+            " said who it is since it was switched on.",
+            next_step=f"{restart}call {ask} as driver, and try again",
+        )
+    return _check_reply(driver, said.reply, device.usb_path, ask=ask)
 
 
 def _check_port(app: App, driver: Driver, root: Path) -> Identity:
@@ -3693,7 +3834,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " errors that were there. An instrument that doesn't answer in full, or"
                 " whose answer Beamfind can't use, isn't asked again until its USB cable is"
                 " unplugged and plugged in again. This never asks an instrument in the bench"
-                " file, one that no driver lists or anything on a serial cable. One that has"
+                " file, one that no driver lists or anything on a serial cable. For a UsbGpib,"
+                " a GPIB adapter that bench_scan names, first ask the user which instrument is"
+                " behind it, and give its driver. Another driver asks another question, so name"
+                " one only if the user did. One that has"
                 " answered since it was plugged in isn't asked twice: the result gives its"
                 " earlier answer and when that was."
             ),

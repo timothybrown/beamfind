@@ -583,6 +583,25 @@ That's a GPIB adapter that people build from an Arduino. It's on USB, and shows 
 - To change the GPIB address later, remove the entry and add it again.
 - `guide/bench-file.md`, "An instrument behind an AR488", has the rest.
 
+## Behind a UsbGpib
+
+That's a GPIB adapter of XyphroLabs. `bench_scan` names it among the USB instruments, and only
+while its instrument is on. For now an HP 3488A, an HP 34401A and a TDS 540C, 754C or 784C can
+be behind one.
+
+- **Say first that nobody has tried this with a real one yet.**
+- If the note says that AutoID is on, or the serial number is short, do what it says first.
+  `guide/bench-file.md`, "An instrument behind a UsbGpib", has the lines to switch AutoID off.
+  The user runs them, with nothing wired to an HP 3488A's relays.
+- **Only this one instrument may be on the adapter.** Ask, and have the user close every other
+  program that uses it.
+- Ask which instrument it is, then call `bench_identify` with its `driver`. Another driver
+  asks another question, so never try one after the other: name only what the user says.
+- **In place of step 4:** the model has to be the one in front of the user, and the address in
+  `link` the one set on the instrument.
+- Copy `add` into `after`, with no `instrument_serial`. Then go on with "Relay switch", "Meter"
+  or "Scope". An HP 34401A needs `wiring` with `volts`, `current` and `vm_comp`.
+
 ## Meter
 
 A Keysight 34460A, 34461A, 34465A or 34470A and a Siglent SDM connect by USB or their own network port, an HP 34401A
@@ -644,8 +663,8 @@ For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC 
 - An SDM3055X-E or SDM3055A isn't supported yet: see the last section.
 - `guide/siglent-sdm.md` has the rest.
 
-For an HP 34401A (`hp34401a`), once "On a serial port", "Behind a network adapter" or "Behind an
-AR488" has found it:
+For an HP 34401A (`hp34401a`), once "On a serial port", "Behind a network adapter", "Behind an
+AR488" or "Behind a UsbGpib" has found it:
 
 - `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
   Have the user look at the amps jack (I), front and rear, and put what's there in `current`.
@@ -799,7 +818,8 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
 
 ## Relay switch
 
-For an HP 3488A (`hp3488a`), once "Behind a network adapter" or "Behind an AR488" has found it:
+For an HP 3488A (`hp3488a`), once "Behind a network adapter", "Behind an AR488" or
+"Behind a UsbGpib" has found it:
 
 - It's confirmed on one 3488A with a 44470A, a 44471A and a 44472A, so it takes no
   `unconfirmed`.

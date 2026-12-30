@@ -76,12 +76,12 @@ from beamfind.config import (
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
     UNIT_NAME,
-    USBGPIB_SERIAL,
     ChannelLimit,
     ConfigError,
     EntryKind,
     Kind,
     UnitConfig,
+    usbgpib_link,
 )
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.journal import public_id
@@ -2484,13 +2484,13 @@ def _check_board(unit: UnitConfig, where: str) -> None:
 
 def _check_usbgpib(unit: UnitConfig, where: str) -> None:
     """A UsbGpib's USB serial number, with its AutoID off, has the address that link has."""
-    found = USBGPIB_SERIAL.fullmatch(unit.usb_serial.strip())
-    if found is None:
+    link = usbgpib_link(unit.usb_serial)
+    if link is None:
         raise ConfigError(
             f"{where}: usb_serial isn't a UsbGpib's with its AutoID off, which is GPIB_, two"
             f" digits, _ and 20 more characters, not {unit.usb_serial!r}"
         )
-    if unit.link != (link := f"gpib0,{int(found[1])}"):
+    if unit.link != link:
         raise ConfigError(
             f"{where}: usb_serial says that its instrument is at {link}, and link says"
             f" {unit.link}"

@@ -302,24 +302,12 @@ class UsbGpib:
             )
             gone.nobody = True
             raise gone
-        return self.at(node, unit.link, None)
+        return self.at(node, unit.link, lambda: check_usbgpib(node))
 
-    def at(
-        self,
-        node: DeviceNode,
-        link: str,
-        check: Callable[[], None] | None,
-        sysfs_root: Path = Path("/sys"),
-    ) -> Transport:
+    def at(self, node: DeviceNode, link: str, check: Callable[[], None]) -> Transport:
         """The transport to the instrument at ``link`` behind the adapter at ``node``,
-        unopened (``Driver.transport_to``)."""
-
-        def still_it() -> None:
-            check_usbgpib(node, sysfs_root)
-            if check is not None:
-                check()
-
-        found = usbtmc_transport(node, StbMode.NONE, still_it)
+        unopened. ``check`` has to see that it's still that one (``check_usbgpib``)."""
+        found = usbtmc_transport(node, StbMode.NONE, check)
         return UsbGpibTransport(
             found._open_port,
             gpib_address(link),

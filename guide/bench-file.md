@@ -331,6 +331,40 @@ wiring_date = 2026-12-30
 - **No supply, generator or load yet,** since a turn-off could have to wait until the adapter is done reading.
 - **No line setting, `address` or `instrument_serial`** goes with these.
 
+## An instrument behind a UsbGpib
+
+XyphroLabs' [UsbGpib](https://github.com/xyphro/UsbGpib) is a GPIB adapter the size of its plug, sold ready-made or as plans to build. **Nobody has tried Beamfind with a real one yet.** <!-- untested: usbgpib-instruments --> The source of its firmware has run with Beamfind on a computer, with a pretend instrument. If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose). For now three kinds of instrument can be behind one: the [HP 3488A](hp3488a.md), the [HP 34401A](meter.md#the-hp-34401a) and the TDS 540C, 754C and 784C scopes. `/mcp__beamfind__setup` adds it with you, and the entry looks like this:
+
+```toml
+[units.switch]
+driver = "hp3488a"
+usb_serial = "GPIB_09_0123456789ABCDEF0123"   # the adapter's, from bench_scan
+link = "gpib0,9"                              # the same address as in usb_serial
+wiring_date = 2026-12-30
+```
+
+**First switch its AutoID off, once.** With it on, as it comes, the adapter asks the instrument who it is at each power-on, and the answer becomes its USB serial number. Beamfind couldn't tell one from another then, so it refuses. The maker's program for Windows and their Python page for Linux do it, or these lines on the lab machine, as the user that Beamfind runs under. Take the right number from `/dev`:
+
+```bash
+python3 - /dev/usbtmc0 <<'EOF'
+import fcntl, os, sys
+adapter = os.open(sys.argv[1], os.O_RDWR)
+fcntl.ioctl(adapter, 0x5B01)          # the next message is for the adapter itself
+os.write(adapter, b"!autoid off\n")
+EOF
+```
+
+Then switch the instrument off and on. Do this with nothing wired to an HP 3488A's relays: while AutoID is on, the adapter can also reset the instrument by itself, which opens them all.
+
+- **It's only on USB while its instrument is on.** So an instrument that's off shows as an adapter that isn't there. <!-- untested: usbgpib-off -->
+- **It needs firmware V2.5 or later.** Older ones can give an old reply for a new one.
+- **Only this one instrument may be on the adapter.** A new address on the instrument changes the adapter's USB serial number, so then remove the entry and add it again.
+- **If you move the adapter,** check that the entry still fits what it's plugged into. Another instrument of the same model at the same address looks just the same.
+- **If a message isn't taken within 3 seconds,** Beamfind has the adapter drop it, so that it can't arrive later, and says that it may have arrived in part. <!-- untested: usbgpib-own-commands -->
+- **No device clear goes out,** so a 3488A's relays stay as they are.
+- **Close other programs that use the adapter.** Two at once would mix up each other's answers.
+- **No supply, generator or load yet.**
+
 ## An HP 34401A on a serial cable
 
 An HP 34401A can also be on [its RS-232 port](meter.md#its-rs-232-port), through a USB-serial cable. Its entry then names the cable in place of the adapter:

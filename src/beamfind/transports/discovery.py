@@ -257,6 +257,18 @@ def interface_caps(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> dict:
 USBGPIB_IDS = ("03eb", "2065")
 
 
+def usbgpib_problem(usb_serial: str) -> str | None:
+    """Why Beamfind can't use a UsbGpib with this USB serial number, or None."""
+    if re.fullmatch(r"GPIB_\d\d_[0-9A-F]{12}", usb_serial):
+        return (
+            f"this UsbGpib gives a short USB serial number, {usb_serial}, which another"
+            " one can have too. Send it !string normal, as its manual says, and unplug it once"
+        )
+    if not USBGPIB_SERIAL.fullmatch(usb_serial):
+        return f"{AUTOID_ON}. It's {usb_serial!r} now"
+    return None
+
+
 def check_usbgpib(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> None:
     """Raise unless ``node`` is still the device found there, and a UsbGpib whose firmware
     takes commands of its own and whose AutoID is off, as far as USB shows it. Sends nothing."""
@@ -274,13 +286,8 @@ def check_usbgpib(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> None:
     names = [_read_attribute(device / name) for name in ("manufacturer", "product")]
     if names != ["XyphroLabs", "GpibUsb"]:
         raise TransportError(f"{node.path} isn't a UsbGpib: it calls itself {names}")
-    if re.fullmatch(r"GPIB_\d\d_[0-9A-F]{12}", node.usb_serial):
-        raise TransportError(
-            f"this UsbGpib gives a short USB serial number, {node.usb_serial}, which another"
-            " one can have too. Send it !string normal, as its manual says, and unplug it once"
-        )
-    if not USBGPIB_SERIAL.fullmatch(node.usb_serial):
-        raise TransportError(f"{AUTOID_ON}. It's {node.usb_serial!r} now")
+    if problem := usbgpib_problem(node.usb_serial):
+        raise TransportError(problem)
     # A capability that came with firmware V2.0, as its commands had before.
     if not int(_read_attribute(interface / "device_capabilities") or 0) & 1:
         raise TransportError(
