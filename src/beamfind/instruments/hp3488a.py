@@ -87,7 +87,8 @@ _SHOWN = "+-.,/()= "
 
 
 def _number(text: str) -> int | None:
-    found = re.fullmatch(r"\+?(\d{1,5})", text.strip())
+    """A sign and five digits, as one gave them. Fewer are half an answer."""
+    found = re.fullmatch(r"\+(\d{5})", text.strip())
     return int(found[1]) if found else None
 
 
@@ -304,9 +305,7 @@ class HP3488A(SwitchDriver):
                 )
                 if why:
                     relays = "not all open" if STUCK in why else "unknown"
-                elif card not in _CHECKED and any(
-                    self.contact(ctx, slot + n) != "open" for n in _NUMBERS[card]
-                ):
+                elif any(self.contact(ctx, slot + n) != "open" for n in _NUMBERS[card]):
                     relays, why = "unknown", "a relay doesn't clearly read open"
             found.append(CardOpened(slot=slot, card=words, relays=relays, why=why))
         return found

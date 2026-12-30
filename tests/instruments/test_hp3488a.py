@@ -140,6 +140,7 @@ async def test_select_opens_what_shares_the_common_before_it_closes(
         ("CRESET 3", "VIEW 306", b"CLOSED 0\r\n"),
         ("CRESET 3", "VIEW 306", b"OPEN\r\n"),
         ("CRESET 3", "ERROR", b"+00002\r\n"),
+        ("CRESET 3", "ERROR", b"+0000\r\n"),  # an 8 may be lost
         ("CRESET 3", "ERROR", b"?\r\n"),
     ],
 )
@@ -206,6 +207,15 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         assert relays(first) == [told, checked, checked, none, none]
         assert not b.unit.contacts
         assert b.moves() == ["CRESET 1", "CRESET 2", "CRESET 3"]
+        b.unit.says = {"VIEW 205": b"CLOSED 0\r\n"}
+        assert relays(await b.call("open_all")) == [
+            told,
+            "unknown",
+            checked,
+            none,
+            none,
+        ]
+        b.unit.received.clear()
         b.unit.sticks |= {300}
         b.unit.panel(103, 300)
         b.unit.says = {"CTYPE 2": b"garbled\r\n", "VIEW 103": b"?\r\n"}
@@ -213,7 +223,7 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         second = await b.call("open_all")
         assert relays(second) == ["unknown", none, "not all open", none, none]
         assert "slot 2 (unclear: 'garbled')" in text(second)
-        assert b.unit.received.count("CRESET 2") == 1
+        assert "CRESET 2" not in b.unit.received
         assert "CRESET 4" not in b.unit.received
 
 
