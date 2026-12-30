@@ -151,6 +151,7 @@ async def test_a_current_probe_is_set_up_in_one_call(bench):
         ({"CH1": {"unit": "A", "volts_per_div": 1}}, "CH1 is set to A"),
         ({"CH1": {"unit": "A", "probe_ratio": 10}}, "CH1 is set to A"),
         ({"CH1": {"offset": 1, "offset_v": 1}}, "not both"),
+        ({"CH1": {"offset_v": 1}}, "a unit that could not be read"),
         # 25 V is the most at the input, and 250 A with this probe.
         (
             {"CH1": {"unit": "A", "amps_per_volt": 10, "offset": 251}},
@@ -161,6 +162,8 @@ async def test_a_current_probe_is_set_up_in_one_call(bench):
 async def test_another_units_numbers_are_refused_before_a_write(bench, asked, why):
     async with bench() as (client, sim, tap, _app, _clock):
         at_the_panel(sim, SCAle="1")
+        if "not be read" in why:
+            tap.rewrite = lambda w: (lambda _: b"?\n") if w == "CH1:YUNits?" else None
         channels = {"CH2": {"volts_per_div": 0.1}} | asked
         out, text = await call(client, "scope_configure", channels=channels)
         assert out.is_error and why in text

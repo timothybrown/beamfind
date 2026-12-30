@@ -287,8 +287,9 @@ class TekTDS2000(TekTDSScope):
         n = self._channel(ctx, ch)
         unit = self._unit(ctx, n)
         scale = bounds = ratio = None
-        if unit != "A":
+        if unit == "V":
             scale, bounds = _read_setting(self._q(ctx, "channel.scale", n))
+        if unit != "A":
             ratio = _positive(_setting_number(self._q(ctx, "channel.probe", n)))
         limit = _on_off(self._q(ctx, "channel.bandwidth", n))
         return PlainChannel(
@@ -392,8 +393,8 @@ class TekTDS2000(TekTDSScope):
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             n = self._row(ctx).source_number(source or "")
-            amps = n is not None and self._unit(ctx, n) == "A"
-            if source not in (None, "line") and not amps:
+            volts = n is None or self._unit(ctx, n) == "V"
+            if source not in (None, "line") and volts:
                 level, bounds = _read_setting(ctx.query("trigger.level"))
         seconds = _setting_number(ctx.query("trigger.holdoff"))
         low, high = self.capabilities.holdoff_s

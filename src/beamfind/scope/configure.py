@@ -604,9 +604,12 @@ def _check_unit(
     volts = {"volts_per_div", "offset_v", "level_v", "probe_ratio"}
     if driver.ratio_for_volts_alone:
         volts -= {"probe_ratio"}
-    if unit in (None, "V"):
+    if unit == "V":
         wrong = names & {"amps_per_volt"}
         use = 'give unit "A" with it, or probe_ratio in its place'
+    elif unit is None:
+        wrong = names & (volts | {"amps_per_volt"})
+        use = "try again, or look at the channel's unit at the scope"
     elif driver.sets_unit:
         wrong = names & (volts if unit == "A" else volts | {"amps_per_volt"})
         use = (

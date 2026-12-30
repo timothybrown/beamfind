@@ -113,8 +113,16 @@ async def test_status_says_what_the_scope_has_and_what_it_couldnt_read(bench):
         assert fields(out, "trigger_state") == "scan"
         assert sets(sim)[-1].startswith("VERB") and len(sets(sim)) <= 4
         sim.settings |= {"CH1:YUNit": '"dB"', "CH1:COUPling": "?"}
-        ch1 = fields(await call("status"), "channels", "CH1")
+        panel(TRIGger_MAIn_EDGE_SOUrce="CH1")(sim)
+        out = await call("status")
+        ch1 = fields(out, "channels", "CH1")
         assert [ch1["unit"], ch1["coupling"]] == [None, None]
+        # So nothing is given or taken as volts, but for a voltage probe's ratio.
+        assert [ch1["volts_per_div"], ch1["probe_ratio"]] == [None, 10]
+        assert fields(out, "trigger")["level_v"] is None
+        await call("configure", channels={"CH1": {"probe_ratio": 100}})
+        volts = {"CH1": {"volts_per_div": 0.2}}
+        assert "not be read" in await call("configure", fails=True, channels=volts)
 
 
 async def test_configure_shows_what_the_scope_made_of_it(bench):
