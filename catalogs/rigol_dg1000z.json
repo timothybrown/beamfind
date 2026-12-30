@@ -26,16 +26,9 @@
       "header": "*OPC",
       "page": "2-31",
       "group": "IEEE488.2 Common Commands",
-      "description": "Answers 1 once every command before it is done. An owner got the 1 while the output didn't have its new waveform yet.",
+      "description": "Answers 1 once every command before it is done.",
       "pattern": "*OPC",
-      "query": {
-        "wire": "*OPC?",
-        "effect": "PASSIVE",
-        "reply": "line",
-        "max_bytes": 256,
-        "deadline_s": 2.0,
-        "manual_by_profile": {"dg1000z": ["*OPC?"]}
-      }
+      "refused": "never sent because the generator then takes nothing else, a turn-off included, until every command before it is done. That can be a sweep or a burst that waits"
     },
     {
       "id": "system.error",

@@ -13,7 +13,7 @@ CATALOG = Path(__file__).resolve().parents[2] / "catalogs/rigol_dg1000z.json"
 # All that goes out, each with its page in chapter 2. What's set has values, and is a
 # question too, but for what ends in "!". What starts with a letter stands behind :SOURce1:
 # or :SOURce2:.
-SENT = """22 :COUPling? | 30 *IDN? | 31 *OPC? | 57 :OUTPut{}:MODE? | 58 :OUTPut{} ON OFF
+SENT = """22 :COUPling? | 30 *IDN? | 57 :OUTPut{}:MODE? | 58 :OUTPut{} ON OFF
 56 :OUTPut{}:LOAD 1 10000 INF | 58 :OUTPut{}:POLarity NORMAL INVERTED | 72 APPLy?
 86 BURSt ON OFF | 83 BURSt:INTernal:PERiod 0.0000020166 500 | 84 BURSt:MODE TRIGGERED
 85 BURSt:NCYCles 1 1000000 | 85 BURSt:PHASe 0 | 87 BURSt:TDELay 0 | 88 BURSt:TRIGger!
@@ -38,7 +38,7 @@ EFFECTS = dict.fromkeys((":OUTPut{} ON", ":OUTPut{} OFF"), "ENERGIZE")
 EFFECTS[":SYSTem:ERRor?"] = "CONFIGURE"
 # Without a channel's number the generator would take CH1.
 REFUSED = """:OUTP OFF|:OUTP3 OFF|:SOUR:VOLT 1|:FREQ?|:SOUR1:FUNC NOIS|:SOUR1:VOLT 20.1
-:SOUR1:VOLT:UNIT VRMS|:OUTP1:LOAD 0|:SOUR1:APPL SIN|:SOUR1:MOD ON|:SOUR1:FM:STAT OFF|:SOUR1:FM:STAT?|:SOUR1:MOD:TYPE FM|:SOUR1:FM:SOUR EXT|:PA?|:COUP ON|*RST
+:SOUR1:VOLT:UNIT VRMS|:OUTP1:LOAD 0|:SOUR1:APPL SIN|:SOUR1:MOD ON|:SOUR1:FM:STAT OFF|:SOUR1:FM:STAT?|:SOUR1:MOD:TYPE FM|:SOUR1:FM:SOUR EXT|:PA?|:COUP ON|*RST|*OPC?
 *TRG|:TRIG1|:SOUR1:BURS:IDLE FPT|:SOUR1:BURS:MODE GAT|:SOUR1:BURS:TDEL 1|:SOUR1:SWE:TRIG:SOUR EXT|:SOUR1:SWE:SPAC STE|:SOUR1:SWE:RTIM 1"""
 
 
