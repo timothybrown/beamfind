@@ -31,4 +31,4 @@ def high_voltage_refusal(
         return None
     if required is None:
         return "omit high_voltage when no output exceeds its high-voltage line"
-    return f"give the preview's high_voltage text word for word: {required}"
+    return f"call it again with high_voltage set to this, word for word: {required}"

@@ -164,7 +164,12 @@ class SetLiveArgs(ToolInput):
     channel: str = Field(description="The output to change, such as CH1. It must be on")
     expect_before: Expect
     timer_s: TimerSeconds = Field(description=TIMER.format("the change"))
-    high_voltage: str | None = Field(None, description=HIGH_VOLTAGE)
+    high_voltage: str | None = Field(
+        None,
+        description="Only if the new volts are above the output's high_voltage_v in the"
+        " bench file, or 30 if it gives none: this with your numbers, word for word, as"
+        " CH1: 36 V, above your 30 V high-voltage line",
+    )
     volts: Number | None = None
     amps: Number | None = None
 

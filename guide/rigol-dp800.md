@@ -129,6 +129,8 @@ supply_set_live(channel="CH1", expect_before={"volts": 5, "amps": 0.5}, timer_s=
 
 Check in the prompt what CH1 is set to now (`expect_before`), the new timer, and the new value at the end. The prompt has no notes, so it doesn't warn you if the new volts are close to a shutoff, or if `"none"` leaves the output on for good. If CH1 isn't on, or isn't set to that any more, nothing is changed. This never turns an output on, and never changes the supply's own shutoffs.
 
+If the new volts are above the output's [high-voltage line](bench-file.md), the call needs `high_voltage` too, with the line that a turn-on's prompt would show, such as `CH1: 36 V, above your 30 V high-voltage line`. Without it nothing is changed, and the refusal gives the text for the next call.
+
 ## The supply's own shutoffs
 
 The panel calls them OVP, for over-voltage, and OCP, for over-current. With one on, the supply turns an output off by itself when it goes over that level. Your bench file asks for them with `supply_volts_cap` and `supply_amps_cap`.

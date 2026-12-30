@@ -1309,7 +1309,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             self._heed(ctx, output, after.volts)
             line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
             if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
-                raise ToolError(f"Nothing was changed. {problem}", unit=unit)
+                said = f"{problem[:1].upper()}{problem[1:]}"
+                raise ToolError(f"Nothing was changed. {said}", unit=unit)
             detail = {**args.model_dump(), "serial": self.unit.known_as}
             values = {output: ChannelLimit(volts=after.volts, amps=after.amps)}
             change.commit(self.timer.plan([output], args.timer_s), detail, values)
