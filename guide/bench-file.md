@@ -31,7 +31,7 @@ CH3 = "nothing"
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. Two entries can't have the same `driver` and `instrument_serial`. If it's nothing but zeros, as on every HP 34401A, two instruments without outputs have to differ in the cable instead.
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer. **A Keysight 34461A** connects by USB, so it takes none of the cable and line fields: `driver = "keysight34461a"`, `usb_serial`, `instrument_serial`, `current_jack` as `"3A"`, `"10A"` or `"none"`, `unconfirmed = true`, and a wiring table with `volts`, `current` and `vm_comp`, the rear connector that [pulses after each measurement](meter.md#the-keysight-34461a). **A Siglent SDM** has the same fields with `driver = "siglent_sdm"`, and `current_jack` as `"10A"` or `"none"`: it has one amps jack.
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. A Rigol DS1000Z or DS1000Z-E has `driver = "rigol_ds1000z"`, a DHO800 or DHO900 `driver = "rigol_dho800"`, and one with a generator (an S model) the same name with `_s` at its end. An MSO5000 has `driver = "rigol_mso5000"`, or `"rigol_mso5000_s"` with its [generator option](rigol-mso5000.md#first-does-it-have-a-generator), and an MHO900 `driver = "rigol_mho900"`, or `"rigol_mho900_s"` with [that option](rigol-mho900.md#first-does-it-have-a-generator) and for an MHO98. A Siglent SDS800X HD, 1000X HD, 2000X HD or 2000X Plus has `driver = "siglent_sds"`, and an SDS1000X-E or SDS1000X-U `driver = "siglent_sds1000xe"`. All of these need `unconfirmed = true`. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
-- **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits). A Siglent SDG2000X or SDG1000X has [an entry of its own kind](#a-siglent-sdg), and so has a [Rigol DG1000Z](#a-rigol-dg1000z), which is a DG800's and DG900's too.
+- **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits). A Siglent SDG2000X or SDG1000X has [an entry of its own kind](#a-siglent-sdg), and so has a [Rigol DG1000Z](#a-rigol-dg1000z), which is a DG800's and DG900's too. A Keysight 33210A or 33220A has [one as well](#a-keysight-33210a-or-33220a).
 - **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port). A BK Precision 8500 or ITECH IT8500+ has [an entry of its own kind](#a-bk-8500-or-itech-it8500).
 - **Rigol supply.** A DP832, DP822 or DP821 has [an entry of its own kind](#limits-for-a-rigol-dp800).
 - **Korad supply.** A [Korad KA3005P or one of its kin](korad-ka3005p.md) has `driver = "korad_ka"` and needs `unconfirmed = true`. It has the cable and line fields of a meter, with `usb_port` in place of `usb_serial`, since two of these supplies can have the same number there: 9600 baud, 8 data bits, no parity, 1 stop bit, no flow control. An older one has its name in place of `instrument_serial`, such as `"KORAD/KA3005P/V2.0"`, and only one with that name can be in the file. Its limits are `volts` and `amps` for `CH1`.
@@ -124,6 +124,30 @@ CLOCK_OUT = "nothing"                # 10MHz In/Out on the back
 Over USB it has `usb_serial` in place of `address`. **The three sockets on the back can be live with both outputs off,** so connect them only to inputs that can take 5 V. <!-- untested: dg1000z-rear-sockets --> `load` is `"high_z"` or whole ohms, from 1 to 10,000. With both ends set to `"none"`, a channel's range is ±10 V at High Z or ±5 V at 50 Ω. If there's a PA1011 amplifier behind a channel, write that into its `wiring`: Beamfind can't see it. [Its page](rigol-dg1000z.md) has the rest.
 
 **For a [Rigol DG800 or DG900](rigol-dg800.md),** `driver` is `"rigol_dg800"`, and the rest is the same, over USB or with a USB network adapter. A DG811, DG821 or DG831 has limits for `CH1` alone, unless Rigol's option has added CH2.
+
+### A Keysight 33210A or 33220A
+
+It has one channel, and a Sync socket that's live from the factory. This one is on USB:
+
+```toml
+[units.gen]
+driver = "keysight33220a"
+usb_serial = "MY1234567"
+instrument_serial = "MY1234567"      # third in its *IDN? reply
+unconfirmed = true                   # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-30
+
+[units.gen.limits]
+CH1 = { high = 3.3, low = 0, load = "high_z" }
+
+[units.gen.wiring]
+CH1 = "scope CH1"
+SYNC = "scope external trigger"      # Sync at the front
+TRIGGER_OUT = "nothing"              # Trig In/Out at the back
+CLOCK_OUT = "nothing"                # 10 MHz Out at the back, with option 001
+```
+
+On its [network port](#an-instrument-on-its-own-network-port) it has `address` in place of `usb_serial`, and [behind an adapter](#an-instrument-behind-a-network-adapter) `address`, `link` and `gateway_serial` in place of both serial numbers. `load` is `"high_z"`, or 1 to 10,000 ohms. [Its page](keysight33220a.md) has the rest.
 
 ## Load limits and USB port
 
@@ -271,6 +295,8 @@ vm_comp = "nothing"
 - **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel. <!-- untested: afg2021-links -->
 - **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB. <!-- untested: sdg-network-first -->
 - **For a Rigol DG1000Z,** [its entry](#a-rigol-dg1000z) is there too. Take whichever of the two you like. A DG800 or DG900 takes USB, or a USB network adapter.
+- **For a Keysight 33210A or 33220A,** [its entry](#a-keysight-33210a-or-33220a) is there as well. <!-- untested: k33220a-network -->
+- **An instrument whose serial number is nothing but zeros** can't be here: Beamfind couldn't tell it from another one that gets its address later. Use USB, or an adapter.
 - **For a Rigol DP800,** use USB if you can: [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB. Leave out `current_jack`.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
 - **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator or a supply on.** Keep it on a network you trust, and don't make it reachable from the internet.
@@ -281,7 +307,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md) and [E3631A supply](hp-e3631a.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [HP 3478A](meter.md#the-hp-3478a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter, Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes, and the [HP 3488A](hp3488a.md) relay switch. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), Keysight's [33210A and 33220A](keysight33220a.md#connect-it), HP's and Agilent's [66xx supplies](hp66xx.md) and [E3631A supply](hp-e3631a.md), the [HP 34401A](meter.md#the-hp-34401a), [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), [HP 3478A](meter.md#the-hp-3478a-behind-a-network-adapter), [Keithley 2000](keithley-2000.md) and [Keithley 197, 175, 195 and 195A](keithley-197-195.md) meters, the [HP 5335A](counter.md) counter, Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes, and the [HP 3488A](hp3488a.md) relay switch. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]

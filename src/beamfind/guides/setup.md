@@ -465,6 +465,26 @@ UG is Rigol's *DG800 User's Guide*, UGB11102-1110. It's as for the DG1000Z but f
   toggles (UG p. 1-4).
 - `guide/rigol-dg800.md` has the rest.
 
+### Keysight 33210A and 33220A (`keysight33220a`)
+
+Agilent's too. A is the *33220A User's Guide*, 33220-90002.
+
+- **Say first that we haven't tested this driver on a real generator yet,** its turn-off
+  included. Step 5's `unconfirmed` question is about that.
+- USB, its network port or GPIB: let the user choose. USB is the simplest. If its serial number is
+  nothing but zeros, its network port is out.
+- Give `high`, `low` and `load` for `CH1`, its only channel. `load` is `high_z`, or 1 to 10,000 ohms.
+- `wiring` needs `CH1`, and asks for three sockets: `SYNC` at the front, and at the back
+  `TRIGGER_OUT`, which is Trig In/Out, and `CLOCK_OUT`, which is 10 MHz Out and only there with
+  option 001. **Sync is live from the factory, also with the output off,** and Beamfind doesn't
+  switch any of them. Connect them only to inputs that can take 5 V.
+- **Have the user check** that Range is on Auto under Utility, Output Setup, or Beamfind sets
+  nothing (A p. 66).
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, if the keys do nothing,
+  press Local, which is the Graph key (A p. 3). Then press Output only if it's lit. It toggles (A
+  p. 66).
+- `guide/keysight33220a.md` has the rest.
+
 ## Scope
 
 It has no limits, no timer and, but for a generator inside it, no switchable outputs. A Tektronix's PROBE COMP stays on after
@@ -533,7 +553,7 @@ ask for the instrument's own IPv4 address, from its network menu (an AFG's: Util
 Interface, Ethernet. A Siglent SDG's: Utility, page 2, Interface. There LAN State has to be
 On, and LAN Setup has the address and DHCP, which is off from the factory. A Siglent SDM's:
 Utility, I/O Config, LAN Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN. A DG800's:
-Utility, Interface, LAN). It should be a fixed one. Tell them that everybody on that network
+Utility, Interface, LAN. A Keysight 33210A's or 33220A's: Utility, I/O, LAN). It should be a fixed one. Tell them that everybody on that network
 can operate it too, and turn an output on, without a password and without Beamfind's prompts.
 Then call `bench_identify_network` without `link`, with `sends` and `note` from the driver's
 row in `supported` that connects by network. If nothing comes, follow `reason`. Each call
@@ -542,7 +562,7 @@ needs another approval.
 ## Behind a network adapter
 
 For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A, 3456A or 3478A meter, a Keithley 2000, 197,
-175, 195 or 195A meter, an HP 5335A counter, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+175, 195 or 195A meter, an HP 5335A counter, a Keysight 33210A or 33220A, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope, or an HP 3488A relay switch, on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
 
@@ -571,6 +591,8 @@ the network or the bus, so ask the user for:
   - A Keithley 2000 shows it as it's switched on, or after SHIFT, GPIB and ENTER: 16 from the
     factory. ENTER once more shows LANG, which has to say SCPI (*User's Manual*, 2000-900-01
     Rev. F, pp. 2-16 and 4-4). For its RS-232 port see "On a serial port".
+  - A Keysight 33210A or 33220A shows it as it's switched on, or under Utility, I/O: 10 from the
+    factory (A p. 136).
   - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic

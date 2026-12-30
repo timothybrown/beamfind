@@ -10,6 +10,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 |---|---|---|
 | `GeneratorDriver` | `tek_afg.py`, `tek_afg3000.py` | One channel. The second is a subclass of the first, from its manuals |
 | | `siglent_sdg.py`, `rigol_dg1000z.py` and, on that one, `rigol_dg800.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`). Rigol's are asked for each value by itself, on `ScpiGenerator` (`_scpi_generator.py`) |
+| | `keysight33220a.py` | One channel, on `ScpiGenerator` too: its `at` leaves the channel's number out of each command |
 
 ## Generator families
 
@@ -29,7 +30,7 @@ Specialize `load_problem`, `minimum_amplitude`, `displayed_levels`
 and `readback_errors` for the model's display and rounding. Verify that the settled peaks of
 every supported mode fit the class's [peak calculation](../guide/generator.md#using-the-generator).
 
-For two channels, subclass `TwoChannelGenerator` (`_two_channels.py`) and give each model a `TwoChannelRow`. It
+For two channels, or for one from its manual, subclass `TwoChannelGenerator` (`_two_channels.py`) and give each model a `TwoChannelRow`. It
 has the ranges, the order of settings, reading back, and what goes for a sweep, bursts and FM. The family gives
 its words and the lists of what it takes, what can change only while the output is off and what can go past the
 levels, as `SiglentSDG` and `RigolDG1000Z` do. If each value has a question of its own in SCPI, subclass

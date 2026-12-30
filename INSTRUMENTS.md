@@ -558,6 +558,21 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 - **Its first USB ID is from owners,** the second from Rigol's guide. Beamfind goes by the name that the generator gives.
 - **Not supported:** what the DG1000Z's driver doesn't support either, the advanced waveforms, the generator's own level limit, the counter, and the DG800 Pro and DG900 Pro.
 
+### Keysight 33210A and 33220A (`keysight33220a` driver)
+
+| Model | Switchable output | Sine up to | USB ID | Bench-checked firmware |
+|---|---|---:|---|---|
+| `33220A` | CH1 | 20 MHz | `0957:0407` | — |
+| `33210A` | CH1 | 10 MHz | `0957:1507` | — |
+
+**Not tested yet.** [Its page](guide/keysight33220a.md) says how to stop it, too. [Bench sheet](bench-sheets/keysight33220a.md). It connects over USB, by its own network port, or by GPIB through a network adapter. We aren't sure yet whether everything that it adjusts by itself reads back as its guide says, and whether it takes a turn-off during a long sweep.
+
+- **With Agilent's name or Keysight's.** The 33210A's USB ID is from a public list, since its guide prints the 33220A's.
+- **Sine, square, ramp, pulse and DC,** with a sweep, bursts or FM. The levels can change while the output is on. The waveform, the polarity and whether one of the three is on change only while it's off.
+- **The Sync socket at the front is live from the factory,** and stays so with the output off. Neither `gen_output_off` nor `bench_safe` switches it.
+- **An inverted output with an offset** is refused until somebody has measured where the offset goes.
+- **Not supported:** noise, stored and your own waveforms, a square's duty cycle, modulation other than FM, gated and endless bursts, the phase of option 001, and the 33120A, 33250A and 33500 series.
+
 ## Electronic loads
 
 ### OWON OEL (`owon_oel` driver)

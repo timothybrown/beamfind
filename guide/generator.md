@@ -2,7 +2,7 @@
 
 The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, p. 1). **Treat Trigger Out as live** even when CH1 reads off or `bench_safe` reports `all_off`. It can drive 0 to 3.5 V. Pulses stop in DC mode. The generator's power switch stops both outputs: each read 0 V on the AFG2021 we tested. Beamfind lists Trigger Out under `fixed_outputs` in `afg_status` and `cannot_switch` after a stop.
 
-**A [Siglent SDG2000X or SDG1000X](siglent-sdg.md), a [Rigol DG1000Z](rigol-dg1000z.md), and a [Rigol DG800 or DG900](rigol-dg800.md) each have a page of their own,** with their two channels and their Output keys. This one is about the Tektronix generators.
+**A [Siglent SDG2000X or SDG1000X](siglent-sdg.md), a [Rigol DG1000Z](rigol-dg1000z.md), a [Rigol DG800 or DG900](rigol-dg800.md), and a [Keysight 33210A or 33220A](keysight33220a.md) each have a page of their own,** with their channels and their Output keys. This one is about the Tektronix generators.
 
 ## Read this first
 
