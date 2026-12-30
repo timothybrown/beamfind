@@ -70,6 +70,7 @@ def save(
     preamble=None,
     digital=None,
     settings=None,
+    label="forced",
 ):
     with store.stage() as stage:
         for i in range(1, channels + 1):
@@ -98,7 +99,7 @@ def save(
             firmware="1.0",
             taken_wall=clock.wall(),
             session_public_id="session-a",
-            label="forced",
+            label=label,
             bracket=(clock.wall() - 1, clock.wall()),
             stimulus=None,
             numacq=1,
@@ -120,13 +121,15 @@ def save(
             ", in an unknown unit, inverted",
         ),
         ({"inverted": False, "points": "screen"}, "", ""),
+        ({"inverted": False, "points": "screen", "label": "reused"}, "", ""),
     ],
 )
 async def test_a_channel_that_isnt_plain_volts_says_so(bench, said, line, tail):
     """What a program takes for volts is volts, and nothing says raw of the screen."""
     app, clock, client = bench
     codes = np.array([0, 1, 2, 3, 4, 5, 6, 127], dtype=np.int8)  # the last is cut off
-    record = save(app.capture_store, clock, codes, settings=said)
+    label = said.get("label", "forced")
+    record = save(app.capture_store, clock, codes, settings=said, label=label)
     unit, inverted = said.get("unit"), said.get("inverted", False)
     screen = "points" in said
     info, data = await read_capture(client, "capture_info", capture_id=record.id)
@@ -146,8 +149,9 @@ async def test_a_channel_that_isnt_plain_volts_says_so(bench, said, line, tail):
             assert data["values" if unit else "volts"][:3] == [-0.75, -0.25, 0.25]
         notes = " ".join(data["notes"])
         assert ("opposite sign" in notes) is inverted
-        for word in ("not its own samples", "older recording", "counted as clipped"):
-            assert (word in notes) is screen
+        assert ("not its own samples" in notes) is screen
+        for word in ("age and trigger", "older recording", "counted as clipped"):
+            assert (word in notes) is (screen and label == "reused")
 
 
 # A sentinel code, and the lowest and the highest code, where the scope's range ends.

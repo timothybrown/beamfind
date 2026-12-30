@@ -213,11 +213,11 @@ def _unusual(settings: dict) -> tuple[str, ...]:
 
 
 def _described(
-    result: CaptureWindowResult, settings: dict, whole: dict
+    result: CaptureWindowResult, settings: dict, record: CaptureRecord
 ) -> CaptureWindowResult:
     """Name a unit other than volts, an inverted channel, and points that aren't the
     scope's own samples but its screen's. Repeat what's in doubt about this channel or
-    about the ``whole`` recording."""
+    about the whole ``record``."""
     result._unusual = _unusual(settings)
     if unit := _unit(settings):
         result.unit = unit
@@ -231,16 +231,20 @@ def _described(
         )
     elif "inverted" in settings and settings["inverted"] is None:
         result.notes.append(f"{result.channel}'s recording {SIGN_UNKNOWN}")
-    result.notes += [*whole.get("doubts", ()), *settings.get("doubts", ())]
+    result.notes += [*record.settings.get("doubts", ()), *settings.get("doubts", ())]
     if settings.get("points") == "screen":
         if result.mode == "raw":
             result.mode = "screen"
         result.notes.append(
             "These are the points that the scope's screen showed, not its own samples."
-            " What happened between two of them may not show. Their age and trigger aren't"
-            " known. An older recording can stand behind the new points, and a signal cut"
-            " off before the scale or the offset was changed isn't counted as clipped."
+            " What happened between two of them may not show."
         )
+        if record.label == "reused":
+            result.notes.append(
+                "Their age and trigger aren't known. An older recording can stand behind"
+                " the new points, and a signal cut off before the scale or the offset was"
+                " changed isn't counted as clipped."
+            )
     return result
 
 
@@ -475,7 +479,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             ],
             **edge,
         )
-        return _described(result, channel.settings, record.settings)
+        return _described(result, channel.settings, record)
     window = replace(
         wf,
         codes=wf.codes[start:stop],
@@ -502,7 +506,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
         ),
         **edge,
     )
-    return _described(result, channel.settings, record.settings)
+    return _described(result, channel.settings, record)
 
 
 def _store(call: CallContext) -> CaptureStore:
