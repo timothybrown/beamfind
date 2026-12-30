@@ -1456,6 +1456,12 @@ class _OnPort:
             raise NothingSent(
                 f"{not_alike([cls])} bench_file_edit adds it without that check."
             )
+        if not (device.serial or cls.allow_usb_port):
+            raise NothingSent(
+                f"It couldn't be added: {self.reports_no_serial}, which the bench file"
+                f" needs to find a {cls.instrument_label} with the {args.driver} driver."
+                " It takes a cable that has one."
+            )
         problem = flow_problem(cls, args.flow_control) or cls.line_problem(self.fields)
         if problem is None and self.speeds is not None:
             problem = _speeds_problem(cls, args, self.speeds.approved)
