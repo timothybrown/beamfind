@@ -50,6 +50,8 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Tektronix 2445B, 2455B, 2465B and 2467B](guide/tek-2465b.md) with Option 10. They're analog, so without recordings | GPIB | 2465B |
 | | [Rigol DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1202Z-E, DS1102Z-E, DS1074Z-S Plus and DS1104Z-S Plus](guide/rigol-ds1000z.md) | USB or its network port | [Not yet](bench-sheets/scope-ds1000z.md) |
 | | [Rigol DHO802, DHO804, DHO812, DHO814, DHO824, DHO914, DHO924, DHO914S and DHO924S](guide/rigol-dho800.md) | USB or its network port | [Not yet](bench-sheets/scope-dho800.md) |
+| | [Rigol MSO5072, MSO5074, MSO5102, MSO5104, MSO5204 and MSO5354](guide/rigol-mso5000.md) | USB or its network port | [Not yet](bench-sheets/scope-mso5000.md) |
+| | [Rigol MHO934, MHO954, MHO984 and MHO98](guide/rigol-mho900.md) | USB or its network port | [Not yet](bench-sheets/scope-mho900.md) |
 | | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
 | | [Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U](guide/siglent-sds1000x-e.md) | Its network port or USB, and the SDS1202X-E its network port only | [Not yet](bench-sheets/scope-sds1000xe.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
@@ -171,7 +173,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
 - **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
-- **The generator in a Rigol DS1000Z-S Plus, DHO914S or DHO924S** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too.
+- **The generator in a Rigol DS1000Z-S Plus, DHO914S, DHO924S, MSO5000, MHO900 or MHO98** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too. An MSO5000's or MHO900's is only switched off if you told setup that it's there.
 - **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps on your instrument's page first. [The table above](#is-my-instrument-supported) links to it.
 
 ## Contributing
