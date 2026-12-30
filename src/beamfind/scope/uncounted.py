@@ -201,7 +201,9 @@ class ChannelIn(ImpedanceIn):
     scale_per_div: Number | None = Field(None, gt=0)
     offset: Number | None = None
     coupling: Literal["ac", "dc", "gnd"] | None = None
-    bandwidth_limit: Literal["20mhz", "full"] | None = None
+    bandwidth_limit: Literal["20mhz", "100mhz", "200mhz", "250mhz", "full"] | None = (
+        None
+    )
 
 
 class TimebaseIn(ToolInput):
@@ -545,6 +547,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # Whether a stopped one ignores a new record length and acquisition mode, and doesn't say
     # which trigger mode it had.
     stop_ends_settings: ClassVar[bool] = False
+    # Whether a stopped one only ignores those two, so that it's started before they go out.
+    runs_for_settings: ClassVar[bool] = False
     left_stopped: ClassVar[str] = LEFT_STOPPED
     takes_no_limits: ClassVar[str] = "a scope has no outputs"  # why, in a refusal
     _armed: _Reference | None = None
@@ -716,6 +720,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     unit=self.unit.name,
                 )
             for ch, asked in args.channels.items():
+                limit, limits = asked.bandwidth_limit, self.capabilities.bw_limits
+                if limit not in (None, *limits):
+                    raise ToolError(
+                        f"{ch}'s bandwidth limit can be {listed(limits)}, not {limit}",
+                        unit=self.unit.name,
+                    )
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
                 taken = ratio in ratios
                 if ratio is not None and self.any_ratio:
@@ -746,7 +756,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " run, set the trigger mode to auto or normal too",
                 unit=self.unit.name,
             )
-        if self.stop_ends_settings:
+        if self.stop_ends_settings or self.runs_for_settings:
             self._check_runs(args, before)
         timed = (time.seconds_per_div, time.offset_s) != (None, None)
         leaves_roll = self.rolls_by_itself and before.timebase.mode == "roll"
@@ -772,7 +782,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self._follow(ctx, running=False)
         starts = args.run or (args.run is None and trigger.mode is not None)
         starts &= before.running is False
-        if starts and timed and self.stopped_keeps_its_time:
+        early = timed and self.stopped_keeps_its_time
+        early |= self.runs_for_settings and self._runs_only(args)
+        if starts and early:
             self.run(ctx)
             self._follow(ctx, running=True)
         elif starts and self.stop_ends_settings:  # its mode has started it
@@ -817,14 +829,21 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             self._follow(ctx, running=True)
         return self._outcome(args.asked(), before, self._status(ctx))
 
+    @staticmethod
+    def _runs_only(args: SettingsIn) -> bool:
+        """Whether something is asked that such a scope takes only while it runs."""
+        return (args.timebase.record_length, args.acquisition.mode) != (None, None)
+
     def _check_runs(self, args: SettingsIn, before: ScreenStatus) -> None:
         """Refuse what a stopped scope of this kind would ignore. Nothing is sent."""
         mode, stops = args.trigger.mode, args.run is False
         stays = stops or (before.running is False and mode is None)
-        length = args.timebase.record_length is not None
+        stays &= not (self.runs_for_settings and args.run)
         why = None
-        if (length or args.acquisition.mode is not None) and stays:
+        if self._runs_only(args) and stays:
             why = "takes a new record_length or acquisition mode only while it runs"
+        elif self.runs_for_settings:
+            return
         elif args.run and before.running is False and mode is None:
             why = "doesn't say which trigger mode it had"
         elif stops and mode is not None:

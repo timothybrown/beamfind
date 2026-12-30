@@ -18,18 +18,16 @@ from types import MappingProxyType
 
 from beamfind.config import UnitConfig
 from beamfind.instruments._rigol_scope import (
-    NUMBER,
+    ABSENT_NEXT_STEP,
     SOURCES,
-    SWEEPS,
     SWITCH,
-    SWITCHED,
     RigolScope,
+    WithBodePlot,
 )
-from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.instruments.base import IdentitySequence
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import TriggerSettings
-from beamfind.scope.uncounted import NOTHING_TO_SEND, ScopeDetails
-from beamfind.scope.with_generator import GeneratorScope
+from beamfind.scope.uncounted import ScopeDetails
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
@@ -40,24 +38,11 @@ _DEPTHS |= {5_000_000: "5M", 10_000_000: "10M", 25_000_000: "25M", 50_000_000: "
 ROLLS_FROM_S = 0.05  # a division, p. 297
 LEVELS = 7500  # codes a division, p. 410
 SCREEN_CODES = 4 * LEVELS  # from its middle to its edge
-# An owner's scope began a Single again when it came less than this after a setting.
-# untested: dho800-waits
-SETTLES_S = 1.5
 # Asked for more than 24,564 bytes at once, an owner's scope lost its USB link until it was
 # plugged in again. The same owner's program asks for this many.
 # untested: dho800-usb-reads
 MOST_AT_ONCE = 16_384
 
-# untested: dho800-normal-mode
-SET_TO_NORMAL = (
-    "The scope's trigger mode was auto, in which a single recording can end without a"
-    " trigger. Beamfind set it to normal."
-)
-ABSENT_NEXT_STEP = (
-    f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, then call"
-    " again: that opens a new connection. If it still doesn't answer, unplug its USB or"
-    " network cable and plug it in again, and if that doesn't help, switch it off and on"
-)
 PROBE_SIGNAL = "The test signal for probes, on the front: a square wave. Beamfind can't switch it off."
 AUX_OUT = (
     "The AUX OUT connector on the rear. Beamfind doesn't switch it. It can pulse at each"
@@ -177,6 +162,7 @@ class RigolDHO800(RigolScope):
     # untested: dho800-screen-only
     screen_points = 1000
     levels = LEVELS
+    depths = MappingProxyType(_DEPTHS)
     # An owner found that what's cut off reads as the first or the last code. The scope's
     # 12 bits may be at the left end of 16, and then the last one is 15 lower.
     # untested: dho800-clipped
@@ -213,20 +199,6 @@ class RigolDHO800(RigolScope):
         rolls = may_roll and scale_s >= ROLLS_FROM_S * (1 - 1e-6)
         return "xy" if xy else "roll" if rolls else "yt"
 
-    def _points_in(self, reply: str) -> int | None:
-        """The depth comes as 1.000E+6 (p. 21)."""
-        points = float(reply) if NUMBER.fullmatch(reply) else 0.0
-        return int(points) if points >= 1 and points.is_integer() else None
-
-    def _depth_word(self, length: int | str) -> str:
-        if length != "auto" and length not in _DEPTHS:
-            raise ToolError(
-                f"the scope has no record_length {length}. It has"
-                f" {', '.join(map(str, _DEPTHS))}, the longest with fewer channels on",
-                unit=self.unit.name,
-            )
-        return _DEPTHS.get(length, "AUTO")
-
     # Trigger and acquisition
 
     def _has_level(self, source: str | None) -> bool:
@@ -247,24 +219,7 @@ class RigolDHO800(RigolScope):
         return replace(found, other_mode=other)
 
     def single(self, ctx: SequenceContext) -> None:
-        """An owner's scope ended a Single in AUTO without a trigger. Another's began it
-        again when a setting had just been sent."""
-        # untested: dho800-normal-mode
-        mode = self._word(ctx, "trigger.sweep", SWEEPS)
-        if mode != "normal":  # after a Single it may be back at what it was before
-            ctx.send("trigger.sweep", {"sweep": "NORMal"})
-        if mode == "auto":
-            ctx.note(SET_TO_NORMAL)
-        # untested: dho800-waits
-        self.sleep(SETTLES_S)
-        if mode != "normal" and self._word(ctx, "trigger.sweep", SWEEPS) != "normal":
-            raise ToolError(
-                "the scope didn't take the normal trigger mode, and in another one a single"
-                " recording can end without a trigger",
-                unit=self.unit.name,
-                next_step="set the trigger mode to normal at the scope, then try again",
-            )
-        super().single(ctx)
+        self.single_in_normal(ctx)
 
     # The screen's points
 
@@ -291,11 +246,8 @@ class RigolDHO800(RigolScope):
         return [PROBE_SIGNAL, AUX_OUT]
 
 
-class RigolDHO800S(GeneratorScope, RigolDHO800):
-    """The models with a generator. A Bode plot sweeps it too, with a switch of its own (DHO
-    PG pp. 64 and 65). The guide doesn't say whether the output's OFF ends that, nor what
-    the output's switch reads meanwhile. So each stop ends both, and off means that both
-    read off."""
+class RigolDHO800S(WithBodePlot, RigolDHO800):
+    """The models with a generator, which a Bode plot sweeps too (DHO PG pp. 64 and 65)."""
 
     model = "rigol_dho800_s"
     models = _S_ROWS
@@ -312,32 +264,6 @@ class RigolDHO800S(GeneratorScope, RigolDHO800):
     # untested: dho800-answers-in-time
     points_within_s, picture_within_s = 5.0, 10.0
     never_cleared = True  # an owner's lost its next answer after a clear
-    _sweep_unread = False
-
-    # untested: dho800-generator
-    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
-        """Pp. 65 and 275. The Bode plot first: one that ends between the two questions may
-        have put the output on again."""
-        entries = ("bode.run", "generator.output")
-        both = {self._word(ctx, entry, SWITCHED) for entry in entries}
-        self._sweep_unread = None in both
-        if "on" in both:
-            return "on"
-        return "off" if both == {"off"} else "unknown"
-
-    def unknown_because(self, channel: str) -> str | None:
-        if not self._sweep_unread:
-            return None
-        return (
-            "The scope gave no clear answer about its generator's output or its Bode plot,"
-            " which uses it too. Look at both at the scope."
-        )
-
-    def send_off(self, ctx: SequenceContext, channel: str) -> None:
-        """The output's comes last, in case the end of a Bode plot puts back what was
-        before it."""
-        ctx.send("bode.run", {"state": "OFF"})
-        ctx.send("generator.output", {"state": "OFF"})
 
     def fixed_outputs(self) -> Mapping[str, str]:
         return {"Probe test signal": PROBE_SIGNAL, "AUX OUT": AUX_OUT}

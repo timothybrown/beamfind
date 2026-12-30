@@ -7,14 +7,16 @@ from beamfind.scope.types import PNG_SIGNATURE
 
 
 def png_of(bitmap: bytes) -> bytes:
-    """A PNG of a bitmap with a table of colors, such as BMPCOLOR's 256, or with 16 bits a
-    point. ValueError for any other, or one that isn't whole."""
+    """A PNG of a bitmap with a table of colors, such as BMPCOLOR's 256, or with 16, 24 or
+    32 bits a point. ValueError for any other, or one that isn't whole."""
     import numpy as np
 
     if len(bitmap) < 54 or bitmap[:2] != b"BM":
         raise ValueError("it isn't a bitmap")
     start, _, wide, high, _, bits, packed = struct.unpack_from("<IIiiHHI", bitmap, 10)
-    known = packed == 0 if bits in (1, 4, 8) else bits == 16 and packed in (0, 3)
+    known = (
+        packed == 0 if bits in (1, 4, 8, 24, 32) else bits == 16 and packed in (0, 3)
+    )
     if not known or not (0 < wide <= 4096 and 0 < high <= 4096):
         raise ValueError(f"it has {bits} bits a point and is {wide} by {high}")
     table = 4 << bits if bits < 16 else 12 if packed else 0
@@ -26,7 +28,10 @@ def png_of(bitmap: bytes) -> bytes:
     points = np.frombuffer(bitmap, np.uint8, row * high, start).reshape(high, row)
     points = points[::-1, :used]
     parts = [(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0))]
-    if bits == 16:  # each color has some of the bits, by its mask
+    if bits >= 24:  # blue, green and red, and in 32 bits one more
+        points = points.reshape(high, wide, bits // 8)[:, :, 2::-1]
+        points = points.reshape(high, 3 * wide)
+    elif bits == 16:  # each color has some of the bits, by its mask
         masks = struct.unpack_from("<3I", bitmap, 54) if packed else (0x7C00, 0x3E0, 31)
         if not all(0 < mask < 1 << 16 for mask in masks):
             raise ValueError("its colors have no bits")

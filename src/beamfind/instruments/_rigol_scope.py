@@ -4,7 +4,8 @@ list, their settings and the points of their screen.
 ``RigolScope`` is the ``UncountedScope`` of the families here. Every command goes by its ID
 in the family's own catalog, so where two families spell one differently the code is the
 same. What differs is an attribute or a small method of the family. The pages in the
-comments are those of the DS1000Z's guide (DS PG) and of the DHO800's (DHO PG)."""
+comments are those of the DS1000Z's guide (DS PG), of the DHO800's (DHO PG) and of the
+MSO5000's (MSO PG)."""
 
 import math
 import re
@@ -34,19 +35,22 @@ from beamfind.scope.types import (
     whole_png,
 )
 from beamfind.scope.uncounted import (
+    NOTHING_TO_SEND,
     ChannelDetails,
     ScopeDetails,
     Turned,
     UncountedScope,
 )
 from beamfind.scope.waveform import Waveform, validity
+from beamfind.scope.with_generator import GeneratorScope
 from beamfind.transports.base import ContractViolation
 from beamfind.workers import SequenceContext
 
 # What the replies say, and the words that go out for them.
 SWITCH = {"1": True, "0": False}
 _COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd"}
-_BANDWIDTHS = {"20M": "20mhz", "OFF": "full"}
+_BANDWIDTHS = {"20M": "20mhz", "100M": "100mhz", "200M": "200mhz", "250M": "250mhz"}
+_BANDWIDTHS |= {"OFF": "full"}
 _UNITS = {"VOLT": "V", "WATT": "W", "AMP": "A", "UNKN": "unknown"}
 TIME_MODES = {"MAIN": "yt", "XY": "xy", "ROLL": "roll"}
 SWEEPS = {"AUTO": "auto", "NORM": "normal", "SING": "single"}
@@ -72,6 +76,19 @@ _SEND = {
 # The generator's switch: one guide has 1 and 0, the other ON and OFF.
 SWITCHED: Mapping[str, OutputState] = MappingProxyType(
     {"1": "on", "ON": "on", "0": "off", "OFF": "off"}
+)
+# An owner's scope began a Single again when it came less than this after a setting.
+# untested: dho800-waits
+SETTLES_S = 1.5
+# untested: dho800-normal-mode
+SET_TO_NORMAL = (
+    "The scope's trigger mode was auto, in which a single recording can end without a"
+    " trigger. Beamfind set it to normal."
+)
+ABSENT_NEXT_STEP = (
+    f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, then call"
+    " again: that opens a new connection. If it still doesn't answer, unplug its USB or"
+    " network cable and plug it in again, and if that doesn't help, switch it off and on"
 )
 NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?")
 _WHOLE = re.compile(r"[+-]?\d+")
@@ -115,13 +132,17 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
     - ``picture``: the arguments that ask for a PNG.
     - ``points_within_s`` and ``picture_within_s``: how long one answer with points or a
       picture may take, if that's less than the catalog's time.
+    - ``depths``: each record length and how it's sent, if that isn't its number.
+    - ``shows_first``: whether a channel that's off ignores its settings, so that one is
+      turned on before the rest goes out.
     - ``elsewhere``: the models of the family that another driver has, and its name.
 
     They have no annotations here, which ``check_kept`` would take for a change of the
     scope class's own."""
 
     line_source = None
-    counts_apart = False
+    counts_apart = shows_first = False
+    depths = MappingProxyType({})
     points_within_s = picture_within_s = None
     elsewhere = MappingProxyType({})
 
@@ -281,6 +302,8 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
             ),
             ("display", "state", change.enabled),
         )
+        if self.shows_first and change.enabled:
+            sends = (sends[-1], *sends[:-1])
         for entry, name, value in sends:
             if value is not None:
                 ctx.send(f"channel.{entry}", {"n": n, name: value})
@@ -302,12 +325,22 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         return mode == "roll" and self.running(ctx) is not False
 
     def _points_in(self, reply: str) -> int | None:
-        """How many points an answer about the depth says. No I/O."""
-        return int(reply) if _WHOLE.fullmatch(reply) and int(reply) > 0 else None
+        """How many points an answer about the depth says. It can come as 1.000E+6 (DHO PG
+        p. 21). No I/O."""
+        points = float(reply) if NUMBER.fullmatch(reply) else 0.0
+        return int(points) if points >= 1 and points.is_integer() else None
 
     def _depth_word(self, length: int | str) -> str:
         """How a record length is sent. No I/O."""
-        return str(length).upper()
+        if not self.depths:
+            return str(length).upper()
+        if length != "auto" and length not in self.depths:
+            raise ToolError(
+                f"the scope has no record_length {length}. It has"
+                f" {', '.join(map(str, self.depths))}, the longest with fewer channels on",
+                unit=self.unit.name,
+            )
+        return self.depths.get(length, "AUTO")
 
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
         depth = self._reply(ctx, "acquire.depth")
@@ -442,6 +475,26 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
     def single(self, ctx: SequenceContext) -> None:
         ctx.send("acquire.single")
 
+    def single_in_normal(self, ctx: SequenceContext) -> None:
+        """An owner's scope ended a Single in AUTO without a trigger. Another's began it
+        again when a setting had just been sent."""
+        # untested: dho800-normal-mode
+        mode = self._word(ctx, "trigger.sweep", SWEEPS)
+        if mode != "normal":  # after a Single it may be back at what it was before
+            ctx.send("trigger.sweep", {"sweep": "NORMal"})
+        if mode == "auto":
+            ctx.note(SET_TO_NORMAL)
+        # untested: dho800-waits
+        self.sleep(SETTLES_S)
+        if mode != "normal" and self._word(ctx, "trigger.sweep", SWEEPS) != "normal":
+            raise ToolError(
+                "the scope didn't take the normal trigger mode, and in another one a single"
+                " recording can end without a trigger",
+                unit=self.unit.name,
+                next_step="set the trigger mode to normal at the scope, then try again",
+            )
+        ctx.send("acquire.single")
+
     def force(self, ctx: SequenceContext) -> None:
         ctx.send("trigger.force")
 
@@ -530,7 +583,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
             raise Turned("somebody was changing it while it was read")
         step, origin, reference = numbers[7:]
         # DS PG pp. 2-227 and 2-228, DHO PG pp. 408 and 410.
-        fits = math.isclose(step, (scale or 0) / self.levels, rel_tol=1e-3)
+        fits = self._step_fits(step, (scale or 0) / self.levels, ch)
         fits &= math.isclose(numbers[4], (time_scale or 0) / 100, rel_tol=0.01)
         if not fits or not math.isfinite(origin + reference + numbers[5]):
             raise Turned(
@@ -560,6 +613,10 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         signed = np.frombuffer(codes, f"<u{width}") ^ middle
         return RawWaveform(ch, kept, signed.astype(f">u{width}").tobytes(), width, None)
 
+    def _step_fits(self, step: float, by_scale: float, ch: str) -> bool:
+        """Whether a code's step is the one that the channel's scale gives."""
+        return math.isclose(step, by_scale, rel_tol=1e-3)
+
     def _doubt(
         self, ctx: SequenceContext, n: int, scale: float, preamble: list[float]
     ) -> str | None:
@@ -588,12 +645,15 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         inverted = {"1": True, "0": False}.get(raw.preamble["INVERTED"])
         return SampleMeaning(self.rails, raw.preamble["UNIT"], inverted)
 
+    def _as_png(self, picture: bytes) -> bytes:
+        return _without_spoiled_text(picture)
+
     def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
         """A PNG. It takes no setting."""
         running, taken = self.running(ctx), self.services.wall()
         if running is None:
             raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
-        png = _without_spoiled_text(
+        png = self._as_png(
             ctx.query_bytes(
                 "screen.image", dict(self.picture), deadline_s=self.picture_within_s
             )
@@ -605,3 +665,44 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
                 next_step="take it again",
             )
         return TimedScreenImage(png, {}, True, running, "unknown", taken)
+
+
+class WithBodePlot(GeneratorScope, metaclass=ABCMeta):
+    """A scope whose generator a Bode plot sweeps too, with a switch of its own. No guide
+    says whether the output's OFF ends that, nor what the output's switch reads meanwhile.
+    So each stop ends both, and off means that both read off. It comes before the family's
+    ``RigolScope``."""
+
+    _sweep_unread = False
+
+    def _number(self, channel: str) -> int | None:
+        """The output's number in a command, if there are two."""
+        return int(channel[3:]) if len(self.switched) > 1 else None
+
+    # untested: dho800-generator
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """DHO PG pp. 65 and 275, MSO PG pp. 2-7 and 2-160. The Bode plot
+        first: one that ends between the two questions may have put the output on again."""
+        both = {
+            self._word(ctx, "bode.run", SWITCHED),
+            self._word(ctx, "generator.output", SWITCHED, self._number(channel)),
+        }
+        self._sweep_unread = None in both
+        if "on" in both:
+            return "on"
+        return "off" if both == {"off"} else "unknown"
+
+    def unknown_because(self, channel: str) -> str | None:
+        if not self._sweep_unread:
+            return None
+        return (
+            "The scope gave no clear answer about its generator's output or its Bode plot,"
+            " which uses it too. Look at both at the scope."
+        )
+
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        """The output's comes last, in case the end of a Bode plot puts back what was
+        before it, on either output."""
+        ctx.send("bode.run", {"state": "OFF"})
+        n = self._number(channel)
+        ctx.send("generator.output", {"state": "OFF"} | ({"n": n} if n else {}))

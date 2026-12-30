@@ -422,6 +422,9 @@ class DigitalScope(ScopeDriver):
     capabilities: ClassVar[ScopeCapabilities]
     # How much longer than others its pictures and recordings may take, over a slow link.
     slow_link_s: ClassVar[float] = 0.0
+    # Whether a model's row has every channel, so that a request can be checked by it before
+    # the scope is asked.
+    channels_known: bool = True
     # Whether the acquisition mode decides which record lengths the scope can have.
     mode_limits_length: ClassVar[bool] = False
     models: ClassVar[tuple[ScopeModelRow, ...]]
@@ -865,7 +868,8 @@ class DigitalScope(ScopeDriver):
         ``change`` in one write sequence. An ``empty`` request sends nothing."""
         worker = call.app.workers[self.unit.name]
         identity = worker.state.identity
-        check(None if identity is None else identity.row)
+        known = self.channels_known
+        check(identity.row if identity and known else None)
         if empty:
             return ConfigureOut()
 
@@ -882,7 +886,7 @@ class DigitalScope(ScopeDriver):
                 raise ToolError(
                     f"{self.unit.name} hasn't been identified", unit=self.unit.name
                 )
-            if current is not identity:
+            if current is not identity or not known:
                 check(current.row)
 
         result = await self.sequence_call(

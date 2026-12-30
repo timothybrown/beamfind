@@ -298,6 +298,11 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
     mains = "EXT"  # which has a sine of 50 Hz on it here
     level_divisions = 4.5  # p. 306
     commands = _COMMANDS
+    models = MODELS
+    probes = PROBES
+    points_as = "WORD"
+    fastest_s, slowest_s = 5e-9, 500
+    longest: ClassVar[Mapping[int, int]] = LONGEST
     generator_command, bode_command = DHO800_OUTPUT, DHO800_BODE
     factory = Settings
     acquisition = Record
@@ -311,7 +316,7 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
         clock: Callable[[], float] = time.monotonic,
         answers: Answers | None = None,
     ) -> None:
-        self.channels = CHANNELS[: MODELS[model]]
+        self.channels = CHANNELS[: self.models[model]]
         self._broken = False  # the USB link, until it's plugged in again
         super().__init__(model, serial, firmware, clock, answers or Answers())
 
@@ -368,10 +373,11 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
         elif name == "offset":
             most = now.channel(channel).most_offset
             within(value, -most, most)
-        elif name == "probe" and value not in PROBES:
+        elif name == "probe" and value not in self.probes:
             raise _Refused(-224)
         elif name == "time_scale":
-            value = nearest_step(within(value, 5e-9, 500), 5e-9, 500)
+            ends = self.fastest_s, self.slowest_s
+            value = nearest_step(within(value, *ends), *ends)
             held = None if self.running else self._memory
             if held and self.answers.stopped_time == "kept":
                 value = max(value, held.settings.time_scale / 250)
@@ -381,10 +387,10 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
             within(value, *self._levels(now))
         elif name == "holdoff":
             within(value, 8e-9, 10)
-        elif name == "depth" and (value or 0) > LONGEST[now.share]:
+        elif name == "depth" and (value or 0) > self.longest[now.share]:
             if self.answers.deep_depth == "refused":
                 raise _Refused(-222)
-            value = LONGEST[now.share]
+            value = self.longest[now.share]
         elif name == "source" and value not in (*self.channels, self.mains):
             raise _Refused(-224)
         self._set_at = self._t
@@ -545,7 +551,7 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
     def _q_data(self, args: list[str]) -> bytes:
         self._none(args)
         wave, record = self._wave, self._memory
-        if (wave.mode, wave.format) != ("NORM", "WORD"):
+        if (wave.mode, wave.format) != ("NORM", self.points_as):
             raise _Refused(-200)  # nothing else is modelled
         last = min(wave.stop, wave.start - 1 + wave.points)
         if record is None or wave.source not in record.channels or wave.start > last:
@@ -556,4 +562,6 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
         where = wave.source, True, wave.start, last
         self.reads.append(Read(self._t, *where, record, self.settings, codes))
         self._event("read", wave.source, new=self.reads[-1])
-        return self._block(codes.astype("<u2").tobytes())
+        return self._block(
+            codes.astype("<u2" if self.points_as == "WORD" else "u1").tobytes()
+        )

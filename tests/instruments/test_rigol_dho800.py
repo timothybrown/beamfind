@@ -11,9 +11,10 @@ from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
 from beamfind.first_contact import known_from
+from beamfind.instruments._rigol_scope import SET_TO_NORMAL
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.loader import load_drivers
-from beamfind.instruments.rigol_dho800 import SET_TO_NORMAL, RigolDHO800, RigolDHO800S
+from beamfind.instruments.rigol_dho800 import RigolDHO800, RigolDHO800S
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_dho800 import Answers, SimRigolDHO800
 
