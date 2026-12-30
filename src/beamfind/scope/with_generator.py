@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from typing import ClassVar
 
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.generator.types import OutputOffArgs
@@ -115,18 +116,31 @@ class GeneratorScope(SwitchedOutputs, UncountedScope):
                     ctx, fn, writes=writes, arm_permit=arm_permit
                 )
         except TurnOffFirst:
-            ctx.skip_error_collection()
             if not ctx.wrote:
                 self._armed = armed
-            unit = self.unit.name
-            raise ToolError(
-                GAVE_WAY,
-                unit=unit,
-                next_step=f"check {unit}_status: the scope may still wait for its"
-                " trigger, or have only some of the settings",
-            ) from None
+            raise self._gave_way(ctx) from None
         finally:
             self._giving_way = None
+
+    def _gave_way(self, ctx: SequenceContext) -> ToolError:
+        ctx.skip_error_collection()
+        unit = self.unit.name
+        return ToolError(
+            GAVE_WAY,
+            unit=unit,
+            next_step=f"check {unit}_status: the scope may still wait for its"
+            " trigger, or have only some of the settings",
+        )
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """What's asked before a direct question gives way too, and so does that one."""
+        try:
+            with ctx.optional_io([]):
+                super().before_query(ctx, parsed)
+            if ctx.turn_off_waiting:
+                raise TurnOffFirst(GAVE_WAY)
+        except TurnOffFirst:
+            raise self._gave_way(ctx) from None
 
     def service_timer(self) -> TimerHooks:
         """No turn-on ever sets the timer. It goes on with a stop over a network that

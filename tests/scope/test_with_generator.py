@@ -205,6 +205,27 @@ async def test_old_errors_are_left_if_a_stop_waits(bench):
         assert clock.now - began[0] < 2 and sim.errors
 
 
+async def test_a_direct_question_gives_way_to_a_stop(bench):
+    """What Beamfind asks before it, too: here how the trigger is set."""
+    asks = {"instrument": "scope", "command": ":TRIGger:HOLDoff?"}
+    async with bench() as (call, sim, tap, app, _):
+        await call("scope_status")
+        tap.received.clear()
+        await call("command_query", **asks)
+        # It asks the same before that.
+        *_, before = (n for n, m in enumerate(tap.received) if m == asks["command"])
+        for nth in (1, before):  # its first question, and the last before that one
+            sim.panel_generator(1)
+            tap.received.clear()
+            stop, stopped = stop_when(app, call, lambda: True)
+            tap.before = lambda _, nth=nth, stop=stop: (
+                stop() if len(tap.received) == nth else None
+            )
+            assert GAVE_WAY in await call("command_query", fails=True, **asks)
+            assert set((await stopped())["outputs"].values()) == {"off"}
+            assert tap.received[nth].endswith("OFF"), tap.received
+
+
 async def test_a_stop_goes_past_a_takeover(bench, tmp_path):
     """Its lease file can't be read, so the scope counts as the user's."""
     (tmp_path / "leases.json").write_text("{")
