@@ -32,9 +32,8 @@ from beamfind.workers import SequenceContext
 
 _WORD, _NUMBER = r"0[xX]([0-9a-fA-F]{1,4})", r"-?\d{1,2}\.\d{1,3}"
 _ERROR = r"([+-]?\d+)[ ,].*"
-# The status word (QS p. 31). The two mode bits are 01 while each output is on its own.
+# The mode bits of the status word (QS p. 31). They're 01 while each output is on its own.
 _MODE, _ALONE, _SERIES, _PARALLEL = 0x0C, 0x04, 0x0C, 0x08
-_CC, _ON, _TIMER = 0x01, 0x10, 0x40  # CH1's, and CH2's one bit further up
 _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 OUTPUTS: Final = ("CH1", "CH2")
 
@@ -52,6 +51,8 @@ CH3: Final = (
     "CH3, with 2.5, 3.3 or 5 V by its switch: the supply can't say whether it's on. A stop of"
     " the whole supply sends it an OFF, and Beamfind never turns it on. Look at its key."
 )
+# The outputs that can be switched and not read, each with what a result says of it.
+UNREAD: Final = {"CH3": CH3}
 # untested: spd-off-caveat
 OFF_CAVEAT: Final = (
     'Nobody has compared this supply\'s "off" with a meter yet. After a turn-off, look at the'
@@ -73,17 +74,47 @@ class Said(NamedTuple):
     after: int
 
 
-def _switch(word: int, nth: int) -> OutputState:
+class Bits(NamedTuple):
+    """An output's places in the status word."""
+
+    limit: int  # its current limit holds it
+    on: int
+    timer: int
+
+
+@dataclass(frozen=True)
+class SiglentRow(SupplyModelRow):
+    """``word`` has each output's places in this model's status word, and ``modes`` says whether
+    series and parallel are in it. Neither has a default: what is CH2's switch on one model says
+    something else on another."""
+
+    profile: str
+    volts: float
+    amps: float
+    step: Decimal  # of both
+    word: Mapping[str, Bits]
+    modes: bool
+
+    def __post_init__(self) -> None:
+        if (*self.word,) != self.channels:
+            raise ValueError(f"{self.idn_model}'s status word isn't for its outputs")
+
+    def alone(self, word: int) -> bool:
+        """Whether each output is on its own."""
+        return not self.modes or word & _MODE == _ALONE
+
+
+def _switch(row: SiglentRow, word: int, output: str) -> OutputState:
     """What a status word says of an output. In series and in parallel CH1 drives both (QS pp.
     14, 15), so there one is off only if the other is too."""
-    if word & _ON << nth:
+    if word & row.word[output].on:
         return "on"
-    alone = word & _MODE == _ALONE
-    return "off" if alone or not word & (_ON | _ON << 1) else "unknown"
+    any_on = any(word & bits.on for bits in row.word.values())
+    return "off" if row.alone(word) or not any_on else "unknown"
 
 
 def judged(
-    said: Said, nth: int, volts_set: float | None = None
+    row: SiglentRow, said: Said, output: str, volts_set: float | None = None
 ) -> tuple[OutputState, str | None]:
     """What an output is by these answers, and if that's unknown, why. Only both status words
     together can say on or off, and the volts and amps can only speak against off.
@@ -91,42 +122,38 @@ def judged(
     One that's on all the same holds the volts it's set to, or gives amps. Something else that
     lifts it, such as the other rail of a board, mostly gives less than ``volts_set``. In series
     and in parallel CH2's own setting says nothing, so that counts only outside of them."""
-    says, codes = _switch(said.before, nth), f"0x{said.before:x} and 0x{said.after:x}"
-    held, name = f"{said.volts:.3f} V and {said.amps:.3f} A", OUTPUTS[nth]
-    if says != _switch(said.after, nth):
-        return "unknown", f"Its status said {codes}, which don't agree on {name}."
+    says = _switch(row, said.before, output)
+    codes = f"0x{said.before:x} and 0x{said.after:x}"
+    held = f"{said.volts:.3f} V and {said.amps:.3f} A"
+    if says != _switch(row, said.after, output):
+        return "unknown", f"Its status said {codes}, which don't agree on {output}."
     if says == "unknown":
         return says, (
-            f"Its status calls only the other output on. {name} counts as on with it, since"
+            f"Its status calls only the other output on. {output} counts as on with it, since"
             " in series and in parallel mode CH1 drives both."
         )
     least = LIVE_VOLTS
-    if volts_set is not None and said.after & _MODE == _ALONE:
+    if volts_set is not None and row.alone(said.after):
         least = max(least, volts_set * (1 - BELOW_SHARE) - BELOW_VOLTS)
     if says == "on" or (said.volts < least and abs(said.amps) < LIVE_AMPS):
         return says, None
     return "unknown", (
-        f"Its status calls {name} off, but it measures {held} there. Either it's on all the"
+        f"Its status calls {output} off, but it measures {held} there. Either it's on all the"
         " same, or something connected holds it up, such as a battery."
     )
 
 
-def _moving(word: int | None) -> dict[str, OutputState]:
+def _moving(row: SiglentRow, word: int | None) -> dict[str, OutputState]:
     """What can change an output by itself, by a status word."""
-    if word is None:
-        return dict.fromkeys(("Series or parallel mode", "A timer"), "unknown")
     # untested: spd-independent-only
     modes = {_ALONE: "off", _SERIES: "on", _PARALLEL: "on"}
-    found = {"Series or parallel mode": modes.get(word & _MODE, "unknown")}
-    for nth, name in enumerate(OUTPUTS):
-        found[f"{name}'s timer"] = "on" if word & _TIMER << nth else "off"
+    mode = "unknown" if word is None else modes.get(word & _MODE, "unknown")
+    found = {"Series or parallel mode": mode} if row.modes else {}
+    if word is None:
+        return found | {"A timer": "unknown"}
+    for name, bits in row.word.items():
+        found[f"{name}'s timer"] = "on" if word & bits.timer else "off"
     return found
-
-
-@dataclass(frozen=True)
-class SiglentRow(SupplyModelRow):
-    profile: str
-    step: Decimal  # of its volts and amps
 
 
 # untested: spd-steps
@@ -140,7 +167,11 @@ _ROWS = tuple(
         bench_checked=frozenset(),
         channels=OUTPUTS,
         profile=profile,
+        volts=32,
+        amps=3.2,
         step=Decimal(step),
+        word={"CH1": Bits(0x01, 0x10, 0x40), "CH2": Bits(0x02, 0x20, 0x80)},  # QS p. 31
+        modes=True,
         from_manual=True,
     )
     for model, profile, step in (
@@ -162,7 +193,11 @@ REFUSED: Final = {
 
 
 class SiglentSPD(SeparateSwitchSupply):
+    """What differs on a sister of these two is in its rows and in the attributes here."""
+
     model = "siglent_spd"
+    unread = UNREAD
+    refused = REFUSED
     # untested: spd-usb-only
     # untested: spd-pauses
     reached_by = (Usbtmc(after_reply_s=0.1, after_set_s=0.3),)
@@ -247,16 +282,17 @@ class SiglentSPD(SeparateSwitchSupply):
 
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:
-        if model in REFUSED:
-            return f"Beamfind doesn't drive the {model}, since {REFUSED[model]}"
+        if model in cls.refused:
+            return f"Beamfind doesn't drive the {model}, since {cls.refused[model]}"
         return super().unlisted(maker, model, reply)
 
     def connected(self, ctx: SequenceContext) -> Connected:
         """Nothing to ask."""
-        return Connected([CH3], [])
+        return Connected([*self.unread.values()], [])
 
     def rated(self, output: str) -> Rated:
-        return Rated(32, 3.2, self.row.step, self.row.step, {})
+        row = self.row
+        return Rated(row.volts, row.amps, row.step, row.step, {})
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """An OFF always passes, an ON only for an approved turn-on, and CH3's never."""
@@ -264,8 +300,8 @@ class SiglentSPD(SeparateSwitchSupply):
             return
         if args.get("channel") not in OUTPUTS or not self.energizing:
             raise ToolError(
-                f"Only {self.unit.name}_output_on turns CH1 and CH2 on, and nothing here"
-                " turns CH3 on."
+                f"Only {self.unit.name}_output_on turns an output on, and nothing here turns"
+                " on one that can't be read."
             )
 
     # Replies
@@ -306,7 +342,7 @@ class SiglentSPD(SeparateSwitchSupply):
         self._said.pop(output, None)
         self._reasons.pop(output, None)
         self._asked = None
-        at, nth = {"channel": output}, OUTPUTS.index(output)
+        row, at = self.row, {"channel": output}
         before, last, volts_set = self._read_word(ctx), None, None
         for _ in range(FALL_ROUNDS):
             # Always by its name: without one it's whichever is selected at the panel.
@@ -316,16 +352,17 @@ class SiglentSPD(SeparateSwitchSupply):
             if None in (before, volts, amps, after):
                 return "unknown"
             said = Said(before, volts, amps, after)
-            live, why = judged(said, nth, volts_set)
-            held = _switch(before, nth) == _switch(after, nth) == "off" != live
+            live, why = judged(row, said, output, volts_set)
+            says = {_switch(row, word, output) for word in (before, after)}
+            held = says == {"off"} and live != "off"
             if held and volts_set is None and not ctx.set_aside:
-                volts_set = self._number(ctx, "source.voltage", {"n": nth + 1})
+                volts_set = self._number(ctx, "source.voltage", {"n": int(output[2:])})
                 if volts_set is None:
                     return "unknown"
                 self._asked = self._moment(ctx, output), volts_set
-                live, why = judged(said, nth, volts_set)
+                live, why = judged(row, said, output, volts_set)
             falls = last is None or abs(volts) <= STILL_FALLING * last
-            again = live == "unknown" and _switch(after, nth) == "off" and falls
+            again = live == "unknown" and _switch(row, after, output) == "off" and falls
             if not again or ctx.turn_off_waiting:
                 break
             before, last = after, abs(volts)
@@ -335,7 +372,7 @@ class SiglentSPD(SeparateSwitchSupply):
                 f"If {output}'s light is on, press its On/Off key once, or use the power"
                 " switch. If it's off, take away what holds it up."
             )
-            self._reasons[output] = why, way if held else BY_HAND
+            self._reasons[output] = why, way if held else self.panel_stop()
         return live
 
     def why_unknown(self, output: str) -> tuple[str, str] | None:
@@ -345,7 +382,7 @@ class SiglentSPD(SeparateSwitchSupply):
         """From the read of this output right before this, so nothing is asked twice."""
         if (said := self._said.get(output)) is None:
             return Measured()
-        mode = "CC" if said.after & _CC << OUTPUTS.index(output) else "CV"
+        mode = "CC" if said.after & self.row.word[output].limit else "CV"
         return Measured(said.volts, said.amps, None, mode if on else None)
 
     def read_setpoints(
@@ -367,7 +404,7 @@ class SiglentSPD(SeparateSwitchSupply):
     def movers(
         self, ctx: SequenceContext, outputs: Sequence[str]
     ) -> dict[str, OutputState]:
-        return _moving(self._read_word(ctx))
+        return _moving(self.row, self._read_word(ctx))
 
     def read_error(self, ctx: SequenceContext) -> str | None:
         found = self._ask(ctx, "system.error", _ERROR)
@@ -378,7 +415,7 @@ class SiglentSPD(SeparateSwitchSupply):
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """Never in a hurry: one that comes too soon may only change what the supply says."""
         # untested: spd-pauses
-        last = ["CH3"] if {*outputs} == {*OUTPUTS} else []
+        last = self.unread if {*outputs} == {*self.unit.limits} else ()
         for output in [*outputs, *last]:
             ctx.send("output.state", {"channel": output, "state": False})
 
@@ -396,7 +433,7 @@ class SiglentSPD(SeparateSwitchSupply):
         at, entry = {"n": int(output[2:])}, _SETTINGS[quantity]
         self._sets += 1
         ctx.send(entry, {**at, quantity: value})
-        if _switch(self._word, OUTPUTS.index(output)) == "off":
+        if _switch(self.row, self._word, output) == "off":
             return  # the class reads both back
         if (now := self._number(ctx, entry, at)) != value:
             now = "It can't be read" if now is None else f"It's {now:g} now"
@@ -409,7 +446,8 @@ class SiglentSPD(SeparateSwitchSupply):
     def _require_alone(self, output: str) -> None:
         """Somebody may have pressed Ser or Para since the ``movers`` were read. The last
         status word is right before this."""
-        if found := [what for what, how in _moving(self._word).items() if how != "off"]:
+        moving = _moving(self.row, self._word)
+        if found := [what for what, how in moving.items() if how != "off"]:
             raise ToolError(
                 f"{output} was left as it is, since {found[0]} isn't off any more.",
                 unit=self.unit.name,
@@ -422,7 +460,7 @@ class SiglentSPD(SeparateSwitchSupply):
         """Nothing takes it (``keys_return``)."""
 
     def fixed_outputs(self) -> Mapping[str, str]:
-        return {"CH3": CH3}
+        return self.unread
 
     def panel_stop(self) -> str:
         return BY_HAND

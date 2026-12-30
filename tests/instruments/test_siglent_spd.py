@@ -55,7 +55,8 @@ LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
     ],
 )
 def test_only_answers_that_agree_say_off(output, answers, live, why):
-    found, reason = judged(Said(*answers[:4]), int(output[2:]) - 1, *answers[4:])
+    row = SiglentSPD.row_for("Siglent Technologies", "SPD3303X")
+    found, reason = judged(row, Said(*answers[:4]), output, *answers[4:])
     assert found == live and (reason is None if why is None else why in reason), reason
 
 
