@@ -132,6 +132,8 @@ class Answers:
       by those of the ``record``.
     - ``keys_while_reading``: the panel works between two RAW reads.
     - ``line_feed``: a line feed follows a block, other than a picture's.
+    - ``cut_after``: over USB, an answer to a request for more bytes than this ends after
+      them, and the rest is lost.
     - ``recovers_by``: what ends a wedge and drops an unread reply, as on the
       simulated DP800: a USBTMC ``clear``, a ``reopen`` as well, or ``nothing``.
     """
@@ -158,6 +160,7 @@ class Answers:
     numbers_follow: Literal["today", "record"] = "today"
     keys_while_reading: bool = True
     line_feed: bool = True
+    cut_after: float = 52
     recovers_by: Literal["clear", "reopen", "nothing"] = "clear"
 
 
@@ -362,6 +365,13 @@ class SimRigolDS1000Z(GeneratorInside, RecordingScope):
         self._last_word = (-inf, "STOP")
         self._stopping_until = -inf
         super()._power_up()
+
+    def on_read_request(self, size: int) -> None:
+        """Only USB asks this way."""
+        with self._lock:
+            if self._replies and size > self.answers.cut_after:
+                ready_at, data = self._replies[0]
+                self._replies[0] = ready_at, data[: int(self.answers.cut_after)]
 
     @property
     def own_numbers(self) -> bool:

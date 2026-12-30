@@ -2,6 +2,7 @@
 guesses made where the guide says nothing, and the judge that goes by what it knows."""
 
 from dataclasses import replace
+from math import inf
 
 import numpy as np
 import pytest
@@ -25,9 +26,8 @@ class Scope:
 
     def __init__(self, model="DS1054Z", **answers):
         self.clock = FakeClock()
-        self.sim = SimRigolDS1000Z(
-            model, clock=self.clock.monotonic, answers=Answers(**answers)
-        )
+        answers = Answers(**({"cut_after": inf} | answers))
+        self.sim = SimRigolDS1000Z(model, clock=self.clock.monotonic, answers=answers)
         self.reopen()
 
     def reopen(self):
@@ -447,9 +447,15 @@ def raw_origin(scope):
     return float(scope.ask(":WAV:XOR?"))
 
 
+def points_that_came(scope):
+    scope.write(":WAV:DATA?")
+    return len(scope.port.read(2000))
+
+
 @pytest.mark.parametrize(
     "ask,normally,answers,otherwise",
     [
+        (points_that_came, 52, {"cut_after": inf}, 1212),
         (moved_offset, (6001, 6001), {"position_follows": "at once"}, (5901, 5901)),
         (moved_offset, (6001, 6001), {"position_follows": "late"}, (6001, 5901)),
         (

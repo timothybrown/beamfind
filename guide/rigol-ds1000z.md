@@ -1,6 +1,6 @@
 # Using a Rigol DS1054Z, or another DS1000Z
 
-This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and the DS1074Z-S Plus and DS1104Z-S Plus, which have [a generator of their own](#the-s-models-own-generator). They connect over the USB port on their back. Claude finds one with `bench_scan` and [adds it with you](bench-file.md).
+This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and the DS1074Z-S Plus and DS1104Z-S Plus, which have [a generator of their own](#the-s-models-own-generator). They connect over the USB port on their back or [their own network port](#usb-or-network). Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
 
 **We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. <!-- untested: ds1000z-new-recording --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
@@ -68,6 +68,14 @@ This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and
 - **XY, roll and the zoom are set at the panel.** With XY or the zoom on, the screen's points have no times, so Beamfind doesn't read them.
 - **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, Beamfind takes no new recording, since that could be a mix of two. <!-- untested: ds1000z-average --> It still reads what's on the screen, and the result says that it's an average.
 
+## USB or network
+
+**Over USB Beamfind reads these scopes 48 bytes at a time.** Owners found that they send smaller USB packets than the standard asks for, and Linux then loses the rest of a longer answer. <!-- untested: ds1000z-usb-reads --> So a picture takes longer than on other scopes. Other programs on the lab machine may ask for more: don't use them on this scope at the same time.
+
+**If answers over USB come cut off, or not at all, take the network port.** It should work too, and nobody has tried it with Beamfind. <!-- untested: ds1000z-network --> Give Claude the IPv4 address from the scope's network settings. [More](bench-file.md#an-instrument-on-its-own-network-port).
+
+**Unplug the USB cable first, and leave it out.** With it plugged in, an owner's scope didn't answer on its network port. <!-- untested: ds1000z-network -->
+
 ## The S models' own generator
 
 A DS1074Z-S Plus or DS1104Z-S Plus has a generator with two outputs, up to ±2.5 V each (PG p. 2-140). Beamfind calls them `GEN1` and `GEN2`, reads whether they're on, and switches them off. <!-- untested: ds1000z-generator --> **Claude can't turn it on or set it,** and no tool here does. You do that at the scope.
@@ -85,9 +93,9 @@ An S model has a driver of its own, `rigol_ds1000z_s`. Setup picks it by itself.
 
 ## If it stops answering
 
-Beamfind never clears this scope's connection, except as a turn-off's last resort on an S model. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. <!-- untested: ds1000z-no-answer --> If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
+Beamfind never clears this scope's connection, except as a turn-off's last resort on an S model. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. <!-- untested: ds1000z-no-answer --> If it still doesn't answer, unplug its cable and plug it in again. If that doesn't help, switch it off and on. On the network port, look first that no USB cable is plugged in.
 
 ## Not supported
 
 - **Turning on or setting the generator of an S model,** and the MSO1000Z, whose digital channels this driver doesn't know.
-- **Its network port,** math, digital lines, the scope's own measurements, saved setups, and any trigger but edge in `scope_configure`.
+- **Math,** digital lines, the scope's own measurements, saved setups, and any trigger but edge in `scope_configure`.

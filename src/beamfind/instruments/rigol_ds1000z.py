@@ -16,17 +16,26 @@ from beamfind.instruments.base import IdentitySequence, OutputState
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.uncounted import NOTHING_TO_SEND
 from beamfind.scope.with_generator import GeneratorScope
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
 # P. 2-14.
 PROBES = tuple(float(f"{s}e{p}") for p in range(-2, 3) for s in (1, 2, 5)) + (1000.0,)
 
+# The scope sends USB packets of 64 bytes where the standard wants 512, by the reports of a
+# DS1202Z-E's and a DS1054Z's owner. Linux's own driver takes the first one for the whole
+# answer and drops the rest. Its header is 12 of those bytes, so an answer to a request for
+# 48 fits into one packet, and nothing can get lost behind it.
+# untested: ds1000z-usb-reads
+MOST_AT_ONCE = 48
+
 # untested: ds1000z-no-answer
+# untested: ds1000z-network
 ABSENT_NEXT_STEP = (
-    f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, then call"
-    " again: that opens a new connection. If it still doesn't answer, unplug its USB cable and plug it in again,"
-    " and if that doesn't help, switch it off and on"
+    f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, on a network with"
+    " no USB cable plugged in, then call again: that opens a new connection. If it still"
+    " doesn't answer, unplug its USB or network cable and plug it in again, and if that"
+    " doesn't help, switch it off and on"
 )
 TRIGGER_OUT = (
     "The Trigger Out connector on the rear. Beamfind doesn't switch it. It can pulse if a"
@@ -84,7 +93,9 @@ def _simulated(model: str) -> Callable[..., object]:
 
 class RigolDS1000Z(RigolScope):
     model = "rigol_ds1000z"
-    reached_by = (Usbtmc(),)
+    # untested: ds1000z-usb-reads
+    # untested: ds1000z-network
+    reached_by = (Usbtmc(max_request=MOST_AT_ONCE), Vxi11(untried=True))
     models = _ROWS
     vid = "1ab1"  # p. 1-4
     catalog_file = "rigol_ds1000z.json"

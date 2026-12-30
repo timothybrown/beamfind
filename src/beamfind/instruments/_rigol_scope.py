@@ -8,6 +8,7 @@ comments are those of the DS1000Z's guide (DS PG) and of the DHO800's (DHO PG)."
 
 import math
 import re
+import zlib
 from abc import ABCMeta
 from collections.abc import Mapping
 from contextlib import nullcontext
@@ -82,6 +83,21 @@ def _fields(preamble: str) -> tuple[list[str], list[float]]:
     """What it has between its commas, as text and as numbers. NaN isn't a number."""
     fields = [field.strip() for field in preamble.split(",")]
     return fields, [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
+
+
+def _without_spoiled_text(png: bytes) -> bytes:
+    """A picture without the texts in it whose checksum is wrong, as an owner's DS1202Z-E
+    sent them. The image's own parts stay as they came, for ``whole_png`` to check."""
+    # untested: ds1000z-picture-text
+    kept, at = png[:8], 8
+    while at + 12 <= len(png):
+        end = at + 12 + int.from_bytes(png[at : at + 4])
+        body, checksum = png[at + 4 : end - 4], png[end - 4 : end]
+        text = body[:4] in (b"tEXt", b"zTXt", b"iTXt")
+        if not text or zlib.crc32(body).to_bytes(4) == checksum:
+            kept += png[at:end]
+        at = end
+    return kept + png[at:]
 
 
 class RigolScope(UncountedScope, metaclass=ABCMeta):
@@ -577,8 +593,10 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         running, taken = self.running(ctx), self.services.wall()
         if running is None:
             raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
-        png = ctx.query_bytes(
-            "screen.image", dict(self.picture), deadline_s=self.picture_within_s
+        png = _without_spoiled_text(
+            ctx.query_bytes(
+                "screen.image", dict(self.picture), deadline_s=self.picture_within_s
+            )
         )
         if not whole_png(png):
             raise ToolError(

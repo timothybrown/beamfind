@@ -23,10 +23,12 @@ from beamfind import daemon
 from beamfind.instruments.base import IdentitySequence, check_driver, live_in
 from beamfind.instruments.rigol_dho800 import RigolDHO800S
 from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.rigol_ds1000z import RigolDS1000ZS
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.sim.rigol_dho800 import SimRigolDHO800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.tek_afg3000 import SimAFG3021B
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
@@ -205,7 +207,36 @@ SCOPE_PORT = SimpleNamespace(
     off_bytes=b"RUNStop OFF",  # a stop's first message, before the output's own OFF
     is_off=lambda message: message == ":SOURce:OUTPut:STATe OFF",
 )
-STOPPED = [*RIGS, pytest.param(SCOPE_PORT, id="scope-port")]
+
+
+class OtherScopeOnPort(RigolDS1000ZS):
+    model = "onport"
+    reached_by = (Vxi11(),)
+    vid, no_class_requests = None, None
+    models = tuple(replace(row, pid=None) for row in RigolDS1000ZS.models)
+    identity_sequence = IdentitySequence()
+
+
+def other_scope_there(clock):
+    sim = SimRigolDS1000Z("DS1104Z-S Plus", serial="0", clock=clock.monotonic)
+    sim.name = "RIGOL TECHNOLOGIES,DS1104Z-S Plus"
+    return sim
+
+
+OTHER_SCOPE_PORT = SimpleNamespace(
+    **vars(SCOPE_PORT)
+    | {
+        "cls": "OtherScopeOnPort",
+        "sim": other_scope_there,
+        "off_bytes": b":OUTPut1 OFF",
+        "is_off": lambda message: message == ":OUTPut1 OFF",
+    }
+)
+STOPPED = [
+    *RIGS,
+    pytest.param(SCOPE_PORT, id="scope-port"),
+    pytest.param(OTHER_SCOPE_PORT, id="other-scope-port"),
+]
 
 
 class Bus:

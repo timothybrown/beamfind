@@ -233,11 +233,11 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 | `DS1074Z-S Plus` | 4 | 70 MHz | The same | — |
 | `DS1104Z-S Plus` | 4 | 100 MHz | The same | — |
 
-**Not tested yet.** [Its page](guide/rigol-ds1000z.md), and its [bench sheet](bench-sheets/scope-ds1000z.md). It connects over USB.
+**Not tested yet.** [Its page](guide/rigol-ds1000z.md), and its [bench sheet](bench-sheets/scope-ds1000z.md). It connects over USB or its own network port. <!-- untested: ds1000z-network -->
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
 - **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-ds1000z.md#the-s-models-own-generator). These two have the `rigol_ds1000z_s` driver. <!-- untested: ds1000z-generator -->
-- **Not supported:** the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
+- **Not supported:** the MSO1000Z and its digital channels, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
 
 ### Rigol DHO800 and DHO900 (`rigol_dho800` and `rigol_dho800_s` drivers)
 

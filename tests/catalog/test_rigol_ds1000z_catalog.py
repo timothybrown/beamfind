@@ -2,6 +2,7 @@
 source of its commands, so each one that can be sent names its page there."""
 
 import itertools
+import math
 import re
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
+from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
 from beamfind.transports.base import ReplyKind
 from beamfind.transports.usbtmc import EOM
 
@@ -219,7 +220,8 @@ def test_each_command_is_cited_on_its_page(catalog, index):
 
 def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):
     clock = FakeClock()
-    sim = SimRigolDS1000Z("DS1104Z-S Plus", clock=clock.monotonic)
+    whole = Answers(cut_after=math.inf)  # the driver's link has the limit
+    sim = SimRigolDS1000Z("DS1104Z-S Plus", clock=clock.monotonic, answers=whole)
     port = SimKernelPort(sim, clock.monotonic, clock.sleep)
     for setting in ("ACQ:MDEP 12000", "TRIG:SWE NORM", "TFOR"):
         port.write(f":{setting}\n".encode())  # a record to read

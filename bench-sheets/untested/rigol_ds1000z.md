@@ -37,6 +37,27 @@
 - **What settles it:** The sheet, steps 12 and 31.
 - **If it turns out fine:** If something always comes, take the words out of `ABSENT_NEXT_STEP` here and off the page. The class's own words stay for the DHO800, which has them too.
 
+## ds1000z-usb-reads
+
+- **What we do:** Over USB Beamfind asks for 48 bytes at a time, on every scope of this driver. The page says so, and to take the network port if answers come cut off or not at all.
+- **What isn't known:** Whether the scope sends the rest of an answer when it's asked for 48 bytes at a time, and how long a picture takes then. A DS1202Z-E's owner asked for 500, with a program that reads the USB packets itself. With Linux's own `read()`, which Beamfind uses, they got 52 bytes of an answer and lost the rest. That one had firmware 00.06.04. A DS1054Z's owner reports the cause there too: packets of 64 bytes where the standard has 512, which Rigol confirmed in 2017.
+- **What settles it:** The sheet, steps 3 and 6 over USB: the picture is whole, and the points come.
+- **If it turns out fine:** Take the tag out, and leave `MOST_AT_ONCE`. More would only be safe on scopes with other packets.
+
+## ds1000z-picture-text
+
+- **What we do:** Beamfind takes the texts out of a picture if their checksum is wrong. The image's own parts still have to be right.
+- **What isn't known:** Whether only the texts are wrong. That's a DS1202Z-E's owner's report, with firmware 00.06.04.
+- **What settles it:** The sheet, step 3: a whole picture.
+- **If it turns out fine:** Nothing to take out: without wrong texts it does nothing. If the image's own parts are wrong too, take the picture as a BMP24, which that owner found to be right.
+
+## ds1000z-network
+
+- **What we do:** The scope's own network port is marked as not tried, and the page says so. It also says to unplug the USB cable first.
+- **What isn't known:** Whether Beamfind works over it, an S model's turn-off included. Owners' own programs do, over the same protocol. Whether the port really is silent while a USB cable is plugged in, as one owner found.
+- **What settles it:** The sheet, step 32, and for an S model steps 28 and 29 over the network.
+- **If it turns out fine:** Take `untried=True` out of `reached_by`, and the sentence off the page. If the port answers with the USB cable in, take that sentence off too, and out of `ABSENT_NEXT_STEP`.
+
 ## ds1000z-screen-only
 
 - **What we do:** Beamfind reads only the 1,200 points of the screen, and refuses `points="memory"`.
@@ -61,6 +82,6 @@
 ## ds1000z-answers-in-time
 
 - **What we do:** On an S model, an answer with points may take 5 s and one with a picture 10 s, in place of 30 s, since a turn-off waits for it. After that the connection counts as lost.
-- **What isn't known:** How long a real scope takes. We expect well under a second for the points, and a few for a picture.
+- **What isn't known:** How long a real scope takes, over USB at 48 bytes a time above all. We expect well under a second for the points, and a few for a picture.
 - **What settles it:** The sheet, steps 3 and 27: how long a picture took.
 - **If it turns out fine:** Shorten both to a little more than what was seen. If a picture took longer than 10 s, give it that.

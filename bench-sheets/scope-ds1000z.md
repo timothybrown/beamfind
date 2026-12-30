@@ -97,3 +97,4 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 **Only after the report.** This may cost the connection, and a report with a lost answer in it can't confirm the driver.
 
 31. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->
+32. **The network port.** The person connects the scope to the network and leaves its USB cable in. Ask it with `bench_identify_network`, at the address in the scope's network settings. **Write down** whether it answers. If not, unplug the USB cable and ask again. Then have Claude take the USB entry out and add the scope by its address, and do steps 1 to 3 again. <!-- untested: ds1000z-network -->

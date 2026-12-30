@@ -10,6 +10,7 @@ import pytest
 from beamfind import daemon
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 from beamfind.sim.siglent_sds import SimSiglentSDS
 from beamfind.sim.siglent_sds1000xe import SimSiglentSDS1000XE
 from beamfind.sim.tek_mso2000 import SimMSO2000
@@ -223,6 +224,7 @@ METER = "keysight34461a", Sim34461A, LEADS, YES, {}
 SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
 SIGLENT = "siglent_sds", SimSiglentSDS, {"wiring": {"CH1": "nothing"}}, YES, {}
 OLDER = "siglent_sds1000xe", SimSiglentSDS1000XE, *SIGLENT[2:]
+RIGOL = "rigol_ds1000z", SimRigolDS1000Z, *SIGLENT[2:]
 
 
 @pytest.mark.parametrize(
@@ -232,6 +234,7 @@ OLDER = "siglent_sds1000xe", SimSiglentSDS1000XE, *SIGLENT[2:]
         (SCOPE, "", None),
         (SIGLENT, "", None),
         (OLDER, "", None),
+        (RIGOL, "", None),
         (METER, BY_USB, "remove that entry and add it again"),
         (METER, DVM.replace(ADDRESS, "192.0.2.21"), "Change dvm's address"),
         (METER, "", "can't show"),
@@ -243,6 +246,7 @@ OLDER = "siglent_sds1000xe", SimSiglentSDS1000XE, *SIGLENT[2:]
         "a scope",
         "a Siglent scope",
         "an older one",
+        "a Rigol scope",
         "there by USB",
         "moved",
         "words for Claude",

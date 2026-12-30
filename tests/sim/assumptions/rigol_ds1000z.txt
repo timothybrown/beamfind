@@ -47,6 +47,12 @@ Unread replies: guess: a command that arrives before the last reply was read sti
 and the old reply stays in front, so the next read gets it in place of its own. Not yet
 settled on the bench.
 
+Long answers over USB: by owners' reports a DS1202Z-E and a DS1054Z send packets of 64 bytes
+where the standard has 512. With 12 bytes of header in the first one, Linux's own driver
+gave the DS1202Z-E's owner 52 bytes of an answer and lost the rest (cut_after). Guess: that
+holds for all of these scopes and on every computer, and a request for 52 bytes or fewer
+loses nothing. Not yet settled on the bench.
+
 Clears: guess: a USBTMC clear drops unread replies and ends a wedge, which is the easier
 guess, and leaves the acquisition and the settings alone (recovers_by). Asking for the
 status byte by a USB request fails. Not yet settled on the bench.

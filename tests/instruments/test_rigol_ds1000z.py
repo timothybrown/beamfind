@@ -4,6 +4,7 @@ says by what the simulator knows of it."""
 
 import itertools
 import json
+import math
 import re
 from functools import partial
 from unittest.mock import Mock
@@ -41,8 +42,9 @@ def rigol_bench(tmp_path, unit_config, monkeypatch):
 
 
 def make_sim(model, *, clock, serial):
-    """Its status is current: how the tools wait for a late one is tested below."""
-    answers = Answers(stale_s=0.0, recovers_by="reopen")
+    """Its status is current: how the tools wait for a late one is tested below. Its
+    transport isn't the driver's own, and has no limit."""
+    answers = Answers(stale_s=0.0, recovers_by="reopen", cut_after=math.inf)
     return SimRigolDS1000Z(model, serial=serial, clock=clock, answers=answers)
 
 
@@ -520,11 +522,14 @@ async def test_a_picture_that_is_cut_off_or_spoiled_is_an_error(bench):
         out = await call("scope_screenshot")
         assert (out["running"], out["trigger_state"]) == (True, "unknown")
         size = out["bytes"]
-        for spoil, whole in (
-            (lambda png: png[:-12], False),  # its last part
-            (lambda png: png[: size // 2], False),
-            (lambda png: png[:60] + bytes([png[60] ^ 1]) + png[61:], False),
-            (lambda png: png + b"\r\n", True),  # which harms nothing
+        text = b"\0\0\0\4tEXta\0bcSUM?"  # as an owner's had, with a wrong checksum
+        for spoil, kept in (
+            (lambda png: png[:33] + text + png[33:], size),
+            (lambda png: png[:33] + text.replace(b"tEXt", b"IDAT") + png[33:], 0),
+            (lambda png: png[:-12], 0),  # its last part
+            (lambda png: png[: size // 2], 0),
+            (lambda png: png[:60] + bytes([png[60] ^ 1]) + png[61:], 0),
+            (lambda png: png + b"\r\n", size + 2),  # which harms nothing
         ):
 
             def rewrite(message, spoil=spoil):
@@ -536,8 +541,8 @@ async def test_a_picture_that_is_cut_off_or_spoiled_is_an_error(bench):
                 return spoiled if message.startswith(":DISPlay:DATA?") else None
 
             tap.rewrite = rewrite
-            said = await call("scope_screenshot", fails=not whole)
-            assert whole or "broken or cut off" in said
+            said = await call("scope_screenshot", fails=not kept)
+            assert said["bytes"] == kept if kept else "broken or cut off" in said
 
 
 async def test_a_lost_reply_at_any_step_keeps_nothing_and_the_next_call_works(bench):
