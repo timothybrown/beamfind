@@ -44,8 +44,8 @@ ARM = remote.ARM
 REMOTE_FIELD = (
     "remote mode as last left or found: local; held (left in remote while a session"
     " holds it); taken_back (the user took the panel back: writes are refused until"
-    " bench_reclaim); or unknown (after a fault). A press of the instrument's local key"
-    " shows at its next call."
+    " bench_reclaim); or unknown (after a fault, or where only the instrument's own key"
+    " ends remote). A press of the instrument's local key shows at its next call."
 )
 
 

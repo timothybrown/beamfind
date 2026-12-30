@@ -439,7 +439,8 @@ class UnitStatus(BaseModel):
         description=(
             "Remote mode as last left or found: local, held (in remote while a"
             " session holds it), taken_back (the user took the panel back) or"
-            " unknown (after a fault)"
+            " unknown (after a fault, or where only the instrument's own key ends"
+            " remote)"
         )
     )
     remote_since: float | None = Field(description="Unix time")
@@ -2077,8 +2078,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " service didn't turn on, its notices and lease, and its remote mode as"
             " last left or found: local; held (left in remote while a session holds"
             " it); taken_back (the user took the panel back: writes are refused until"
-            " bench_reclaim); or unknown (after a fault). A press of the instrument's local"
-            " key shows at its next call. Also every lease and"
+            " bench_reclaim); or unknown (after a fault, or where only the instrument's own"
+            " key ends remote). A press of the instrument's local key shows at its next call. Also every lease and"
             " arming grant, unfinished operations (an intent with no outcome, also"
             " from before a restart; nothing is replayed), and the newest operations,"
             " with this session's own newest. If a call whose answer was lost isn't"
