@@ -307,7 +307,7 @@ class UsbGpib:
     def at(self, node: DeviceNode, link: str, check: Callable[[], None]) -> Transport:
         """The transport to the instrument at ``link`` behind the adapter at ``node``,
         unopened. ``check`` has to see that it's still that one (``check_usbgpib``)."""
-        found = usbtmc_transport(node, StbMode.NONE, check)
+        found = usbtmc_transport(node, StbMode.NONE, check, usbgpib=True)
         return UsbGpibTransport(
             found._open_port,
             gpib_address(link),

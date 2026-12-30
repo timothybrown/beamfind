@@ -30,6 +30,7 @@ After a lost reply the worker opens the device again, as a network connection (`
 """
 
 import errno
+import fcntl
 import re
 from collections.abc import Callable
 
@@ -42,14 +43,19 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.usbtmc import (
+    _IOC_NONE,
+    FdKernelPort,
     KernelPort,
     StbMode,
     UsbtmcTransport,
     _describe,
+    _ioc,
     _timeout_ms,
     _unwrap,
 )
 
+PULSE = _ioc(_IOC_NONE, 1, 0)  # INDICATOR_PULSE
+ABORT = _ioc(_IOC_NONE, 4, 0)  # INITIATE_ABORT_BULK_IN, and what follows it
 ASK = "!ver?"
 # What opening it sends, as the audit log has it.
 OPENING = f"an abort, {ASK}, !autoid? and !addr to the adapter"
@@ -72,6 +78,17 @@ SEND_S = 3.0  # how long the instrument may take for a message
 _SHORTEST_S = 0.1  # the kernel takes no less (``MIN_TIMEOUT_MS``)
 _SETTLE_S = 1.0  # of a listener's time, for the abort when nothing came
 MOST_AT_ONCE = 1012  # bytes of a reply
+
+
+class UsbGpibPort(FdKernelPort):
+    """The port of a UsbGpib. No other instrument's can send these two."""
+
+    def abort(self) -> None:
+        """End the transfer under way."""
+        self._call(fcntl.ioctl, self._fd, ABORT)
+
+    def pulse(self) -> None:
+        self._call(fcntl.ioctl, self._fd, PULSE)
 
 
 class UsbGpibTransport(UsbtmcTransport):

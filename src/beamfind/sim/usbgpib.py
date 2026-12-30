@@ -1,4 +1,4 @@
-"""A UsbGpib at the far end of a ``SimKernelPort``, with pretend instruments behind it: the same
+"""A UsbGpib at the far end of a port of its own (``SimUsbGpibPort``), with pretend instruments behind it: the same
 ones as at a link of ``SimGateway`` (``SimLinkDevice``).
 
 It does what the source of firmware V2.6 does. What that doesn't settle is in
@@ -8,9 +8,30 @@ It does what the source of firmware V2.6 does. What that doesn't settle is in
 import errno
 from collections.abc import Callable, Mapping
 
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.vxi11 import SimLinkDevice
 
 _PIECE = 1012  # bytes of a reply in one transfer
+
+
+class SimUsbGpibPort(SimKernelPort):
+    """What ``UsbGpibPort`` adds, around a ``SimUsbGpib``."""
+
+    device: SimUsbGpib
+
+    def read(self, size: int) -> bytes:
+        self.device.on_read_wait(self.timeout_ms / 1000)
+        return super().read(size)
+
+    def abort(self) -> None:
+        """As Linux does it: an error can come back though the device did as asked."""
+        self._check()
+        if (code := self.device.abort()) is not None:
+            raise OSError(code, "INITIATE_ABORT_BULK_IN")
+
+    def pulse(self) -> None:
+        self._check()
+        self.device.pulse()
 
 
 class SimUsbGpib:

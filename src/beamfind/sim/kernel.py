@@ -91,9 +91,8 @@ class SimDevice(Protocol):
     Optional, so not declared here (the module docstring says when the port calls
     them): ``on_stale_discarded()``, called when the port throws away a transfer of
     a late reply; ``bulk_out_fault() -> int | None``, asked how each write fares;
-    ``on_read_request(size)``, told each read's size before it waits, and
-    ``on_read_wait(seconds)``, how long that will be; ``on_open() -> bool``, called by each
-    new port; and ``abort()`` and ``pulse()``, which only a UsbGpib gets."""
+    ``on_read_request(size)``, told each read's size before it waits; and
+    ``on_open() -> bool``, called by each new port."""
 
     gone: bool  # unplugged; tests set it, and clear it to plug the device back in
     # Wedged: the port's writes fail with EPIPE until clear(), unless the device
@@ -225,8 +224,6 @@ class SimKernelPort(KernelPort):
     def read(self, size: int) -> bytes:
         self.read_calls += 1
         self._check()
-        if (waits := getattr(self.device, "on_read_wait", None)) is not None:
-            waits(self.timeout_ms / 1000)
         requested = getattr(self.device, "on_read_request", None)
         if requested is not None:
             requested(size)
@@ -301,16 +298,6 @@ class SimKernelPort(KernelPort):
         self._check()
         if self.device.clear() is not False:
             self._data.stale = False
-
-    def abort(self) -> None:
-        """As Linux does it: an error can come back though the device did as asked."""
-        self._check()
-        if (code := self.device.abort()) is not None:  # type: ignore[attr-defined]
-            raise OSError(code, "INITIATE_ABORT_BULK_IN")
-
-    def pulse(self) -> None:
-        self._check()
-        self.device.pulse()  # type: ignore[attr-defined]
 
     def close(self) -> None:
         self._closed = True

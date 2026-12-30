@@ -208,7 +208,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.sim.usbgpib import SimUsbGpib
+from beamfind.sim.usbgpib import SimUsbGpib, SimUsbGpibPort
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway, SimOnLink
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports import ar488
@@ -2152,7 +2152,7 @@ def _sim_opener(
             sim = SimUsbGpib({gpib_address(unit.link): port}, clock=clock)
 
         def open_port() -> Any:
-            return SimKernelPort(sim, clock=clock, sleep=sleep)
+            return SimUsbGpibPort(sim, clock=clock, sleep=sleep)
     elif isinstance(link, Ar488):
         if not isinstance(sim, SimAr488):
             port = SimOnLink(sim, clock=clock, sleep=sleep)

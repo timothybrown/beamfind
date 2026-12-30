@@ -2306,7 +2306,8 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     if sequence.question != IDENTITY and not behind and kinds_of(cls) != ("serial",):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
-            " GPIB adapter, or on a serial line, may have another question"
+            " network adapter, an AR488 or a UsbGpib, or on a serial line, may have"
+            " another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")

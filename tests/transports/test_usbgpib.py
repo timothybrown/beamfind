@@ -4,8 +4,7 @@ import errno
 
 import pytest
 
-from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.usbgpib import SimUsbGpib
+from beamfind.sim.usbgpib import SimUsbGpib, SimUsbGpibPort
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -50,7 +49,7 @@ def adapter(**how):
     sim = SimUsbGpib({22: meter}, clock=clock.monotonic, **how)
     sim.address = 9
     link = UsbGpibTransport(
-        lambda: SimKernelPort(sim, clock.monotonic, clock.sleep),
+        lambda: SimUsbGpibPort(sim, clock.monotonic, clock.sleep),
         22,
         clock=clock.monotonic,
         sleep=clock.sleep,

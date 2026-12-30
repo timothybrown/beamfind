@@ -29,7 +29,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.siglent_spd import SimSiglentSPD
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
-from beamfind.sim.usbgpib import SimUsbGpib
+from beamfind.sim.usbgpib import SimUsbGpib, SimUsbGpibPort
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.stores import PublishUncertain
 from beamfind.transports import discovery, tek_afg
@@ -108,6 +108,7 @@ class Bus(FakeSysfs):
         self.behind = {}
         self.as_it_opens = lambda: None
         monkeypatch.setattr(discovery, "FdKernelPort", self.open)
+        monkeypatch.setattr(discovery, "UsbGpibPort", self.open)
         # The one wait that takes real time: for a reply an AFG may still owe.
         monkeypatch.setattr(tek_afg, "_SLOWEST_MS", 100)
         # Only Linux says which start of the computer this is.
@@ -118,7 +119,9 @@ class Bus(FakeSysfs):
     def open(self, node):
         self.as_it_opens()
         sim = self.behind[node]
-        sleep = time.sleep if isinstance(sim, SimTekAFG | SimUsbGpib) else None
+        if isinstance(sim, SimUsbGpib):
+            return SimUsbGpibPort(sim, sleep=time.sleep)
+        sleep = time.sleep if isinstance(sim, SimTekAFG) else None
         return SimKernelPort(sim, sleep=sleep)
 
     def plug(self, minor, usb_path, sim, **ids):

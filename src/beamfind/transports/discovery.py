@@ -44,7 +44,7 @@ from beamfind.transports.base import (
     TransportError,
     checked_open,
 )
-from beamfind.transports.usbgpib import AUTOID_ON
+from beamfind.transports.usbgpib import AUTOID_ON, UsbGpibPort
 from beamfind.transports.usbtmc import (
     FdKernelPort,
     KernelPort,
@@ -314,14 +314,19 @@ def open_usbtmc(
 
 
 def usbtmc_transport(
-    node: DeviceNode, stb_mode: StbMode, check: Callable[[], None] | None = None
+    node: DeviceNode,
+    stb_mode: StbMode,
+    check: Callable[[], None] | None = None,
+    *,
+    usbgpib: bool = False,
 ) -> UsbtmcTransport:
     """An unopened transport to ``node``, which it keeps (``device``). ``check`` runs
-    each time it opens, before anything is sent (``checked_open``)."""
+    each time it opens, before anything is sent (``checked_open``). ``usbgpib`` is for that
+    adapter's own port."""
 
     def open_port() -> KernelPort:
         try:
-            return FdKernelPort(node.path)
+            return (UsbGpibPort if usbgpib else FdKernelPort)(node.path)
         except PermissionError as error:
             if error.errno != errno.EACCES:
                 raise

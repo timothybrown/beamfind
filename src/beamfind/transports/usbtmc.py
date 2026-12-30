@@ -62,8 +62,6 @@ SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
 WRITE = _ioc(_IOC_READ | _IOC_WRITE, 13, 12 + struct.calcsize("P"))
 READ = _ioc(_IOC_READ | _IOC_WRITE, 14, 12 + struct.calcsize("P"))
 MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
-PULSE = _ioc(_IOC_NONE, 1, 0)  # INDICATOR_PULSE
-ABORT_IN = _ioc(_IOC_NONE, 4, 0)  # INITIATE_ABORT_BULK_IN, and what follows it
 CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
 CLEAR_OUT_HALT = _ioc(_IOC_NONE, 6, 0)
 CLEAR_IN_HALT = _ioc(_IOC_NONE, 7, 0)
@@ -124,14 +122,6 @@ class KernelPort(Protocol):
 
     def clear(self) -> None:
         """USBTMC INITIATE_CLEAR (``CLEAR``)."""
-        ...
-
-    def abort(self) -> None:
-        """End the transfer under way (``ABORT_IN``). Only for a UsbGpib."""
-        ...
-
-    def pulse(self) -> None:
-        """USBTMC INDICATOR_PULSE (``PULSE``). Only for a UsbGpib."""
         ...
 
     def close(self) -> None: ...
@@ -252,12 +242,6 @@ class FdKernelPort(KernelPort):
 
     def clear(self) -> None:
         self._call(fcntl.ioctl, self._fd, CLEAR)
-
-    def abort(self) -> None:
-        self._call(fcntl.ioctl, self._fd, ABORT_IN)
-
-    def pulse(self) -> None:
-        self._call(fcntl.ioctl, self._fd, PULSE)
 
     def close(self) -> None:
         if self._fd >= 0:
@@ -660,9 +644,12 @@ def _bars_port(port: KernelPort) -> bool:
     the real node's port and the simulator's, whose every path to the device this
     package knows, so a family's own port, a subclass of either included, is not."""
     from beamfind.sim.kernel import SimKernelPort  # the simulator imports this module
+    from beamfind.sim.usbgpib import SimUsbGpibPort
+    from beamfind.transports.usbgpib import UsbGpibPort
 
     kind = type(port)  # compared by identity: a class may compare equal to anything
-    return kind is FdKernelPort or kind is SimKernelPort
+    known = FdKernelPort, SimKernelPort, UsbGpibPort, SimUsbGpibPort
+    return any(kind is each for each in known)
 
 
 def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:

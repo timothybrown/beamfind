@@ -12,8 +12,7 @@ from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.hp34401a import HP34401A, HPMeasureArgs
 from beamfind.sim.hp34401a import IDENTITY, Sim34401A, SimLine34401A
-from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.usbgpib import SimUsbGpib
+from beamfind.sim.usbgpib import SimUsbGpib, SimUsbGpibPort
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import link_of
 from beamfind.workers import Health
@@ -71,7 +70,7 @@ class OnAUsbGpib(conformance.MeterRig):
         there = SimUsbGpib({22: self.sim}, clock=self.clock.monotonic)
         self.server = self.server or there
         return link_of(FAMILY, self.unit).over(
-            FAMILY, self.unit, lambda: SimKernelPort(self.server, **time), **time
+            FAMILY, self.unit, lambda: SimUsbGpibPort(self.server, **time), **time
         )
 
 

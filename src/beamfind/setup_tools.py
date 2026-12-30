@@ -239,7 +239,7 @@ SERIALS_REFUSAL = (
     "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
-BOARD_REFUSAL = "to change the GPIB address behind an AR488 or a UsbGpib, remove it and add it again"
+BOARD_REFUSAL = "to change the GPIB address behind {}, remove it and add it again"
 LINK_REFUSAL = (
     "Another link leads to another instrument, and this one's outputs and timers go by it."
     " So remove the entry, which needs every output read off, and add it again with"
@@ -2706,7 +2706,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(ADAPTER_REFUSAL)
     filed = app.file_config.units.get(unit)
     if "link" in named and filed and filed.link and filed.address is None:
-        raise ToolError(BOARD_REFUSAL)
+        by = "a UsbGpib" if filed.usb_vid is None else "an AR488"
+        raise ToolError(BOARD_REFUSAL.format(by))
     if "link" in named and _has_outputs(app, unit):
         raise ToolError(LINK_REFUSAL)
     if "timer_default_s" in after:  # an entry may have none
