@@ -7,7 +7,7 @@ of May 2019, PGA19110-1110 (DS1000Z PG)."""
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 from beamfind.config import UnitConfig
@@ -195,6 +195,9 @@ class RigolDS1000ZS(GeneratorScope, RigolDS1000Z):
 
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         ctx.send("generator.output", {"n": int(channel[3:]), "state": "OFF"})
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"Trigger Out": TRIGGER_OUT}
 
     def panel_stop(self) -> str:
         return (

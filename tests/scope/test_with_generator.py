@@ -233,6 +233,7 @@ async def test_a_stop_goes_past_a_takeover(bench, tmp_path):
         assert "bench_reclaim" in await call("scope_configure", fails=True, run=True)
         out = await call(OFF, channels=["gen1"])
         assert out["outputs"]["GEN1"] == "off" and not sim.live
+        assert out["cannot_switch"]
 
 
 async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatch):
@@ -289,6 +290,8 @@ async def test_off_is_only_what_was_read_off(bench, odd, on, sweeps, reads):
             f"{n} is {live}" in status["outputs"][0] for n, live in reads.items()
         )
         out = await call("bench_safe")
+        fixed = out["units"]["scope"]["cannot_switch"]
+        assert fixed and fixed == status["outputs"][1:]
         assert out["all_off"] is (not odd) and not sim.live
         assert "unknown" in str(out["units"]) or not odd
 

@@ -10,7 +10,7 @@ one froze an owner's scope until it was switched off."""
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -331,6 +331,9 @@ class RigolDHO800S(GeneratorScope, RigolDHO800):
         before it."""
         ctx.send("bode.run", {"state": "OFF"})
         ctx.send("generator.output", {"state": "OFF"})
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"Probe test signal": PROBE_SIGNAL, "AUX OUT": AUX_OUT}
 
     def panel_stop(self) -> str:
         return (
