@@ -18,9 +18,11 @@
 - **bench_identify_port** (ENERGIZE, marked, and never under an arming grant) asks what's
   on one serial port, through the same ``_ask``. The user approves the cable, the driver,
   every line setting, what is sent and what opening the port does, and a call that
-  differs in any of them opens nothing (``_OnPort``). Each call asks afresh, whatever is
-  on record, since the instrument at a cable's far end can be changed unseen. With
-  ``other_speeds``, one approval covers several baud rates, on one opening of the port.
+  differs in any of them opens nothing (``_OnPort``). With ``link`` the port is an
+  AR488's, and the question goes to the instrument behind it (``_OnBoard``). Each call
+  asks afresh, whatever is on record, since the instrument at a cable's far end can be
+  changed unseen. With ``other_speeds``, one approval covers several baud rates, on one
+  opening of the port.
 - **bench_identify_network** (ENERGIZE, marked, and never under an arming grant) is in
   ``network_setup``: it asks a network adapter who it is, and listens once to the
   instrument behind it.
@@ -122,6 +124,8 @@ from beamfind.benchfile import (
 )
 from beamfind.catalog.model import load_catalog
 from beamfind.config import (
+    AR488_LINK,
+    AR488_LINK_IS,
     BAUD_RATES,
     ENTRY_KINDS,
     LINE_FIELDS,
@@ -183,6 +187,7 @@ from beamfind.limits import LimitsError
 from beamfind.scope.driver import DigitalScope
 from beamfind.setup_record import Asked, RecordUnreadable
 from beamfind.supply.base import SupplyDriver
+from beamfind.transports import ar488
 from beamfind.transports.base import DeviceGone, Transport
 from beamfind.transports.discovery import (
     DeviceNode,
@@ -198,7 +203,7 @@ from beamfind.transports.discovery import (
     serial_on,
     usbtmc_on,
 )
-from beamfind.transports.open import kind_for, kind_of, kinds_of
+from beamfind.transports.open import Ar488, kind_for, kind_of, kinds_of
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
 from beamfind.workers import TURN_OFF_UNTESTED, Authority, Cancelled
 
@@ -229,6 +234,7 @@ SERIALS_REFUSAL = (
     "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
+BOARD_REFUSAL = "to change the GPIB address behind an AR488, remove it and add it again"
 LINK_REFUSAL = (
     "Another link leads to another instrument, and this one's outputs and timers go by it."
     " So remove the entry, which needs every output read off, and add it again with"
@@ -684,6 +690,12 @@ def _bench_file_state(app: App) -> str:
     return " ".join(parts)
 
 
+# An AR488's line settings, whatever the instrument behind it has.
+AR488_LINE = {name: getattr(ar488.LINE, name) for name in LINE_FIELDS}
+AR488_LINE_IS = (
+    "Its line settings are always 115200 baud, 8 data bits, no parity, 1 stop bit and no"
+    " flow control."
+)
 # Where the serial nodes the scan names are, beside /sys.
 DEV_ROOT = Path("/dev")
 SERIAL_PORT_NOTE = (
@@ -705,7 +717,9 @@ GIVE_SPEEDS = (
 ASK_THE_PORT = (
     "Once the user says what's on it, bench_identify_port can ask it who it is. Copy"
     " `node` into `port`, `cable` as it is, and `sends` and `note` from the row in"
-    f" `supported` that lists its model. {GIVE_SPEEDS}"
+    f" `supported` that lists its model. {GIVE_SPEEDS} If the user says it's an AR488, a"
+    " GPIB adapter, ask for the instrument behind it and its GPIB address. Then take the row"
+    f" whose `connects_by` is AR488, and give `link`. {AR488_LINE_IS}"
 )
 
 
@@ -1018,6 +1032,11 @@ class IdentifyPortArgs(ToolInput):
         description="The baud rates to try after baud, in order, from speeds in the"
         " same row, for a user who doesn't know which is set",
     )
+    link: GpibLink | None = Field(
+        None,
+        description="Only for an instrument behind an AR488: its GPIB address there, such"
+        " as gpib0,22",
+    )
     baud: Baud = Field(description=f"{_FROM_THE_MENU}. Tried first")
     driver: StrictStr = Field(
         description="The driver for what the user says is on the cable, such as dmm4020"
@@ -1048,6 +1067,18 @@ class NewSerialEntry(BaseModel):
     stop_bits: int
     flow_control: str
     instrument_serial: str
+
+
+class NewBoardEntry(BaseModel):
+    """The same for one behind an AR488, which is found by its USB serial or its USB port. The
+    instrument's own serial number, if it gives one, isn't checked."""
+
+    driver: str
+    usb_vid: str
+    usb_pid: str
+    usb_serial: str | None = Field(None, exclude_if=lambda serial: serial is None)
+    usb_port: str | None = Field(None, exclude_if=lambda port: port is None)
+    link: str
 
 
 UNSUPPORTED = "Beamfind doesn't support the {} yet."
@@ -1135,7 +1166,9 @@ class AskedDevice(BaseModel):
 class AskedPort(AskedDevice):
     port: str
     product: str | None = Field(None, description="The cable's product name over USB")
-    add: NewSerialEntry | None = Field(None, description=COPY_INTO_AFTER)
+    add: NewSerialEntry | NewBoardEntry | None = Field(
+        None, description=COPY_INTO_AFTER
+    )
 
     def where(self) -> str:
         return f"{self.port}, {super().where()}"
@@ -1166,6 +1199,7 @@ class _OnUsb:
 
     answer: ClassVar = AskedDevice
     line: ClassVar[None] = None  # no line settings: its answer on record stands for it
+    link: ClassVar[None] = None
     settings: ClassVar[None] = None
     speeds: ClassVar[None] = None
     reports_no_serial: ClassVar = "it reports no USB serial number"
@@ -1208,6 +1242,10 @@ class _OnPort:
     another: ClassVar = "another cable"
     if_unusable: ClassVar = f"the user can ask for support at {SUPPORT_FORM}"
     if_unrecorded: ClassVar = "Call bench_identify_port again before adding it."
+
+    @property
+    def link(self) -> str | None:
+        return self.args.link
 
     @property
     def answer(self) -> Callable[..., AskedPort]:
@@ -1296,16 +1334,15 @@ class _OnPort:
         """The driver that the call names, or NothingSent with why the port isn't opened.
         Settings that can't work come before the words, so the user gets the real
         reason."""
-        app, args = self.app, self.args
-        _cable_is_free(app, device)
-        cls = app.driver_classes.get(args.driver)
-        if cls is None:
-            raise NothingSent(
-                f"Beamfind hasn't loaded a driver {args.driver!r}. bench_scan lists the"
-                " drivers under supported. One that was put in place since Beamfind"
-                " started needs bench_restart first."
-            )
+        args = self.args
+        cls = self._named_driver(device)
         kinds = kinds_of(cls)
+        if "serial" not in kinds and "ar488" in kinds:
+            raise NothingSent(
+                f"The {args.driver} driver reaches its instrument through a GPIB adapter."
+                " If this port is an AR488, give link too. An adapter on the network is"
+                " bench_identify_network's to ask."
+            )
         if "serial" not in kinds and "adapter" in kinds:
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument through a network"
@@ -1327,13 +1364,28 @@ class _OnPort:
         if problem is not None:
             raise NothingSent(f"{problem[:1].upper()}{problem[1:].rstrip('.')}.")
         kind = "sends" if self.speeds is None else "sends_with_other_speeds"
-        if (args.sends, args.note) != (words[kind], words["note"]):
+        self._in_our_words(words[kind], words["note"])
+        return (cls,)
+
+    def _named_driver(self, device: UsbDevice) -> type[Driver]:
+        """The driver that the call names, once the cable is known to be free."""
+        _cable_is_free(self.app, device)
+        cls = self.app.driver_classes.get(self.args.driver)
+        if cls is None:
+            raise NothingSent(
+                f"Beamfind hasn't loaded a driver {self.args.driver!r}. bench_scan lists"
+                " the drivers under supported. One that was put in place since Beamfind"
+                " started needs bench_restart first."
+            )
+        return cls
+
+    def _in_our_words(self, sends: str, note: str) -> None:
+        if (self.args.sends, self.args.note) != (sends, note):
             raise NothingSent(
                 "sends and note must be Beamfind's own words, which tell the user what"
-                f" they approve. For {args.driver}, sends is {words[kind]!r} and note"
-                f" is {words['note']!r}."
+                f" they approve. For {self.args.driver}, sends is {sends!r} and note"
+                f" is {note!r}."
             )
-        return (cls,)
 
     def entry(self, device: UsbDevice, found: FirstContact) -> NewSerialEntry:
         """It names the cable by its USB port if the cable has no serial, or if that number
@@ -1361,6 +1413,49 @@ class _OnPort:
             entry.usb_serial,
             usb_port=entry.usb_port,
             sysfs_root=root,
+        )
+
+
+class _OnBoard(_OnPort):
+    """The same for the instrument behind an AR488 on that port."""
+
+    another: ClassVar = "another board"
+    if_silent: ClassVar = (
+        "Ask the user whether the instrument is on, whether its GPIB address is the one in"
+        " link, and whether nothing else is on that adapter. If the board didn't answer,"
+        " ask whether it's an AR488 with firmware 0.53.20 or later, and close other"
+        " programs that use its port. Then call bench_identify_port once more."
+    )
+
+    @property
+    def line(self) -> dict[str, str | int]:
+        assert self.link is not None
+        return {**super().line, "link": self.link}
+
+    def may_be_asked(self, device: UsbDevice) -> tuple[type[Driver], ...]:
+        cls, name = self._named_driver(device), self.args.driver
+        words = ar488_words(cls)
+        if words is None:
+            raise NothingSent(
+                f"The {name} driver can't reach its instrument through an AR488. Leave out"
+                " link for a cable that goes to the instrument itself."
+            )
+        if self.args.other_speeds or self.line != {**AR488_LINE, "link": self.link}:
+            raise NothingSent(f"{AR488_LINE_IS} Give those, and no other_speeds.")
+        if not AR488_LINK.fullmatch(self.link or ""):
+            raise NothingSent(f"{AR488_LINK_IS.capitalize()}, not {self.link}.")
+        self._in_our_words(words["sends"], words["note"])
+        return (cls,)
+
+    def entry(self, device: UsbDevice, found: FirstContact) -> NewBoardEntry:
+        assert self.link is not None
+        return NewBoardEntry(
+            driver=_driver_name(found.driver, found.identity.row.idn_model),
+            usb_vid=device.vid,
+            usb_pid=device.pid,
+            usb_serial=device.serial or None,
+            usb_port=None if device.serial else device.usb_path,
+            link=self.link,
         )
 
 
@@ -1448,7 +1543,30 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
+    if kind == "ar488":
+        return ar488_words(cls)
     return None if kind == "usbtmc" else network_words(cls, kind)
+
+
+def ar488_words(cls: type[Driver]) -> dict[str, str] | None:
+    """The same in a prompt to contact an instrument behind an AR488, or None if ``cls`` has no
+    such link or setup can't ask through it."""
+    if "ar488" not in kinds_of(cls) or declared_sequence(cls) is None:
+        return None
+    oldest = ".".join(map(str, ar488.OLDEST))
+    return {
+        "sends": (
+            f"{ar488.ASK} to whatever is on this port, up to three times until it answers."
+            f" Only if that's an AR488 with firmware {oldest} or later, questions and"
+            " settings for the adapter itself, none of which it's told to save, and then"
+            f" {cls.identity_question()} once to the instrument at link. Nothing else."
+        ),
+        "note": (
+            "Opening this port restarts many of these boards. That resets the GPIB bus and"
+            " ends remote control for a moment, so the instrument may go back to local."
+            " Nothing else may be on that adapter."
+        ),
+    }
 
 
 def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
@@ -1548,8 +1666,11 @@ def _ask(
             asking.may_be_asked(device)  # an edit may have added it meanwhile
 
         def open_transport() -> Transport:
-            asks = gentlest(drivers)
-            transport = asks.transport_to(node, asking.settings, still_the_one)
+            if asking.link is not None:
+                transport = Ar488().at(node, asking.link, still_the_one)
+            else:
+                asks = gentlest(drivers)
+                transport = asks.transport_to(node, asking.settings, still_the_one)
             still_the_one()  # as late as it can be: opening a port can reset a board
             return transport
 
@@ -1571,6 +1692,7 @@ def _ask(
                 audit=audit,
                 speeds=asking.speeds,
                 before_next=still_the_one,
+                kind="usbtmc" if asking.link is None else "ar488",
             )
         except NothingSent:
             keep(None if afresh else before)
@@ -1822,7 +1944,8 @@ def _identify_one(
         model=identity.row.idn_model,
         # A Korad's own name can stand in for the number it doesn't give.
         serial=None
-        if driver.known_by_its_cable and "/" in identity.serial
+        if (driver.known_by_its_cable and "/" in identity.serial)
+        or identity.serial == "none"
         else identity.serial,
         firmware=identity.firmware,
         tried_on_a_real_one=identity.bench_checked,
@@ -1917,7 +2040,7 @@ def _may_be_filed(
         where = f"with the cable whose USB serial is {filed.usb_serial}"
         where = "behind an adapter" if filed.link else where
         step = f"remove `{name}` before you add this one"
-        if filed.usb_port is not None:
+        if filed.usb_port is not None and not filed.link:
             where = f"at USB port {filed.usb_port}"
             ids = entry.usb_vid.lower(), entry.usb_pid.lower()
             if (filed.usb_vid, filed.usb_pid) == ids:
@@ -1990,7 +2113,7 @@ async def _bench_identify_port(
         _identify_one,
         app,
         call.authority.session,
-        _OnPort(app, args),
+        (_OnPort if args.link is None else _OnBoard)(app, args),
         {*app.config.units, *app.file_config.units},
         limiter=app.identify_limiter,
     )
@@ -2402,7 +2525,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         except ConfigError as error:
             raise ToolError(f"to add {unit}: {error}") from None
         kind = None if picked is None else ENTRY_KINDS[picked]
-        networked = picked in ("network", "adapter")
+        networked = picked in ("network", "adapter", "ar488")
         needed = (
             ("driver", *kind.needs, "wiring_date", "wiring") if networked else _TO_ADD
         )
@@ -2414,12 +2537,13 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
                 f"the {driver.model} driver reaches its instrument {kind.how}, so after"
                 f" can't give {', '.join(extra)}"
             )
-        if driver is not None and driver.allow_usb_port and picked == "serial":
+        by_port = driver is not None and driver.allow_usb_port and picked == "serial"
+        if by_port or picked == "ar488":
             if ("usb_serial" in after) == ("usb_port" in after):
                 raise ToolError(
                     f"to add {unit}, after needs exactly one of usb_serial and usb_port"
                 )
-            if "usb_port" in after:
+            if "usb_port" in after and "usb_serial" in missing:
                 missing.remove("usb_serial")
         elif driver is not None and "usb_port" in after:
             raise ToolError(
@@ -2473,6 +2597,9 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(CABLE_REFUSAL)
     if "gateway_serial" in named:
         raise ToolError(ADAPTER_REFUSAL)
+    filed = app.file_config.units.get(unit)
+    if "link" in named and filed is not None and filed.usb_vid is not None:
+        raise ToolError(BOARD_REFUSAL)
     if "link" in named and _has_outputs(app, unit):
         raise ToolError(LINK_REFUSAL)
     if "timer_default_s" in after:  # an entry may have none
@@ -2560,7 +2687,7 @@ def _check_against_instrument(
     if root is None:  # a simulation
         return []
     kind = kind_of(entry, cls)
-    if kind == "serial":
+    if kind in ("serial", "ar488"):
         if declared_sequence(cls) is None:
             return [f"{UNCHECKED} {not_alike([cls])}"]
         identity = _check_port(app, driver, root)
@@ -2655,6 +2782,8 @@ def _check_port(app: App, driver: Driver, root: Path) -> Identity:
         raise ToolError(f"{UNCHANGED} Its USB-serial cable isn't plugged in.")
     said = _answer_on_record(app, cable)
     line = {name: getattr(entry, name) for name in LINE_FIELDS}
+    if entry.link is not None:
+        line = {**AR488_LINE, "link": entry.link}
     settings = ", ".join(f"{name} {value}" for name, value in line.items())
     ask = (
         f"bench_identify_port with port {node.path}, driver {entry.driver}, {settings}"

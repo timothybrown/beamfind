@@ -559,6 +559,30 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way. But an
   instrument with outputs is removed and added again for that.
 
+## Behind an AR488
+
+That's a GPIB adapter that people build from an Arduino. It's on USB, and shows under
+`serial_ports` as a board or a cable. For now an HP 3488A and an HP 34401A can be behind one.
+
+- **Say first that nobody has tried this with a real one yet,** and that opening its port
+  restarts the board, so the instrument may go back to local. A 3488A's relays stay as they are.
+- **Only this one instrument may be on the adapter,** and no other controller. Ask, and don't
+  go on before that's so.
+- Its firmware has to be 0.53.20 or later. Have the user close every other program that uses
+  the port. If the lab machine runs ModemManager, have them put in the rule that
+  `~/.local/bin/beamfind udev-rule --cable` gives for that port first, and then plug it in again.
+- Ask for the instrument's GPIB address: "Behind a network adapter" says where each shows it.
+- Call `bench_identify_port` with `link`, such as `gpib0,9`, and `sends` and `note` from the
+  driver's row in `supported` that connects by `AR488`. The line settings are always `baud`
+  115200, `data_bits` 8, `parity` `none`, `stop_bits` 1 and `flow_control` `none`, whatever the
+  instrument's own are.
+- **In place of step 4:** the model has to be the one in front of the user. For an HP 34401A
+  compare `firmware` too, as in "Behind a network adapter".
+- Copy `add` into `after`, with no line settings and no `instrument_serial`. Then go on with
+  "Relay switch" or "Meter".
+- To change the GPIB address later, remove the entry and add it again.
+- `guide/bench-file.md`, "An instrument behind an AR488", has the rest.
+
 ## Meter
 
 A Keysight 34461A and a Siglent SDM connect by USB or their own network port, an HP 34401A
@@ -617,8 +641,8 @@ For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC 
 - An SDM3055X-E or SDM3055A isn't supported yet: see the last section.
 - `guide/siglent-sdm.md` has the rest.
 
-For an HP 34401A (`hp34401a`), once "On a serial port" or "Behind a network adapter" has found
-it:
+For an HP 34401A (`hp34401a`), once "On a serial port", "Behind a network adapter" or "Behind an
+AR488" has found it:
 
 - `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
   Have the user look at the amps jack (I), front and rear, and put what's there in `current`.
@@ -772,7 +796,7 @@ version 032218, and U is ITECH's *IT8500plus Series User Manual*, version 2.2.
 
 ## Relay switch
 
-For an HP 3488A (`hp3488a`), once "Behind a network adapter" has found it:
+For an HP 3488A (`hp3488a`), once "Behind a network adapter" or "Behind an AR488" has found it:
 
 - It's confirmed on one 3488A with a 44470A, a 44471A and a 44472A, so it takes no
   `unconfirmed`.

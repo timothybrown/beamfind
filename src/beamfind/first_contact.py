@@ -42,6 +42,7 @@ from beamfind.instruments.base import (
     sequence_over,
     shown_name,
 )
+from beamfind.transports.ar488 import OPENING
 from beamfind.transports.base import (
     AmbiguousIO,
     ClearAttempt,
@@ -222,7 +223,9 @@ def first_contact(
         deadline = clock() + PREPARE_S  # for all of it, as a connection has
         transport = open_transport()
         _check_link(cls, transport, sequence.opening)
-        if speeds is None:
+        if kind == "ar488":  # which asks the adapter first
+            _open(transport, OPENING, record)
+        elif speeds is None:
             _open(transport, sequence.opening, record)
         else:
             _open_at_each(transport, sequence.opening, record, speeds, before_next)

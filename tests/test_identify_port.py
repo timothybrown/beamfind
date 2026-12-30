@@ -5,6 +5,7 @@ through its family's real transport and ``open_serial_port``. Only pyserial is a
 """
 
 import errno
+import fcntl
 import re
 import sys
 import termios
@@ -21,15 +22,17 @@ from beamfind import setup_record, setup_tools
 from beamfind.config import LINE_FIELDS, UnitConfig
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import IdentifyPortArgs
+from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.fluke45 import SimDMM4020
-from beamfind.sim.hp34401a import SimLine34401A
+from beamfind.sim.hp3488a import Sim3488A
+from beamfind.sim.hp34401a import Sim34401A, SimLine34401A
 from beamfind.sim.hp_e3631a import SimLineE3631A
 from beamfind.sim.keithley2000 import SimLine2000
 from beamfind.sim.korad_ka import SimKoradKA
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.owon_spe import SimOwonSPE
 from beamfind.sim.serial_port import SimSerialPort
-from beamfind.transports import serial
+from beamfind.transports import ar488, serial
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.workers import Authority
 from tests.test_app_swap import write_bench
@@ -723,3 +726,64 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
         kept = "found" in app.setup_record.path.read_text()
         assert kept is (when == "cancelled in the queue")
         assert not stopped.pop().is_error
+
+
+UNO = {"vid": "2341", "pid": "0043", "serial": "A1B2C3D4"}
+MANUAL = {"unconfirmed": True, "wiring": dict.fromkeys(HP_WIRES, "nothing")}
+NINE, SEVEN = {"link": "gpib0,9"}, {"link": "gpib0,7"}
+
+
+@pytest.mark.parametrize(
+    ("driver", "make", "question", "rest", "ids", "at"),
+    [
+        ("hp3488a", Sim3488A, "ID?", {}, UNO, 9),
+        ("hp34401a", Sim34401A, "*IDN?", MANUAL, CH340, 9),
+        ("hp34401a", Sim34401A, "*IDN?", MANUAL, CH340, 8),
+    ],
+)
+async def test_behind_an_ar488_one_question_goes_out_and_the_entry_is_taken(
+    driver, make, question, rest, ids, at, tmp_path, cables, monkeypatch
+):
+    """``at`` is where the instrument is. The call says 9."""
+    monkeypatch.setattr(ar488, "START_S", 0)
+    monkeypatch.setattr(ar488, "SEND_S", 0.4)
+    alone = []
+    monkeypatch.setattr(fcntl, "ioctl", lambda fd, what: alone.append(what))
+    board = cables.plug("ttyACM0", "1-3", SimAr488({at: make(time.monotonic)}), **ids)
+    board.boot_s = 0
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        scan = edited(await client.call_tool("bench_scan"))
+        ways = {(r["driver"], r["connects_by"]): r for r in scan["supported"]}
+        row, [port] = ways[driver, "AR488"], scan["serial_ports"]
+        call = {name: row[name] for name in ("driver", "sends", "note")}
+        call |= {**LINE, "baud": 115200, "cable": port["cable"], "port": port["node"]}
+
+        async def asked(**changes):
+            result = await client.call_tool("bench_identify_port", call | changes)
+            return edited(result)["asked"]
+
+        wrong = {"baud": 9600}, {"link": "gpib0,0"}, {"sends": "*IDN?"}, {"link": None}
+        for change in (*wrong, {"driver": "keithley2000"}, {"other_speeds": [9600]}):
+            assert (await asked(**NINE | change))["outcome"] == "not_asked", change
+        assert cables.log == []
+        said = await asked(**NINE)
+        assert board.heard == [(9, question.encode())]  # once, also if nothing comes
+        assert cables.log[-1] == "close"
+        assert alone == [termios.TIOCEXCL, termios.TIOCNXCL]
+        log = edited(await client.call_tool("bench_log", {"limit": 20}))["records"]
+        sent = [record["command"] for record in log if record.get("unit") == "1-3"]
+        assert sent == [ar488.OPENING, question]
+        if at != 9:
+            assert said["outcome"] == "no_answer" and "GPIB address" in said["reason"]
+            board.devices[9] = board.devices.pop(at)
+            said = await asked(**NINE)
+        by = {"usb_serial": "A1B2C3D4"} if ids is UNO else {"usb_port": "1-3"}
+        cable = {"usb_vid": ids["vid"], "usb_pid": ids["pid"], **by}
+        assert said["add"] == {"driver": driver, **cable, **NINE}
+        after = {**said["add"], "wiring_date": "2026-12-30", **rest}
+        refused = await edit(client, "gpib", after=after | SEVEN)
+        assert "only once it has said" in text(refused)
+        edited(await edit(client, "gpib", after=after))
+        refused = await edit(client, "gpib", before=NINE, after=SEVEN)
+        assert "behind an AR488, remove it" in text(refused)
