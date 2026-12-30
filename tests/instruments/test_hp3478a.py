@@ -195,6 +195,7 @@ def rear_until_t3(meter):
     at(b"T3\n", 1, has(front=True))(meter)
 
 
+UNSURE = "couldn't make sure that the meter measures by itself"
 OVER = [None]
 EXTENDED = b"\xe5\x17\0\0\x0a"  # extended ohms, which only another program sets
 # What happens, the call, the values that it gives, and what it says.
@@ -217,6 +218,7 @@ EVENTS = [
     ),  # already the next one's
     (at(b"B\n", 3, has(loses={b"B"})), "read", {}, [1.23456], "isn't the status of a"),
     (has(loses={b"T1"}), "measure", ON_3_V, [1.23456] * 3, "may wait in hold"),
+    (at(b"T1\n", 1, has(loses={b"B"})), "measure", ON_3_V, [1.23456] * 3, UNSURE),
     (press("T2"), "read", {}, None, "LOCAL, then INT TRIG"),
     # What the meter says of a reading
     (sees(-9.0), "measure", ON_3_V | {"digits": 5.5}, OVER * 3, "overload"),
@@ -258,6 +260,6 @@ async def test_no_reading_is_old_or_in_other_settings_and_each_says_what_it_shou
                 0.3 if r["unit"] == "A" else 30 if (r["value"] or 0) > 3 else 3
             )
         if tool == "measure":
-            held = "may wait in hold" in says
-            assert said["after"]["trigger"] == ("hold" if held else "internal")
+            now = {"may wait in hold": "hold", UNSURE: None}.get(says, "internal")
+            assert (said["after"] or {"trigger": None})["trigger"] == now
         assert kept == said["readings"][-1] and said["partial"] is (len(values) < 3)

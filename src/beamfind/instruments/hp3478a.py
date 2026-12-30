@@ -288,7 +288,7 @@ class MeasureArgs(ToolInput):
 class MeasureResult(SetAndReadResult):
     readings: list[HPReading]
     before: Settings
-    after: Settings
+    after: Settings | None = Field(description="Null if the last status didn't come")
 
 
 class StatusResult(adapter.StatusResult):
@@ -565,7 +565,7 @@ class HP3478A(Multimeter):
     def _run_again(self, ctx: SequenceContext) -> None:
         """Let the meter measure by itself again, whatever went wrong. A code can get lost
         without a word, so it's asked whether it does."""
-        runs = False
+        runs, self._last = False, None
         with suppress(TransportError, ToolError), ctx.cleanup():
             ctx.send_codes(["code.t1"])
             runs = self._ask(ctx).settings.trigger == "internal"
@@ -593,8 +593,6 @@ class HP3478A(Multimeter):
                     self._run_again(ctx)
         if {"function", "autorange"} & {*wrong}:  # a code means another range there
             asked.pop("range", None)
-        after = self._last
-        assert after is not None
         return MeasureResult(
             **taken,
             sent=[
@@ -602,7 +600,7 @@ class HP3478A(Multimeter):
             ],
             stopped=stopped,
             before=before,
-            after=after,
+            after=self._last,
         )
 
     # The tools
