@@ -226,7 +226,7 @@ class SiglentSPD(SeparateSwitchSupply):
         # untested: spd-pauses
         comes_on=(
             "After your Yes, power comes on within about 5 seconds, and Beamfind needs 2 more"
-            " to see it."
+            " to see it. Leave the panel alone until then."
         ),
         follows="follows within a second",
         raise_volts="raise the level at its front",  # it has none, so unused

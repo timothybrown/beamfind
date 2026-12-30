@@ -178,8 +178,9 @@ class OwonSPE(SeparateSwitchSupply):
         # untested: spe-list
         comes_on=(
             "After your Yes, power comes on within about 3 seconds. Its volts then take 2 to 5"
-            " more to come up. If its display shows List at the top, it runs the list that"
-            " somebody has set there, with other volts and amps than these."
+            " more to come up. Leave the panel alone until then. If its display shows List at"
+            " the top, it runs the list that somebody has set there, with other volts and amps"
+            " than these."
         ),
         follows="follows",  # it has one output
         raise_volts="press OVP at its front and raise its level",
