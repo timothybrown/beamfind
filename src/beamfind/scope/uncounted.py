@@ -357,9 +357,12 @@ class Taken(Setting):
 
 
 class Changed(BaseModel):
+    """``before_unit`` is there if the value from before has another one than ``unit``."""
+
     before: Value
     after: Value
     unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
+    before_unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
 
 
 class SettingsOut(ToolResult):
@@ -869,14 +872,17 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         ]
         changed = {
             name: Changed(
-                before=_value(was[name]), after=_value(value), unit=after.unit_of(name)
+                before=_value(was[name]),
+                after=_value(value),
+                unit=(unit := after.unit_of(name)),
+                before_unit=None if unit == (had := before.unit_of(name)) else had,
             )
             for name, value in now.items()
             if value != was[name]
         }
         if wrong:
             also = [
-                f"{n} from {amount(was[n], c.unit)} to {amount(now[n], c.unit)}"
+                f"{n} from {amount(was[n], before.unit_of(n))} to {amount(now[n], c.unit)}"
                 for n, c in changed.items()
             ]
             # untested: ds1000z-stopped-length

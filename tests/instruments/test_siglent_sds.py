@@ -268,6 +268,21 @@ async def test_one_made_in_auto_after_the_arm_has_no_known_trigger(bench):
         assert IN_AUTO in out["notes"] and BY_TRIGGER not in out["notes"]
 
 
+async def test_a_level_from_before_keeps_its_own_unit(bench):
+    async with bench() as (call, sim, tap, _, _):
+        sim.panel_set("C1", scale=1)
+        sim.panel_set("C2", unit="A", scale=0.1, on=True)
+        sim.panel_set(source="C1", level=2)
+        out = await call("scope_configure", trigger={"source": "CH2"})
+        moved = out["also_changed"]["trigger level"]
+        assert (moved["before"], moved["before_unit"], moved["unit"]) == (2, "V", "A")
+        sim.panel_set(source="C1", level=2)
+        tap.drop = lambda message: message.startswith(":CHANnel1:OFFSet ")
+        asked = {"channels": {"CH1": {"offset": 0.5}}, "trigger": {"source": "CH2"}}
+        said = await call("scope_configure", fails=True, **asked)
+        assert f"trigger level from 2 V to {moved['after']:g} A" in said
+
+
 # What the preamble has for the delay, or which way a delay goes, and what is wrong then.
 @pytest.mark.parametrize("offset_s", [0.0, 4e-3, -3e-3])
 @pytest.mark.parametrize(
