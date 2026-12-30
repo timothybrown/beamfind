@@ -384,7 +384,14 @@ class SiglentSPD(SeparateSwitchSupply):
         """From the read of this output right before this, so nothing is asked twice."""
         if (said := self._said.get(output)) is None:
             return Measured()
-        mode = "CC" if said.after & self.row.word[output].limit else "CV"
+        bits = self.row.word[output]
+        if on and (self._word or 0) & bits.timer:
+            ctx.note(
+                f"{output}'s own timer is on: the supply changes its volts and amps by"
+                " itself, whatever Beamfind set. Switch that timer off at the panel, or call"
+                f" {self.unit.name}_output_off."
+            )
+        mode = "CC" if said.after & bits.limit else "CV"
         return Measured(said.volts, said.amps, None, mode if on else None)
 
     def read_setpoints(
@@ -431,11 +438,14 @@ class SiglentSPD(SeparateSwitchSupply):
     ) -> None:
         """On an output that's on, it's read back before the next one goes out: the class
         sends what goes down first, and if that got lost, what goes up would meet the old one."""
+        live = self._word is not None and _switch(self.row, self._word, output) != "off"
+        if live:
+            self._read_again(ctx)
         self._require_alone(output)
         at, entry = {"n": int(output[2:])}, _SETTINGS[quantity]
         self._sets += 1
         ctx.send(entry, {**at, quantity: value})
-        if _switch(self.row, self._word, output) == "off":
+        if not live:
             return  # the class reads both back
         if (now := self._number(ctx, entry, at)) != value:
             now = "It can't be read" if now is None else f"It's {now:g} now"
@@ -444,6 +454,12 @@ class SiglentSPD(SeparateSwitchSupply):
                 f" sent. {now}.",
                 unit=self.unit.name,
             )
+
+    def _read_again(self, ctx: SequenceContext) -> None:
+        """The status word right before a command, as somebody may just have started a timer.
+        It isn't counted with what the call has sent."""
+        with ctx.optional_io([]):
+            self._read_word(ctx)
 
     def _require_alone(self, output: str) -> None:
         """Somebody may have pressed Ser or Para since the ``movers`` were read. The last

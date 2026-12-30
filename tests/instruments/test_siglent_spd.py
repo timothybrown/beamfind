@@ -211,11 +211,21 @@ async def test_what_can_move_an_output_blocks_a_setting_and_an_on_and_no_stop(
 
         await turned_on(r)
         change = partial(r.call, "psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
-        r.behind, r.act = ["MEASure:CURRent? CH1"], press
-        found = await change()
-        assert found.error and "isn't off any more" in found.text and quiet()
+        for behind in ("MEASure:CURRent? CH1", "CH1:CURRent?"):  # which is asked last
+            r.behind, r.act = [behind], press
+            found = await change()
+            assert found.error and "isn't off any more" in found.text and quiet()
+            assert "Nothing was changed" in found.text, found.text
+            let_go()
+        press()
         found = await change()
         assert found.error and says in found.text and quiet(), found.text
+        let_go()
+        # Or behind the first of two settings: the one that goes up stays where it is.
+        r.behind, r.act = ["CH1:CURRent 0.4"], press
+        found = await change(amps=0.4)
+        assert found.error and "isn't off any more" in found.text, found.text
+        assert "CH1:VOLTage 6" not in r.texts
         assert not (await r.call("psu_output_off")).error and r.sim.live() == set()
         let_go()
         given = {"channel": "CH1", "volts": 4.0}
@@ -397,6 +407,22 @@ async def test_a_timer_of_the_supply_blocks_a_setting_and_an_on_and_4_wires_are_
         found = await r.call("psu_output_on", **warned)
         assert found.data["outputs"] == {"CH1": "on"}, found.text
         assert (await r.call("psu_status", full=True)).data["setup"] == [FOUR_WIRES]
+        # A timer that somebody starts right behind an ON or a live change is told there.
+        assert not (await r.call("psu_output_off")).error
+        given = (await preview()).data["arguments"]
+        live = {"channel": "CH1", "expect_before": given["expect"]["CH1"], "volts": 5}
+        for name, asked, behind, volts in (  # its first step has the volts of each
+            ("psu_output_on", given, "OUTPut CH1,ON", 4),
+            ("psu_set_live", live | {"timer_s": 60.0}, "CH1:VOLTage 5", 5),
+        ):
+            assert "CH1's own timer" not in (await r.call("psu_status")).text
+            r.behind, r.act = (
+                [behind],
+                partial(r.sim.panel_timer, "CH1", (volts, 1, 500)),
+            )
+            found = await r.call(name, **asked)
+            assert "CH1's own timer is on" in str(found.data.get("notes")), found.text
+            r.sim.panel_timer("CH1")
         r.driver._word = None  # as after an answer that makes no sense
         assert "couldn't be read" in r.driver.connected(None).setup[0]
 
