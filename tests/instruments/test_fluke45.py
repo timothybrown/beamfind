@@ -12,6 +12,7 @@ The expected values are written out here, with the bench's lists of verified que
 import contextlib
 import itertools
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1538,6 +1539,29 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         await rig.set("HOLD")
         [reading] = (await rig.read()).readings
         assert reading.modifiers == 4 and reading.may_be_arbitrarily_old
+
+
+async def test_a_reading_larger_than_its_range_comes_without_the_range(tmp_path):
+    """Autorange went up for one reading and was back before anybody asked."""
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        volts = partial(rig.sim.set_input, "volts_dc")
+        volts(0.1)
+        await rig.read()
+        rig.after_reply("trigger", lambda n: n == 2 and volts(12))
+        rig.after_reply("measure.display", lambda n: n == 1 and volts(0.1))
+        [reading] = (await rig.read()).readings
+        assert (reading.value, reading.range, reading.resolution) == (12, None, None)
+        volts(1050)  # the highest shows 10 % more than its name says
+        await rig.read()
+        [reading] = (await rig.read()).readings
+        assert (reading.value, reading.range) == (1050, 1000)
+        # With REL on, the number isn't what the range had to hold.
+        volts(-12)
+        await rig.read()
+        await rig.configure(rel_base=12.0)
+        rig.sim._queries["MEAS1?"] = lambda t: "-24.0000E+0"
+        [reading] = (await rig.read()).readings
+        assert (reading.value, reading.range) == (-24, 20)
 
 
 @pytest.mark.parametrize(

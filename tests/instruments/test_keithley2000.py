@@ -258,7 +258,7 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
 @pytest.mark.parametrize(
     "function,values,signal,validity,value,unit,said",
     [
-        ("RES", {}, 5e6, "ok", 5e6, "ohm", "averages the last 10 "),
+        ("RES", {}, 1.1e7, "ok", 1.1e7, "ohm", "averages the last 10 "),
         ("RES", {"AVER_COUN": 100}, 5e6, "ok", 5e6, "ohm", "the last 100 "),  # 30 s
         ("RES", {"AVER_TCON": "REP"}, 50, "ok", 50, "ohm", "averages 10 new "),
         ("CONT", {}, 3, "ok", 3, "ohm", ""),
@@ -273,9 +273,11 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
         ),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
         ("DIOD", {}, 3.1, "overload", None, "V", "some blue LEDs"),
-        ("VOLT:DC", {"then": 0.05}, 5, "ok", 5, "V", ""),  # its range moves at once
+        # Its range moves at once, or was up for this reading alone.
+        ("VOLT:DC", {"then": {12: 0.05}}, 5, "ok", 5, "V", ""),
+        ("VOLT:DC", {"then": {10: 5, 11: 0.05}}, 0.05, "ok", 0.545, "V", ""),
         ("VOLT:DC", {}, 1100, "overload", None, "V", "beyond the range"),
-        ("RES", {"REF_STAT": True, "REF": 0.5}, 9.5, "ok", 9, "ohm", "takes 0.5 off"),
+        ("RES", {"REF_STAT": True, "REF": -200}, 9, "ok", 209, "ohm", "takes -200 off"),
         ("VOLT:DC", {DB: "DB", f"{DB}_DB_REF": 0.1}, 1, "ok", 20, "dB", "0.1 volts"),
         ("VOLT:AC", {AC: "DBM"}, 0.273861, "ok", 0, "dBm", "75.0 ohms, not in volts"),
         ("VOLT:DC", {DB: "?"}, 1, "ok", 1, None, "couldn't read"),
@@ -294,7 +296,8 @@ async def test_what_a_number_means(
         prefix, then = function.replace(":", "_"), values.get("then")
         if then:  # the 12th is the one that's given
             rig.after_reply(
-                "fresh", lambda n: n == 12 and sim.signal.__setitem__(function, then)
+                "fresh",
+                lambda n: n in then and sim.signal.__setitem__(function, then[n]),
             )
         values = {
             f"{prefix}_{k}" if k[:4].strip("_") in own else k: v
@@ -308,6 +311,7 @@ async def test_what_a_number_means(
         assert reading.value == pytest.approx(value, abs=1e-4)
         if then:
             assert reading.range is reading.range_code is reading.resolution is None
+        assert function != "RES" or reading.range  # up to 120% of it
         assert said in notes(result) and "LOCAL key" in notes(result)
         plain = not any(k.endswith(("STAT", "DC", "AC")) for k in values)
         assert (reading.modifiers == 0) is (plain or "CALC_STAT" in values)

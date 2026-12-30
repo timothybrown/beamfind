@@ -466,11 +466,14 @@ class Keithley2000(ScpiMultimeter):
         return match[1]
 
     def read_sample(self, ctx: SequenceContext, *args: Any) -> list[Reading]:
-        """It goes on measuring, so an automatic range may have moved behind the reading.
-        Then nobody knows the reading's own."""
+        """It goes on measuring, so an automatic range may have moved behind the reading, or
+        for it alone, if it's more than 120% of the range (p. 3-3). Then nobody knows the
+        reading's own."""
         before = self._seen
         [reading] = super().read_sample(ctx, *args)
-        if before and self._seen and before.range != self._seen.range:
+        moved = before and self._seen and before.range != self._seen.range
+        top = reading.range if reading.modifiers == 0 else None  # else rel is in it
+        if moved or top and abs(reading.value or 0) > 1.2 * top:
             unknown = dict.fromkeys(("range", "range_code", "resolution"))
             reading = reading.model_copy(update=unknown)
         return [reading]

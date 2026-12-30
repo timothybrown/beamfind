@@ -1314,11 +1314,14 @@ class Fluke45Family(Multimeter):
             value, unit, validity = values[n]
             if side.function in CURRENT and validity != "no_data":
                 self._see_jack(ctx, state, side, read_at, may_be_old)
-            if may_be_old or validity == "no_data" or side.range_code != prior_range:
-                side = side.model_copy(update={"range_code": None, "range": None})
             why = None
             if display == "primary" and validity == "ok":
                 unit, why = _modified(state.modifiers, None, unit)
+            # Autorange can also have moved for this one reading and back again.
+            beyond = why is None and _beyond(ctx.unit.identity, state.rate, side, value)
+            moved = side.range_code != prior_range or beyond
+            if may_be_old or validity == "no_data" or moved:
+                side = side.model_copy(update={"range_code": None, "range": None})
             known = display == "secondary" or state.modifiers is not None
             if unit is None and known and state.format == 1 and validity != "no_data":
                 unit = _implied_unit(ctx.unit.profile, side.function)
@@ -2383,6 +2386,17 @@ def _range(
 ) -> float | None:
     tops = _ranges(identity, rate, function)
     return tops[code - 1] if code and 1 <= code <= len(tops) else None
+
+
+def _beyond(
+    identity: Identity | None, rate: str | None, side: DisplayState, value: float | None
+) -> bool:
+    """Whether a reading is larger than this range can show, so it's from a higher one.
+    Only the highest shows more than its name says (DMM4020 p. 1-15, Fluke 45 p. 3-7)."""
+    if value is None or side.range is None:
+        return False
+    highest = _ranges(identity, rate, side.function)[-1]
+    return side.range != highest and abs(value) > side.range
 
 
 # Powers of ten giving one count in base units, by range code from 1.
