@@ -34,6 +34,7 @@ from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.tek_afg3000 import SimAFG3021B
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.transports import vxi11
 from beamfind.transports.open import Vxi11
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
@@ -350,6 +351,9 @@ def bench_fixture(tmp_path):
                 name = tool if tool.startswith("bench_") else f"out_{tool}"
                 result = await client.call_tool(name, args)
                 await settle(app)
+                # A stop that seemed to go on for good would end others' waits for good.
+                link = app.workers["out"]._transport
+                assert link is None or not link.waits_for_bus, tool
                 return result
 
             def disconnect():
@@ -358,6 +362,8 @@ def bench_fixture(tmp_path):
 
             call.app, call.client, call.disconnect = app, client, disconnect
             yield call
+        there = [*vxi11._THERE[ADDRESS]]
+        assert not any(each.waits_for_bus or each.stop_waits() for each in there)
 
     return start
 
@@ -870,11 +876,13 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
 
 
 @pytest.mark.parametrize("rig", RIGS)
-@pytest.mark.parametrize("then", ["a neighbour", "silence", "a stop"])
+@pytest.mark.parametrize(
+    "then", ["a neighbour", "silence", "a stop", "a stop next to it"]
+)
 async def test_an_answer_waits_for_the_bus_and_no_stop_for_it(bench, rig, then):
     """A neighbour takes the bus between a question and its answer. If it's the instrument
-    that says nothing, a turn-off waits as long as one answer takes, and no longer. On a
-    port of its own there's no bus to wait for."""
+    that says nothing, a turn-off waits as long as one answer takes, and no longer, also
+    one of another instrument there. On a port of its own there's no bus to wait for."""
     own = rig.link != LINK
     bus = Bus(rig)
     async with bench(bus) as call:
@@ -883,6 +891,12 @@ async def test_an_answer_waits_for_the_bus_and_no_stop_for_it(bench, rig, then):
         worker, now = call.app.workers["out"], bus.clock.monotonic
         loop, stops, heard = asyncio.get_running_loop(), [], bus._handle
         session = copy_context()
+        clock = {"clock": now, "sleep": bus.clock.sleep, "connect": bus.server.connect}
+        other = vxi11.Vxi11Transport(ADDRESS, "gpib0,7", adapter="inst0", **clock)
+        other.waits_for_bus = True  # it's in the middle of a stop
+        other.open()
+        if then != "a stop next to it":
+            other.let_go(now() + 1)
 
         def ask_to_stop():
             stops.append(asyncio.ensure_future(call(rig.stop)))
@@ -912,11 +926,15 @@ async def test_an_answer_waits_for_the_bus_and_no_stop_for_it(bench, rig, then):
             assert (worker.state.health == "ok") is not own and bus.live
         elif then == "silence":
             assert found.is_error and now() - bus.began < (3 if own else 21)
+            assert own or now() - bus.began > 15
+        elif then == "a stop next to it":
+            assert found.is_error and now() - bus.began < 3
         else:
             said = text(await stops[0])
             assert not bus.live and now() - bus.began < 6, said
         bus.hold(0)
         bus.sim._replies.clear()
+        other.close()
         await call(rig.stop)
         await stop_through(call, bus)
 

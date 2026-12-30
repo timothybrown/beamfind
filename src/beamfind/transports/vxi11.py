@@ -63,7 +63,8 @@ since another instrument can take it between a question and its answer. It's rea
 time that its own time passes with nothing read, which loses nothing (bench 2026-12-25: two
 reads of 1 s and one of 5.5 s came to nothing, and the next had the reply, whole). Nothing is
 sent again. A turn-off that waits ends that after the read under way, so it waits no longer
-than for any other answer, and a stop's own questions don't wait like this.
+than for any other answer, and a stop's own questions don't wait like this. That holds for a
+turn-off of any instrument at the same address: they share the bus.
 
 **Time.** Each call gets the time left until its deadline. The server is told a little
 less, so that its own time-out still arrives here (B.4.4 and Observation B.4.6).
@@ -77,6 +78,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Literal, Protocol
+from weakref import WeakSet
 
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -124,12 +126,16 @@ BUS_POLL_S = 0.2  # between a stop's tries at a bus that's in use
 # How long a stop tries at an adapter's own link as it connects, and how long an answer is
 # waited for behind an adapter. A 5335A listens for 15 s if it has no signal.
 BUS_WAIT_S = 20.0
+REREAD_S = 2.0  # each further read for it at most, since a turn-off may wait for one
 CONNECT_S = 3.0
 RESET_PAUSE_S = 0.2  # before the portmapper is asked again after a reset
 # An adapter's portmapper takes only so many connections at a time (bench: two), and cuts off
 # another one. So Beamfind's own take turns there, by address, for as long as one wait.
 TURN_S = 1.0
 _TURNS: dict[str, threading.Lock] = {}
+# The transports in use, by address, so that each can ask whether a turn-off of another waits.
+_THERE: dict[str, WeakSet[Vxi11Transport]] = {}
+_THERE_LOCK = threading.Lock()
 SERVER_MARGIN_S = 0.5
 KEEPALIVE_S = 10
 # What is taken from a server at most: in an answer beside its data, in how many parts,
@@ -370,6 +376,8 @@ class Vxi11Transport(Transport):
     def open(self) -> None:
         if self._core is not None:
             raise TransportError("already open")
+        with _THERE_LOCK:
+            _THERE.setdefault(self.address, WeakSet()).add(self)
         end = self._clock() + OPEN_S
         try:
             try:
@@ -463,6 +471,8 @@ class Vxi11Transport(Transport):
         return failed
 
     def close(self) -> None:
+        with _THERE_LOCK:
+            _THERE.get(self.address, WeakSet()).discard(self)
         core, self._core = self._core, None
         self._links = {}
         self.locked = None
@@ -612,6 +622,7 @@ class Vxi11Transport(Transport):
         """At the end of a call: close the instrument's link, so that other programs can use
         it, or the bus it's on. If that fails, end the connection, which closes it
         too, and the next call opens a new one. Never raises for the other end's sake."""
+        self.waits_for_bus = False  # a stop is over
         if self._core is None or self.poisoned:
             return
         link = self._links.pop(self.link, None)
@@ -650,8 +661,8 @@ class Vxi11Transport(Transport):
                 self._sleep(BUS_POLL_S)
                 continue
             waits = self._clock() + SERVER_MARGIN_S < until
-            if error == _TIMED_OUT and not data and waits and not self.stop_waits():
-                end = min(until, self._clock() + contract.deadline_s)
+            if error == _TIMED_OUT and not data and waits and not self._stop_there():
+                end = min(until, self._clock() + min(contract.deadline_s, REREAD_S))
                 continue
             if unasked and error == _LOCKED and not data:
                 raise self._in_use(link)
@@ -669,6 +680,12 @@ class Vxi11Transport(Transport):
             if len(data) > contract.max_bytes:
                 detail = f"over {contract.max_bytes} bytes with no end of message"
                 raise self._ambiguous("read", detail)
+
+    def _stop_there(self) -> bool:
+        """Whether a turn-off waits or runs, of this instrument or another at the address."""
+        with _THERE_LOCK:
+            there = [*_THERE[self.address]]
+        return any(each.waits_for_bus or each.stop_waits() for each in there)
 
     def _read_piece(
         self, core: _Program, link: str, contract: ReplyContract, got: int, end: float
