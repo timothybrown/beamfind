@@ -1473,6 +1473,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if self.sample_meaning(raw).unit == "V":
             channel["volts_per_div"] = channel.pop("scale_per_div")
             channel["offset_v"] = channel.pop("offset")
+        if self.sample_meaning(raw).inverted is None:
+            channel["inverted"] = None  # a window says so, too
         kept = {"points": "own" if self.own_samples else "screen"} | channel
         if self._doubts:  # so that whoever reads a part of it knows them, too
             kept["doubts"] = list(self._doubts)

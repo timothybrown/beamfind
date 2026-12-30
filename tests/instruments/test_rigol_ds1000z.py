@@ -16,6 +16,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z, RigolDS1000ZS
+from beamfind.scope.captures import SIGN_UNKNOWN
 from beamfind.scope.uncounted import AGE
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
@@ -126,6 +127,13 @@ async def test_an_amps_channel_and_an_inverted_one_say_so_everywhere(bench):
         for said in (status["channels"]["CH1"], numbers, kept):
             assert (said["unit"], said["inverted"]) == ("A", True)
         assert window["unit"] == "A" and "opposite sign" in window["notes"][0]
+        tap.rewrite = lambda message: (
+            (lambda _: b"?\n") if message == ":CHANnel1:INVert?" else None
+        )
+        unread = await call("scope_capture", record="on_screen")
+        named = {"capture_id": unread["capture_id"], "channel": "CH1"}
+        window = await call("capture_window", **named, start_s=-1, stop_s=1)
+        assert SIGN_UNKNOWN in str(window["notes"])
         # What a read of the store works out is what the read itself gave.
         assert (numbers["min"], numbers["max"]) == pytest.approx((-2, 0), abs=0.1)
         assert min(window["buckets"]["min"]) == pytest.approx(numbers["min"])
