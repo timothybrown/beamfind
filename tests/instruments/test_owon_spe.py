@@ -74,6 +74,7 @@ async def test_only_two_answers_that_agree_say_off(
 
 
 @pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("model", ["SPE6103", "DC310S"])
 @pytest.mark.parametrize(
     "sides,lose,garble,lasts",
     [
@@ -87,9 +88,9 @@ async def test_only_two_answers_that_agree_say_off(
     ],
 )
 async def test_a_stop_reads_off_what_it_turned_off(
-    tmp_path, monkeypatch, stop, sides, lose, garble, lasts
+    tmp_path, monkeypatch, stop, model, sides, lose, garble, lasts
 ):
-    async with spe_rig(tmp_path, monkeypatch, sides=Sides()) as r:
+    async with spe_rig(tmp_path, monkeypatch, model=model, sides=Sides()) as r:
         await turned_on(r)
         await r.wait(3)
         r.sim.sides = sides
@@ -222,7 +223,9 @@ async def test_its_shutoffs_are_set_only_while_it_is_off(tmp_path, monkeypatch):
     [
         ("OWON,SPE6103,24371986,FV:V5.2.0", "24371986"),
         ("OWON,SPE3051,1234567,FV:V1.0.2", "1234567"),
-        ("KIPRIM,DC310S,1234567,FV:V3.3.0", "Kiprim doesn't publish"),
+        ("KIPRIM,DC310S,1234567,FV:V3.3.0", "1234567"),
+        ("KIPRIM,DC605S,1234567,FV:V1.0.2", "Kiprim DC605S. .* only the DC310S"),
+        ("KIPRIM,DC310Pro,1234567,FV:V2.1.0", "only the DC310S"),
         ("OWON,SP6101,1234567,FV:V1.0.2", "isn't one this driver lists"),
         ("OWON,SPE8104,1234567,FV:V1.0.2", "isn't one this driver lists"),
         ("OWON,OEL1530,1234567,FV:V1.5.0", "isn't one this driver lists"),

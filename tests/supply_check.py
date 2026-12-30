@@ -169,9 +169,11 @@ RATED |= {"E3631A": {"CH1": (6, 5), "CH2": (25, 1), "CH3": (25, 1)}}
 SPDS = "SPD3303X", "SPD3303X-E"
 RATED |= {model: {"CH1": (32, 3.2), "CH2": (32, 3.2)} for model in SPDS}
 PAIRS |= dict.fromkeys(SPDS, ("CH1", "CH2"))  # in series and parallel, pp. 14 and 15
-# OWON's product page for the series. Their log uses the DP800's words (``spe_log``).
+# OWON's product page for the series, and for Kiprim's twin its manual p. 15. Their log uses
+# the DP800's words (``spe_log``).
 SPES = {"SPE3051": (30, 5), "SPE3102": (30, 10), "SPE3103": (30, 10)}
 SPES |= {"SPE6053": (60, 5), "SPE6102": (60, 10), "SPE6103": (60, 10)}
+SPES |= {"DC310S": (30, 10)}
 RATED |= {model: {"CH1": rated} for model, rated in SPES.items()}
 # An output that nothing reads. It gets an OFF with each stop of all others, and no more.
 UNREAD = dict.fromkeys(SPDS, "CH3")

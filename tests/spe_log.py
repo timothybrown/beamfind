@@ -37,8 +37,8 @@ def answer_in_its_words(sent: str, answer: bytes) -> str:
     text = answer.decode("latin-1").strip()
     if sent == "OUTPut?":
         return {"1": "ON", "0": "OFF"}.get(text, text)
-    if sent == "*IDN?" and text.startswith("OWON,"):
-        return f"RIGOL TECHNOLOGIES,{text.removeprefix('OWON,')}"
+    if sent == "*IDN?" and text.startswith(("OWON,", "KIPRIM,")):
+        return f"RIGOL TECHNOLOGIES,{text.partition(',')[2]}"
     return text
 
 

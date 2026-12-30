@@ -14,7 +14,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [hp66xx.md](hp66xx.md) | HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C, behind a network adapter | 15 min | 35 min | A 10 Ω resistor that takes 5 W |
 | [hp-e3631a.md](hp-e3631a.md) | HP, Agilent and Keysight E3631A, on a serial cable or behind a network adapter | 15 min | 40 min | For one step a 10 Ω resistor that takes 1 W |
 | [korad-ka3005p.md](korad-ka3005p.md) | Korad KA3003P, KA3005P and KA6003P, RND 320-KA3005P, Tenma 72-2535 and 72-2540 | 15 min | 35 min | A multimeter |
-| [owon-spe.md](owon-spe.md) | OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103 supplies | 20 min | 45 min | A multimeter; for one step a 1.5 V cell |
+| [owon-spe.md](owon-spe.md) | OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103 supplies, and the Kiprim DC310S | 20 min | 45 min | A multimeter; for one step a 1.5 V cell |
 | [siglent-spd3303x.md](siglent-spd3303x.md) | Siglent SPD3303X and SPD3303X-E | 15 min | 45 min | A multimeter; for one step a 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |

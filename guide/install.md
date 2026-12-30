@@ -157,7 +157,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 | HP or Agilent 66xx | GPIB. Under its **Address** key, `LANG` has to say `SCPI`. [What to watch with a battery](hp66xx.md#with-a-battery-on-it) |
 | HP E3631A | A USB-serial cable and a null modem that crosses DTR and DSR too, for this supply alone, or GPIB. Choose which under its **I/O Config** key. Switch it off and on once, with nothing connected. [The steps](hp-e3631a.md#connect-it), and [what never to connect](hp-e3631a.md#before-you-connect-something) |
 | Korad KA3005P and its kin | Its USB cable, or a USB-serial cable to its RS-232 port, for this supply alone. Tell Claude which one it is. Keep its power button in reach |
-| OWON SPE | Its USB cable. Tell Claude that it's there: the scan shows only a USB-serial chip that many things have. [Two things to switch off at its panel](owon-spe.md#read-this-first) |
+| OWON SPE, Kiprim DC310S | Its USB cable. Tell Claude that it's there: the scan shows only a USB-serial chip that many things have. [Two things to switch off at its panel](owon-spe.md#read-this-first) |
 | Siglent SPD3303X, SPD3303X-E | USB. [What to watch with a battery](siglent-spd3303x.md#with-a-battery) |
 | Keysight 34461A | Its USB cable straight in, or its network port. Look which current jack holds a lead, front and rear, and what's on the rear VM Comp connector |
 | Siglent SDM3045X, SDM3055, SDM3065X | Its [network port](siglent-sdm.md#connect-it), or USB, which works only for the USB IDs that we know. <!-- untested: sdm-usb-ids --> Switch its second display (Dual) off first. Look what's in its amps jack and on the rear VM Comp connector |

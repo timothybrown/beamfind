@@ -11,8 +11,8 @@
 
 ## spe-answers
 
-- **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip. A setting or a shutoff's level counts only with three decimals, as an SPE6103 and one of Kiprim's twins gave them.
-- **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms. Another model could say `5.00`, and then every turn-on is refused.
+- **What we do:** Every command goes out in its long form. `ON` and `1` both count, and commas and spaces. If it answers `ERR` to `MEASure:ALL:INFO?`, two other questions tell the volts and amps. Then it can be turned off and not on, since nothing tells a trip. The same goes for one that takes only the short form of that question. A setting or a shutoff's level counts only with three decimals, as an SPE6103 and one of Kiprim's twins gave them.
+- **What isn't known:** Which of these a real one says on which firmware. Owners sent the short forms. On a Kiprim DC310S with V3.3.0 `MEAS:ALL:INFO?` was answered. We've seen that answer only with the output off, and none to its long form. Another model could say `5.00`, and then every turn-on is refused.
 - **What settles it:** The sheet, step 2.
 - **If it turns out fine:** Keep the forms that were seen, and take the way around `ERR` out if every model knows the question. If one gives two decimals, take those as well in `_HELD`.
 
@@ -53,7 +53,7 @@
 
 ## spe-other-models
 
-- **What we do:** Six models from OWON's page are driven, 150 to 300 W. Kiprim's twins are refused by name, and so are OWON's SP and SPS and the larger SPE.
-- **What isn't known:** Whether they answer alike. Owners say that the twins do.
-- **What settles it:** A sheet's report for one of them, and for Kiprim its own list of commands.
+- **What we do:** Six models from OWON's page are driven, 150 to 300 W, and Kiprim's DC310S by OWON's commands. Kiprim's others are refused by name, such as the DC305S, the DC605S and the Pro models, which have a multimeter too. So are OWON's SP and SPS and the larger SPE.
+- **What isn't known:** Whether they answer alike. Programs of owners treat the DC605S as an SPE6053, and a DC310Pro was seen to end its answers in another way.
+- **What settles it:** The answers of a real one to `*IDN?` and to the questions in the sheet's step 2, with the output on and off.
 - **If it turns out fine:** Add a row with its ratings.

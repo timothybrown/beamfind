@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** an OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 or SPE6103 on its USB cable. No step sets more than 6 V or 0.5 A.
+**For:** an OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 or SPE6103, or a Kiprim DC310S, on its USB cable. No step sets more than 6 V or 0.5 A.
 
 **You may be the first to try this.** Beamfind's commands for these supplies come from OWON's manual and from what owners have written, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the supply's power button the whole time.** In doubt, use it at once.
 

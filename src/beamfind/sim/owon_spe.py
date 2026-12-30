@@ -39,6 +39,7 @@ MODELS = {
     "SPE6053": (60, 5),
     "SPE6102": (60, 10),
     "SPE6103": (60, 10),
+    "DC310S": (30, 10),  # Kiprim's
 }
 _STEPS = {"volts": Decimal("0.01"), "amps": Decimal("0.001")}
 _SETTING = re.compile(r"(VOLT|CURR)(:LIM)?(?: (\d+\.?\d*)|\?)")
@@ -86,7 +87,8 @@ class SimOwonSPE:
     ) -> None:
         self._lock = threading.RLock()
         self.clock = clock
-        self.name = f"OWON,{model},{serial},FV:{firmware}"
+        maker = "KIPRIM" if model.startswith("DC") else "OWON"
+        self.name = f"{maker},{model},{serial},FV:{firmware}"
         volts, amps = map(Decimal, MODELS[model])
         self.tops = {"volts": volts, "amps": amps}
         self.tops |= {"ovp": volts + 2, "ocp": amps + Decimal("0.2")}

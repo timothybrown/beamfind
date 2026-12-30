@@ -1,8 +1,14 @@
-"""OWON's SPE supplies with one output, on their USB cable, which is a serial line.
+"""OWON's SPE supplies with one output, and Kiprim's DC310S, on their USB cable, which is a
+serial line.
 
 Nobody on the project owns one. The commands are from OWON's Single Channel DC Power Supply
 Programming Manual (PM), and what holds at the panel from its SPE Series user manual V1.0.6
 (UM). How a real one behaves is what owners have reported.
+
+**The DC310S is an SPE3103 under Kiprim's name.** Kiprim's own manual (KM) shows the same
+panel (pp. 8 to 12) and no commands. Two owners found that OWON's work on it, and it answers
+in forms that this driver takes (github.com/dreuter/kiprim-dc310s, on V3.3.0, and
+github.com/maximweb/kiprim-dc310s).
 
 **An output is off only if three answers say so:** ``OUTP?``, what it measures
 (``MEAS:ALL:INFO?``), which is next to nothing then, and ``OUTP?`` again, since somebody can
@@ -13,9 +19,9 @@ it may still be an old one or the volts still fall.
 the output is off: two owners report that writing the one for amps while current flows trips
 it. No command clears a trip, so one that it still shows blocks a turn-on.
 
-**What the panel can do and no command tells** (UM pp. 12 to 14): a list of volts and times
-starts with the next "on", and the output can come on by itself at power-on. The prompt says
-the first, and its page both."""
+**What the panel can do and no command tells** (UM pp. 12 to 14, KM pp. 10 to 12): a list of
+volts and times starts with the next "on", and the output can come on by itself at power-on.
+The prompt says the first, and its page both."""
 
 import re
 import time
@@ -109,27 +115,28 @@ class OwonRow(SupplyModelRow):
     profile: str = "spe"
 
 
-# From the table on OWON's product page for the series, 150 to 300 W (2026-12-27). Neither
-# manual has one.
+# From the table on OWON's product page for the series, 150 to 300 W (2026-12-27), since neither
+# of its manuals has one, and from KM p. 15.
 _ROWS = tuple(
     OwonRow(
-        "OWON",
+        maker,
         model,
         pid=None,
-        name_seen=model in ("SPE6053", "SPE6103"),
+        name_seen=model in ("SPE6053", "SPE6103", "DC310S"),
         bench_checked=frozenset(),
         channels=("CH1",),
         volts=volts,
         amps=amps,
         from_manual=True,
     )
-    for model, volts, amps in (
-        ("SPE3051", 30, 5),
-        ("SPE3102", 30, 10),
-        ("SPE3103", 30, 10),
-        ("SPE6053", 60, 5),
-        ("SPE6102", 60, 10),
-        ("SPE6103", 60, 10),
+    for maker, model, volts, amps in (
+        ("OWON", "SPE3051", 30, 5),
+        ("OWON", "SPE3102", 30, 10),
+        ("OWON", "SPE3103", 30, 10),
+        ("OWON", "SPE6053", 60, 5),
+        ("OWON", "SPE6102", 60, 10),
+        ("OWON", "SPE6103", 60, 10),
+        ("KIPRIM", "DC310S", 30, 10),
     )
 )
 
@@ -223,8 +230,9 @@ class OwonSPE(SeparateSwitchSupply):
         # untested: spe-other-models
         if maker.upper() == "KIPRIM":
             return (
-                f"Beamfind doesn't drive a Kiprim {model}. It's much like OWON's SPE, but Kiprim"
-                " doesn't publish its commands"
+                f"Beamfind doesn't drive a Kiprim {model}. Of Kiprim's supplies it drives only"
+                " the DC310S. Nobody has yet compared what the others answer with what Beamfind"
+                " needs"
             )
         return super().unlisted(maker, model, reply)
 

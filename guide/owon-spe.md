@@ -1,17 +1,19 @@
 # Using an OWON SPE supply
 
-This page is for the OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103, on their USB cable. Each has one output, which Beamfind calls CH1.
+This page is for the OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103, and for the Kiprim DC310S, on their USB cable. Each has one output, which Beamfind calls CH1.
+
+**The DC310S is an SPE3103 under Kiprim's name.** Kiprim doesn't publish its commands, so Beamfind uses OWON's. Two owners found that they work on theirs, and the answers that they show have the form that Beamfind needs. We haven't seen one with the output on, or after a trip. <!-- untested: spe-answers -->
 
 > [!WARNING]
 > **We haven't tested this on a real supply yet.** Beamfind's commands come from OWON's programming manual, and some of how it waits and checks from what owners have written. We've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply's power button. We still have some questions, above all whether its output is really off each time it says so, and what it says after one of its shutoffs has tripped. <!-- untested: spe-off-witness --> <!-- untested: spe-trip-state --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/owon-spe.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 >
 > **Nobody has compared this supply's "off" with a meter yet. After a turn-off, look at the light of its On/Off key or a meter.** <!-- untested: spe-off-witness -->
 
-On this page, UM is OWON's *SPE Series User Manual*, V1.0.6.
+On this page, UM is OWON's *SPE Series User Manual*, V1.0.6, and KM is Kiprim's *TFT Color Screen Single Channel Program Control Series Power Supply Manual*.
 
 ## Read this first
 
-**To stop it at the panel. Not sure? Use the power button.** Otherwise press **On/Off**, but only if that key is lit (UM p. 4). It toggles: with the output off, it turns it on. **Press it briefly.** Held for 3 seconds, it changes what the supply does at power-on (UM p. 14).
+**To stop it at the panel. Not sure? Use the power button.** Otherwise press **On/Off**, but only if that key is lit (UM p. 4, KM p. 4). It toggles: with the output off, it turns it on. **Press it briefly.** Held for 3 seconds, it changes what the supply does at power-on (UM p. 14, KM p. 12).
 
 **To stop it through Claude,** ask for `psu_output_off` or `bench_safe`, where `psu` is your supply's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 
@@ -20,10 +22,10 @@ On this page, UM is OWON's *SPE Series User Manual*, V1.0.6.
 
 **Switch these two off at the panel. No command tells Beamfind about them:**
 
-- **Output at power-on** (UM p. 14). With it on, the output comes on as soon as the supply gets power, also after a power cut. Hold **On/Off** for 3 seconds to change it.
-- **The list of volts and times** (UM pp. 12 to 14). While its display shows **List** at the top, the next "on" runs the list, with other volts and amps than those you approve. Hold **Memory** for 3 seconds to leave it. <!-- untested: spe-list -->
+- **Output at power-on** (UM p. 14, KM p. 12). With it on, the output comes on as soon as the supply gets power, also after a power cut. Hold **On/Off** for 3 seconds to change it.
+- **The list of volts and times** (UM pp. 12 to 14, KM pp. 10 and 11). While its display shows **List** at the top, the next "on" runs the list, with other volts and amps than those you approve. Hold **Memory** for 3 seconds to leave it. <!-- untested: spe-list -->
 
-**The USB port on its front only charges** (UM p. 4). On a model without a U in its name it gives 5 V and 1 A. On one with a U it charges fast, with 5 or 9 V and up to 12 W. Beamfind can't switch it, so each stop lists it under `cannot_switch`. Don't run a circuit from it that has to go off.
+**The USB port on its front only charges** (UM p. 4, KM p. 4). On an OWON without a U in its name it gives 5 V and 1 A. On one with a U it charges fast, with 5 or 9 V and up to 12 W. Kiprim doesn't say what it gives. Beamfind can't switch it, so each stop lists it under `cannot_switch`. Don't run a circuit from it that has to go off.
 
 ## With a battery
 
@@ -42,7 +44,7 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 
 ## Its two shutoffs
 
-**OVP and OCP cut the output when the volts or the amps reach their level** (UM p. 10). They're always on. From the factory they're a little above what the supply can give.
+**OVP and OCP cut the output when the volts or the amps reach their level** (UM p. 10, KM p. 8). They're always on. From the factory they're a little above what the supply can give.
 
 - **To have Beamfind set them to your limits,** ask for `supply_volts_cap` and `supply_amps_cap` in the [bench file](bench-file.md#limits-for-a-rigol-dp800). It does that as part of a turn-on, never while the output is on, and never loosens one. The prompt says from what to what. Two owners report that writing the level for the amps while current flows can trip it. <!-- untested: spe-level-trips -->
 - **To raise one,** press **OVP** or **OCP** at the front.
@@ -56,5 +58,5 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 - **Whether its "off" is always true,** and what it says after a trip. That's what the bench sheet finds out first. <!-- untested: spe-off-witness --> <!-- untested: spe-trip-state -->
 - **How long a pause it needs between two commands.** Beamfind leaves 0.1 to 0.3 seconds. <!-- untested: spe-pauses -->
 - **Which of the ways to answer yours has.** Owners' supplies differ from the manual. If yours doesn't know the question that tells a trip, Beamfind can turn it off and not on, and says so. <!-- untested: spe-answers -->
-- **Kiprim's DC305S, DC310S, DC605S and their kin** look the same, and owners say that they answer alike. Beamfind refuses them for now, since Kiprim doesn't publish their commands. OWON's SP and SPS and the SPE with 80 V or 500 W aren't in it either. <!-- untested: spe-other-models -->
+- **Kiprim's other supplies,** such as the DC305S and the DC605S. Beamfind refuses them for now, since nobody has yet compared what a real one answers with what Beamfind needs. OWON's SP and SPS and the SPE with 80 V or 500 W aren't in it either. <!-- untested: spe-other-models -->
 - **One with a LAN port in place of USB** (UM p. 6). Beamfind doesn't connect to it.

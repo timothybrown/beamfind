@@ -105,8 +105,9 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 | `SPE6053` | 60 V, 5 A, 300 W | From its manual | — |
 | `SPE6102` | 60 V, 10 A, 200 W | From its manual | — |
 | `SPE6103` | 60 V, 10 A, 300 W | From its manual | — |
+| `KIPRIM DC310S` | 30 V, 10 A, 300 W | From OWON's manual | — |
 
-The ratings come from OWON's product page, since its manuals have none. **Not supported:** the SPE with a LAN port, those with 80 V or 500 W, OWON's SP and SPS, and Kiprim's supplies that look the same. <!-- untested: spe-other-models -->
+The ratings come from OWON's product page, since its manuals have none, and from Kiprim's manual (p. 15). **The DC310S is an SPE3103 under Kiprim's name,** and two owners found that OWON's commands work on theirs. **Not supported:** the SPE with a LAN port, those with 80 V or 500 W, OWON's SP and SPS, and Kiprim's other supplies. <!-- untested: spe-other-models -->
 
 - **Beamfind can set its two shutoffs,** if the bench file asks for that.
 
