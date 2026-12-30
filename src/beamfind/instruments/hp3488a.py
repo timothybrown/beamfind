@@ -83,6 +83,11 @@ _ERRORS = {  # the register is a sum of these (p. 81)
     16: "its mains voltage is out of range",
 }
 STUCK = _ERRORS[8]
+_BEHIND_A_BOARD = (
+    "check that the adapter is plugged in, that its GPIB plug is on the switch, that the"
+    " switch is on, and that its bus address is the one in the bench file's link. Its relays"
+    " stay as they were while it has no power. The next call asks it again"
+)
 # A text ends at : ; # CR and LF (p. 83), and what comes after it would be a command. So only
 # these, of which none does anything but show.
 _SHOWN = "+-.,/()= "
@@ -139,6 +144,13 @@ class HP3488A(SwitchDriver):
         " doesn't ask the address again by itself, ask it again with"
         " bench_identify_network, which the user approves"
     )
+
+    def __init__(
+        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        super().__init__(unit, sleep=sleep)
+        if kind_of(unit, type(self)) != "adapter":  # it's alone there
+            self.absent_next_step = _BEHIND_A_BOARD
 
     @staticmethod
     def simulator(
