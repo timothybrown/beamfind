@@ -641,15 +641,17 @@ def _of_other_links() -> tuple[type[Transport], ...]:
 
 def _bars_port(port: KernelPort) -> bool:
     """Whether a barred transport can keep every class request off ``port``: only
-    the real node's port and the simulator's, whose every path to the device this
-    package knows, so a family's own port, a subclass of either included, is not."""
+    the real node's port and the simulator's, and a UsbGpib's own two, whose every path
+    to the device this package knows. So a family's own port isn't, a subclass of one of
+    them included."""
     from beamfind.sim.kernel import SimKernelPort  # the simulator imports this module
     from beamfind.sim.usbgpib import SimUsbGpibPort
     from beamfind.transports.usbgpib import UsbGpibPort
 
     kind = type(port)  # compared by identity: a class may compare equal to anything
-    known = FdKernelPort, SimKernelPort, UsbGpibPort, SimUsbGpibPort
-    return any(kind is each for each in known)
+    if kind is UsbGpibPort or kind is SimUsbGpibPort:
+        return True
+    return kind is FdKernelPort or kind is SimKernelPort
 
 
 def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:
