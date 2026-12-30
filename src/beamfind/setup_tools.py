@@ -2780,6 +2780,13 @@ def _check_port(app: App, driver: Driver, root: Path) -> Identity:
         raise ToolError(f"{UNCHANGED} Beamfind can't find its cable: {e}") from e
     if cable is None:
         raise ToolError(f"{UNCHANGED} Its USB-serial cable isn't plugged in.")
+    # By its serial number here and by its port there, which the file alone can't show.
+    other = _entry_for(app, app.file_config, cable)
+    if entry.link is not None and other not in (None, entry.name):
+        raise ToolError(
+            f"{UNCHANGED} `{other}` and {entry.name} would be on one AR488, which can have"
+            " one instrument for now."
+        )
     said = _answer_on_record(app, cable)
     line = {name: getattr(entry, name) for name in LINE_FIELDS}
     if entry.link is not None:

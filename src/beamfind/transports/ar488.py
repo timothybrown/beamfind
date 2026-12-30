@@ -242,6 +242,8 @@ class Ar488Transport(Transport):
         end = min(deadline, self._clock() + contract.deadline_s)
         if end - self._clock() < _SHORTEST_S + _SPARE_S:
             raise self._ambiguous("read", "no time was left to read the reply")
+        if why := self._strays():
+            raise self._ambiguous("read", why)
         reply = self._read(contract, end)
         if reply is None:
             raise self._ambiguous("read", f"no reply in {contract.deadline_s:g} s")
@@ -328,15 +330,20 @@ class Ar488Transport(Transport):
     def _ready(self, deadline: float) -> None:
         """Before a message that nothing before depends on. What waits at the port comes too
         late to be an answer, or nobody asked for it."""
-        port = self._usable()
+        self._usable()
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed; nothing was sent")
+        if why := self._strays():
+            raise self._gone(why)
+
+    def _strays(self) -> str:
+        """What's wrong with the port as nothing should wait there, or nothing."""
+        assert self._port is not None
         try:
-            waiting = port.in_waiting
+            waiting = self._port.in_waiting
         except _PORT_ERRORS as error:
-            raise self._gone(_describe(_as_oserror(error))) from error
-        if waiting:
-            raise self._gone(f"{waiting} bytes that nobody asked for wait there")
+            return _describe(_as_oserror(error))
+        return f"{waiting} bytes that nobody asked for wait there" if waiting else ""
 
     def _gone(self, why: str) -> DeviceGone:
         gone = DeviceGone(f"the AR488 at {self.node}: {why}; this message wasn't sent")

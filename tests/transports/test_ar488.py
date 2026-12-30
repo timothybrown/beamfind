@@ -75,6 +75,14 @@ def test_only_one_whole_line_is_an_answer(says, ends, delay, expected):
         with pytest.raises(DeviceGone, match="nobody asked for") as refused:
             link.send("A?", clock.monotonic() + 10)
         assert refused.value.write_not_started and meter.heard == [b"A?\n", b"B\n"]
+        link.close()
+        link.open()
+        sim.adds = b"+1.6\n255"  # nor to the one that it came behind
+        link.send("A?", clock.monotonic() + 10)
+        clock.sleep(0.1)
+        meter.delay_s = 60
+        with pytest.raises(AmbiguousIO, match="nobody asked for"):
+            link.receive(REPLY, clock.monotonic() + 10)
         return
     with pytest.raises(expected):
         link.receive(REPLY, clock.monotonic() + 10)

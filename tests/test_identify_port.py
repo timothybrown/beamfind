@@ -785,5 +785,8 @@ async def test_behind_an_ar488_one_question_goes_out_and_the_entry_is_taken(
         refused = await edit(client, "gpib", after=after | SEVEN)
         assert "only once it has said" in text(refused)
         edited(await edit(client, "gpib", after=after))
+        twin = {**after, "usb_port": "1-3"}  # the same board, by its other name
+        twin.pop("usb_serial", None)
+        assert "one AR488" in text(await edit(client, "other", after=twin))
         refused = await edit(client, "gpib", before=NINE, after=SEVEN)
         assert "behind an AR488, remove it" in text(refused)

@@ -325,6 +325,7 @@ wiring_date = 2026-12-30
 - **Opening its port restarts most boards.** <!-- untested: ar488-restart --> That ends remote control for a moment and resets the bus. No device clear goes out, so a 3488A's relays stay as they are. Beamfind opens the port when it starts, and again after a fault.
 - **Beamfind never has the adapter save a setting.** Once it's unplugged, it's as you left it.
 - **A board with no USB serial number is known by its USB port.** Many copies with a CH340 chip have none. Then another board in that port would pass, but the instrument still has to say that it's the right model. If you gave the adapter a number of its own with `++id serial` and saved it, `gateway_serial = "000000042"` has Beamfind check that too, with all nine digits.
+- **On a board without driver chips, take the GPIB plug off before the USB plug,** or switch the instrument off first. Otherwise the instrument feeds the board through its pins, which can harm it.
 - **Keep other programs off its port.** ModemManager asks new ports whether they're a modem, and the adapter would pass that on to the instrument. `beamfind udev-rule --cable ttyACM0` keeps it away. Put that rule in before you connect the instrument.
 - **If a message isn't taken within 3 seconds,** Beamfind says that it may not have arrived, and sends nothing again by itself. <!-- untested: ar488-patience -->
 - **No supply, generator or load yet,** since a turn-off could have to wait until the adapter is done reading.
