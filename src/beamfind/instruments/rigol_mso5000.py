@@ -21,6 +21,7 @@ from beamfind.instruments._rigol_scope import (
     SOURCES,
     RigolScope,
     WithBodePlot,
+    out_by_hand,
 )
 from beamfind.instruments.base import Identity, IdentitySequence, OptionPair
 from beamfind.scope.bitmap import png_of
@@ -258,7 +259,6 @@ class RigolMSO5000S(WithBodePlot, RigolMSO5000):
         return (
             "At the scope, end a Bode plot and switch GI and GII off. Each key turns its"
             " output on or off, so look at their labels at the bottom of the screen. If"
-            " unsure, use the scope's power switch. If this scope has no generator option,"
-            " it may never answer this driver's questions: change its entry to"
-            f" {PAIR.without}."
+            " unsure, use the scope's power switch."
+            f" {out_by_hand('this scope', PAIR.without)}."
         )

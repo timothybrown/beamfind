@@ -13,7 +13,9 @@ This page is for the MSO5072, MSO5074, MSO5102, MSO5104, MSO5204 and MSO5354, wi
 - **With it,** the driver is `rigol_mso5000_s`. It reads whether GI and GII are on, and switches them off. [More](#its-own-generator)
 - **Without it,** it's `rigol_mso5000`. Beamfind then neither reads nor switches GI, GII or a Bode plot, and `bench_safe` says so.
 
-**Beamfind doesn't ask the scope,** since a question that it can't answer may cost the connection. <!-- untested: mso5000-no-generator-option --> If you add the option later, or the trial ends, ask Claude to change the driver in the scope's entry.
+**Beamfind doesn't ask the scope,** since a question that it can't answer may cost the connection. <!-- untested: mso5000-no-generator-option --> If you add the option later, ask Claude to remove the scope and add it again.
+
+**If the trial ends, or you added it with the wrong driver, every call may be refused,** and then Beamfind can't change its entry either. Switch GI and GII off at the scope, finish what else runs on the bench, and check that every other output is off. Then change `driver` to `"rigol_mso5000"` yourself, as in [Editing the file by hand](bench-file.md#editing-the-file-by-hand), and run `beamfind restart --force`. [What that skips](install.md#forcing-a-restart)
 
 ## What it does
 
@@ -50,7 +52,7 @@ With `rigol_mso5000_s`, Beamfind calls GI `GEN1` and GII `GEN2`. **Claude can't 
 - **A Bode plot uses the generator too.** While one runs, both outputs count as on, and each turn-off ends it. <!-- untested: mso5000-bode -->
 - **To stop it by hand,** end a Bode plot and switch GI and GII off. Each key turns its output on or off, so look at the labels at the bottom of the screen. If unsure, use the scope's power switch.
 - **A turn-off waits for one answer at most,** and after a lost answer Beamfind refuses every call but a turn-off until both read off, as on a [DHO914S](rigol-dho800.md#the-s-models-own-generator). <!-- untested: mso5000-answers-in-time -->
-- **If every call is refused right after you add the scope,** it may lack the option. Then its driver is `rigol_mso5000`.
+- **If every call is refused and no turn-off reads off,** the scope may lack the option, or its trial is over. [The way out](#first-does-it-have-a-generator)
 
 ## USB or network
 

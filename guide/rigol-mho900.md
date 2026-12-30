@@ -13,7 +13,9 @@ This page is for the MHO934, MHO954, MHO984 and MHO98, with their analog channel
 - **With it,** the driver is `rigol_mho900_s`. It reads whether GI and GII are on, and switches them off. [More](#its-own-generator)
 - **Without it,** it's `rigol_mho900`. Beamfind then neither reads nor switches GI, GII or a Bode plot, and `bench_safe` says so.
 
-**Beamfind doesn't ask the scope,** since an owner's hung at that question. <!-- untested: mho900-no-generator-option --> If you add the option later, or the trial ends, ask Claude to change the driver in the scope's entry.
+**Beamfind doesn't ask the scope,** since an owner's hung at that question. <!-- untested: mho900-no-generator-option --> If you add the option later, ask Claude to remove the scope and add it again.
+
+**If the trial ends, or you added it with the wrong driver, every call may be refused,** and then Beamfind can't change its entry either. Switch GI and GII off at the scope, finish what else runs on the bench, and check that every other output is off. Then change `driver` to `"rigol_mho900"` yourself, as in [Editing the file by hand](bench-file.md#editing-the-file-by-hand), and run `beamfind restart --force`. [What that skips](install.md#forcing-a-restart)
 
 ## Read this first
 
@@ -41,7 +43,7 @@ With `rigol_mho900_s`, Beamfind calls GI `GEN1` and GII `GEN2`. Both are on the 
 - **A Bode plot uses the generator too.** While one runs, both outputs count as on, and each turn-off ends it. <!-- untested: mho900-two-outputs -->
 - **To stop it by hand,** end a Bode plot and switch GI and GII off. Their labels at the bottom of the screen are gray then. If unsure, use the scope's power switch.
 - **A turn-off waits for one answer at most,** and after a lost answer Beamfind refuses every call but a turn-off until both read off, as on a [DHO914S](rigol-dho800.md#the-s-models-own-generator). <!-- untested: mho900-answers-in-time -->
-- **If every call is refused right after you add the scope,** it may lack the option. Then its driver is `rigol_mho900`.
+- **If every call is refused and no turn-off reads off,** the scope may lack the option, or its trial is over. [The way out](#first-does-it-have-a-generator)
 
 ## USB or network
 

@@ -16,7 +16,7 @@ from dataclasses import replace
 from types import MappingProxyType
 
 from beamfind.config import UnitConfig
-from beamfind.instruments._rigol_scope import SOURCES, WithBodePlot
+from beamfind.instruments._rigol_scope import SOURCES, WithBodePlot, out_by_hand
 from beamfind.instruments.base import IdentitySequence, OptionPair
 from beamfind.instruments.rigol_dho800 import AUX_OUT, PROBE_SIGNAL, RigolDHO800
 from beamfind.scope.driver import ScopeModelRow
@@ -123,6 +123,16 @@ class RigolMHO900(RigolDHO800):
     elsewhere = MappingProxyType({"MHO98": PAIR.with_it})
     _trigger = TriggerSettings()
 
+    # untested: mho900-usb-id
+    @classmethod
+    def pids(cls) -> tuple[str, ...]:
+        """The second is in another owner's text, and a DS1000Z-E's too."""
+        return (*super().pids(), "0517")
+
+    @classmethod
+    def rows_for_pid(cls, pid: str) -> tuple[ScopeModelRow, ...]:
+        return cls.models if pid.lower() in cls.pids() else ()
+
     def fixed_outputs(self) -> Mapping[str, str]:
         return {"Generator": NOT_MANAGED} | STAYS_ON
 
@@ -177,7 +187,6 @@ class RigolMHO900S(WithBodePlot, RigolMHO900):
 
     model = PAIR.with_it
     models = (*_ROWS, _MHO98)
-    other_ids = ("1ab1:0517",)  # in another owner's text, and a DS1000Z-E's
     family_label = "Rigol MHO900 (AFG)"
     identity_sequence = IdentitySequence()
     simulator = _simulated("MHO98")
@@ -200,7 +209,5 @@ class RigolMHO900S(WithBodePlot, RigolMHO900):
         return (
             "At the scope, end a Bode plot and switch GI and GII off. Their labels at the"
             " bottom of the screen are gray then. If unsure, use the scope's power switch."
-            " If this is an MHO934, MHO954 or MHO984 without the generator option, it may"
-            " never answer this driver's questions: change its entry to"
-            f" {PAIR.without}."
+            f" {out_by_hand('an MHO934, MHO954 or MHO984', PAIR.without)}."
         )

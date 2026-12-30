@@ -96,6 +96,17 @@ _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _MOST_ERRORS = 30  # neither guide says how many there can be
 
 
+def out_by_hand(scope: str, plain: str) -> str:
+    """The way out for a scope that never answers about a generator it doesn't have: no
+    turn-off reads off then, so Beamfind changes nothing about its entry."""
+    return (
+        f"If {scope} has no generator option, or its trial is over, it may never answer"
+        " this driver's questions. Then, once GI and GII are off at the scope, the user"
+        f" changes `driver` to {plain} in the bench file by hand and runs"
+        " `beamfind restart --force`. The scope's page says how"
+    )
+
+
 def _fields(preamble: str) -> tuple[list[str], list[float]]:
     """What it has between its commas, as text and as numbers. NaN isn't a number."""
     fields = [field.strip() for field in preamble.split(",")]
