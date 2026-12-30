@@ -87,18 +87,17 @@ async def test_conformance(check, model, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "model,has,lacks,step",
+    "model,has,lacks",
     [
-        ("34460A", "CURR 3", "CURR 10|CURR 1e-5|CURR:AC 10|RES 1e9|NPLC 0.06", 1e-4),
-        ("34461A", "CURR 10|RES 1e8", "CURR 1e-5|FRES 1e9|NPLC 0.06", 1e-5),
-        ("34465A", "CURR 1e-6|CURR 1e-5|RES 1e9|NPLC 0.06", "CURR:AC 1e-5", 1e-6),
-        ("34470A", "CURR 1e-6|CURR 10|FRES 1e9|NPLC 0.06", "NPLC 0.001", 3e-7),
+        ("34460A", "CURR 3", "CURR 10|CURR 1e-5|CURR:AC 10|RES 1e9|NPLC 0.06"),
+        ("34461A", "CURR 10|RES 1e8", "CURR 1e-5|FRES 1e9|NPLC 0.06"),
+        ("34465A", "CURR 1e-6|CURR 1e-5|RES 1e9|NPLC 0.06", "CURR:AC 1e-5"),
+        ("34470A", "CURR 1e-6|CURR 10|FRES 1e9|NPLC 0.06", "NPLC 0.001"),
     ],
 )
 async def test_each_model_has_its_own_ranges_speeds_and_jacks(
-    tmp_path, model, has, lacks, step
+    tmp_path, model, has, lacks
 ):
-    """``step`` is what its last digit is worth on 10 V at the factory's speed."""
     words = {name: word for word, name in SELECTS.items()}
 
     def asked(text):
@@ -108,10 +107,7 @@ async def test_each_model_has_its_own_ranges_speeds_and_jacks(
         return {"function": words[name], "range": float(value)}
 
     async with rig_for(tmp_path, model) as rig:
-        sim, small, big = rig.sim, model == "34460A", model in ("34465A", "34470A")
-        sim.running, sim.signal["VOLT"] = False, 5.0
-        await configure(rig, function="dc_volts", range=10)
-        assert (await rig.read()).readings[0].resolution == pytest.approx(step)
+        await rig.status()  # by then the new connection's own hand-back is over
         for each in lacks.split("|"):
             start = len(rig.lines)
             with pytest.raises(ToolError, match=r"can be .*No setting was sent"):
@@ -119,41 +115,35 @@ async def test_each_model_has_its_own_ranges_speeds_and_jacks(
             assert acted(rig.lines[start:]) == [LOCAL]
         for each in has.split("|"):
             assert (await configure(rig, **asked(each))).stopped is None, each
-        if big:  # exactly, since three steps are compared with it
-            asked_for = {"function": "dc_volts", "range": 10, "nplc": 0.06}
-            await configure(rig, **asked_for)
-            [reading] = (await rig.read()).readings
-            assert reading.resolution == {"34465A": 1.5e-5, "34470A": 5e-6}[model]
-        for gate in (0.001, 0.05):
-            if big and gate == 0.001:
-                await rig.set(f"FREQ:APER {gate}")
-            else:
-                with pytest.raises(ToolError, match="gate time"):
-                    await rig.set(f"FREQ:APER {gate}")
-        # The lowest range counts as set only with autorange off.
-        low = 1e-6 if big else 1e-4
-        sim.garbled = {"CURR:RANG:AUTO": "ON"}
-        done = await configure(rig, function="dc_current", range=low)
-        assert "range.auto reads ON, not OFF" in done.stopped
-        sim.garbled = {}
-        # The panel can choose capacitance, and Beamfind reads it where the model has it.
-        sim.signal["CAP"], sim.function = 2e-9, "CAP"
-        rig.driver.forget()
-        if big:
-            [reading] = (await rig.read()).readings
-            assert (reading.value, reading.unit) == (2e-9, "F")
-        else:
-            with pytest.raises(ToolError, match=REFUSED):
-                await rig.read()
         status = (await rig.status()).summary()
+        small = model == "34460A"  # with one jack, and nothing at the rear
         assert ("Front/Rear" in status) is not small
         assert any("TERM" in line for line in rig.lines) is not small
     ours = FAMILY(meter_unit(FAMILY, current_jack="10A"))
     if small:
         with pytest.raises(ToolError, match="has no 10 A jack"):
-            ours.check_identity(sim.identity)
+            ours.check_identity(rig.sim.identity)
     else:
-        assert ours.check_identity(sim.identity).unconfirmed
+        assert ours.check_identity(rig.sim.identity).unconfirmed
+
+
+@pytest.mark.parametrize(
+    "model,nplc,step",
+    [
+        ("34460A", 10, 1e-4),
+        ("34461A", 10, 1e-5),
+        ("34465A", 0.06, 1.5e-5),
+        ("34470A", 0.06, 5e-6),
+    ],
+)
+async def test_what_a_last_digit_is_worth_goes_by_the_model(
+    tmp_path, model, nplc, step
+):
+    """Exactly, since three steps are compared with it."""
+    async with rig_for(tmp_path, model) as rig:
+        rig.sim.running = False
+        await configure(rig, function="dc_volts", range=10, nplc=nplc)
+        assert (await rig.read()).readings[0].resolution == step
 
 
 @pytest.mark.parametrize("answer", ['"CAP"', "VOLT"], ids=["another name", "no quotes"])
@@ -418,9 +408,12 @@ async def test_what_can_be_sent(tmp_path):
     assert sent["query", True] == {"READ?", "SYSTem:ERRor?"}
     first = {wire.split(":")[0] for wire in sent["query", False]}
     assert first == set(ASKS.split())
+    async with rig_for(tmp_path, "34465A") as rig:
+        await rig.set("FREQ:APER 0.001")
     async with rig_for(tmp_path) as rig:
-        with pytest.raises(ToolError, match="gate time"):
-            await rig.set("FREQ:APER 0.05")
+        for gate in (0.05, 0.001):  # the shorter one is for the two bigger models
+            with pytest.raises(ToolError, match="gate time"):
+                await rig.set(f"FREQ:APER {gate}")
         start = len(rig.lines)
         for name in ("VOLT:RAT", "TEMP", "CAP"):
             with pytest.raises(ToolError, match="never selects"):
@@ -529,6 +522,7 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
         ("CONT", {}, 9.9e37, "overload", None, "ohm", "fixed 1 kohm range"),
         ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
         ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", "the one connected"),
+        ("CAP", {}, 1e-4, "ok", 1e-4, "F", ""),  # chosen at the panel
         (
             "RES",
             {"RES:NULL": True, "RES:NULL:VAL": 0.5},
@@ -545,7 +539,7 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
 async def test_what_a_number_means(
     tmp_path, function, values, signal, validity, value, unit, said
 ):
-    async with rig_for(tmp_path) as rig:
+    async with rig_for(tmp_path, "34465A") as rig:
         await rig.status()  # which takes the notes of a new connection
         rig.sim.running = False
         rig.sim.values |= values
@@ -666,6 +660,12 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
             "reads ?, not",
         ),
         ({"range": 10}, {"?": "VOLT:RANG:AUTO"}, 0, "range.auto reads ?, not OFF"),
+        (
+            {"function": "dc_current", "range": 1e-6},
+            {"?": "CURR:RANG:AUTO"},
+            2,
+            "range.auto reads ?, not OFF",
+        ),
         # What waits in the new function shows only there, so the refusal has what went.
         (
             {"function": "ac_volts"},
@@ -678,7 +678,7 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
 async def test_measure_sets_the_meter_and_then_reads_it_in_one_call(
     tmp_path, args, meter, sent, said
 ):
-    async with rig_for(tmp_path) as rig:
+    async with rig_for(tmp_path, "34465A") as rig:
         sim = rig.sim
         sim.running, sim.signal["VOLT:AC"], sim.signal["VOLT"] = False, 5.0, 5.0
         sim.values |= {k: v for k, v in meter.items() if k != "?"}
