@@ -1,0 +1,31 @@
+# What the pretend AR488 in src/beamfind/sim/ar488.py assumes. Each paragraph after this one is
+# an entry, and says once whether the bench has settled it. A line break reads as a space. It
+# does what the source of firmware 0.53.46 says. That firmware has also run in an emulated
+# Arduino Uno with pretend instruments on its bus, which gave the same.
+
+A whole reply is followed by 255 in digits, if its last byte came with the bus's end signal, and
+then by the version's text. A read that found nothing gives the version's text alone, once its
+time is over (receiveData). Not yet settled on the bench.
+
+A message that nobody takes is given up without a word. That takes the set time once if another
+instrument is on the bus, and three times on an empty one. Not yet settled on the bench.
+untested: ar488-patience
+
+A message of 128 characters or more goes out in pieces, each with its own end (parseInput). Not
+yet settled on the bench.
+
+While it reads or sends it doesn't look at its port. Up to 64 bytes wait there, and the rest is
+lost. Not yet settled on the bench.
+
+Opening the port restarts it, for 1.5 s in which it hears nothing. Its settings are then the
+saved ones, and the instruments go to local. Some boards don't restart. Not yet settled on the
+bench.
+untested: ar488-restart
+
+A reply that begins just as a read runs out can lose its first characters, and looks whole at the
+next read. In the emulated board 4 of 250 did so within 5 ms of that moment. The pretend one
+never does. Not yet settled on the bench.
+untested: ar488-first-character
+
+A message takes no time to go out, and an instrument on its own bus answers as it does behind a
+network adapter. Not yet settled on the bench.
