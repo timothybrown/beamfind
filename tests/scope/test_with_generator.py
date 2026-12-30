@@ -58,7 +58,7 @@ def stop_when(app, call, asks, tool=OFF):
     that thread until the stop waits. What the stop gives."""
     loop, worker, stops, asked = (
         asyncio.get_running_loop(),
-        app.workers["scope"],
+        app.workers[tool.split("_")[0]],
         [],
         [],
     )

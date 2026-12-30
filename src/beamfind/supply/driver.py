@@ -667,17 +667,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         )
 
     def _gave_way(self, what: str) -> ToolError:
-        unit = self.unit.name
-        return ToolError(
-            f"{self._went_first()}, so this {what} of {unit} stopped.",
-            unit=unit,
-            next_step=f"Once it has finished, call {unit}_status.",
-        )
+        return output_readings.gave_way(self._went_first(), self.unit.name, what)
 
     def _went_first(self) -> str:
-        views = {output: self.timer.view(output) for output in self.unit.limits}
-        due = [output for output, view in views.items() if view and view["overdue"]]
-        return f"{listed(due)}'s timer came due" if due else "A turn-off went first"
+        return output_readings.went_first(self.timer, self.unit.limits)
 
     @tool(name="configure", title="Set a supply output", effect=Effect.CONFIGURE)
     async def configure(

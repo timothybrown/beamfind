@@ -102,6 +102,7 @@ from beamfind.limit_changes import (
     settled,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.output import readings as output_readings
 from beamfind.output.approved import ApprovedChange
 from beamfind.output.switched import TURN_OFF_S, SwitchedOutputs, described
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
@@ -111,6 +112,7 @@ from beamfind.workers import (
     Health,
     Refused,
     SequenceContext,
+    TurnOffFirst,
 )
 
 # Why a turn-on whose timer had started sent no ON, each part of a sentence.
@@ -497,6 +499,19 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         ctx.skip_error_collection()
         return result
 
+    def _reading[T](
+        self, ctx: SequenceContext, what: str, read: Callable[..., T], *args: Any
+    ) -> T:
+        """A call that only reads, or what one reads before its first setting. It gives
+        way to a turn-off before each question."""
+        try:
+            with ctx.optional_io([]):
+                return read(ctx, *args)
+        except TurnOffFirst:
+            ctx.skip_error_collection()
+            first = output_readings.went_first(self.timer, self.unit.limits)
+            raise output_readings.gave_way(first, self.unit.name, what) from None
+
     @tool(name="status", title="Generator status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> GeneratorStatus:
         """Read the generator's settings, its output and its timer.
@@ -508,8 +523,12 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         unit = self.unit.name
         try:
             return await call.app.workers[unit].submit(
-                lambda ctx: self._status(
-                    ctx, args.after, getattr(call.app, "arming", None)
+                lambda ctx: self._reading(
+                    ctx,
+                    "status",
+                    self._status,
+                    args.after,
+                    getattr(call.app, "arming", None),
                 ),
                 label=f"{unit}_status",
                 authority=call.authority,
@@ -729,6 +748,11 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         if problem is not None:
             raise ToolError(f"{problem} {sent}", unit=self.unit.name)
 
+    def _before_change(self, ctx: SequenceContext, channel: str) -> ChannelStatus:
+        self._read_others(ctx, [channel])
+        self._require_independent(ctx)
+        return self._channel(ctx, channel)
+
     def _configure(
         self,
         ctx: SequenceContext,
@@ -738,9 +762,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
     ) -> ConfigureResult:
         row = self._configured_row(self.unit)
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
-            self._read_others(ctx, [channel])
-            self._require_independent(ctx)
-            before = self._channel(ctx, channel)
+            before = self._reading(ctx, "change", self._before_change, channel)
             self._require_frequency(changes, before.settings)
             if changes and before.output != "off":
                 # Only under this session's cover, from a signal inside it.
@@ -1655,7 +1677,9 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         grant_notes = self._checked_grant(args.grant)
         try:
             result = await call.app.workers[unit].submit(
-                lambda ctx: self._preview_on(ctx, call, channels, args),
+                lambda ctx: self._reading(
+                    ctx, "preview", self._preview_on, call, channels, args
+                ),
                 label=f"{unit}_preview_output_on",
                 authority=call.authority,
                 writes=False,
@@ -2450,7 +2474,9 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         grant_notes = self._checked_grant(args.grant)
         try:
             result = await call.app.workers[unit].submit(
-                lambda ctx: self._preview_set_live(ctx, call, channel, change, args),
+                lambda ctx: self._reading(
+                    ctx, "preview", self._preview_set_live, call, channel, change, args
+                ),
                 label=f"{unit}_preview_set_live",
                 authority=call.authority,
                 writes=False,

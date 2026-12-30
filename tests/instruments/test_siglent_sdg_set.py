@@ -4,11 +4,13 @@ channel by a log in its own words (``sdg_log``), and ``sdg_rig`` ends with that.
 import math
 from dataclasses import replace
 from functools import partial
+from itertools import takewhile
 
 import pytest
 
 from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP
 from tests.instruments.test_siglent_sdg import OFF, PORTS, sdg_rig
+from tests.scope.test_with_generator import stop_when
 
 pytestmark = pytest.mark.anyio
 
@@ -775,3 +777,29 @@ async def test_words_that_the_guide_hasnt_got_stop_only_what_needs_them(
         given = await approved(r, "output_on", channels=["CH1"])
         assert "The rest counts" not in str(given)  # nothing new in the approval
         await turned_on(r, "CH1")
+
+
+@pytest.mark.parametrize(
+    "tool", ["status", "preview_output_on", "preview_set_live", "configure"]
+)
+async def test_a_call_that_reads_gives_way_to_a_stop(tmp_path, monkeypatch, tool):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r, "CH1", timer_s=600)
+        given = {
+            "status": {},
+            "preview_output_on": {"channels": ["CH1"]},
+            "preview_set_live": {"channel": "CH1", "change": {"frequency": 1100}},
+            "configure": {"channel": "CH1", "frequency": 1100},
+        }[tool]
+        await r.call(f"gen_{tool}", **given)
+        sent = r.tap.received[:]
+        r.tap.received.clear()
+        half = len([*takewhile(lambda text: "?" in text, sent)]) // 2
+        stop, stopped = stop_when(
+            r.app, r.call, lambda: len(r.tap.received) == half, "gen_output_off"
+        )
+        r.tap.after = lambda text: stop()
+        found = await r.call(f"gen_{tool}", **given)
+        assert found.error and "A turn-off went first" in found.text, found.text
+        assert (await stopped()).data["outputs"] == {"CH1": "off", "CH2": "off"}
+        assert r.tap.received[: half + 1] == [*sent[:half], OFF[0]]

@@ -6,8 +6,9 @@ are replaced, never changed, so a reader on another thread never sees half a cha
 
 from collections.abc import Iterable, Mapping
 
-from beamfind.instruments.base import OutputState, live_in
+from beamfind.instruments.base import OutputState, ToolError, live_in
 from beamfind.service_timer import TimerBook
+from beamfind.words import listed
 from beamfind.workers import UnitState
 
 
@@ -79,3 +80,19 @@ def not_idle(
     snapshot = state.snapshot if isinstance(state.snapshot, dict) else None
     last = {} if state.unreachable else {n: live_in(snapshot, n) for n in outputs}
     return {n: live for n, live in last.items() if live != "off" or not trust_off}
+
+
+def went_first(timer: TimerBook | None, outputs: Iterable[str]) -> str:
+    """What came before a call that gave way (``SequenceContext.optional_io``)."""
+    views = {output: timer.view(output) for output in outputs if timer}
+    due = [output for output, view in views.items() if view and view["overdue"]]
+    return f"{listed(due)}'s timer came due" if due else "A turn-off went first"
+
+
+def gave_way(first: str, unit: str, what: str) -> ToolError:
+    """The error of a call that gave way, with what ``went_first``."""
+    return ToolError(
+        f"{first}, so this {what} of {unit} stopped.",
+        unit=unit,
+        next_step=f"Once it has finished, call {unit}_status.",
+    )
