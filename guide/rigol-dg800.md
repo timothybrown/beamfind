@@ -13,7 +13,7 @@ On this page, UG is Rigol's *DG800 User's Guide* (UGB11102-1110), PG the *DG800 
 
 **To stop it at the panel. Not sure? Switch off the generator.** Otherwise:<br>
 **1.** Press **Help/Local** once, briefly. That gives the panel back. While Beamfind uses it, the other keys and the touch screen do nothing (UG p. 3-1).<br>
-**2.** Press the channel's **Output** key once, but only if it's lit (UG p. 1-4).
+**2.** If the channel's **Output** key is lit, press it once (UG p. 1-4).
 
 - **The sockets on the back can be live with both outputs off:** each channel's Sync/Ext Mod/Trig/FSK, which can give pulses, and 10MHz In/Out, which can give a clock (UG pp. 1-8 and 1-9). Beamfind doesn't switch them. Connect them only to inputs that can take 5 V. <!-- untested: dg1000z-rear-sockets -->
 
