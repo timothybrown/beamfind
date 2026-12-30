@@ -471,10 +471,10 @@ DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD, 2000X Plus or SDS1
 those it's a best guess whether a recording is new: say so once, and point to
 `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md`, `guide/siglent-sds800x-hd.md` or
 `guide/siglent-sds1000x-e.md`. An SDS1202X-E is added by its network port only.
-**An MSO5000 (`rigol_mso5000`) may have a generator, as an option. Never have anybody press GI
-or GII to find out: that switches an output on.** Ask the question that `bench_identify` puts
-first in its notes, before you add the scope. With the option its driver is `rigol_mso5000_s`.
-More is in `guide/rigol-mso5000.md`.
+**A Rigol MSO5000 or MHO900 may have a generator, as an option. Never have anybody press GI or
+GII to find out: that can switch an output on.** Ask the question that `bench_identify` puts
+first in its notes, before you add the scope. With the option its driver ends in `_s`, and an
+MHO98's always does. More is in `guide/rigol-mso5000.md` and `guide/rigol-mho900.md`.
 **A DS1000Z-S Plus, DHO914S or DHO924S has a generator.** Beamfind reads it and switches it off,
 and so does `bench_safe`. Nothing here can turn it on or set it: the user does that at the scope.
 

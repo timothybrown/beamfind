@@ -268,6 +268,21 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
 - **Not supported:** digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
+### Rigol MHO900 and MHO98 (`rigol_mho900` and `rigol_mho900_s` drivers)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `MHO934` | 4 | 350 MHz | `1ab1:0452` | — |
+| `MHO954` | 4 | 500 MHz | The same | — |
+| `MHO984` | 4 | 800 MHz | The same | — |
+| `MHO98` | 4 | 1 GHz | The same | — |
+
+**Not tested yet.** [Its page](guide/rigol-mho900.md), and its [bench sheet](bench-sheets/scope-mho900.md). It connects over USB or its own network port. <!-- untested: mho900-usb-id -->
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
+- **An MHO98 has a generator, and on the others it's an option,** and [you say whether it's there](guide/rigol-mho900.md#first-does-it-have-a-generator). With the `rigol_mho900_s` driver it's read and switched off, by `bench_safe` too, and never turned on. <!-- untested: mho900-no-generator-option -->
+- **Not supported:** digital lines, the scope's whole memory, and switching an input to 50 Ω.
+
 ### Rigol MSO5000 (`rigol_mso5000` and `rigol_mso5000_s` drivers)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |

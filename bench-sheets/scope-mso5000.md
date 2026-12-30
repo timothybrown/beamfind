@@ -55,8 +55,8 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 **The generator, only with the driver `rigol_mso5000_s`.** <!-- untested: mso5000-bode --> The person takes the probe off CH1 and connects GI to CH1 with a BNC cable, with CH1's probe ratio at 1X.
 
-13. **At the scope:** a sine of 1 kHz and 1 V on GI, and the person switches GI on. `scope_status()`. **Expect:** `GEN1` is on and `GEN2` off. Then `scope_gen_output_off()`. **Expect:** both `off`, and CH1 is flat.
-14. **A turn-off while the scope waits. At the scope:** GI on again. `scope_configure(trigger={"source": "CH1", "level": 3, "mode": "normal"})`, which the signal never reaches, then `scope_arm()` and at once `scope_gen_output_off()`. **Expect:** `off`, and CH1 is flat.
+13. `scope_configure(channels={"CH1": {"probe_ratio": 1, "scale_per_div": 1, "offset": 0}})`. **At the scope:** a sine of 1 kHz, 1 Vpp, no offset and High Z on GI, and the person switches GI on. `scope_status()`. **Expect:** `GEN1` is on and `GEN2` off. Then `scope_gen_output_off()`. **Expect:** both `off`, and CH1 is flat.
+14. **A turn-off while the scope waits. At the scope:** GI on again. `scope_configure(trigger={"source": "CH1", "level": 3, "mode": "normal"})`, which the signal never reaches, then `scope_arm()` and at once `scope_gen_output_off()`. **Expect:** `off`, and CH1 is flat. **If one of the first two is refused, call `scope_gen_output_off()` all the same.**
 15. **A Bode plot. It sends its sweep out of GI,** also while GI is off. So check first that GI goes to CH1 and to nothing else, and that nothing is on GII. **At the scope:** GII on, then a Bode plot with 20 mV. `scope_status()`. **Expect:** both are on. Then `scope_gen_output_off(channels=["GEN2"])`. **Expect:** `off`, and the plot has stopped. **Write down** whether GI and GII show as on at the scope after that. Then `scope_gen_output_off()`, and the probe goes back on CH1.
 
 ## Put it back

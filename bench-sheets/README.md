@@ -20,6 +20,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-ds1000z.md](scope-ds1000z.md) | Rigol DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1202Z-E, DS1102Z-E, DS1074Z-S Plus and DS1104Z-S Plus scopes | 15 min | 40 min | A probe |
+| [scope-mho900.md](scope-mho900.md) | Rigol MHO934, MHO954, MHO984 and MHO98 scopes | 15 min | 35 min | Two probes, a 1.5 V battery, for the generator a BNC cable |
 | [scope-mso5000.md](scope-mso5000.md) | Rigol MSO5072, MSO5074, MSO5102, MSO5104, MSO5204 and MSO5354 scopes | 15 min | 35 min | A probe, a 1.5 V battery, for the generator a BNC cable |
 | [scope-dho800.md](scope-dho800.md) | Rigol DHO802, DHO804, DHO812, DHO814, DHO824, DHO914, DHO924, DHO914S and DHO924S scopes | 15 min | 50 min | A probe, a 1.5 V battery |
 | [scope-sds800xhd.md](scope-sds800xhd.md) | Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus scopes | 15 min | 40 min | A probe |
