@@ -253,9 +253,21 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return self._misfit(channel, policy, self.policy(channel))
 
     def limits_misfit(self, row: SupplyModelRow) -> str | None:
+        """Only what's certain from the model. An option, read later, can lower the lowest
+        level of a shutoff."""
         self.row = row
-        found = (self._misfit(o, self.policy(o), {}) for o in self.unit.limits)
-        return next(filter(None, found), None)
+        for output in self.unit.limits:
+            policy = self.policy(output)
+            if problem := above_rating(output, policy, self.rated(output)):
+                return problem
+            for quantity, (_, unit) in SHUTOFFS.items():
+                cap = f"supply_{quantity}_cap"
+                if policy[cap] is True and policy[quantity] == 0:
+                    return (
+                        f"{output}.{quantity}: 0 {unit} is too low for the supply's own"
+                        f" shutoff, which {cap} asks for"
+                    )
+        return None
 
     def _misfit(
         self, output: str, policy: ChannelPolicy, before: Mapping[str, Any]

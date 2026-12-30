@@ -358,6 +358,11 @@ async def test_a_limit_that_never_fitted_stops_no_other_change(
         path = r.app.bench_file.path
         with pytest.raises(ToolError, match=said):
             _check_accepted(RigolDP800(r.driver.unit), r.state.identity)
+        # Fits with an option that nobody has read yet.
+        low = {"CH3": {"volts": 5, "amps": 0.005, "supply_amps_cap": True}}
+        unit = r.driver.unit
+        unit = unit.model_copy(update={"limits": unit.limits | low})
+        assert RigolDP800(unit).limits_misfit(r.state.identity.row) is None
 
         async def change(tool, taken=True, **arguments):
             before = path.read_bytes()
