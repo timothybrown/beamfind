@@ -271,6 +271,20 @@ MSO5000_REFUSED = {
 MSO5000_SWITCHES = (":SOURce1:OUTPut", ":SOURce2:OUTPut:STATe", ":BODeplot:ENABle")
 
 
+# The MHO900's (PGA461012-1110), which is made from this one, too.
+MHO900 = {
+    "Function/Arbitrary Waveform Generator Commands": "generator, which lets power out",
+    ":BODeplot Commands": "generator sweep, which lets power out",
+} | {name: REFUSED_GROUPS[name] for name in (":MASK Commands", ":LAN Commands")}
+MHO900_REFUSED = REFUSED | {
+    "*RCL": "not catalogued",
+    "*SAV 1": "not catalogued",
+    ":CHAN1:IMP FIFT": "at the scope's panel",
+    ":SYST:OPT:STAT? AFG100": "hung",
+}
+MHO900_SWITCHES = (":SOURce1:OUTPut:STATe", ":BODeplot:RUNStop")
+
+
 def plain(header: str) -> str:
     """A printed header with its numbers and without what may be left out."""
     header = header.replace(" ", "").replace("[:SOURce[<n>]]", ":SOURce1")
@@ -282,6 +296,7 @@ def plain(header: str) -> str:
     "name,groups,texts,switches",
     [
         ("rigol_dho800", REFUSED_GROUPS, REFUSED | INTERNAL, SWITCHES),
+        ("rigol_mho900", MHO900, MHO900_REFUSED, MHO900_SWITCHES),
         ("rigol_mso5000", MSO5000, MSO5000_REFUSED, MSO5000_SWITCHES),
     ],
 )

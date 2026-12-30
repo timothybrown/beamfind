@@ -1,0 +1,15 @@
+{
+  "alphabetical": 654,
+  "group_tables": 654,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Rigol MHO900 Programming Guide, PGA461012-1110 as it prints its number. A script read the numbered headings of chapter 3 from the PDF's text and compared them with the contents, which name the same 714, with their pages. 28 open a group and 32 a part of one. The other 654 have a Syntax field and are the commands. group_tables is the count in the contents.",
+    "headers": "As the headings print them, without the word (Option) behind some. :RECord:WRECord: FMAX? has a space in it.",
+    "mho98": "The MHO98's guide (PGA45102-1110) has the same 654 commands, 122 of them one page earlier. The catalog gives its pages for that model."
+  }
+}

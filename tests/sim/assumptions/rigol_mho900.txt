@@ -1,0 +1,38 @@
+# What the simulator in src/beamfind/sim/rigol_mho900.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. PG is Rigol's MHO900
+# Programming Guide, PGA461012-1110. What isn't here is as on the simulated DHO800, whose
+# list is beside this one. A guess is the one that's harder for a driver. What an owner
+# has published settles nothing. A name in brackets, such as (mixes), is the field of
+# Answers that plays the other side.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (PG p. 141).
+Owners have published "RIGOL TECHNOLOGIES", MHO98 and MHO954, and 00.01.00. Not yet settled
+on the bench.
+
+Inputs: 1 megohm or 50 ohms (PG p. 86), each with its own scales and offsets (pp. 84, 87).
+Guess: a probe ratio multiplies both. Not yet settled on the bench.
+
+Probe ratio: any from 0.001 to 50000 (PG p. 88). Not yet settled on the bench.
+
+Trigger source: CH1 to CH4 (PG p. 334), and no external input. Not yet settled on the bench.
+
+Cut-off points: an owner's overdriven input read 65495, not the last code. Guess: the same at
+the other end. Not yet settled on the bench.
+untested: mho900-clipped
+
+Mixed-up channels: with the trigger on a channel that's off, an owner found that each one above
+it gives the samples of the one before it, from the memory (mixes). Guess: from the screen
+too. The one that's off has no samples here, so the first above it reads as nothing. Not yet settled on the bench.
+untested: mho900-mixed-channels
+
+Time and depth: 500 ps to 500 s a division, by the data sheets, and 1k to 100M points, half
+with two channels on and a quarter with more (PG p. 18), at up to 4 GSa/s. An
+MHO98 has 500M (its own guide, p. 18). That's an option on the others, which isn't modelled. Not yet settled on the bench.
+
+The generator: two outputs, each with a switch that reads 1 or 0 (PG p. 300), and a Bode plot
+with a switch of its own (p. 74). Guess: both outputs read off while it runs, its end puts
+them back to what they were, and without the option neither question gets an answer. Not yet
+settled on the bench.
+untested: mho900-two-outputs
+untested: mho900-no-generator-option

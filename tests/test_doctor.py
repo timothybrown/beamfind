@@ -29,6 +29,7 @@ from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
 from beamfind.instruments.rigol_dho800 import RigolDHO800
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
+from beamfind.instruments.rigol_mho900 import RigolMHO900
 from beamfind.instruments.rigol_mso5000 import RigolMSO5000
 from beamfind.instruments.siglent_sdg import SiglentSDG
 from beamfind.instruments.siglent_sdm import SiglentSDM
@@ -267,6 +268,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         RigolDG1000Z,
         RigolDG800,
         RigolDHO800,
+        RigolMHO900,
         RigolMSO5000,
         SiglentSDG,
         SiglentSDM,
