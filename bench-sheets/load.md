@@ -17,7 +17,7 @@ If Beamfind also drives your source, add one prompt each time you turn the sourc
 
 ## What you need
 
-- The load, already in Beamfind's bench file, on its front USB port. If it isn't, type `/mcp__beamfind__setup` first.
+- The load, already in Beamfind's bench file, on its front USB port or its [rear port](../guide/load.md#its-rear-port). Say in the report which one. If it isn't, type `/mcp__beamfind__setup` first.
 - The load's bench limits at 6 V, 0.2 A and 1.2 W or more. Step 2 checks.
 - **A bench supply with a current limit you can set.** Don't use a battery or a fixed adapter: more current can flow for a moment before the load shuts itself off, and only the source's limit holds it down.
 - Two leads.
@@ -178,9 +178,9 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 ## Part 5: faults
 
 **18. Pull the cable, with the input off.** Turn the source off first.
-- **Ask:** "Pull the load's USB cable, and remember which port it was in."
+- **Ask:** "Pull the USB plug of the load's cable out of the computer, and remember which port it was in."
 - **Then:** `load_status()`. **Expect:** an error saying the load can't be reached. Next, `bench_status()`: INPUT is `unknown`, never `off`.
-- **Ask:** "Plug it back into the same port." Beamfind finds this load by its port.
+- **Ask:** "Plug it back into the same port." Beamfind finds a load by its port, unless its cable has a serial number.
 - **Then:** wait 5 seconds, and `load_status()`. **Expect:** it connects again, with the input `off`.
 - **If not:** if Beamfind said `off` while the cable was out, **Stop**. If it doesn't connect, try once more, then **Stop**.
 

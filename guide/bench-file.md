@@ -150,6 +150,8 @@ INPUT = "supply CH1"
 
 **The port.** Copy `usb_path`, `vid` and `pid` from `bench_scan` into `usb_port`, `usb_vid` and `usb_pid`. Use the line settings above. If you move the cable to another USB port, the load reads as not plugged in. The simplest fix is to put it back. To keep the new port, run `bench_scan` to see which one it is, have Claude ask the load there who it is with `bench_identify_port`, and change `usb_port` with `bench_file_edit`. Then call `bench_restart`, which says that it couldn't reach the load at the old port. If the input last read on or a timer is pending, it refuses. Check at the load's panel that its input is off, then do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
 
+**[The rear port](load.md#its-rear-port).** With a USB-RS232 cable there, `usb_vid` and `usb_pid` are the cable's, such as `"0403"` and `"6001"`. If the cable has a USB serial number, give that as `usb_serial` in place of `usb_port`. The rest stays the same.
+
 **The limits.** All three are required. Each is a number above 0, or `"none"` for the model's own rating.
 
 - `volts` is the most the source may show at the load's input.

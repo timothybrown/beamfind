@@ -1,4 +1,5 @@
-"""The OWON OEL serial link (OEL1520 over USB, bench 2026-12-21).
+"""The OWON OEL serial link (OEL1520 over USB, bench 2026-12-21, and with its input off
+over a USB-RS232 cable to its rear port, 2026-12-30).
 
 Queries answer with one LF-terminated line, empty in local except for *IDN?.
 A set is silent unless refused. A trip can send a fault message without LF,

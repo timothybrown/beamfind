@@ -148,6 +148,28 @@ The load answers readings only under remote control, which locks its keys. **Eac
 - **To take the panel back,** press SHIFT, then On/Off. The input stays as it was. At its next call Beamfind ends the hold, any grant on the load and the approval to change its setting. Changes wait until you approve `bench_reclaim`, and `load_status` shows the input as unknown until then. Turning it off still works.
 - **Your own lock looks the same as Beamfind's.** Beamfind unlocks it when it hands the panel back. If you take the panel, change something and lock it again between two calls, Beamfind doesn't see that you took it. It still reads the load again before it turns the input on or changes its setting.
 
+## Its rear port
+
+The load's USB port gives no serial number, so Beamfind knows the load by the computer's USB port that it's plugged in to. A USB-RS232 cable to the DB9 socket on the back can have a serial number of its own. Then you can plug it in anywhere.
+
+**Never use a ready-made RS-232 cable there.** Only three pins of that socket are RS-232. The others are a trigger input, a trigger output and RS-485 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 23), and a full cable puts its voltage on two of them. Take a USB-RS232 cable with bare wires and a male DB9 plug with screw terminals, and connect three wires:
+
+| Pin | What it is | FTDI USB-RS232-WE cable |
+|---:|---|---|
+| 2 | The load sends | Yellow (RXD) |
+| 3 | The load receives | Orange (TXD) |
+| 5 | Ground | Black |
+
+Insulate each of the other wires, red, brown and green on that cable.
+
+**Measure before you connect the cable.** With the load on, pin 2 against pin 5 has to be clearly negative, about −5 V or lower. That's RS-232, as on the OEL1520 we tested. The manual says RS-232 but also gives 3.3 V as typical (p. 23). If you measure about +3.3 V, don't connect an RS-232 cable: it can damage the load. <!-- untested: owon-rear-levels -->
+
+- **The panel's settings are the same:** SCPI and 115200 baud.
+- **Unplug the load's USB cable.** Nobody has tried both ports at once. <!-- untested: owon-both-ports -->
+- **The cable is for this load alone.** Beamfind asks for the load's serial number when it opens the cable's port, and wouldn't notice another load on the same cable after that.
+- **To move a load that's already in the bench file,** leave it on its USB port first, turn its input off and have Claude remove its entry and restart. Then connect the rear port, and have Claude add it like a new one. An entry's cable can't be changed.
+- **So far we've only read the load there, with its input off.** Watch its first turn-on, with the source limited. <!-- untested: owon-rear-input-on -->
+
 ## If the load doesn't answer or blocks a restart
 
 Follow the first line that fits what Beamfind reports. If another problem shows up, come back to this list.

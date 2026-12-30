@@ -2102,11 +2102,9 @@ def _cant_be_added(
         return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
     if name := filed_by_serial(app, found.driver, found.identity.serial):
         change = "remove that entry and add it again."
-        if isinstance(entry, NewSerialEntry):  # moved to another port or cable
-            change = (
-                "change that entry's usb_port, or remove the entry and add it again if"
-                " it's found by its cable's USB serial."
-            )
+        filed = app.file_config.units[name]
+        if isinstance(entry, NewSerialEntry) and _only_moved(filed, entry):
+            change = "change that entry's usb_port."
         return (
             f"It's `{name}`, which the bench file has already, so don't add it again. To"
             f" use it here, {change}"
@@ -2140,6 +2138,14 @@ def _cant_be_added(
     return None
 
 
+def _only_moved(filed: UnitConfig, entry: NewSerialEntry) -> bool:
+    """Whether a new ``usb_port`` is all that ``filed`` needs to find ``entry``'s cable. The
+    USB IDs and the serial number of an entry's cable can't be changed."""
+    ids = entry.usb_vid.lower(), entry.usb_pid.lower()
+    by_port = filed.usb_port is not None and not filed.link
+    return by_port and (filed.usb_vid, filed.usb_pid) == ids
+
+
 def _may_be_filed(
     app: App, found: FirstContact, entry: NewEntry | NewSerialEntry | None = None
 ) -> list[str]:
@@ -2157,8 +2163,7 @@ def _may_be_filed(
         step = f"remove `{name}` before you add this one"
         if filed.usb_port is not None and not filed.link:
             where = f"at USB port {filed.usb_port}"
-            ids = entry.usb_vid.lower(), entry.usb_pid.lower()
-            if (filed.usb_vid, filed.usb_pid) == ids:
+            if _only_moved(filed, entry):
                 step = "change its usb_port instead"
         what = cls.instrument_label
         notes.append(

@@ -23,6 +23,27 @@
 - **What settles it:** No step yet. Beamfind always waits, so it takes a program of its own.
 - **If it turns out fine:** Shorten `WRITE_GAP_S` to what lost nothing, with some room. A turn-on, which sets the load up first, is then done sooner.
 
+## owon-rear-levels
+
+- **What we do:** The page asks for a measurement before a cable goes on the rear port: pin 2 against pin 5 has to be clearly negative.
+- **What isn't known:** Whether every OEL has RS-232 levels there. Ours has. The manual says RS-232, and gives 3.3 V as typical (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 23).
+- **What settles it:** No step. A report from each other model with what its owner measured.
+- **If it turns out fine:** Say on the page which models have it.
+
+## owon-both-ports
+
+- **What we do:** The page says to unplug the load's USB cable while its rear port is used.
+- **What isn't known:** Whether the load answers on both, and on which one its own messages come.
+- **What settles it:** No step yet. With nothing connected to its input, plug in the USB cable too and read the load's status on the rear port.
+- **If it turns out fine:** Take the sentence off the page, and out of the load's section in `src/beamfind/guides/setup.md`.
+
+## owon-rear-input-on
+
+- **What we do:** The page says that we've only read the load on its rear port, with its input off.
+- **What isn't known:** Whether a turn-on, a change, a turn-off and the message of a shutoff go there as over USB. It answers and restarts the same.
+- **What settles it:** Steps 8 to 12, 19 and 20 of the sheet, with the load on its rear port.
+- **If it turns out fine:** Take the sentence off the page.
+
 ## owon-oel85
 
 - **What we do:** An OEL85 is only identified. Beamfind shows its input as unknown and refuses to set it or turn it on. It sends a turn-off, but can't confirm it.

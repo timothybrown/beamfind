@@ -328,7 +328,6 @@ REFUSED = {
     "a cable without a number": ("1-4", "dmm4020", {}, "reports no USB serial number"),
     "stop bits": ("1-4", "hp34401a", {}, "always 2 stop bits"),
     "a Keithley's": ("1-4", "keithley2000", {"baud": 300}, "300 baud is too slow"),
-    "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
     "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
     "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),
     # A list of speeds.

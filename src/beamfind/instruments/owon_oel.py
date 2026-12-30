@@ -1,4 +1,5 @@
-"""OWON OEL electronic loads over their own USB serial port.
+"""OWON OEL electronic loads over their own USB serial port, or a USB-RS232 cable to the
+rear DB9 socket, where the OEL1520 did the same (the bench, 2026-12-30).
 
 Citations: OEL15/30/60 Programming Manual (P), OEL15/30/60 User Manual (U) and
 OEL85 User Manual (H). An OEL1520 on firmware V1.5.0 was on the bench on 2026-12-21,
@@ -209,7 +210,7 @@ class OwonOELFamily(LoadDriver):
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
     reached_by = (Serial(OwonOELTransport, called="USB serial port"),)
-    allow_usb_port = True  # the load's USB port reports no serial number
+    allow_usb_port = True  # its own USB port reports no serial number
     line_framing = LINE_FRAMING
     identity_sequence = IdentitySequence(again_after=(SpoiledReply,))
     serial_preview_settings = _PORT | _LINE
@@ -226,21 +227,16 @@ class OwonOELFamily(LoadDriver):
         return SimOwonOEL(serial=unit.instrument_serial, clock=clock)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
-        return self.line_problem({name: getattr(unit, name) for name in _PORT | _LINE})
+        return self.line_problem({name: getattr(unit, name) for name in _LINE})
 
     @classmethod
     def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
-        """None for the front port with the verified line settings."""
-        ids = {name: str(fields[name]).lower() for name in _PORT}
-        if ids != _PORT:
-            return (
-                "the rear port isn't supported yet. Use the load's own USB port,"
-                f" {_PORT['usb_vid']}:{_PORT['usb_pid']}"
-            )
+        """None for the verified line settings, on its own USB port or any cable to its
+        rear port. Both ports have the panel's one BAUD setting."""
         wrong = [name for name, value in _LINE.items() if fields[name] != value]
         if wrong:
             return (
-                f"the load's USB port needs {_LINE['baud']} baud, 8 data bits, no"
+                f"the load needs {_LINE['baud']} baud, 8 data bits, no"
                 f" parity, 1 stop bit and no flow control. Correct {', '.join(wrong)}"
             )
         return None

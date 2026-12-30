@@ -7,7 +7,7 @@ from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.transports.discovery import UsbDevice
 from tests.test_app_swap import write_bench
 from tests.test_first_contact import lose_reply
-from tests.test_identify_port import CH340, Cables, ask
+from tests.test_identify_port import CH340, FTDI, LOAD_TABLE, Cables, ask, bench
 from tests.test_server import settle, text
 from tests.test_setup_tools import REASON, edit, edited, served, table
 
@@ -150,6 +150,34 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
         assert len(cables.log) == opened
         moved_back = await ask(client, "1-2", "owon_oel")
         assert moved_back["add"] is None and "It's `load`" in str(moved_back["notes"])
+        assert "change that entry's usb_port." in str(moved_back["notes"])
+
+
+@pytest.mark.anyio
+async def test_a_load_moves_to_a_cable_on_its_rear_port(tmp_path, monkeypatch):
+    """Any cable, known by its own number. The entry's cable can't be changed, so setup
+    says to remove the entry first."""
+    cables = Cables(tmp_path, monkeypatch)
+    cables.plug("ttyUSB0", "1-3", SimOwonOEL(), **FTDI)
+    path = bench(tmp_path, LOAD_TABLE)
+    async with served(path) as (app, client):
+        app.scan_root = cables.root
+        await settle(app)
+        asked = await ask(client, "1-3", "owon_oel")
+        [note] = asked["notes"]
+        assert asked["add"] is None
+        assert note.endswith("remove that entry and add it again.")
+        whole = await table(client, "load")
+        edited(await edit(client, "load", before=whole))
+        load = (await ask(client, "1-3", "owon_oel"))["add"]
+        assert load["usb_serial"] == FTDI["serial"] and "usb_port" not in load
+        after = load | {name: whole[name] for name in ("limits", "wiring")}
+        after["wiring_date"] = "2026-12-30"
+        shown = ["INPUT up to 30 V, 2 A and the model's rating in watts"]
+        edited(await edit(client, "load", after=after, shown=shown))
+    async with served(path) as (app, client):
+        await settle(app)
+        assert app.workers["load"].state.identity.row.idn_model == "OEL1520"
 
 
 @pytest.mark.anyio

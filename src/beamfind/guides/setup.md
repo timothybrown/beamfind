@@ -794,13 +794,17 @@ with what's said here about the source, the limits, their preview and the timer.
 
 - First ask for the model on its front panel. An OEL85, such as the OEL8511, isn't
   supported yet: stop, and see the last section.
-- It needs a USB-C data cable from its **front** port, not the rear one. Other devices
-  look the same in the scan, so have the user confirm the port. The load must stay
-  there.
+- It needs a USB-C data cable from its **front** port. Other devices look the same in the
+  scan, so have the user confirm the port. The load must stay there.
+- **Or a USB-RS232 cable to its rear DB9 socket, with only three wires:** pins 2, 3 and 5.
+  Before that cable is plugged in, ask the user what it is. **A ready-made RS-232 cable
+  must never go there,** since the other pins are trigger lines and RS-485 (OWON
+  *OEL15/30/60 Series User Manual*, V1.0.5, p. 23). `guide/load.md` has the wiring, and what to measure first. If they aren't
+  sure, stop there. With that cable, the load's USB cable stays unplugged.
 - If the port is missing or unusable, `brltty`, a braille program, may have it.
 - Use `driver="owon_oel"`, `baud=115200`, `data_bits=8`, `parity="none"`, `stop_bits=1`
-  and `flow_control="none"`, always. Its panel must be set to SCPI and 115200 baud (OWON
-  *OEL15/30/60 Series User Manual*, V1.0.5, p. 19).
+  and `flow_control="none"`, always. Its panel must be set to SCPI and 115200 baud (same
+  manual, p. 19).
 - **It draws current from its source while its input is on.** Record that source as
   `INPUT`. Ask the user to limit the source's current too. If it's a battery, say that
   Beamfind doesn't stop a discharge at a low voltage: never leave it unattended.
@@ -916,7 +920,8 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   is silent, first check its power, cable and menu.
 - **To remove one,** keep it connected and on, and verify that each switchable output is
   off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
-  change a USB serial number, cable or driver, remove it, then add it again.
+  change a USB serial number, cable or driver, remove it, then add it again. Remove it
+  while it's still on the old cable.
 - **If a status says the serial number doesn't match,** compare the label as in step 4.
   Never copy the error's number without that. Only if the file is wrong, change
   `instrument_serial` the same way. This works only if Beamfind never controlled the
