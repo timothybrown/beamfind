@@ -1,8 +1,9 @@
-"""Siglent's SDM3045X, SDM3055 and SDM3065X multimeters, simulated from their guide alone.
+"""Siglent's SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A multimeters, simulated from
+their guides alone.
 
 Siglent took over the 34461A's commands, so it's that meter's simulator
 (``sim/keysight34461a.py``) with what the SDM Series Programming Guide EN02A gives
-otherwise. Nobody has checked any of this on a bench. Where the guide is silent, the guess
+otherwise, and the SDM4000A Remote Manual EN01A for the last two. Nobody has checked any of this on a bench. Where the guide is silent, the guess
 is the one that's harder for a driver. ``SIM_ASSUMPTIONS`` is the list of them, in
 ``tests/sim/assumptions/siglent_sdm.txt``."""
 
@@ -45,6 +46,20 @@ _MODELS = {
         (*_FARADS, 2e-3, 0.02, 0.1),
         (0.005, 0.05, 0.5, 1.0, 10.0, 100.0),
     ),
+    "SDM4055A": (
+        _VOLTS,
+        (*_OHMS, 2e6, 1e7, 1e8),
+        (*_AMPS, 10.0),
+        (*_FARADS, 0.01),
+        (0.01, 1.0, 10.0),
+    ),
+    "SDM4065A": (
+        _VOLTS,
+        (*_OHMS, 1e6, 1e7, 1e8),
+        (*_AMPS, 10.0),
+        (*_FARADS, 2e-3, 0.02, 0.1),
+        (0.001, 0.01, 0.1, 1.0, 10.0, 100.0),
+    ),
 }
 _AT_60_HZ = {0.005: 0.006, 0.05: 0.06, 0.5: 0.6}
 # What the 34461A has and the guide doesn't.
@@ -52,16 +67,17 @@ _NOT_HERE = ("FREQ:RANG:LOW", "VOLT:IMP:AUTO", "CURR:TERM", "CURR:AC:TERM")
 
 
 def _settings(model: str) -> dict[str, tuple[Any, tuple]]:
-    volts, ohms, amps, farads, speeds = _MODELS[model.removesuffix("-SC")]
-    ac = (*volts[:-1], 750.0)
+    model = model.removesuffix("-SC")
+    volts, ohms, amps, farads, speeds = _MODELS[model]
+    ac, amps_ac = (*volts[:-1], 750.0), amps if model == "SDM4065A" else amps[2:]
     found = {k: v for k, v in SETTINGS.items() if k not in _NOT_HERE}
     found |= {
         **_group("VOLT", volts, 1000.0, speed=True),
         **_group("VOLT:AC", ac, volts[2], speed=False),
         **_group("RES", ohms, ohms[1], speed=True),
         **_group("FREQ:VOLT", ac, volts[2], speed=False),
-        **_group("CURR", amps, amps[-1], speed=True),
-        **_group("CURR:AC", amps[2:], amps[-1], speed=False),
+        **_group("CURR", amps, amps[4], speed=True),
+        **_group("CURR:AC", amps_ac, amps[4], speed=False),
         **_group("CAP", farads, 2e-6, speed=False),
         **_null("CAP"),
         **{f"{name}:NPLC": (10.0, speeds) for name in ("VOLT", "RES", "CURR")},
@@ -72,11 +88,13 @@ def _settings(model: str) -> dict[str, tuple[Any, tuple]]:
         "CALC:SCAL:DBM:REF": (600.0, (50.0, 8000.0)),
         "TEMP:TRAN": ("KITS90", ("KITS90",)),
     }
-    if speeds is _SPEEDS:
+    if len(speeds) == 3:  # the smaller of each series
         del found["VOLT:AC:BAND"], found["CURR:AC:BAND"], found["FREQ:APER"]
+    else:
+        found |= {f"{name}:AZ": (True, _SWITCH) for name in ("VOLT", "RES", "CURR")}
+    if speeds is _SPEEDS:
         return found | {f"{name}:FILT": (False, _SWITCH) for name in ("VOLT", "CURR")}
-    zero = {f"{name}:AZ": (True, _SWITCH) for name in ("VOLT", "RES", "CURR")}
-    return found | zero | {"FREQ:APER": (0.1, (0.001, 0.01, 0.1, 1.0))}
+    return found | {"FREQ:APER": (0.1, (0.001, 0.01, 0.1, 1.0))}
 
 
 class SimSiglentSDM(Sim34461A):
@@ -101,7 +119,7 @@ class SimSiglentSDM(Sim34461A):
         self.settings = _settings(model)
         super().__init__(clock, serial)
         self.identity = f"Siglent Technologies,{model},{serial},1.01.01.25"
-        self.card = model.endswith("-SC")
+        self.card, self.newer = model.endswith("-SC"), model.startswith("SDM40")
         self.hertz, self.threshold = 50, 2.0
         self.scanning, self.channel = False, 0.0
         self.stored: list[float] = []
@@ -110,7 +128,7 @@ class SimSiglentSDM(Sim34461A):
         """It says nothing of an error, and no question asks for one."""
 
     def _set(self, header: str, argument: str, text: str) -> None:
-        if header != "SYST:LOC":
+        if self.newer or header != "SYST:LOC":
             super()._set(header, argument, text)
 
     def _answer(self, header: str, text: str) -> tuple[str, float]:

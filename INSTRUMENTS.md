@@ -344,22 +344,23 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A meter that calls itself a 34401A, 34410A or 34411A is refused.** These four can be set to do so. Choose the meter's own number as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
 
-### Siglent SDM3045X, SDM3055 and SDM3065X (`siglent_sdm` driver)
+### Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A (`siglent_sdm` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
 | `SDM3045X` | Its own network port (VXI-11), or USB if its ID is one of those below | Volts, amps, ohms, frequency, continuity and diodes, from Siglent's programming guide | — |
 | `SDM3055`, `SDM3055-SC` | The same, or USB, ID `f4ec:ee38`, `f4ec:1201` or `f4ec:1206` | The same | — |
 | `SDM3065X`, `SDM3065X-SC` | The same, or USB, ID `f4ec:1208` | The same | — |
-| `SDM3055X-E`, `SDM3055A` | | No | — |
+| `SDM4055A`, `SDM4055A-SC`, `SDM4065A`, `SDM4065A-SC` | Its own network port only, so far. Its USB ID isn't known <!-- untested: sdm-usb-ids --> | The same, with the 10 A range | — |
+| `SDM3055X-E`, `SDM3055A`, `SDM4075A` | | No | — |
 
 **Not tested yet.** [Its page](guide/siglent-sdm.md), and its [bench sheet](bench-sheets/meter-sdm.md). We aren't sure yet whether each reading is a new measurement on every firmware, and what the meter does while its second display shows current. <!-- untested: sdm-read-is-new --> <!-- untested: sdm-second-display -->
 
-- **Current:** up to 2 A, or 6 A on an SDM3045X. The 10 A range is chosen at the panel alone. A change in current can open the circuit, and the result says so. <!-- untested: sdm-current -->
+- **Current:** up to 2 A, or 6 A on an SDM3045X. The 10 A range is chosen at the panel alone, but for the SDM4055A and SDM4065A. A change in current can open the circuit, and the result says so. <!-- untested: sdm-current -->
 - **Keep the second display (Dual) off.** Beamfind can't see it. <!-- untested: sdm-second-display -->
-- **Its display stands still after any call, so it can show an old value.** Only the Shift key gives the panel back. <!-- untested: sdm-panel-stays -->
+- **Its display stands still after any call, so it can show an old value.** Only the Shift key gives the panel back. An SDM4055A or SDM4065A gets it back after each call. <!-- untested: sdm-panel-stays -->
 - **The scanner card's channels aren't supported.** While the card is on, Beamfind gives only the meter's status. <!-- untested: sdm-scan-card -->
-- **Its USB IDs are from owners,** and an SDM3045X or a newer SDM3055 may have another one. Its network port works for all of them. <!-- untested: sdm-usb-ids -->
+- **Its USB IDs are from owners,** and an SDM3045X or a newer SDM3055 may have another one. What an SDM4055A or SDM4065A calls itself is a guess. <!-- untested: sdm4000-name --> Its network port works for all of them. <!-- untested: sdm-usb-ids -->
 
 ### HP 34401A (`hp34401a` driver)
 

@@ -10,7 +10,7 @@
       "header": "*IDN?",
       "page": "15",
       "group": "IEEE 488.2 common",
-      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "description": "Reads the maker, the model, the serial number and the firmware. The SDM4000A's guide speaks of common commands (p. 3) without naming this one.",
       "pattern": "*IDN",
       "query": {
         "wire": "*IDN?",
@@ -18,7 +18,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 2.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["*IDN?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["*IDN?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"*IDN?": "SDM4000A RM p. 3"}}
       }
     },
     {
@@ -33,7 +33,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "string", "max_len": 8}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FUNCtion": "SDM4000A RM p. 41"}}
       },
       "query": {
         "wire": "FUNCtion?",
@@ -41,7 +41,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FUNCtion?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FUNCtion?": "SDM4000A RM p. 41"}}
       }
     },
     {
@@ -49,7 +49,7 @@
       "header": "CONFigure?",
       "page": "44",
       "group": "CONFigure",
-      "description": "Reads the function and its range in one answer. An SDM3065X adds the resolution.",
+      "description": "Reads the function and its range in one answer. An SDM3065X or an SDM4000A adds the resolution.",
       "pattern": "CONFigure",
       "query": {
         "wire": "CONFigure?",
@@ -57,7 +57,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONFigure?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONFigure?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CONFigure?": "SDM4000A RM p. 22"}}
       }
     },
     {
@@ -72,7 +72,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 1000, "unit": "V"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:RANGe": "SDM4000A RM p. 59"}}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe?",
@@ -80,7 +80,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:RANGe?": "SDM4000A RM p. 59"}}
       }
     },
     {
@@ -101,7 +101,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:RANGe:AUTO": "SDM4000A RM p. 59"}}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe:AUTO?",
@@ -109,7 +109,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:RANGe:AUTO?": "SDM4000A RM p. 59"}}
       }
     },
     {
@@ -117,14 +117,14 @@
       "header": "[SENSe:]VOLTage[:DC]:NPLC",
       "page": "102",
       "group": "SENSe:VOLTage",
-      "description": "Reads the integration time of DC volts, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "description": "Reads the integration time of DC volts, in power line cycles: 0.3, 1 or 10, on an SDM3065X 0.005 to 100, on an SDM4055A 0.01, 1 or 10 and on an SDM4065A 0.001 to 100.",
       "pattern": "[SENSe:]VOLTage[:DC]:NPLC",
       "set": {
         "wire": "VOLTage:DC:NPLC",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "args": [{"name": "value", "type": "number", "min": 0.001, "max": 100}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NPLC": "SDM4000A RM p. 60"}}
       },
       "query": {
         "wire": "VOLTage:DC:NPLC?",
@@ -132,7 +132,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NPLC?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NPLC?": "SDM4000A RM p. 60"}}
       }
     },
     {
@@ -152,7 +152,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NULL:STATe": "SDM4000A RM p. 57"}}
       },
       "query": {
         "wire": "VOLTage:DC:NULL:STATe?",
@@ -160,7 +160,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NULL:STATe?": "SDM4000A RM p. 57"}}
       }
     },
     {
@@ -176,7 +176,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NULL:VALue?": "SDM4000A RM p. 57"}}
       }
     },
     {
@@ -192,7 +192,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:NULL:VALue:AUTO?": "SDM4000A RM p. 58"}}
       }
     },
     {
@@ -200,7 +200,7 @@
       "header": "[SENSe:]VOLTage[:DC]:IMPedance",
       "page": "103",
       "group": "SENSe:VOLTage",
-      "description": "Controls the input resistance for DC volts. 10G loads the circuit less, and only on the lowest ranges: 600 mV on an SDM3045X, up to 2 V on an SDM3055 and up to 20 V on an SDM3065X. The others keep 10M.",
+      "description": "Controls the input resistance for DC volts. 10G loads the circuit less, and only on the lowest ranges: 600 mV on an SDM3045X, up to 2 V on an SDM3055 or SDM4055A and up to 20 V on an SDM3065X or SDM4065A. The others keep 10M.",
       "pattern": "[SENSe:]VOLTage[:DC]:IMPedance",
       "set": {
         "wire": "VOLTage:DC:IMPedance",
@@ -212,7 +212,7 @@
             "values": ["10M", "10G"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:IMPedance": "SDM4000A RM p. 60"}}
       },
       "query": {
         "wire": "VOLTage:DC:IMPedance?",
@@ -220,7 +220,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:DC:IMPedance?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:DC:IMPedance?": "SDM4000A RM p. 60"}}
       }
     },
     {
@@ -228,7 +228,7 @@
       "header": "[SENSe]:VOLTage[:DC]:FILTer[:STATe]",
       "page": "106",
       "group": "SENSe:VOLTage",
-      "description": "Controls the analog filter for DC volts, which takes AC out of the signal and can add an offset. Not on an SDM3065X.",
+      "description": "Controls the analog filter for DC volts, which takes AC out of the signal and can add an offset. On an SDM3045X or SDM3055 only.",
       "pattern": "[SENSe:]VOLTage[:DC]:FILTer[:STATe]",
       "set": {
         "wire": "VOLTage:FILTer",
@@ -250,13 +250,13 @@
       "header": "[SENSe:]VOLTage[:DC]:AZ[:STATe]",
       "page": "105",
       "group": "SENSe:VOLTage",
-      "description": "Controls autozero for DC volts: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "description": "Controls autozero for DC volts: with it the meter measures its own offset after each reading and takes it off. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]VOLTage[:DC]:AZ[:STATe]",
       "set": {
         "wire": "VOLTage:DC:AZ",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "bool"}],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ"], "sdm4065a, sdm4065asc": {"VOLTage:DC:AZ": "SDM4000A RM p. 61"}}
       },
       "query": {
         "wire": "VOLTage:DC:AZ?",
@@ -264,7 +264,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:DC:AZ?"], "sdm4065a, sdm4065asc": {"VOLTage:DC:AZ?": "SDM4000A RM p. 61"}}
       }
     },
     {
@@ -279,7 +279,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:RANGe": "SDM4000A RM p. 59"}}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe?",
@@ -287,7 +287,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:RANGe?": "SDM4000A RM p. 59"}}
       }
     },
     {
@@ -308,7 +308,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:RANGe:AUTO": "SDM4000A RM p. 59"}}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe:AUTO?",
@@ -316,7 +316,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:RANGe:AUTO?": "SDM4000A RM p. 59"}}
       }
     },
     {
@@ -336,7 +336,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:NULL:STATe": "SDM4000A RM p. 57"}}
       },
       "query": {
         "wire": "VOLTage:AC:NULL:STATe?",
@@ -344,7 +344,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:NULL:STATe?": "SDM4000A RM p. 57"}}
       }
     },
     {
@@ -360,7 +360,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:NULL:VALue?": "SDM4000A RM p. 57"}}
       }
     },
     {
@@ -376,7 +376,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["VOLTage:AC:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"VOLTage:AC:NULL:VALue:AUTO?": "SDM4000A RM p. 58"}}
       }
     },
     {
@@ -384,7 +384,7 @@
       "header": "[SENSe:]VOLTage[:AC]:BANDwidth",
       "page": "104",
       "group": "SENSe:VOLTage",
-      "description": "Controls the filter for AC volts by the lowest frequency expected, in Hz. A lower one makes readings slower. SDM3065X only.",
+      "description": "Controls the filter for AC volts by the lowest frequency expected, in Hz. A lower one makes readings slower. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]VOLTage[:AC]:BANDwidth",
       "set": {
         "wire": "VOLTage:AC:BANDwidth",
@@ -396,7 +396,7 @@
             "values": ["3", "20", "200"]
           }
         ],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth"], "sdm4065a, sdm4065asc": {"VOLTage:AC:BANDwidth": "SDM4000A RM p. 61"}}
       },
       "query": {
         "wire": "VOLTage:AC:BANDwidth?",
@@ -404,7 +404,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["VOLTage:AC:BANDwidth?"], "sdm4065a, sdm4065asc": {"VOLTage:AC:BANDwidth?": "SDM4000A RM p. 61"}}
       }
     },
     {
@@ -419,7 +419,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 200, "max": 100000000, "unit": "ohm"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:RANGe": "SDM4000A RM p. 52"}}
       },
       "query": {
         "wire": "RESistance:RANGe?",
@@ -427,7 +427,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:RANGe?": "SDM4000A RM p. 52"}}
       }
     },
     {
@@ -448,7 +448,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:RANGe:AUTO": "SDM4000A RM p. 53"}}
       },
       "query": {
         "wire": "RESistance:RANGe:AUTO?",
@@ -456,7 +456,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:RANGe:AUTO?": "SDM4000A RM p. 53"}}
       }
     },
     {
@@ -464,14 +464,14 @@
       "header": "[SENSe:]RESistance:NPLC",
       "page": "83",
       "group": "SENSe:RESistance and FRESistance",
-      "description": "Reads the integration time of 2-wire ohms, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "description": "Reads the integration time of 2-wire ohms, in power line cycles: 0.3, 1 or 10, on an SDM3065X 0.005 to 100, on an SDM4055A 0.01, 1 or 10 and on an SDM4065A 0.001 to 100.",
       "pattern": "[SENSe:]RESistance:NPLC",
       "set": {
         "wire": "RESistance:NPLC",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "args": [{"name": "value", "type": "number", "min": 0.001, "max": 100}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NPLC": "SDM4000A RM p. 50"}}
       },
       "query": {
         "wire": "RESistance:NPLC?",
@@ -479,7 +479,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NPLC?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NPLC?": "SDM4000A RM p. 50"}}
       }
     },
     {
@@ -499,7 +499,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NULL:STATe": "SDM4000A RM p. 51"}}
       },
       "query": {
         "wire": "RESistance:NULL:STATe?",
@@ -507,7 +507,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NULL:STATe?": "SDM4000A RM p. 51"}}
       }
     },
     {
@@ -523,7 +523,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NULL:VALue?": "SDM4000A RM p. 51"}}
       }
     },
     {
@@ -539,7 +539,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["RESistance:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"RESistance:NULL:VALue:AUTO?": "SDM4000A RM p. 52"}}
       }
     },
     {
@@ -547,13 +547,13 @@
       "header": "[SENSe:]RESistance:AZ[:STATe]",
       "page": "89",
       "group": "SENSe:RESistance and FRESistance",
-      "description": "Controls autozero for 2-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "description": "Controls autozero for 2-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]RESistance:AZ[:STATe]",
       "set": {
         "wire": "RESistance:AZ",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "bool"}],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ"], "sdm4065a, sdm4065asc": {"RESistance:AZ": "SDM4000A RM p. 53"}}
       },
       "query": {
         "wire": "RESistance:AZ?",
@@ -561,7 +561,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["RESistance:AZ?"], "sdm4065a, sdm4065asc": {"RESistance:AZ?": "SDM4000A RM p. 53"}}
       }
     },
     {
@@ -576,7 +576,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 200, "max": 100000000, "unit": "ohm"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:RANGe": "SDM4000A RM p. 52"}}
       },
       "query": {
         "wire": "FRESistance:RANGe?",
@@ -584,7 +584,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:RANGe?": "SDM4000A RM p. 52"}}
       }
     },
     {
@@ -605,7 +605,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:RANGe:AUTO": "SDM4000A RM p. 53"}}
       },
       "query": {
         "wire": "FRESistance:RANGe:AUTO?",
@@ -613,7 +613,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:RANGe:AUTO?": "SDM4000A RM p. 53"}}
       }
     },
     {
@@ -621,14 +621,14 @@
       "header": "[SENSe:]FRESistance:NPLC",
       "page": "83",
       "group": "SENSe:RESistance and FRESistance",
-      "description": "Reads the integration time of 4-wire ohms, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "description": "Reads the integration time of 4-wire ohms, in power line cycles: 0.3, 1 or 10, on an SDM3065X 0.005 to 100, on an SDM4055A 0.01, 1 or 10 and on an SDM4065A 0.001 to 100.",
       "pattern": "[SENSe:]FRESistance:NPLC",
       "set": {
         "wire": "FRESistance:NPLC",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "args": [{"name": "value", "type": "number", "min": 0.001, "max": 100}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NPLC": "SDM4000A RM p. 50"}}
       },
       "query": {
         "wire": "FRESistance:NPLC?",
@@ -636,7 +636,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NPLC?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NPLC?": "SDM4000A RM p. 50"}}
       }
     },
     {
@@ -656,7 +656,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NULL:STATe": "SDM4000A RM p. 51"}}
       },
       "query": {
         "wire": "FRESistance:NULL:STATe?",
@@ -664,7 +664,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NULL:STATe?": "SDM4000A RM p. 51"}}
       }
     },
     {
@@ -680,7 +680,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NULL:VALue?": "SDM4000A RM p. 51"}}
       }
     },
     {
@@ -696,7 +696,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FRESistance:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FRESistance:NULL:VALue:AUTO?": "SDM4000A RM p. 52"}}
       }
     },
     {
@@ -704,13 +704,13 @@
       "header": "[SENSe:]FRESistance:AZ[:STATe]",
       "page": "89",
       "group": "SENSe:RESistance and FRESistance",
-      "description": "Controls autozero for 4-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "description": "Controls autozero for 4-wire ohms: with it the meter measures its own offset after each reading and takes it off. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]FRESistance:AZ[:STATe]",
       "set": {
         "wire": "FRESistance:AZ",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "bool"}],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ"], "sdm4065a, sdm4065asc": {"FRESistance:AZ": "SDM4000A RM p. 53"}}
       },
       "query": {
         "wire": "FRESistance:AZ?",
@@ -718,7 +718,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FRESistance:AZ?"], "sdm4065a, sdm4065asc": {"FRESistance:AZ?": "SDM4000A RM p. 53"}}
       }
     },
     {
@@ -732,7 +732,7 @@
         "wire": "FREQuency:VOLTage:RANGe",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:VOLTage:RANGe": "SDM4000A RM p. 48"}}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe?",
@@ -740,7 +740,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:VOLTage:RANGe?": "SDM4000A RM p. 48"}}
       }
     },
     {
@@ -761,7 +761,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:VOLTage:RANGe:AUTO": "SDM4000A RM p. 49"}}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe:AUTO?",
@@ -769,7 +769,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:VOLTage:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:VOLTage:RANGe:AUTO?": "SDM4000A RM p. 49"}}
       }
     },
     {
@@ -789,7 +789,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:NULL:STATe": "SDM4000A RM p. 47"}}
       },
       "query": {
         "wire": "FREQuency:NULL:STATe?",
@@ -797,7 +797,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:NULL:STATe?": "SDM4000A RM p. 47"}}
       }
     },
     {
@@ -813,7 +813,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:NULL:VALue?": "SDM4000A RM p. 47"}}
       }
     },
     {
@@ -829,7 +829,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["FREQuency:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:NULL:VALue:AUTO?": "SDM4000A RM p. 48"}}
       }
     },
     {
@@ -843,7 +843,7 @@
         "wire": "PERiod:VOLTage:RANGe",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.2, "max": 750, "unit": "V"}],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:VOLTage:RANGe": "SDM4000A RM p. 48"}}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe?",
@@ -851,7 +851,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:VOLTage:RANGe?": "SDM4000A RM p. 48"}}
       }
     },
     {
@@ -872,7 +872,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:VOLTage:RANGe:AUTO": "SDM4000A RM p. 49"}}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe:AUTO?",
@@ -880,7 +880,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:VOLTage:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:VOLTage:RANGe:AUTO?": "SDM4000A RM p. 49"}}
       }
     },
     {
@@ -900,7 +900,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:NULL:STATe": "SDM4000A RM p. 47"}}
       },
       "query": {
         "wire": "PERiod:NULL:STATe?",
@@ -908,7 +908,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:NULL:STATe?": "SDM4000A RM p. 47"}}
       }
     },
     {
@@ -924,7 +924,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:NULL:VALue?": "SDM4000A RM p. 47"}}
       }
     },
     {
@@ -940,7 +940,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["PERiod:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"PERiod:NULL:VALue:AUTO?": "SDM4000A RM p. 48"}}
       }
     },
     {
@@ -948,13 +948,13 @@
       "header": "[SENSe:]FREQuency:APERture",
       "page": "82",
       "group": "SENSe:FREQuency and PERiod",
-      "description": "Controls the gate time of frequency and period in seconds: 0.001, 0.01, 0.1 or 1. SDM3065X only.",
+      "description": "Controls the gate time of frequency and period in seconds: 0.001, 0.01, 0.1 or 1. Not on an SDM3045X or SDM3055.",
       "pattern": "[SENSe:]FREQuency:APERture",
       "set": {
         "wire": "FREQuency:APERture",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0.001, "max": 1, "unit": "s"}],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:APERture": "SDM4000A RM p. 49"}}
       },
       "query": {
         "wire": "FREQuency:APERture?",
@@ -962,7 +962,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["FREQuency:APERture?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"FREQuency:APERture?": "SDM4000A RM p. 49"}}
       }
     },
     {
@@ -982,7 +982,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TEMPerature:NULL:STATe": "SDM4000A RM p. 54"}}
       },
       "query": {
         "wire": "TEMPerature:NULL:STATe?",
@@ -990,7 +990,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TEMPerature:NULL:STATe?": "SDM4000A RM p. 54"}}
       }
     },
     {
@@ -1006,7 +1006,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TEMPerature:NULL:VALue?": "SDM4000A RM p. 54"}}
       }
     },
     {
@@ -1022,7 +1022,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TEMPerature:NULL:VALue:AUTO?": "SDM4000A RM p. 55"}}
       }
     },
     {
@@ -1042,7 +1042,7 @@
             "values": ["C", "F", "K"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"UNIT:TEMPerature": "SDM4000A RM p. 8"}}
       },
       "query": {
         "wire": "UNIT:TEMPerature?",
@@ -1050,7 +1050,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["UNIT:TEMPerature?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"UNIT:TEMPerature?": "SDM4000A RM p. 8"}}
       }
     },
     {
@@ -1066,7 +1066,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:TRANsducer?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TEMPerature:TRANsducer?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TEMPerature:TRANsducer?": "SDM4000A RM p. 55"}}
       }
     },
     {
@@ -1081,7 +1081,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 2e-09, "max": 0.1, "unit": "F", "nr3": true}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:RANGe": "SDM4000A RM p. 63"}}
       },
       "query": {
         "wire": "CAPacitance:RANGe?",
@@ -1089,7 +1089,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:RANGe?": "SDM4000A RM p. 63"}}
       }
     },
     {
@@ -1110,7 +1110,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:RANGe:AUTO": "SDM4000A RM p. 64"}}
       },
       "query": {
         "wire": "CAPacitance:RANGe:AUTO?",
@@ -1118,7 +1118,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:RANGe:AUTO?": "SDM4000A RM p. 64"}}
       }
     },
     {
@@ -1138,7 +1138,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:NULL:STATe": "SDM4000A RM p. 61"}}
       },
       "query": {
         "wire": "CAPacitance:NULL:STATe?",
@@ -1146,7 +1146,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:NULL:STATe?": "SDM4000A RM p. 61"}}
       }
     },
     {
@@ -1162,7 +1162,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:NULL:VALue?": "SDM4000A RM p. 62"}}
       }
     },
     {
@@ -1178,7 +1178,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CAPacitance:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CAPacitance:NULL:VALue:AUTO?": "SDM4000A RM p. 63"}}
       }
     },
     {
@@ -1192,7 +1192,7 @@
         "wire": "CONTinuity:THReshold:VALue",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "number", "min": 0, "max": 2000, "unit": "ohm"}],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CONTinuity:THReshold:VALue": "SDM4000A RM p. 64"}}
       },
       "query": {
         "wire": "CONTinuity:THReshold:VALue?",
@@ -1200,7 +1200,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CONTinuity:THReshold:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CONTinuity:THReshold:VALue?": "SDM4000A RM p. 64"}}
       }
     },
     {
@@ -1214,7 +1214,7 @@
         "wire": "SYSTem:BEEPer:STATe",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "bool"}],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"SYSTem:BEEPer:STATe": "SDM4000A RM p. 65"}}
       },
       "query": {
         "wire": "SYSTem:BEEPer:STATe?",
@@ -1222,7 +1222,21 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SYSTem:BEEPer:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"SYSTem:BEEPer:STATe?": "SDM4000A RM p. 65"}}
+      }
+    },
+    {
+      "id": "local",
+      "header": "SYSTem:LOCal",
+      "page": "RM 65",
+      "group": "SYSTem",
+      "description": "Gives the panel of an SDM4000A back. Its guide is the SDM4000A Remote Manual EN01A (RM). That erases a data log kept in the meter's memory.",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": "SYSTem:LOCal",
+        "effect": "CONFIGURE",
+        "internal": "the driver gives the panel back after each call, except while a session holds the meter",
+        "manual_by_profile": {"sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"SYSTem:LOCal": "SDM4000A RM p. 65"}}
       }
     },
     {
@@ -1230,14 +1244,14 @@
       "header": "[SENSe:]CURRent:DC:RANGe",
       "page": "70",
       "group": "SENSe:CURRent",
-      "description": "Reads the range of DC current. Each model has its own ranges, and 10 A can be set only at the panel (p. 71).",
+      "description": "Reads the range of DC current. Each model has its own ranges. On an SDM3000 10 A can be set only at the panel (p. 71).",
       "pattern": "[SENSe:]CURRent:DC:RANGe",
       "set": {
         "wire": "CURRent:DC:RANGe",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.0002, "max": 6, "unit": "A"}],
+        "args": [{"name": "value", "type": "number", "min": 0.0002, "max": 10, "unit": "A"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:RANGe": "SDM4000A RM p. 44"}}
       },
       "query": {
         "wire": "CURRent:DC:RANGe?",
@@ -1245,7 +1259,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:RANGe?": "SDM4000A RM p. 44"}}
       }
     },
     {
@@ -1266,7 +1280,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:RANGe:AUTO": "SDM4000A RM p. 44"}}
       },
       "query": {
         "wire": "CURRent:DC:RANGe:AUTO?",
@@ -1274,7 +1288,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:RANGe:AUTO?": "SDM4000A RM p. 44"}}
       }
     },
     {
@@ -1294,7 +1308,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NULL:STATe": "SDM4000A RM p. 42"}}
       },
       "query": {
         "wire": "CURRent:DC:NULL:STATe?",
@@ -1302,7 +1316,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NULL:STATe?": "SDM4000A RM p. 42"}}
       }
     },
     {
@@ -1318,7 +1332,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NULL:VALue?": "SDM4000A RM p. 43"}}
       }
     },
     {
@@ -1334,7 +1348,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NULL:VALue:AUTO?": "SDM4000A RM p. 43"}}
       }
     },
     {
@@ -1342,14 +1356,14 @@
       "header": "[SENSe:]CURRent:AC:RANGe",
       "page": "70",
       "group": "SENSe:CURRent",
-      "description": "Reads the range of AC current. Each model has its own ranges, and 10 A can be set only at the panel (p. 71).",
+      "description": "Reads the range of AC current. Each model has its own ranges. On an SDM3000 10 A can be set only at the panel (p. 71).",
       "pattern": "[SENSe:]CURRent:AC:RANGe",
       "set": {
         "wire": "CURRent:AC:RANGe",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.02, "max": 6, "unit": "A"}],
+        "args": [{"name": "value", "type": "number", "min": 0.0002, "max": 10, "unit": "A"}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:RANGe": "SDM4000A RM p. 44"}}
       },
       "query": {
         "wire": "CURRent:AC:RANGe?",
@@ -1357,7 +1371,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:RANGe?": "SDM4000A RM p. 44"}}
       }
     },
     {
@@ -1378,7 +1392,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:RANGe:AUTO": "SDM4000A RM p. 44"}}
       },
       "query": {
         "wire": "CURRent:AC:RANGe:AUTO?",
@@ -1386,7 +1400,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:RANGe:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:RANGe:AUTO?": "SDM4000A RM p. 44"}}
       }
     },
     {
@@ -1406,7 +1420,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:NULL:STATe": "SDM4000A RM p. 42"}}
       },
       "query": {
         "wire": "CURRent:AC:NULL:STATe?",
@@ -1414,7 +1428,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:NULL:STATe?": "SDM4000A RM p. 42"}}
       }
     },
     {
@@ -1430,7 +1444,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:NULL:VALue?": "SDM4000A RM p. 43"}}
       }
     },
     {
@@ -1446,7 +1460,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:AC:NULL:VALue:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:AC:NULL:VALue:AUTO?": "SDM4000A RM p. 43"}}
       }
     },
     {
@@ -1454,14 +1468,14 @@
       "header": "[SENSe:]CURRent[:DC]:NPLC",
       "page": "72",
       "group": "SENSe:CURRent",
-      "description": "Reads the integration time of DC current, in power line cycles: 0.3, 1 or 10, and on an SDM3065X 0.005 to 100.",
+      "description": "Reads the integration time of DC current, in power line cycles: 0.3, 1 or 10, on an SDM3065X 0.005 to 100, on an SDM4055A 0.01, 1 or 10 and on an SDM4065A 0.001 to 100.",
       "pattern": "[SENSe:]CURRent[:DC]:NPLC",
       "set": {
         "wire": "CURRent:DC:NPLC",
         "effect": "CONFIGURE",
-        "args": [{"name": "value", "type": "number", "min": 0.005, "max": 100}],
+        "args": [{"name": "value", "type": "number", "min": 0.001, "max": 100}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NPLC"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NPLC"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NPLC": "SDM4000A RM p. 45"}}
       },
       "query": {
         "wire": "CURRent:DC:NPLC?",
@@ -1469,7 +1483,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NPLC?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CURRent:DC:NPLC?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CURRent:DC:NPLC?": "SDM4000A RM p. 45"}}
       }
     },
     {
@@ -1477,7 +1491,7 @@
       "header": "[SENSe]:CURRent[:DC]:FILTer[:STATe]",
       "page": "75",
       "group": "SENSe:CURRent",
-      "description": "Controls the analog filter for DC current. Not on an SDM3065X.",
+      "description": "Controls the analog filter for DC current. On an SDM3045X or SDM3055 only.",
       "pattern": "[SENSe:]CURRent[:DC]:FILTer[:STATe]",
       "set": {
         "wire": "CURRent:FILTer",
@@ -1499,13 +1513,13 @@
       "header": "[SENSe:]CURRent[:DC]:AZ[:STATe]",
       "page": "74",
       "group": "SENSe:CURRent",
-      "description": "Controls autozero for DC current: with it the meter measures its own offset after each reading and takes it off. SDM3065X only.",
+      "description": "Controls autozero for DC current: with it the meter measures its own offset after each reading and takes it off. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]CURRent[:DC]:AZ[:STATe]",
       "set": {
         "wire": "CURRent:DC:AZ",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "bool"}],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:DC:AZ"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:DC:AZ"], "sdm4065a, sdm4065asc": {"CURRent:DC:AZ": "SDM4000A RM p. 46"}}
       },
       "query": {
         "wire": "CURRent:DC:AZ?",
@@ -1513,7 +1527,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:DC:AZ?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:DC:AZ?"], "sdm4065a, sdm4065asc": {"CURRent:DC:AZ?": "SDM4000A RM p. 46"}}
       }
     },
     {
@@ -1521,7 +1535,7 @@
       "header": "[SENSe:]CURRent[:AC]:BANDwidth",
       "page": "73",
       "group": "SENSe:CURRent",
-      "description": "Controls the filter for AC current by the lowest frequency expected, in Hz. A lower one makes readings slower. SDM3065X only.",
+      "description": "Controls the filter for AC current by the lowest frequency expected, in Hz. A lower one makes readings slower. SDM3065X and SDM4065A only.",
       "pattern": "[SENSe:]CURRent[:AC]:BANDwidth",
       "set": {
         "wire": "CURRent:AC:BANDwidth",
@@ -1533,7 +1547,7 @@
             "values": ["3", "20", "200"]
           }
         ],
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:AC:BANDwidth"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:AC:BANDwidth"], "sdm4065a, sdm4065asc": {"CURRent:AC:BANDwidth": "SDM4000A RM p. 46"}}
       },
       "query": {
         "wire": "CURRent:AC:BANDwidth?",
@@ -1541,7 +1555,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:AC:BANDwidth?"]}
+        "manual_by_profile": {"sdm3065x, sdm3065xsc": ["CURRent:AC:BANDwidth?"], "sdm4065a, sdm4065asc": {"CURRent:AC:BANDwidth?": "SDM4000A RM p. 46"}}
       }
     },
     {
@@ -1561,7 +1575,7 @@
             "values": ["OFF"]
           }
         ],
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:STATe": "SDM4000A RM p. 18"}}
       },
       "query": {
         "wire": "CALCulate:SCALe:STATe?",
@@ -1569,7 +1583,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:STATe?": "SDM4000A RM p. 18"}}
       }
     },
     {
@@ -1585,7 +1599,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:FUNCtion?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:FUNCtion?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:FUNCtion?": "SDM4000A RM p. 16"}}
       }
     },
     {
@@ -1601,7 +1615,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:REFerence:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:REFerence:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:REFerence:AUTO?": "SDM4000A RM p. 17"}}
       }
     },
     {
@@ -1617,7 +1631,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DB:REFerence?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DB:REFerence?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:DB:REFerence?": "SDM4000A RM p. 15"}}
       }
     },
     {
@@ -1633,7 +1647,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DBM:REFerence?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:SCALe:DBM:REFerence?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:SCALe:DBM:REFerence?": "SDM4000A RM p. 16"}}
       }
     },
     {
@@ -1649,7 +1663,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:AVERage:STATe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["CALCulate:AVERage:STATe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"CALCulate:AVERage:STATe?": "SDM4000A RM p. 18"}}
       }
     },
     {
@@ -1670,7 +1684,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:SOURce": "SDM4000A RM p. 72"}}
       },
       "query": {
         "wire": "TRIGger:SOURce?",
@@ -1678,7 +1692,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:SOURce?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:SOURce?": "SDM4000A RM p. 72"}}
       }
     },
     {
@@ -1693,7 +1707,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:COUNt": "SDM4000A RM p. 69"}}
       },
       "query": {
         "wire": "TRIGger:COUNt?",
@@ -1701,7 +1715,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:COUNt?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:COUNt?": "SDM4000A RM p. 69"}}
       }
     },
     {
@@ -1717,7 +1731,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:DELay?": "SDM4000A RM p. 70"}}
       }
     },
     {
@@ -1738,7 +1752,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:DELay:AUTO": "SDM4000A RM p. 70"}}
       },
       "query": {
         "wire": "TRIGger:DELay:AUTO?",
@@ -1746,7 +1760,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["TRIGger:DELay:AUTO?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"TRIGger:DELay:AUTO?": "SDM4000A RM p. 70"}}
       }
     },
     {
@@ -1761,7 +1775,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"SAMPle:COUNt": "SDM4000A RM p. 7"}}
       },
       "query": {
         "wire": "SAMPle:COUNt?",
@@ -1769,7 +1783,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["SAMPle:COUNt?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"SAMPle:COUNt?": "SDM4000A RM p. 7"}}
       }
     },
     {
@@ -1786,7 +1800,7 @@
         "max_bytes": 512,
         "deadline_s": 20.0,
         "internal": "only the driver sends it, after it has read the meter's function and checked that the reading can't wait for ever: use <unit>_read",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": {"READ?": "SDM EN02A pp. 21 and 43"}}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": {"READ?": "SDM EN02A pp. 21 and 43"}, "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"READ?": "SDM4000A RM pp. 7 and 22"}}
       }
     },
     {
@@ -1803,7 +1817,7 @@
         "max_bytes": 512,
         "deadline_s": 5.0,
         "internal": "only the driver sends it, after it has checked that no scanner card is on, and it checks that the unit fits the function: use <unit>_read with mode latest",
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:LAST?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:LAST?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"DATA:LAST?": "SDM4000A RM p. 29"}}
       }
     },
     {
@@ -1819,7 +1833,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:POINts?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:POINts?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"DATA:POINts?": "SDM4000A RM p. 29"}}
       }
     },
     {
@@ -1835,7 +1849,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["OUTPut:TRIGger:SLOPe?"]}
+        "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["OUTPut:TRIGger:SLOPe?"], "sdm4055a, sdm4055asc, sdm4065a, sdm4065asc": {"OUTPut:TRIGger:SLOPe?": "SDM4000A RM p. 6"}}
       }
     },
     {
@@ -1843,7 +1857,7 @@
       "header": "ROUTe:STATe?",
       "page": "126",
       "group": "ROUTe",
-      "description": "Reads whether a scanner card is in the meter. Only for a meter that calls itself SDM3055-SC or SDM3065X-SC.",
+      "description": "Reads whether a scanner card is in the meter. Only for a meter whose name ends in -SC.",
       "pattern": "ROUTe:STATe",
       "query": {
         "wire": "ROUTe:STATe?",
@@ -1851,7 +1865,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:STATe?"]}
+        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:STATe?"], "sdm4055asc, sdm4065asc": {"ROUTe:STATe?": "SDM4000A RM p. 73"}}
       }
     },
     {
@@ -1872,7 +1886,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:SCAN?"]}
+        "manual_by_profile": {"sdm3055sc, sdm3065xsc": ["ROUTe:SCAN?"], "sdm4055asc, sdm4065asc": {"ROUTe:SCAN?": "SDM4000A RM p. 74"}}
       }
     },
     {

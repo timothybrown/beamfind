@@ -1,17 +1,19 @@
-"""Siglent's SDM3045X, SDM3055 and SDM3065X multimeters. Nobody on the project owns one.
+"""Siglent's SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A multimeters. Nobody on the
+project owns one.
 
-Every command is from Siglent's SDM Series Programming Guide EN02A (PG). What holds at the
-panel is from the user manuals of the SDM3055, EN03B (UM), and of the SDM3045X, UM06034-E01A
-(UM45), and what owners saw is from what they wrote about theirs.
+Every command is from Siglent's SDM Series Programming Guide EN02A (PG), and for the last two
+from the SDM4000A Remote Manual EN01A (RM). What holds at the panel is from the user manuals of
+the SDM3055, EN03B (UM), of the SDM3045X, UM06034-E01A (UM45), and of the SDM4065A, EN01A (UM65).
+What owners saw is from what they wrote about theirs.
 
 Siglent took over the 34461A's commands, so ``TruevoltLike`` does most of it. No manual says
 what a circuit in its one amps jack goes through as the function or the range changes. The
-guide's range command doesn't take 10 A (PG p. 71), and automatic ranges don't reach it (UM
-p. 22), so 10 A is chosen at the panel alone. Three things are otherwise:
+older guide's range command doesn't take 10 A (PG p. 71), and automatic ranges don't reach it
+(UM p. 22), so 10 A is chosen at the panel alone. Three things are otherwise:
 
-- **The guide has no way back to local** and no question for errors or for a Front/Rear
-  switch. So the panel stays in remote until somebody presses Shift, and each setting is
-  read back. In remote the meter measures only when it's asked, as owners saw.
+- **The older guide has no way back to local** and neither has a question for errors or for a
+  Front/Rear switch. So an SDM3000's panel stays in remote until somebody presses Shift, and
+  each setting is read back. In remote the meter measures only when it's asked, as owners saw.
 - **The panel can show a second function beside the first (Dual),** and the guide has no
   word for it. The second one can be current while ``FUNC?`` says volts, and the two ranges
   may be one (UM p. 22). Beamfind can't see that, so its words warn of it.
@@ -19,8 +21,11 @@ p. 22), so 10 A is chosen at the panel alone. Three things are otherwise:
   in each call, and gives only its status then. The guide has that question for those
   models alone (PG p. 125).
 
-``READ?`` starts a measurement (PG p. 43), though the page of its own has the text of a
-command that reads old ones (PG p. 21). ``unsure`` says so.
+``READ?`` starts a measurement (PG p. 43, RM p. 22), though the page of its own has the text
+of a command that reads old ones (PG p. 21, RM p. 7). ``unsure`` says so.
+
+**An SDM4000A speaks as its older sisters do.** What differs is in its row: ranges, speeds, the
+10 A range by command (RM p. 44) and a command that gives the panel back (RM p. 65).
 """
 
 import time
@@ -56,11 +61,12 @@ from beamfind.workers import SequenceContext
 class SDMRow(MeterModelRow):
     """One without ``functions`` is a model that Beamfind only knows by name. ``steps`` has
     each speed and its last digit, as ``ScpiMultimeter.resolution``. ``card`` says whether
-    it can have a scanner card."""
+    it can have a scanner card, and ``newer`` whether it's an SDM4000A."""
 
     functions: Mapping[str, Function] = field(default_factory=dict)
     steps: Mapping[float, float | None] = field(default_factory=dict)
     card: bool = False
+    newer: bool = False
 
     @property
     def supported(self) -> bool:
@@ -94,6 +100,10 @@ _SDM3055 = _functions((0.2, 2.0, 20.0, 200.0), (2, 10, 100), (*_FARADS, 0.01))
 _SDM3065X = _functions(
     (0.2, 2.0, 20.0, 200.0), (1, 10, 100), (*_FARADS, 2e-3, 0.02, 0.1)
 )
+# These two differ from the SDM3055 and the SDM3065X in current alone (RM pp. 44, 52, 59, 63).
+_AMPS = (2e-4, 2e-3, 0.02, 0.2, 2.0, 10.0)
+_SDM4055A = _SDM3055 | amps(_AMPS, _AMPS[2:])
+_SDM4065A = _SDM3065X | amps(_AMPS, _AMPS)
 # The speeds are at PG p. 83. An SDM3045X shows 4 1/2 digits at 10 and 1 and 3 1/2 at 0.3
 # (UM45 p. 11), and an SDM3055 5 1/2 at 10 and 4 1/2 at the others (UM p. 23). Siglent's
 # manuals don't say it of the SDM3065X: they only have the noise.
@@ -101,6 +111,11 @@ _SDM3065X = _functions(
 _STEPS_3045X = {0.3: 1 / 6000, 1.0: 1 / 60000, 10.0: 1 / 60000}
 _STEPS_3055 = {0.3: 5e-5, 1.0: 5e-5, 10.0: 5e-6}
 _STEPS_3065X = dict.fromkeys((0.005, 0.05, 0.5, 1.0, 10.0, 100.0))
+# RM pp. 45, 50 and 60. An SDM4055A has 220,000 counts (its data sheet EN01A, p. 1), and
+# nothing says that it keeps them at the faster speeds. Of the SDM4065A, RM p. 24 and UM65 p. 42
+# have steps that don't agree.
+_STEPS_4055A = {0.01: None, 1.0: None, 10.0: 5e-6}
+_STEPS_4065A = dict.fromkeys((0.001, 0.01, 0.1, 1.0, 10.0, 100.0))
 
 
 def _row(model: str, pid: str | None, *more: Any, seen: bool = False) -> SDMRow:
@@ -112,22 +127,36 @@ def _row(model: str, pid: str | None, *more: Any, seen: bool = False) -> SDMRow:
         frozenset(),
         profile=model.lower().replace("-", ""),
         from_manual=True,
-        **dict(zip(("functions", "steps", "card"), more)),
+        not_by_usb=len(more) > 3,
+        **dict(zip(("functions", "steps", "card", "newer"), more)),
     )
 
 
 # The guide has no USB ID. Owners saw ee38 on an SDM3055, which some SDG generators have too,
 # and 1208 on two SDM3065X-SC. Nobody named the SDM3045X's. ``other_ids`` are from owners'
-# programs for an SDM3055.
+# programs for an SDM3055. Nobody named an SDM4000A's, so those go by their network port, and
+# what they call themselves is a guess from their sisters: no guide shows it.
 # untested: sdm-usb-ids
+# untested: sdm4000-name
 ROWS = (
     _row("SDM3045X", None, _SDM3045X, _STEPS_3045X),
     _row("SDM3055", "ee38", _SDM3055, _STEPS_3055, seen=True),
     _row("SDM3055-SC", "ee38", _SDM3055, _STEPS_3055, True),
     _row("SDM3065X", "1208", _SDM3065X, _STEPS_3065X),
     _row("SDM3065X-SC", "1208", _SDM3065X, _STEPS_3065X, True, seen=True),
+    _row("SDM4055A", None, _SDM4055A, _STEPS_4055A, False, True),
+    _row("SDM4055A-SC", None, _SDM4055A, _STEPS_4055A, True, True),
+    _row("SDM4065A", None, _SDM4065A, _STEPS_4065A, False, True),
+    _row("SDM4065A-SC", None, _SDM4065A, _STEPS_4065A, True, True),
     _row("SDM3055X-E", None),
     _row("SDM3055A", None),
+    _row("SDM4075A", None),
+)
+
+
+NOT_GIVEN_BACK = (
+    "Beamfind doesn't give the meter's panel back now, since it couldn't read the meter's"
+    " function. Have the user touch its screen and choose local."
 )
 
 
@@ -139,14 +168,16 @@ class SDMMeasureArgs(MeasureArgs):
             " 0.2, 2, 20, 200 and 1000, or 750 at the top for AC volts. An SDM3045X has"
             " 0.6, 6, 60 and 600 below that. In ohms: 200 to 1e8, or from 600 on an"
             " SDM3045X. In amps, DC: 2e-4, 0.002, 0.02, 0.2 or 2, or 6e-4, 0.006, 0.06,"
-            " 0.6 or 6 on an SDM3045X. The two lowest aren't for AC"
+            " 0.6 or 6 on an SDM3045X. An SDM4055A or SDM4065A also has 10. Of the two"
+            " lowest, only an SDM4065A has any for AC"
         ),
     )
     nplc: float | None = Field(
         default=None,
         description=(
             "Power line cycles for DC volts, DC current and ohms: 0.3, 1 or 10. On an"
-            " SDM3065X 0.005, 0.05, 0.5, 1, 10 or 100"
+            " SDM3065X 0.005, 0.05, 0.5, 1, 10 or 100. On an SDM4055A 0.01, 1 or 10, and on"
+            " an SDM4065A 0.001, 0.01, 0.1, 1, 10 or 100"
         ),
     )
 
@@ -161,8 +192,9 @@ class SiglentSDM(TruevoltLike):
     other_ids = ("f4ec:1201", "f4ec:1206")
     unlisted_ids = (
         "It may be one of Siglent's SDM meters. Beamfind knows the USB IDs of only some"
-        " SDM3055 and SDM3065X. An SDM3045X, SDM3055 or SDM3065X with another one works by"
-        " its own network port. bench_scan's support_request has this one: please send it."
+        " SDM3055 and SDM3065X. An SDM3045X, SDM3055, SDM3065X, SDM4055A or SDM4065A with"
+        " another one works by its own network port. bench_scan's support_request has this"
+        " one: please send it."
     )
     catalog_file = "siglent_sdm.json"
     family_label = "Siglent SDM"
@@ -180,9 +212,9 @@ class SiglentSDM(TruevoltLike):
     absent_next_step = (
         "check that the meter is switched on and its cable is in. The next call opens the"
         " link again. An old measurement may still be running. If the panel doesn't react,"
-        " press Shift"
+        " press Shift, or on an SDM4000A touch its screen and choose local"
     )
-    local_key = "Shift"
+    local_key = "Shift (on an SDM4000A any)"  # UM65 p. 106
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SDM, since nobody has seen what"
@@ -208,7 +240,7 @@ class SiglentSDM(TruevoltLike):
         "2 V across the diode test, or its threshold if that was changed at the panel, as"
         " with many LEDs"
     )
-    pulse = "voltage"  # no manual says how high
+    pulse = "voltage"  # no manual of an SDM3000 says how high
     jack_conducts = "may still conduct to LO, whatever the meter shows"  # UM p. 4
 
     _card = False  # whether the model can have a scanner card
@@ -239,6 +271,9 @@ class SiglentSDM(TruevoltLike):
         assert isinstance(row, SDMRow)
         self.functions, self.resolution = row.functions, row.steps
         self._card = row.card
+        if row.newer:
+            self.gives_back, self.not_given_back = True, NOT_GIVEN_BACK
+            self.pulse = "5 V"  # UM65 p. 21
 
     # What its base asks for
 
@@ -282,8 +317,8 @@ class SiglentSDM(TruevoltLike):
                 said,
                 unit=self.unit.name,
                 next_step=(
-                    "have the user press Shift and switch the card's function off at the"
-                    " meter, then call this again"
+                    "have the user press Shift, or touch an SDM4000A's screen, and switch the"
+                    " card's function off at the meter, then call this again"
                 ),
             )
 
@@ -326,7 +361,8 @@ class SiglentSDM(TruevoltLike):
         """Read the meter's function, range, trigger, null and scaling, and show Beamfind's
         last reading. It starts no measurement.
         Like every call, it puts the meter in remote, where it measures only when asked and
-        the display stands still. Only the Shift key at its panel gives the panel back.
+        the display stands still. Only the Shift key at its panel gives the panel back. An
+        SDM4055A or SDM4065A gets it back by itself after a call.
         Beamfind can't see the meter's second display (Dual).
         The meter can't say where the leads are. Check the wiring with the user. Null means
         unknown or not applicable."""
@@ -336,7 +372,8 @@ class SiglentSDM(TruevoltLike):
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take one or more readings in the function that the meter is in.
         "fresh" starts a measurement. "latest" gives the meter's last one, of unknown age.
-        "settled" (DC volts, DC current and ohms only, and not on an SDM3065X) looks for
+        "settled" (DC volts, DC current and ohms only, not on an SDM3065X or SDM4065A, and
+        on an SDM4055A only at 10 power line cycles) looks for
         three readings within three steps of the meter's resolution on one range. "burst"
         takes count fresh readings, with statistics. Both use timeout_s within a 60-second
         call.
@@ -352,14 +389,14 @@ class SiglentSDM(TruevoltLike):
         A reading isn't given if the settings changed while it was taken.
         Each measurement gives a pulse at the rear VM Comp connector, as the panel's own
         ones do.
-        The meter then stays in remote until the user presses its Shift key.
+        An SDM3000 then stays in remote until the user presses its Shift key.
         Check validity, partial, reason and notes before using a value."""
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
 
-    # The input's limits are at UM pp. 4, 5 and 36. An SDM3055 may measure mains of 600 V, and
-    # an SDM3045X of 300 V (UM45 p. IV), so that's what it says for all of them.
+    # The input's limits are at UM pp. 4, 5 and 36, and UM65 p. 8. An SDM3055 may measure mains
+    # of 600 V, and the others of 300 V (UM45 p. IV), so that's what it says for all of them.
     @tool(name="measure", title="Set the meter and read it", effect=Effect.CONFIGURE)
     async def measure(self, call: CallContext, args: SDMMeasureArgs) -> MeasureResult:
         """Set what you give of function, range, speed and trigger, read each back, and then
@@ -368,15 +405,16 @@ class SiglentSDM(TruevoltLike):
         Check the wiring first. Resistance, continuity and diode tests pass current through
         the circuit, 1 mA in the last two, with up to 8 V on open leads.
         Before hazardous voltages, go through the meter's input limits with the user: at
-        most 1000 V DC or 750 V AC from HI to LO, 500 V peak from LO to earth, 200 V peak
-        between the sense inputs, and on the mains 300 V AC, only at an outlet. No range is
-        a permission.
+        most 1000 V DC or 750 V AC from HI to LO, 500 V peak from LO to earth on an SDM3000
+        and 400 V on an SDM4000A, 200 V peak between the sense inputs, and on the mains 300 V
+        AC, only at an outlet. No range is a permission.
         Beamfind can't see the meter's second display (Dual). If it shows current, a
         setting can open the circuit in the amps jack: have the user switch Dual off
         first.
         Current goes through the amps jack (I), in series, at most 10 A: up to 2 A, or 6 A on
-        an SDM3045X. More needs the 10 A range, which only the panel has. A lead left there
-        may short what it touches in every function. A change into, within or out of current
+        an SDM3045X. More needs the 10 A range, which on an SDM3000 only the panel has. A
+        lead left there may short what it touches in every function. A change into, within or
+        out of current
         can open that circuit. If something is connected there, ask the user first.
         It refuses every change while a scanner card is on.
         Each function keeps its own range and speed. A change of function switches dB and

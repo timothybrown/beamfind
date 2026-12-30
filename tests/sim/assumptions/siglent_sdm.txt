@@ -3,11 +3,14 @@
 # bench has settled it. A line break reads as a space. It's an SDM3045X, SDM3055 or SDM3065X
 # by its manual, the SDM Series Programming Guide EN02A, with the pages as printed. What the
 # guide doesn't say is marked as a guess. Where a harder guess was at hand, it's that one.
-# What isn't here is the 34461A's, in keysight34461a.txt.
+# What isn't here is the 34461A's, in keysight34461a.txt. An SDM4055A or SDM4065A goes by the
+# SDM4000A Remote Manual EN01A (RM). Where it isn't named, it's as its older sisters.
 
 Identity: *IDN? gives Siglent Technologies, the model, the serial number and the firmware.
 The guide has the question without its answer (p. 15), and an SDM3055 of somebody's
-answered like that. The firmware is made up. Not yet settled on the bench.
+answered like that. Guess: an SDM4000A does too. The firmware is made up. Not yet settled on
+the bench.
+untested: sdm4000-name
 
 Functions: FUNC? gives the short name in double quotes, without the words that can be left
 out (pp. 65 and 66), and CONF? adds the range (p. 45). Guess: in continuity, diode tests and
@@ -19,9 +22,10 @@ the gate time (pp. 76 to 82). Guess: 2-wire and 4-wire ohms share theirs, since 
 says that they're for all resistance measurements (pp. 84 to 88). Not yet settled on the
 bench.
 
-Ranges and speeds: each model has its own (pp. 71, 80, 83, 87, 88, 101 and 110). A fixed
-range switches automatic ranging off (p. 101). The meter rounds a number to one that it has
-(p. 16). Guess: to the next higher range. Not yet settled on the bench.
+Ranges and speeds: each model has its own (pp. 71, 80, 83, 87, 88, 101 and 110, and RM pp. 44,
+45, 48, 50, 52, 59, 60 and 63). A fixed range switches automatic ranging off (p. 101). The
+meter rounds a number to one that it has (p. 16). Guess: to the next higher range. Not yet
+settled on the bench.
 
 60 Hz: guess: NPLC? gives 0.006, 0.06 and 0.6 for 0.005, 0.05 and 0.5, if it's set so. The
 guide says that the panel calls the first and the last so (p. 84), and Siglent's service
@@ -34,9 +38,10 @@ SYST:ERR?, ROUT:TERM? and SYST:LFR? get no answer. Not yet settled on the bench.
 untested: sdm-no-error-list
 
 Remote: guess: every message puts the meter in remote, *IDN? too. There it measures only
-when it's asked, as owners saw. Guess: SYST:LOC does nothing. The Shift key gives the panel
-back, and then the meter measures by itself again (the SDM3055's user manual, p. 83), so a
-new last reading is there when the next message comes. Not yet settled on the bench.
+when it's asked, as owners saw. Guess: SYST:LOC does nothing on an SDM3000. An SDM4000A
+goes back to local with it (RM p. 65). The Shift key gives the panel back, on an SDM4000A any
+key. Then the meter measures by itself again (the SDM3055's user manual, p. 83), so a new last
+reading is there when the next message comes. Not yet settled on the bench.
 untested: sdm-panel-stays
 
 READ?: it clears the stored readings, measures and answers once every reading is done (pp.
@@ -72,8 +77,8 @@ Time: guess: a measurement takes twice its integration time at 50 Hz, and a trig
 one's own on top. Not yet settled on the bench.
 
 Current: the ranges are the guide's, without 10 A, which its range command doesn't take (pp. 70
-and 71). What a change does to the circuit in the amps jack isn't simulated. Not yet settled on
-the bench.
+and 71). An SDM4000A's does (RM p. 44). What a change does to the circuit in the amps jack isn't
+simulated. Not yet settled on the bench.
 untested: sdm-current
 
 Second display: the guide has no word for it. Guess: FUNC? names only the function of the

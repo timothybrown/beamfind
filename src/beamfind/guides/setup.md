@@ -494,12 +494,11 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34460A, 34461A, 34465A or 34470A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
-MSO/DPO2000 or 2000B with a DPO2CONN module, a Rigol DHO800 or DHO900, an AFG3021B, an
-AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, a Rigol DG1000Z, a
-DG800 or DG900 with a USB network adapter, or a Rigol DP800, for which you propose USB
-first (its section says why). All have USB too, and the
-AFGs GPIB: see "Behind a network adapter". Ask the user which one they want, since only
+For now that's a Keysight 34460A, 34461A, 34465A or 34470A, a Siglent SDM3045X, SDM3055,
+SDM3065X, SDM4055A or SDM4065A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN module, a
+Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, a Siglent SDG2000X or
+SDG1000X, a Rigol DG1000Z, a DG800 or DG900 with a USB network adapter, or a Rigol DP800,
+for which you propose USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user which one they want, since only
 one can be in the bench file. For the network, ask for the instrument's own IPv4 address,
 from its network menu (an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's:
 Utility, page 2, Interface. There LAN State has to be On, and LAN Setup has the address
@@ -667,14 +666,17 @@ For a Keysight 34460A, 34461A, 34465A or 34470A (`keysight34461a`):
 - `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a
   3.3 V pulse after each measurement,** so ask what's connected to it.
 
-For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC or SDM3065X-SC:
+For a Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A or SDM4065A (`siglent_sdm`), also with `-SC`
+at the end of its name:
 
 - **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
   question is about that.
 - **Before the first call, have the user switch its second display (Dual) off.** Beamfind can't
   see that display. If it shows current, a setting can open the circuit in the amps jack.
-- Propose its network port for an SDM3045X. By USB, Beamfind knows only the IDs of some SDM3055
-  and SDM3065X. **`f4ec:ee38` is also the ID of some Siglent generators,** so `bench_scan` names
+- **An SDM4055A or SDM4065A only by its network port,** since nobody has named its USB ID yet. If
+  `bench_scan` shows one, ask the user to send us its `support_request`.
+- Propose its network port for an SDM3045X too. By USB, Beamfind knows only the IDs of some
+  SDM3055 and SDM3065X. **`f4ec:ee38` is also the ID of some Siglent generators,** so `bench_scan` names
   both, and `bench_identify` tells which it is.
 - `current_jack` is `10A` or `none`: it has one amps jack (I), so have the user look.
 - `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a pulse
@@ -682,8 +684,11 @@ For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC 
 - On an -SC Beamfind gives only the status while the scanner card is on, so have the user
   switch that off.
 - **Its display stands still after any call, so it can show an old value.** Only its Shift key
-  gives the panel back. Tell the user, and call `bench_release` before they use the panel.
-- An SDM3055X-E or SDM3055A isn't supported yet: see the last section.
+  gives the panel back. Tell the user, and call `bench_release` before they use the panel. An
+  SDM4055A or SDM4065A gets it back after a call. That erases a data log in its memory: ask
+  whether one is there.
+- **Above 7 A, an SDM4055A or SDM4065A needs 30 seconds off after 30 seconds on.** Tell the user.
+- An SDM3055X-E, SDM3055A or SDM4075A isn't supported yet: see the last section.
 - `guide/siglent-sdm.md` has the rest.
 
 For an HP 34401A (`hp34401a`), once "On a serial port", "Behind a network adapter", "Behind an

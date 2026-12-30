@@ -53,8 +53,10 @@ def notes(result) -> str:
 
 
 def acted(lines: list[str]) -> list[str]:
-    """What did more than ask: each setting and each measurement."""
-    return [line for line in lines if not line.endswith("?") or line == "READ?"]
+    """What did more than ask: each setting and each measurement. An SDM4000A's panel is
+    given back too."""
+    kept = [line for line in lines if not line.endswith("?") or line == "READ?"]
+    return [line for line in kept if line != "SYSTem:LOCal"]
 
 
 @pytest.mark.parametrize("check", USBTMC_CHECKS)
@@ -104,6 +106,8 @@ async def test_setup_tells_it_from_a_generator_and_adds_it_only_with_a_yes(
 
 NAMES = {"SDM3045X": "sdm3045x", "SDM3055": "sdm3055", "SDM3055-SC": "sdm3055sc"}
 NAMES |= {"SDM3065X": "sdm3065x", "SDM3065X-SC": "sdm3065xsc"}
+NAMES |= {"SDM4055A": "sdm4055a", "SDM4055A-SC": "sdm4055asc"}
+NAMES |= {"SDM4065A": "sdm4065a", "SDM4065A-SC": "sdm4065asc"}
 
 
 async def test_which_names_it_takes():
@@ -119,28 +123,90 @@ async def test_which_names_it_takes():
         identity = found(model).identity
         assert (identity.row.profile, identity.unconfirmed) == (profile, True)
     assert found("SDG2042X").driver is SiglentSDG
-    assert found("SDM4065A") is None
+    assert found("SDM4065X") is None
     ours = SiglentSDM(meter_unit(SiglentSDM))
-    for model in ("SDM3055X-E", "SDM3055A"):
+    for model in ("SDM3055X-E", "SDM3055A", "SDM4075A"):
         assert not found(model).identity.row.supported
         with pytest.raises(ToolError, match=f"doesn't support the {model} yet"):
             ours.check_identity(found(model).reply)
 
 
+TWO = "0.2, 2, 20, 200"
+
+
 @pytest.mark.parametrize(
-    "model,low,megohms,nplc,part,wrong,right",
+    "model,low,megohms,nplc,part,wrong,right,amps_ac",
+    # The last are the lowest and highest range for AC current, and what isn't one.
     [
-        ("SDM3045X", 6, 6e6, 1, 1 / 6e4, (2, 100), ("0.6, 6, 60, 600", "0.3, 1 or 10")),
-        ("SDM3055", 2, 2e6, 10, 5e-6, (6, 100), ("0.2, 2, 20, 200", "0.3, 1 or 10")),
-        ("SDM3065X", 2, 1e6, 0.5, None, (6, 0.3), ("0.2, 2, 20, 200", "10 or 100")),
+        (
+            "SDM3045X",
+            6,
+            6e6,
+            1,
+            1 / 6e4,
+            (2, 100),
+            ("0.6, 6, 60, 600", "0.3, 1 or 10"),
+            (0.06, 6, (6e-3, 10)),
+        ),
+        (
+            "SDM3055",
+            2,
+            2e6,
+            10,
+            5e-6,
+            (6, 100),
+            (TWO, "0.3, 1 or 10"),
+            (0.02, 2, (2e-3, 10)),
+        ),
+        (
+            "SDM3065X",
+            2,
+            1e6,
+            0.5,
+            None,
+            (6, 0.3),
+            (TWO, "10 or 100"),
+            (0.02, 2, (2e-3, 10)),
+        ),
+        (
+            "SDM4055A",
+            2,
+            2e6,
+            10,
+            5e-6,
+            (6, 0.3),
+            (TWO, "0.01, 1 or 10"),
+            (0.02, 10, (2e-3, 3)),
+        ),
+        (
+            "SDM4055A",
+            2,
+            2e6,
+            0.01,
+            None,
+            (6, 100),
+            (TWO, "0.01, 1 or 10"),
+            (0.02, 10, (2e-3, 3)),
+        ),
+        (
+            "SDM4065A",
+            2,
+            1e6,
+            0.001,
+            None,
+            (6, 0.005),
+            (TWO, "0.001, 0.01, 0.1, 1, 10 or 100"),
+            (2e-4, 10, (2e-5, 3)),
+        ),
     ],
 )
 async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_unit(
-    tmp_path, model, low, megohms, nplc, part, wrong, right
+    tmp_path, model, low, megohms, nplc, part, wrong, right, amps_ac
 ):
     async with rig_for(tmp_path, model) as rig:
         sim = rig.sim
-        sim.hertz, sim.running = 60, False
+        # Once an SDM4000A has its panel back, only its own last reading is there.
+        sim.hertz, sim.running = 60, model.startswith("SDM40")
         for function, name, limit, speed, unit in (
             ("ac_volts", "VOLT:AC", 750, None, "V"),
             ("ohms_2w", "RES", megohms, nplc, "ohm"),
@@ -148,8 +214,8 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             ("frequency", "FREQ", None, None, "Hz"),
             ("continuity", "CONT", None, None, "ohm"),
             ("diode", "DIOD", None, None, "V"),
-            ("dc_current", "CURR", low, nplc, "A"),
-            ("ac_current", "CURR:AC", low, None, "A"),
+            ("dc_current", "CURR", amps_ac[1], nplc, "A"),
+            ("ac_current", "CURR:AC", amps_ac[1], None, "A"),
             ("dc_volts", "VOLT", low, nplc, "V"),
         ):
             sim.signal[name] = 0.5
@@ -164,7 +230,7 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             assert latest.may_be_arbitrarily_old
         if part is None:
             await rig.set("FREQ:APER 0.001")
-            with pytest.raises(ToolError, match="how fine an SDM3065X's readings are"):
+            with pytest.raises(ToolError, match=f"how fine an {model}'s readings are"):
                 await rig.read(mode="settled")
         else:
             settled = await rig.read(mode="settled")
@@ -176,9 +242,14 @@ async def test_each_model_has_its_own_ranges_and_speeds_and_each_function_its_un
             with pytest.raises(ToolError, match=takes):
                 await configure(rig, **args)
             assert acted(rig.lines[count:]) == []
-        for low_or_10 in (low / 1000, 10):  # too low for AC, and the panel's alone
-            with pytest.raises(ToolError, match="for AC current can be auto, 0.0"):
-                await configure(rig, function="ac_current", range=low_or_10)
+        lowest, _, not_there = amps_ac
+        done = await configure(rig, function="ac_current", range=lowest)
+        assert done.stopped is None
+        for amps in not_there:  # too low for AC, and on an SDM3000 the panel's alone
+            with pytest.raises(
+                ToolError, match=f"AC current can be auto, {lowest:g}, "
+            ):
+                await configure(rig, function="ac_current", range=amps)
         # What only the panel can choose keeps its unit, and its range can be set.
         sim.panel(function="CAP")
         sim.signal["CAP"] = 1e-6
@@ -242,6 +313,7 @@ async def test_what_a_number_means(
         ("SDM3055-SC", "VOLT", "1"),
         ("SDM3055-SC", "VOLT", "?"),
         ("SDM3065X-SC", "VOLT", "OFF"),
+        ("SDM4065A-SC", "VOLT", "ON"),
         ("SDM3045X", "VOLT", None),
         ("SDM3055", "CURR", None),
     ],
@@ -299,6 +371,23 @@ async def test_nothing_is_set_or_measured_while_the_card_is_on(
         rig.after_reply("read", lambda n: setattr(sim, "scanning", True))
         burst = await rig.read(mode="burst", count=3)
         assert burst.readings == [] and "scanner card is on" in burst.reason
+
+
+@pytest.mark.parametrize("model", ["SDM4055A", "SDM4065A-SC", "SDM3065X"])
+async def test_only_an_sdm4000a_gets_its_panel_back(tmp_path, model):
+    """Its guide has the command (RM p. 65), and it has no Shift key."""
+    newer = model.startswith("SDM40")
+    async with rig_for(tmp_path, model) as rig:
+        for call in (rig.status, rig.read, partial(configure, rig, nplc=10)):
+            result = await call()
+            assert rig.sim.remote is not newer, rig.lines
+            assert (rig.lines[-1] == "SYSTem:LOCal") is newer
+            assert ("Shift" in notes(result)) is not newer
+        # It isn't given back if the function can't be read.
+        rig.sim.garbled = {"FUNC": "?"}
+        said = notes(await rig.status())
+        assert rig.sim.remote and ("touch its screen" in said) is newer, said
+        assert ("Shift" in said) is not newer
 
 
 async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_shift(

@@ -149,6 +149,7 @@
   {"header": "[SENSe:]CONTinuity:VOLume:STATe", "group": "SENSe:CONTinuity", "page": "112"},
   {"header": "SYSTem:BEEPer:STATe", "group": "SYSTem", "page": "114"},
   {"header": "SYSTem:PRESet", "group": "SYSTem", "page": "114"},
+  {"header": "SYSTem:LOCal", "group": "SYSTem", "page": "RM 65"},
   {"header": "SYSTem:COMMunicate:LAN:IPADdress", "group": "SYSTem:COMMunicate", "page": "115"},
   {"header": "SYSTem:COMMunicate:LAN:SMASk", "group": "SYSTem:COMMunicate", "page": "116"},
   {"header": "SYSTem:COMMunicate:GPIB:ADDRess", "group": "SYSTem:COMMunicate", "page": "117"},

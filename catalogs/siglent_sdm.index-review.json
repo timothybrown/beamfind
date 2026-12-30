@@ -1,6 +1,6 @@
 {
-  "alphabetical": 185,
-  "group_tables": 185,
+  "alphabetical": 186,
+  "group_tables": 186,
   "corrections": {},
   "only_in_alphabetical": [],
   "only_in_group_tables": [],
@@ -12,6 +12,6 @@
     "choices": "A header printed with a choice of words in braces, such as AC or DC, is listed once for each word. ROUTe:CHANnel stands for both of its headings (pp. 131 and 132), and ROUTe:FREQuency and ROUTe:PERiod have the optional word of their questions.",
     "headers": "As the headings print them, without the stray blanks in some. The two FILTer commands (pp. 75 and 106) have their colon behind the bracket, and their patterns have it inside. The UDEFine commands and LAN:TYPE stand only in the lists on pp. 91 and 115, *TRG and *WAI only in other commands' text.",
     "models": "The guide covers the SDM3045X, SDM3055 and SDM3065X. AZ, BANDwidth and APERture are for the SDM3065X, FILTer is for the other two, and ROUTe is for a meter with a scanner card (p. 125).",
-    "discrepancies": "The page of READ? (p. 21) describes R?. What READ? does is on p. 43. The answers to ROUTe:STATe? and ROUTe:SCAN? are 0 or 1 in the table and ON in the example (p. 126). At 60 Hz the panel calls two speeds 0.6 and 0.006 (p. 84). SYSTem:ERRor? and SYSTem:LOCal aren't in the guide."
+    "discrepancies": "The page of READ? (p. 21) describes R?. What READ? does is on p. 43. The answers to ROUTe:STATe? and ROUTe:SCAN? are 0 or 1 in the table and ON in the example (p. 126). At 60 Hz the panel calls two speeds 0.6 and 0.006 (p. 84). SYSTem:ERRor? isn't in the guide. SYSTem:LOCal is from the SDM4000A Remote Manual EN01A alone (its p. 65, checked 2026-12-30). The two guides have the other commands that Beamfind sends in common."
   }
 }

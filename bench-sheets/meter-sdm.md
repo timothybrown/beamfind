@@ -1,10 +1,10 @@
-# Meter sheet for the Siglent SDM3045X, SDM3055 and SDM3065X
+# Meter sheet for the Siglent SDM3000 and SDM4000A
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** a Siglent SDM3045X, SDM3055 or SDM3065X, also one that calls itself SDM3055-SC or SDM3065X-SC, by its network port or over USB. Its driver was written from Siglent's programming guide, so **every step here is tried for the first time.** PG is that guide, *SDM Series Programming Guide*, EN02A, and UM the *SDM3055 User Manual*, EN03B.
+**For:** a Siglent SDM3045X, SDM3055 or SDM3065X (an SDM3000) by its network port or over USB, or an SDM4055A or SDM4065A (an SDM4000A) by its network port, also one with a scanner card and `-SC` at the end of its name. Its driver was written from Siglent's programming guides, so **every step here is tried for the first time.** PG is that guide, *SDM Series Programming Guide*, EN02A, and UM the *SDM3055 User Manual*, EN03B.
 
 **What it shows:** the meter gives its name as expected, Beamfind's settings and readings match the meter, and each reading is a new one, in current too. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 20 minutes more, and part 4 is for the network port. Only part 4 has approval prompts, for asking the meter who it is and for changing the bench file.
 
@@ -20,6 +20,8 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 **The meter's display stands still after each call,** until the person presses **Shift**. **Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have them press **Shift**. After a setting, Beamfind keeps the meter for three minutes. It would take a change at the panel for somebody taking the meter back, and refuse settings until the person approves `bench_reclaim`.
 
+**On an SDM4055A or SDM4065A leave out every Shift,** which it doesn't have. Its panel comes back by itself after a call that only reads, and after `bench_release`. <!-- untested: sdm-panel-stays --> If it doesn't, the person touches the screen and chooses local. Write down each time that this was needed. Start with part 4, since Beamfind has no USB for these two yet.
+
 ## Before the first call
 
 **Ask the person to check,** with the meter still theirs:
@@ -28,18 +30,18 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 - **The second display (Dual) is off,** and so is a scanner card's function, with nothing connected to the card.
 - **Nothing on VM Comp and Ext Trig at the back,** or nothing that a pulse could set off. Each measurement gives one at VM Comp (PG p. 19).
 - **The panel is in DC volts,** not in current.
-- **Rel, dB, dBm and Probe Hold are off,** and nobody needs the readings stored in the meter. Write down any setting that has to come back.
+- **Rel, dB, dBm and Probe Hold are off,** and nobody needs the readings stored in the meter, on an SDM4000A a data log in its memory included. Write down any setting that has to come back.
 
 ## Part 1: no leads on the meter
 
-1. `bench_status()`, then `meter_status()`. **Expect:** the model, and the function and range that the panel shows. **Ask:** "Does the panel say Remote? Does its display stand still?" Over USB also `bench_scan()`: write down the meter's `vid` and `pid`. <!-- untested: sdm-usb-ids -->
+1. `bench_status()`, then `meter_status()`. **Expect:** the model, and the function and range that the panel shows. **Ask:** "Does the panel say Remote? Does its display stand still?" Over USB also `bench_scan()`: write down the meter's `vid` and `pid`. <!-- untested: sdm-usb-ids --> For an SDM4000A, plug its USB cable in for that scan alone. <!-- untested: sdm4000-name -->
 2. `meter_measure(function="dc_volts", range="auto", nplc=10, trigger="immediate", count=0)`. **Expect:** `stopped` is null.
 3. The next ones, each with `meter_read()` after it and then `meter_read(mode="latest")`: <!-- untested: sdm-last-unit --> `ohms_2w` and `ohms_4w` with `range="auto", nplc=10`, `ac_volts` and `frequency` with `range="auto"`, then `continuity` and `diode` with nothing else. **Expect:** an overload in both ohms functions, in continuity and in the diode test, since nothing is connected. Write down the `unit` of each last reading. If one is refused, write down the answer that it quotes. **Ask, each time:** "Which function does the panel show?"
 4. Send these with `command_query`, one at a time: `CONF?`, `VOLT:DC:IMP?`, `TRIG:DEL?` and `CALC:AVER:STAT?`. On an -SC also `ROUT:STAT?` and `ROUT:SCAN?`. **Expect:** an answer to each. Write them down.
 
 ## Part 2: first readings
 
-5. No lead yet. `meter_measure(function="dc_volts", range=2, count=0)`, or `range=6` on an SDM3045X. **Expect:** `stopped` is null. Then put the leads on the battery and on HI and LO. `meter_read(mode="settled")`, or `meter_read(mode="burst", count=5)` on an SDM3065X, which refuses the first. **Expect:** 1.2 to 1.7 V.
+5. No lead yet. `meter_measure(function="dc_volts", range=2, count=0)`, or `range=6` on an SDM3045X. **Expect:** `stopped` is null. Then put the leads on the battery and on HI and LO. `meter_read(mode="settled")`, or `meter_read(mode="burst", count=5)` on an SDM3065X or SDM4065A, which refuses the first. **Expect:** 1.2 to 1.7 V.
 6. **Is each reading a new one?** <!-- untested: sdm-read-is-new --> `meter_read()` with the battery on. Then the person takes the battery off, holds the two leads together and says "now". `meter_read()` at once. **Expect:** about 0 V. The battery goes on again, "now", `meter_read()` at once. **Expect:** the battery's voltage. Do that three times. Write down each number. **If one is the number from before the change, that's the most useful thing this sheet can find. Say so in the result.**
 7. `meter_measure(range=0.2, count=0)`, or `range=0.6` on an SDM3045X, with the battery on, then `meter_read()`. **Expect:** `validity` is `overload`.
 8. **Take the battery off.** `meter_measure(function="ohms_2w", range="auto", count=0)`. **Expect:** `stopped` is null. Then put the leads on the loose resistor, connected to nothing else. `meter_read()`. **Expect:** about its marked value.
@@ -47,7 +49,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Part 3: what the panel can do (20 minutes)
 
-10. **How fine the readings are.** <!-- untested: sdm-settled --> The battery on, as in step 5. `meter_measure(function="dc_volts", range=2, count=0)`, or `range=6`, with `nplc=10`, then `meter_read(mode="burst", count=10)`. The same with `nplc=1` and `nplc=0.3`, or on an SDM3065X with 100, 10, 1, 0.5, 0.05 and 0.005. **Expect:** `stopped` is null each time. Write down the smallest step between two readings at each speed. On an SDM3065X, send `VOLT:DC:NPLC?` with `command_query` after `nplc=0.5`, and write down the answer and your mains frequency. <!-- untested: sdm-60-hz -->
+10. **How fine the readings are.** <!-- untested: sdm-settled --> The battery on, as in step 5. `meter_measure(function="dc_volts", range=2, count=0)`, or `range=6`, with `nplc=10`, then `meter_read(mode="burst", count=10)`. The same with `nplc=1` and `nplc=0.3`, or on an SDM3065X with 100, 10, 1, 0.5, 0.05 and 0.005, on an SDM4055A with 10, 1 and 0.01, and on an SDM4065A with 100, 10, 1, 0.1, 0.01 and 0.001. **Expect:** `stopped` is null each time. Write down the smallest step between two readings at each speed. On an SDM3065X, send `VOLT:DC:NPLC?` with `command_query` after `nplc=0.5`, and write down the answer and your mains frequency. <!-- untested: sdm-60-hz -->
 11. Every lead off. `bench_release`. Have the person press **Shift**. **Ask:** "Does it measure by itself again?" Then have them choose period, temperature and capacitance, one after the other, with `meter_status()` after each and `bench_release` and **Shift** before the next. **Expect:** that function.
 12. **Probe Hold.** `meter_measure(function="dc_volts", range=2, count=0)`, or `range=6`. `bench_release`, **Shift**, and the person switches Probe Hold on (UM p. 84). One round of step 6. Then Probe Hold off again. <!-- untested: sdm-read-is-new -->
 13. **The second display, with nothing in the amps jack.** <!-- untested: sdm-second-display --> Every lead off. `bench_release`, **Shift**. Have the person choose DC volts, then Dual, then DC current. `meter_status()`, then `meter_read()`. Write down the function that Beamfind gives, whether the panel still shows Dual, and whether a relay clicked. `bench_release`, **Shift**, and Dual off again.

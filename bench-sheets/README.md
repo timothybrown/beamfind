@@ -25,7 +25,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope-2465b.md](scope-2465b.md) | Tektronix 2445B, 2455B, 2465B and 2467B scopes with Option 10, behind a network adapter | 20 min | 40 min | A generator, a BNC cable |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
 | [meter34461a.md](meter34461a.md) | Keysight 34460A, 34461A, 34465A and 34470A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
-| [meter-sdm.md](meter-sdm.md) | Siglent SDM3045X, SDM3055 and SDM3065X, also with a scanner card | 15 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
+| [meter-sdm.md](meter-sdm.md) | Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A, also with a scanner card | 15 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter34401a.md](meter34401a.md) | HP 34401A, behind a network adapter or on a serial cable | 20 min | 45 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor, an LED; for part 4 a second meter |
 | [meter-2000.md](meter-2000.md) | Keithley 2000, on a serial cable or behind a network adapter | 15 min | 40 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor; for step 15 a second meter |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A battery, clip leads, a 1 kΩ or 10 kΩ resistor; for step 20 a generator and a supply |
