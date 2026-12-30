@@ -2,8 +2,8 @@
 
 An answer doesn't name its question, so each one counts only if it has the whole form that the
 maker's guide gives. A family says that form (``number``), which word stands for what
-(``switch``, ``sources`` of a sweep's start and ``spacings``), and whose guide it is
-(``guide``), for a note on an answer that it hasn't got.
+(``switch``, ``sources`` of a sweep's start and of FM, ``spacings`` and ``fm_shapes``), and
+whose guide it is (``guide``), for a note on an answer that it hasn't got.
 
 A mode comes on as it was last used, which nobody has approved. ``as_new`` says for each one
 what's read then, and set back while the output is still off: a part's name, its entry, what
@@ -14,15 +14,49 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 from functools import partial
+from typing import Final
 
 from beamfind.catalog.scpi import render
 from beamfind.generator.levels import Setting, Settings
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments._two_channels import SWING, TwoChannelGenerator
+from beamfind.instruments._two_channels import PARTS, SWING, TwoChannelGenerator
 from beamfind.instruments.base import ToolError
 from beamfind.workers import SequenceContext
 
 _MOST_ERRORS = 64  # no guide says how long the list is, or it's shorter
+# Settings by their catalog entries, and the argument's name there, as far as families have
+# the same. So with the words that go out.
+SETTINGS: Final = {
+    "shape": ("source.function", "shape"),
+    "polarity": ("output.polarity", "polarity"),
+    "ramp_symmetry": ("source.ramp.symmetry", "symmetry"),
+    "pulse_width": ("source.pulse.width", "width"),
+    "pulse_duty": ("source.pulse.duty", "duty"),
+    **{
+        name: (f"source.{name}", name)
+        for name in ("frequency", "amplitude", "offset", "high", "low")
+    },
+    "sweep": ("source.sweep", "state"),
+    **{
+        f"sweep_{x}": (f"source.sweep.{x}", x)
+        for x in ("start", "stop", "time", "spacing")
+    },
+    "burst": ("source.burst", "state"),
+    "burst_mode": ("source.burst.mode", "mode"),
+    "burst_cycles": ("source.burst.cycles", "cycles"),
+    "trigger_timer": ("source.burst.period", "period"),
+    **{name: (name.replace("fm_", "source.fm."), name[3:]) for name in PARTS["fm"]},
+}
+WORDS: Final = {
+    "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
+    | {"pulse": "PULSE", "dc": "DC"},
+    "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
+    "sweep_spacing": {"linear": "LINEAR", "logarithmic": "LOGARITHMIC"},
+    "burst_mode": {"triggered": "TRIGGERED"},
+    "fm_source": {"internal": "INTERNAL"},
+    "fm_shape": {"sine": "SINUSOID", "square": "SQUARE", "triangle": "TRIANGLE"}
+    | {"ramp": "RAMP", "negative_ramp": "NRAMP"},
+}
 
 
 class ScpiGenerator(TwoChannelGenerator):
@@ -86,6 +120,21 @@ class ScpiGenerator(TwoChannelGenerator):
             "sweep_source": source,
             "sweep_mode": {"internal": "auto", "manual": "manual"}.get(source),
         }
+
+    def _fm(self, ctx: SequenceContext, channel: str) -> Settings:
+        """The parts of FM that's on. Without its inner source and the deviation that the levels
+        hang on it counts as unread. Its rate and its shape can be None by themselves."""
+        source = self._word(ctx, "source.fm.source", self.sources, channel)
+        settings: Settings = {"modulation": "fm", "modulation_source": source}
+        up = None
+        if source == "internal":
+            up = self._number(ctx, "source.fm.deviation", channel)
+        if up is None:
+            return settings | {"fm": None}
+        settings |= {"fm": True, "fm_source": source, "fm_deviation": up}
+        settings["fm_frequency"] = self._number(ctx, "source.fm.frequency", channel)
+        shape = self._word(ctx, "source.fm.shape", self.fm_shapes, channel)
+        return settings | {"fm_shape": shape}
 
     def read_errors(
         self, ctx: SequenceContext, connecting: bool

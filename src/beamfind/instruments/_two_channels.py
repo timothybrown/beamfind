@@ -1,4 +1,4 @@
-"""What Siglent's and Rigol's generators with two channels have in common.
+"""What Siglent's, Rigol's and Keysight's generators with one or two channels have in common.
 
 They take the nearest that they can do to what's asked, and say nothing. So no value goes out
 that's outside the data sheet's ranges, or that another setting would still cut off.
@@ -115,6 +115,7 @@ class TwoChannelRow(GeneratorModelRow):
     steps_halve_peak: ClassVar[bool]  # or else the highest peak stays
     levels_live: ClassVar[bool]  # whether they may change while the output is on
     burst_gap_s: ClassVar[float]  # what a burst's timer takes beside its cycles
+    burst_min_hz: ClassVar[float] = 0.002  # the lowest frequency of its signal
     timer_cycles: ClassVar[int]  # the most that a burst has with it
     sweeps_down: ClassVar[bool] = False  # with a start above the stop
     fm_rate_below: ClassVar[bool]  # whether it stays below the waveform's frequency
@@ -156,6 +157,7 @@ class TwoChannelGenerator(GeneratorDriver):
     # Where an inverted output's offset goes isn't known: why, for its two refusals. A family
     # that knows it has None.
     inverted_offset = None
+    inverted_way = ""  # and how to get such a signal without it
     # The channel and what it read right before its last mode came on.
     _came_on = "", {}
 
@@ -578,8 +580,8 @@ class TwoChannelGenerator(GeneratorDriver):
             )
         if not hz or changes.keys().isdisjoint(_FITS):
             return None
-        if hz < 0.002:
-            return f"A burst's signal has at least 0.002 Hz, not {hz:.10g} Hz."
+        if hz < (least := self._row.burst_min_hz):
+            return f"A burst's signal has at least {least:.10g} Hz, not {hz:.10g} Hz."
         # A new waveform can bring the frequency down first.
         top, new = self._row.burst_max_hz, "shape" in changes
         if hz > top and ("frequency" in changes or not new):
@@ -651,7 +653,7 @@ class TwoChannelGenerator(GeneratorDriver):
             return (
                 "An inverted output can't have an offset here, since"
                 f" {self.inverted_offset[1]}. Set the polarity to normal first, or"
-                " give an amplitude with an offset of 0."
+                f" give an amplitude with an offset of 0.{self.inverted_way}"
             )
         old = self.highest(settings)
         hz = min(self.highest(settings | changes), row.shape_max_hz.get(shape, 0.0))
@@ -684,6 +686,8 @@ class TwoChannelGenerator(GeneratorDriver):
             return (
                 "The width and the duty cycle are one setting. Give only one of them."
             )
+        if "shape" in asked and "frequency" not in asked:
+            return None  # that can come down with the waveform, so it's judged then
         edges = [after.get(name) for name in ("pulse_leading", "pulse_trailing")]
         hz, width = after.get("frequency"), after.get("pulse_width")
         kept = after.get("pulse_hold") == "duty" and "pulse_width" not in asked

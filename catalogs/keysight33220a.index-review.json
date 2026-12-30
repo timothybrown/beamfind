@@ -1,0 +1,15 @@
+{
+  "alphabetical": 146,
+  "group_tables": 146,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Agilent 33220A User's Guide, 33220-90002, Edition 4, May 2007. The headers were read from the SCPI Command Summary (pp. 155 to 167), with the section of chapter 4 that describes each as its group. A script then found the page where that section has the command's own syntax line. Both guides have been searched this way, and each header was found in both but for those named below.",
+    "headers": "As the command lines print them, with a question mark for those that only have a query. The guide has no alphabetical list, so both counts are of the summary. A command that several sections describe stands once, under its own topic.",
+    "discrepancies": "The 33210A's guide (33210-90001, Edition 4, June 2021) has no PM and no FSK. *OPT? is only there, so its page is that guide's. It prints the 33220A's USB ID (p. 154). Both print 0 for the serial number in one place and a serial number in another."
+  }
+}

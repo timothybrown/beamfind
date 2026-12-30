@@ -1,0 +1,1205 @@
+{
+  "model": "keysight33220a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "33220A UG",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. The commands are from the guides of the 33220A and the 33210A, and none has been tried here. A 33210A has no PM and no FSK.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "250",
+      "group": "System-Related Commands",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["*IDN?"], "k33210a": {"*IDN?": "33210A UG p. 258"}}
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "253",
+      "group": "System-Related Commands",
+      "description": "Answers 1 once every command before it is done.",
+      "pattern": "*OPC",
+      "refused": "never sent because the generator then takes nothing else, a turn-off included, until every command before it is done. That can be a sweep or a burst that waits"
+    },
+    {
+      "id": "common.wai",
+      "header": "*WAI",
+      "page": "253",
+      "group": "System-Related Commands",
+      "description": "Lets no command begin before those ahead of it are done.",
+      "pattern": "*WAI",
+      "refused": "never sent because a turn-off behind it would wait too, for a sweep or a burst that can wait itself"
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "249",
+      "group": "System-Related Commands",
+      "description": "Reads the number and the text of an error, and takes it off the list. A setting that was cut to a limit, or that moved another one, is there too (pp. 288 to 302).",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading takes errors off the list, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {"k33220a": ["SYSTem:ERRor?"], "k33210a": {"SYSTem:ERRor?": "33210A UG p. 257"}}
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "272",
+      "group": "Status Reporting Commands",
+      "description": "Reads the event register and clears it. Its bit 7 says that the generator was switched on since the last time (p. 268).",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading clears it, and Beamfind learns from it that the generator behind an adapter was switched off and on",
+        "manual_by_profile": {"k33220a": ["*ESR?"], "k33210a": {"*ESR?": "33210A UG p. 282"}}
+      }
+    },
+    {
+      "id": "system.power_on",
+      "header": "MEMory:STATe:RECall:AUTO",
+      "page": "248",
+      "group": "State Storage Commands",
+      "description": "Reads whether the generator starts with the settings from before it was switched off (1) or with its defaults (0).",
+      "pattern": "MEMory:STATe:RECall:AUTO",
+      "set": {
+        "wire": "MEMory:STATe:RECall:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes what the generator starts with. Set it under Store/Recall at the generator"
+      },
+      "query": {
+        "wire": "MEMory:STATe:RECall:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["MEMory:STATe:RECall:AUTO?"], "k33210a": {"MEMory:STATe:RECall:AUTO?": "33210A UG p. 256"}}
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUTPut",
+      "page": "188",
+      "group": "Output Configuration Commands",
+      "description": "Turns the output on or off with a relay, or reads which it is: 1 or 0. As it switches, there can be glitches for about a millisecond.",
+      "pattern": "OUTPut",
+      "set": {
+        "wire": "OUTPut",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_output_on or <unit>_output_off",
+        "manual_by_profile": {"k33220a": ["OUTPut"], "k33210a": {"OUTPut": "33210A UG p. 200"}}
+      },
+      "query": {
+        "wire": "OUTPut?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["OUTPut?"], "k33210a": {"OUTPut?": "33210A UG p. 200"}}
+      }
+    },
+    {
+      "id": "output.load",
+      "header": "OUTPut:LOAD",
+      "page": "189",
+      "group": "Output Configuration Commands",
+      "description": "The load that the levels are shown for, in whole ohms, or INF for High Z, which reads as 9.9E+37. It doesn't change what the output gives, but every level reads differently after it.",
+      "pattern": "OUTPut:LOAD",
+      "set": {
+        "wire": "OUTPut:LOAD",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "load", "type": "number", "min": 1, "max": 10000, "words": ["INF"], "unit": "ohm"}
+        ],
+        "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it",
+        "manual_by_profile": {"k33220a": ["OUTPut:LOAD"], "k33210a": {"OUTPut:LOAD": "33210A UG p. 201"}}
+      },
+      "query": {
+        "wire": "OUTPut:LOAD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["OUTPut:LOAD?"], "k33210a": {"OUTPut:LOAD?": "33210A UG p. 201"}}
+      }
+    },
+    {
+      "id": "output.polarity",
+      "header": "OUTPut:POLarity",
+      "page": "190",
+      "group": "Output Configuration Commands",
+      "description": "Turns the waveform over around its offset, which stays by the guide. Reads NORM or INV.",
+      "pattern": "OUTPut:POLarity",
+      "set": {
+        "wire": "OUTPut:POLarity",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "polarity", "type": "enum", "values": ["NORMal", "INVerted"]}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["OUTPut:POLarity"], "k33210a": {"OUTPut:POLarity": "33210A UG p. 202"}}
+      },
+      "query": {
+        "wire": "OUTPut:POLarity?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["OUTPut:POLarity?"], "k33210a": {"OUTPut:POLarity?": "33210A UG p. 202"}}
+      }
+    },
+    {
+      "refused": "never sent because Beamfind leaves the Sync and trigger sockets as they are. They're live whether the output is on or not. Set it at the generator, with the output off",
+      "commands": [
+        "OUTPut:SYNC",
+        "OUTPut:TRIGger",
+        "OUTPut:TRIGger:SLOPe",
+        "MARKer",
+        "MARKer:FREQuency"
+      ]
+    },
+    {
+      "refused": "never sent because it turns the output on, and ends a sweep, a burst and modulation. Use <unit>_configure, then <unit>_output_on",
+      "commands": [
+        "APPLy?",
+        "APPLy:SINusoid",
+        "APPLy:SQUare",
+        "APPLy:RAMP",
+        "APPLy:PULSe",
+        "APPLy:NOISe",
+        "APPLy:DC",
+        "APPLy:USER"
+      ]
+    },
+    {
+      "id": "source.function",
+      "header": "FUNCtion",
+      "page": "179",
+      "group": "Output Configuration Commands",
+      "description": "The waveform. A frequency that's too high for a new one comes down, with an error in the list.",
+      "pattern": "FUNCtion",
+      "set": {
+        "wire": "FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "RAMP", "PULSe", "DC"]}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion"], "k33210a": {"FUNCtion": "33210A UG p. 191"}}
+      },
+      "query": {
+        "wire": "FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion?"], "k33210a": {"FUNCtion?": "33210A UG p. 191"}}
+      }
+    },
+    {
+      "id": "source.frequency",
+      "header": "FREQuency",
+      "page": "181",
+      "group": "Output Configuration Commands",
+      "description": "The frequency in hertz. The highest depends on the model and the waveform. One that's too high is cut to that, with an error in the list.",
+      "pattern": "FREQuency",
+      "set": {
+        "wire": "FREQuency",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "frequency", "type": "number", "min": 1e-06, "max": 20000000, "unit": "Hz"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FREQuency"], "k33210a": {"FREQuency": "33210A UG p. 193"}}
+      },
+      "query": {
+        "wire": "FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FREQuency?"], "k33210a": {"FREQuency?": "33210A UG p. 193"}}
+      }
+    },
+    {
+      "id": "source.amplitude",
+      "header": "VOLTage",
+      "page": "182",
+      "group": "Output Configuration Commands",
+      "description": "The amplitude for the load that's set, in the unit that VOLTage:UNIT? reads. Open, it goes from 20 mVpp to 20 Vpp. An offset that no longer fits beside it moves.",
+      "pattern": "VOLTage",
+      "set": {
+        "wire": "VOLTage",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "amplitude", "type": "number", "min": 0.0001, "max": 20, "safety": true, "unit": "V"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["VOLTage"], "k33210a": {"VOLTage": "33210A UG p. 194"}}
+      },
+      "query": {
+        "wire": "VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage?"], "k33210a": {"VOLTage?": "33210A UG p. 194"}}
+      }
+    },
+    {
+      "id": "source.offset",
+      "header": "VOLTage:OFFSet",
+      "page": "184",
+      "group": "Output Configuration Commands",
+      "description": "The offset for the load that's set, or the level of DC. An amplitude that no longer fits beside it shrinks.",
+      "pattern": "VOLTage:OFFSet",
+      "set": {
+        "wire": "VOLTage:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "offset", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["VOLTage:OFFSet"], "k33210a": {"VOLTage:OFFSet": "33210A UG p. 196"}}
+      },
+      "query": {
+        "wire": "VOLTage:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage:OFFSet?"], "k33210a": {"VOLTage:OFFSet?": "33210A UG p. 196"}}
+      }
+    },
+    {
+      "id": "source.high",
+      "header": "VOLTage:HIGH",
+      "page": "185",
+      "group": "Output Configuration Commands",
+      "description": "The signal's high level for the load that's set. The low one stays.",
+      "pattern": "VOLTage:HIGH",
+      "set": {
+        "wire": "VOLTage:HIGH",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "high", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["VOLTage:HIGH"], "k33210a": {"VOLTage:HIGH": "33210A UG p. 197"}}
+      },
+      "query": {
+        "wire": "VOLTage:HIGH?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage:HIGH?"], "k33210a": {"VOLTage:HIGH?": "33210A UG p. 197"}}
+      }
+    },
+    {
+      "id": "source.low",
+      "header": "VOLTage:LOW",
+      "page": "185",
+      "group": "Output Configuration Commands",
+      "description": "The signal's low level for the load that's set. The high one stays.",
+      "pattern": "VOLTage:LOW",
+      "set": {
+        "wire": "VOLTage:LOW",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "low", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["VOLTage:LOW"], "k33210a": {"VOLTage:LOW": "33210A UG p. 197"}}
+      },
+      "query": {
+        "wire": "VOLTage:LOW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage:LOW?"], "k33210a": {"VOLTage:LOW?": "33210A UG p. 197"}}
+      }
+    },
+    {
+      "id": "source.unit",
+      "header": "VOLTage:UNIT",
+      "page": "191",
+      "group": "Output Configuration Commands",
+      "description": "The amplitude's unit: VPP, VRMS or DBM. Offset, high and low are always in volts.",
+      "pattern": "VOLTage:UNIT",
+      "set": {
+        "wire": "VOLTage:UNIT",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "unit", "type": "enum", "values": ["VPP"]}
+        ],
+        "internal": "Beamfind sets Vpp by itself, as part of <unit>_configure",
+        "manual_by_profile": {"k33220a": ["VOLTage:UNIT"], "k33210a": {"VOLTage:UNIT": "33210A UG p. 203"}}
+      },
+      "query": {
+        "wire": "VOLTage:UNIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage:UNIT?"], "k33210a": {"VOLTage:UNIT?": "33210A UG p. 203"}}
+      }
+    },
+    {
+      "id": "source.range",
+      "header": "VOLTage:RANGe:AUTO",
+      "page": "186",
+      "group": "Output Configuration Commands",
+      "description": "Reads whether the generator picks its attenuators by itself: 1, or 0 on hold.",
+      "pattern": "VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because on hold the levels may be off. Set Range to Auto under Utility > Output Setup at the generator"
+      },
+      "query": {
+        "wire": "VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["VOLTage:RANGe:AUTO?"], "k33210a": {"VOLTage:RANGe:AUTO?": "33210A UG p. 198"}}
+      }
+    },
+    {
+      "id": "source.square.duty",
+      "header": "FUNCtion:SQUare:DCYCle",
+      "page": "187",
+      "group": "Output Configuration Commands",
+      "description": "A square's duty cycle in percent. The frequency limits it.",
+      "pattern": "FUNCtion:SQUare:DCYCle",
+      "set": {
+        "wire": "FUNCtion:SQUare:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "duty", "type": "number", "min": 20, "max": 80, "unit": "%"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion:SQUare:DCYCle"], "k33210a": {"FUNCtion:SQUare:DCYCle": "33210A UG p. 199"}}
+      },
+      "query": {
+        "wire": "FUNCtion:SQUare:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:SQUare:DCYCle?"], "k33210a": {"FUNCtion:SQUare:DCYCle?": "33210A UG p. 199"}}
+      }
+    },
+    {
+      "id": "source.ramp.symmetry",
+      "header": "FUNCtion:RAMP:SYMMetry",
+      "page": "188",
+      "group": "Output Configuration Commands",
+      "description": "What part of its time a ramp rises, in percent.",
+      "pattern": "FUNCtion:RAMP:SYMMetry",
+      "set": {
+        "wire": "FUNCtion:RAMP:SYMMetry",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "symmetry", "type": "number", "min": 0, "max": 100, "unit": "%"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion:RAMP:SYMMetry"], "k33210a": {"FUNCtion:RAMP:SYMMetry": "33210A UG p. 200"}}
+      },
+      "query": {
+        "wire": "FUNCtion:RAMP:SYMMetry?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:RAMP:SYMMetry?"], "k33210a": {"FUNCtion:RAMP:SYMMetry?": "33210A UG p. 200"}}
+      }
+    },
+    {
+      "id": "source.pulse.hold",
+      "header": "FUNCtion:PULSe:HOLD",
+      "page": "193",
+      "group": "Pulse Configuration Commands",
+      "description": "Reads what a pulse keeps as its frequency changes: WIDT or DCYC.",
+      "pattern": "FUNCtion:PULSe:HOLD",
+      "set": {
+        "wire": "FUNCtion:PULSe:HOLD",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes what a new frequency does to a pulse. Choose Width or Dty Cyc for the pulse at the generator, with the output off"
+      },
+      "query": {
+        "wire": "FUNCtion:PULSe:HOLD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:HOLD?"], "k33210a": {"FUNCtion:PULSe:HOLD?": "33210A UG p. 205"}}
+      }
+    },
+    {
+      "id": "source.pulse.width",
+      "header": "FUNCtion:PULSe:WIDTh",
+      "page": "194",
+      "group": "Pulse Configuration Commands",
+      "description": "A pulse's width in seconds, from 20 ns on a 33220A and 40 ns on a 33210A.",
+      "pattern": "FUNCtion:PULSe:WIDTh",
+      "set": {
+        "wire": "FUNCtion:PULSe:WIDTh",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "width", "type": "number", "min": 2e-08, "max": 2000, "places": 10, "unit": "s"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:WIDTh"], "k33210a": {"FUNCtion:PULSe:WIDTh": "33210A UG p. 206"}}
+      },
+      "query": {
+        "wire": "FUNCtion:PULSe:WIDTh?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:WIDTh?"], "k33210a": {"FUNCtion:PULSe:WIDTh?": "33210A UG p. 206"}}
+      }
+    },
+    {
+      "id": "source.pulse.duty",
+      "header": "FUNCtion:PULSe:DCYCle",
+      "page": "195",
+      "group": "Pulse Configuration Commands",
+      "description": "A pulse's duty cycle in percent. It's the width in another form.",
+      "pattern": "FUNCtion:PULSe:DCYCle",
+      "set": {
+        "wire": "FUNCtion:PULSe:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "duty", "type": "number", "min": 1e-06, "max": 99.999999, "unit": "%"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:DCYCle"], "k33210a": {"FUNCtion:PULSe:DCYCle": "33210A UG p. 207"}}
+      },
+      "query": {
+        "wire": "FUNCtion:PULSe:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:DCYCle?"], "k33210a": {"FUNCtion:PULSe:DCYCle?": "33210A UG p. 207"}}
+      }
+    },
+    {
+      "id": "source.pulse.edge",
+      "header": "FUNCtion:PULSe:TRANsition",
+      "page": "196",
+      "group": "Pulse Configuration Commands",
+      "description": "How long both edges of a pulse take in seconds, 10 to 90 %, up to 100 ns and 0.625 of the width.",
+      "pattern": "FUNCtion:PULSe:TRANsition",
+      "set": {
+        "wire": "FUNCtion:PULSe:TRANsition",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "edge", "type": "number", "min": 5e-09, "max": 1e-07, "places": 10, "unit": "s"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:TRANsition"], "k33210a": {"FUNCtion:PULSe:TRANsition": "33210A UG p. 208"}}
+      },
+      "query": {
+        "wire": "FUNCtion:PULSe:TRANsition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FUNCtion:PULSe:TRANsition?"], "k33210a": {"FUNCtion:PULSe:TRANsition?": "33210A UG p. 208"}}
+      }
+    },
+    {
+      "refused": "never sent because it's the frequency in another form. Use <unit>_configure with frequency",
+      "commands": [
+        "PULSe:PERiod"
+      ]
+    },
+    {
+      "id": "modulation.am",
+      "header": "AM:STATe",
+      "page": "199",
+      "group": "Amplitude Modulation (AM) Commands",
+      "description": "Reads whether AM is on: 1 or 0.",
+      "pattern": "AM:STATe",
+      "set": {
+        "wire": "AM:STATe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the output off"
+      },
+      "query": {
+        "wire": "AM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["AM:STATe?"], "k33210a": {"AM:STATe?": "33210A UG p. 212"}}
+      }
+    },
+    {
+      "id": "modulation.pm",
+      "header": "PM:STATe",
+      "page": "206",
+      "group": "Phase Modulation (PM) Commands",
+      "description": "Reads whether PM is on: 1 or 0.",
+      "pattern": "PM:STATe",
+      "set": {
+        "wire": "PM:STATe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the output off"
+      },
+      "query": {
+        "wire": "PM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["PM:STATe?"]}
+      }
+    },
+    {
+      "id": "modulation.fsk",
+      "header": "FSKey:STATe",
+      "page": "209",
+      "group": "Frequency-Shift Keying (FSK) Commands",
+      "description": "Reads whether FSK is on: 1 or 0.",
+      "pattern": "FSKey:STATe",
+      "set": {
+        "wire": "FSKey:STATe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the output off"
+      },
+      "query": {
+        "wire": "FSKey:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FSKey:STATe?"]}
+      }
+    },
+    {
+      "id": "modulation.pwm",
+      "header": "PWM:STATe",
+      "page": "214",
+      "group": "Pulse Width Modulation (PWM) Commands",
+      "description": "Reads whether PWM is on: 1 or 0.",
+      "pattern": "PWM:STATe",
+      "set": {
+        "wire": "PWM:STATe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the output off"
+      },
+      "query": {
+        "wire": "PWM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["PWM:STATe?"], "k33210a": {"PWM:STATe?": "33210A UG p. 222"}}
+      }
+    },
+    {
+      "id": "source.fm",
+      "header": "FM:STATe",
+      "page": "203",
+      "group": "Frequency Modulation (FM) Commands",
+      "description": "Turns FM on or off. As it comes on, a sweep, a burst or other modulation ends.",
+      "pattern": "FM:STATe",
+      "set": {
+        "wire": "FM:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["FM:STATe"], "k33210a": {"FM:STATe": "33210A UG p. 216"}}
+      },
+      "query": {
+        "wire": "FM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FM:STATe?"], "k33210a": {"FM:STATe?": "33210A UG p. 216"}}
+      }
+    },
+    {
+      "id": "source.fm.source",
+      "header": "FM:SOURce",
+      "page": "201",
+      "group": "Frequency Modulation (FM) Commands",
+      "description": "What FM goes by: the second signal inside, or one at the rear panel. Reads INT or EXT.",
+      "pattern": "FM:SOURce",
+      "set": {
+        "wire": "FM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "source", "type": "enum", "values": ["INTernal"]}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["FM:SOURce"], "k33210a": {"FM:SOURce": "33210A UG p. 214"}}
+      },
+      "query": {
+        "wire": "FM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FM:SOURce?"], "k33210a": {"FM:SOURce?": "33210A UG p. 214"}}
+      }
+    },
+    {
+      "id": "source.fm.shape",
+      "header": "FM:INTernal:FUNCtion",
+      "page": "201",
+      "group": "Frequency Modulation (FM) Commands",
+      "description": "The waveform of the second signal that FM goes by.",
+      "pattern": "FM:INTernal:FUNCtion",
+      "set": {
+        "wire": "FM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp"]}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["FM:INTernal:FUNCtion"], "k33210a": {"FM:INTernal:FUNCtion": "33210A UG p. 214"}}
+      },
+      "query": {
+        "wire": "FM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FM:INTernal:FUNCtion?"], "k33210a": {"FM:INTernal:FUNCtion?": "33210A UG p. 214"}}
+      }
+    },
+    {
+      "id": "source.fm.frequency",
+      "header": "FM:INTernal:FREQuency",
+      "page": "202",
+      "group": "Frequency Modulation (FM) Commands",
+      "description": "The second signal's frequency in hertz.",
+      "pattern": "FM:INTernal:FREQuency",
+      "set": {
+        "wire": "FM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "frequency", "type": "number", "min": 0.002, "max": 20000, "unit": "Hz"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FM:INTernal:FREQuency"], "k33210a": {"FM:INTernal:FREQuency": "33210A UG p. 215"}}
+      },
+      "query": {
+        "wire": "FM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FM:INTernal:FREQuency?"], "k33210a": {"FM:INTernal:FREQuency?": "33210A UG p. 215"}}
+      }
+    },
+    {
+      "id": "source.fm.deviation",
+      "header": "FM:DEViation",
+      "page": "202",
+      "group": "Frequency Modulation (FM) Commands",
+      "description": "How far FM moves the frequency up and down, in hertz.",
+      "pattern": "FM:DEViation",
+      "set": {
+        "wire": "FM:DEViation",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "deviation", "type": "number", "min": 1e-06, "max": 10050000, "unit": "Hz"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FM:DEViation"], "k33210a": {"FM:DEViation": "33210A UG p. 215"}}
+      },
+      "query": {
+        "wire": "FM:DEViation?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FM:DEViation?"], "k33210a": {"FM:DEViation?": "33210A UG p. 215"}}
+      }
+    },
+    {
+      "refused": "never sent because FM is the only modulation that Beamfind sets. Set it at the generator, with the output off",
+      "commands": [
+        "AM:SOURce",
+        "AM:INTernal:FUNCtion",
+        "AM:INTernal:FREQuency",
+        "AM:DEPTh",
+        "PM:SOURce",
+        "PM:INTernal:FUNCtion",
+        "PM:INTernal:FREQuency",
+        "PM:DEViation",
+        "FSKey:SOURce",
+        "FSKey:FREQuency",
+        "FSKey:INTernal:RATE",
+        "PWM:SOURce",
+        "PWM:INTernal:FUNCtion",
+        "PWM:INTernal:FREQuency",
+        "PWM:DEViation",
+        "PWM:DEViation:DCYCle"
+      ]
+    },
+    {
+      "id": "source.sweep",
+      "header": "SWEep:STATe",
+      "page": "219",
+      "group": "Frequency Sweep Commands",
+      "description": "Turns the sweep on or off. As it comes on, a burst or modulation ends.",
+      "pattern": "SWEep:STATe",
+      "set": {
+        "wire": "SWEep:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["SWEep:STATe"], "k33210a": {"SWEep:STATe": "33210A UG p. 227"}}
+      },
+      "query": {
+        "wire": "SWEep:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["SWEep:STATe?"], "k33210a": {"SWEep:STATe?": "33210A UG p. 227"}}
+      }
+    },
+    {
+      "id": "source.sweep.start",
+      "header": "FREQuency:STARt",
+      "page": "217",
+      "group": "Frequency Sweep Commands",
+      "description": "Where a sweep begins, in hertz.",
+      "pattern": "FREQuency:STARt",
+      "set": {
+        "wire": "FREQuency:STARt",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "start", "type": "number", "min": 1e-06, "max": 20000000, "unit": "Hz"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FREQuency:STARt"], "k33210a": {"FREQuency:STARt": "33210A UG p. 225"}}
+      },
+      "query": {
+        "wire": "FREQuency:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FREQuency:STARt?"], "k33210a": {"FREQuency:STARt?": "33210A UG p. 225"}}
+      }
+    },
+    {
+      "id": "source.sweep.stop",
+      "header": "FREQuency:STOP",
+      "page": "217",
+      "group": "Frequency Sweep Commands",
+      "description": "Where a sweep ends, in hertz. Below its start it goes down.",
+      "pattern": "FREQuency:STOP",
+      "set": {
+        "wire": "FREQuency:STOP",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "stop", "type": "number", "min": 1e-06, "max": 20000000, "unit": "Hz"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["FREQuency:STOP"], "k33210a": {"FREQuency:STOP": "33210A UG p. 225"}}
+      },
+      "query": {
+        "wire": "FREQuency:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["FREQuency:STOP?"], "k33210a": {"FREQuency:STOP?": "33210A UG p. 225"}}
+      }
+    },
+    {
+      "id": "source.sweep.time",
+      "header": "SWEep:TIME",
+      "page": "219",
+      "group": "Frequency Sweep Commands",
+      "description": "How long one sweep takes, in seconds.",
+      "pattern": "SWEep:TIME",
+      "set": {
+        "wire": "SWEep:TIME",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "time", "type": "number", "min": 0.001, "max": 500, "unit": "s"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["SWEep:TIME"], "k33210a": {"SWEep:TIME": "33210A UG p. 227"}}
+      },
+      "query": {
+        "wire": "SWEep:TIME?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["SWEep:TIME?"], "k33210a": {"SWEep:TIME?": "33210A UG p. 227"}}
+      }
+    },
+    {
+      "id": "source.sweep.spacing",
+      "header": "SWEep:SPACing",
+      "page": "219",
+      "group": "Frequency Sweep Commands",
+      "description": "Whether a sweep goes by equal steps or by equal factors: LIN or LOG.",
+      "pattern": "SWEep:SPACing",
+      "set": {
+        "wire": "SWEep:SPACing",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "spacing", "type": "enum", "values": ["LINear", "LOGarithmic"]}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["SWEep:SPACing"], "k33210a": {"SWEep:SPACing": "33210A UG p. 227"}}
+      },
+      "query": {
+        "wire": "SWEep:SPACing?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["SWEep:SPACing?"], "k33210a": {"SWEep:SPACing?": "33210A UG p. 227"}}
+      }
+    },
+    {
+      "refused": "never sent because it's a sweep's start and stop in another form. Use <unit>_configure with sweep_start and sweep_stop",
+      "commands": [
+        "FREQuency:CENTer",
+        "FREQuency:SPAN"
+      ]
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:SOURce",
+      "page": "231",
+      "group": "Triggering Commands",
+      "description": "What starts a sweep or a burst: its timer (IMM), a signal at the rear panel (EXT) or a program (BUS). Both have the same one.",
+      "pattern": "TRIGger:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "source", "type": "enum", "values": ["IMMediate", "BUS"]}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["TRIGger:SOURce"], "k33210a": {"TRIGger:SOURce": "33210A UG p. 239"}}
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["TRIGger:SOURce?"], "k33210a": {"TRIGger:SOURce?": "33210A UG p. 239"}}
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "232",
+      "group": "Triggering Commands",
+      "description": "Starts one sweep or burst, if the source is BUS and the output is on.",
+      "pattern": "*TRG",
+      "set": {
+        "wire": "*TRG",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_trigger",
+        "manual_by_profile": {"k33220a": ["*TRG"], "k33210a": {"*TRG": "33210A UG p. 240"}}
+      }
+    },
+    {
+      "refused": "never sent because it starts one whatever the source is. Use <unit>_trigger",
+      "commands": [
+        "TRIGger"
+      ]
+    },
+    {
+      "id": "source.burst",
+      "header": "BURSt:STATe",
+      "page": "228",
+      "group": "Burst Mode Commands",
+      "description": "Turns the burst on or off. As it comes on, a sweep or modulation ends.",
+      "pattern": "BURSt:STATe",
+      "set": {
+        "wire": "BURSt:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["BURSt:STATe"], "k33210a": {"BURSt:STATe": "33210A UG p. 236"}}
+      },
+      "query": {
+        "wire": "BURSt:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["BURSt:STATe?"], "k33210a": {"BURSt:STATe?": "33210A UG p. 236"}}
+      }
+    },
+    {
+      "id": "source.burst.mode",
+      "header": "BURSt:MODE",
+      "page": "225",
+      "group": "Burst Mode Commands",
+      "description": "Whether a trigger starts a burst (TRIG), or a signal at the rear panel opens a gate (GAT).",
+      "pattern": "BURSt:MODE",
+      "set": {
+        "wire": "BURSt:MODE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "mode", "type": "enum", "values": ["TRIGgered"]}
+        ],
+        "internal": "use <unit>_configure while the output is off",
+        "manual_by_profile": {"k33220a": ["BURSt:MODE"], "k33210a": {"BURSt:MODE": "33210A UG p. 233"}}
+      },
+      "query": {
+        "wire": "BURSt:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["BURSt:MODE?"], "k33210a": {"BURSt:MODE?": "33210A UG p. 233"}}
+      }
+    },
+    {
+      "id": "source.burst.cycles",
+      "header": "BURSt:NCYCles",
+      "page": "226",
+      "group": "Burst Mode Commands",
+      "description": "How many cycles a burst has. Reads 9.9E+37 for one that never ends.",
+      "pattern": "BURSt:NCYCles",
+      "set": {
+        "wire": "BURSt:NCYCles",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "cycles", "type": "int", "min": 1, "max": 50000}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["BURSt:NCYCles"], "k33210a": {"BURSt:NCYCles": "33210A UG p. 234"}}
+      },
+      "query": {
+        "wire": "BURSt:NCYCles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["BURSt:NCYCles?"], "k33210a": {"BURSt:NCYCles?": "33210A UG p. 234"}}
+      }
+    },
+    {
+      "id": "source.burst.period",
+      "header": "BURSt:INTernal:PERiod",
+      "page": "227",
+      "group": "Burst Mode Commands",
+      "description": "From the start of one burst to the next, in seconds, with the source IMM. It gets longer if the cycles don't fit, with an error in the list.",
+      "pattern": "BURSt:INTernal:PERiod",
+      "set": {
+        "wire": "BURSt:INTernal:PERiod",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "period", "type": "number", "min": 1e-06, "max": 500, "places": 10, "unit": "s"}
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"k33220a": ["BURSt:INTernal:PERiod"], "k33210a": {"BURSt:INTernal:PERiod": "33210A UG p. 235"}}
+      },
+      "query": {
+        "wire": "BURSt:INTernal:PERiod?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["BURSt:INTernal:PERiod?"], "k33210a": {"BURSt:INTernal:PERiod?": "33210A UG p. 235"}}
+      }
+    },
+    {
+      "id": "source.burst.phase",
+      "header": "BURSt:PHASe",
+      "page": "227",
+      "group": "Burst Mode Commands",
+      "description": "Where in its cycle a burst starts, and where the signal rests between two.",
+      "pattern": "BURSt:PHASe",
+      "set": {
+        "wire": "BURSt:PHASe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "phase", "type": "number", "min": 0, "max": 0, "unit": "deg"}
+        ],
+        "internal": "Beamfind sends it by itself, as a burst comes on with <unit>_configure",
+        "manual_by_profile": {"k33220a": ["BURSt:PHASe"], "k33210a": {"BURSt:PHASe": "33210A UG p. 235"}}
+      },
+      "query": {
+        "wire": "BURSt:PHASe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"k33220a": ["BURSt:PHASe?"], "k33210a": {"BURSt:PHASe?": "33210A UG p. 235"}}
+      }
+    },
+    {
+      "refused": "never sent because Beamfind sets only a burst's cycles, timer and source. Set it at the generator, with the output off",
+      "commands": [
+        "BURSt:GATE:POLarity",
+        "TRIGger:SLOPe",
+        "UNIT:ANGLe"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use option 001's phase, and a generator without it may not know the command. Set it at the generator, with the output off",
+      "commands": [
+        "PHASe",
+        "PHASe:REFerence",
+        "PHASe:UNLock:ERRor:STATe"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use this generator's stored waveforms. Set it at the generator, with the output off",
+      "commands": [
+        "DATA",
+        "DATA:DAC",
+        "FORMat:BORDer",
+        "DATA:COPY",
+        "FUNCtion:USER",
+        "DATA:CATalog?",
+        "DATA:NVOLatile:CATalog?",
+        "DATA:NVOLatile:FREE?",
+        "DATA:DELete",
+        "DATA:DELete:ALL",
+        "DATA:ATTRibute:AVERage?",
+        "DATA:ATTRibute:CFACtor?",
+        "DATA:ATTRibute:POINts?",
+        "DATA:ATTRibute:PTPeak?"
+      ]
+    },
+    {
+      "refused": "never sent because it replaces every setting at once, and the guide doesn't say what the output does. Use <unit>_configure for the settings you want",
+      "commands": [
+        "*RCL",
+        "*RST"
+      ]
+    },
+    {
+      "refused": "never sent because it changes what's stored in the generator. Use its Store/Recall key",
+      "commands": [
+        "*SAV",
+        "MEMory:STATe:NAME",
+        "MEMory:STATe:DELete",
+        "MEMory:STATe:VALid?",
+        "MEMory:STATe:CATalog?",
+        "MEMory:NSTates?"
+      ]
+    },
+    {
+      "refused": "never sent because it erases all that the generator has stored, its network settings too",
+      "commands": [
+        "SYSTem:SECurity:IMMediate"
+      ]
+    },
+    {
+      "refused": "never sent because it can lock the generator's keys, its Output key too",
+      "commands": [
+        "SYSTem:KLOCk[:STATe]",
+        "SYSTem:KLOCk:EXCLude",
+        "SYSTem:LOCal",
+        "SYSTem:REMote",
+        "SYSTem:RWLock",
+        "SYSTem:COMMunicate:RLSTate"
+      ]
+    },
+    {
+      "refused": "never sent because it can cut the link. Set it under Utility > I/O at the generator",
+      "commands": [
+        "SYSTem:COMMunicate:GPIB:ADDRess",
+        "SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
+        "SYSTem:COMMunicate:LAN:IPADdress",
+        "SYSTem:COMMunicate:LAN:LIPaddress?",
+        "SYSTem:COMMunicate:LAN:MAC?",
+        "SYSTem:COMMunicate:LAN:MEDiasense",
+        "SYSTem:COMMunicate:LAN:NETBios",
+        "SYSTem:COMMunicate:LAN:TELNet:PROMpt",
+        "SYSTem:COMMunicate:LAN:TELNet:WMESsage"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use the generator's screen or its beeper",
+      "commands": [
+        "DISPlay",
+        "DISPlay:TEXT",
+        "DISPlay:TEXT:CLEar",
+        "SYSTem:BEEPer",
+        "SYSTem:BEEPer:STATe"
+      ]
+    },
+    {
+      "refused": "never sent because a self-test may switch what's behind the output. Start it at the generator, with nothing connected",
+      "commands": [
+        "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind has no use for it",
+      "commands": [
+        "*LRN?",
+        "*OPT?",
+        "SYSTem:VERSion?",
+        "*STB?",
+        "*SRE",
+        "*ESE",
+        "*CLS",
+        "*PSC",
+        "STATus:PRESet",
+        "STATus:QUEStionable:CONDition?",
+        "STATus:QUEStionable[:EVENt]?",
+        "STATus:QUEStionable:ENABle"
+      ]
+    },
+    {
+      "refused": "never sent because it can change the generator's calibration",
+      "commands": [
+        "CAL:SECure:STATe",
+        "CAL:SECure:CODE",
+        "CAL:SETup",
+        "CAL:VALue",
+        "CAL?",
+        "CAL:COUNt?",
+        "CAL:STRing"
+      ]
+    }
+  ]
+}

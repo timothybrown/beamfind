@@ -1,0 +1,47 @@
+# What the simulator in src/beamfind/sim/keysight33220a.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: A is the 33220A's User's
+# Guide, 33220-90002, Edition 4, and B the 33210A's, 33210-90001, Edition 4. The channel is the
+# DG1000Z's, so what one is, apart from what's here, is in rigol_dg1000z.txt.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware in four numbers
+with dashes (A p. 250, B p. 258). Guess: the serial number is a real one, though both guides also
+print a 0 for it (A p. 134, B p. 144). Not yet settled on the bench.
+
+Numbers: a sign, one digit, 13 decimals and an exponent, as in the guide's one example (A p.
+178), and 9.9E+37 for High Z and for a burst without an end (A pp. 189 and 226). A switch reads 1
+or 0. Guess: every number has that form. Not yet settled on the bench.
+
+Output: OUTPut alone switches it, and it's off after a power cycle (A pp. 15 and 188). Guess: an
+OFF acts in its turn, behind a new waveform that's still coming, and during a sweep or a burst.
+Not yet settled on the bench.
+
+What it cuts: a value past a limit goes to that limit, with -222 in the error list (A p. 297). Not
+yet settled on the bench.
+
+What it adjusts: another setting that no longer fits gives way, with -221 (A pp. 288 to 297): the
+frequency for a new waveform or a burst, a pulse's edges and then its width, a square's duty cycle,
+a burst's period, FM's deviation, and the offset for an amplitude or the amplitude for an offset
+(A pp. 182 and 184). Guess: a sweep's marker is pushed also while it's switched off, which is the
+harder way. Not yet settled on the bench.
+
+Levels: a new high level leaves the low one, and one that crosses the other moves it by 1 mV (A p.
+185). Guess: a program's levels aren't rounded to four digits. Not yet settled on the bench.
+
+DC: its level is the offset that the other waveforms have too (A p. 294). Not yet settled on the
+bench.
+
+Modes: one that comes on ends the others, and a waveform that can't have it ends it (A pp. 179 and
+290). A 33210A has fewer (B p. 191), and knows no question about PM or FSK. Not yet settled on the
+bench.
+
+Triggers: a sweep and a burst have the same source, and *TRG starts one only with BUS (A p. 232). A
+burst without an end can't have the source IMM (A p. 288). Not yet settled on the bench.
+
+Pulse: its width has steps of 10 ns (A p. 346). Guess: it rounds to the nearest, and what it reads
+back shows that. What it keeps as its frequency changes is the width from the start, or the duty cycle (A p.
+193). Guess: older firmware doesn't know the question, answers nothing and has -113 in its list. Not
+yet settled on the bench.
+
+Power cycles: bit 7 of the event register stands until it's read (A p. 268), and the error list says
+nothing (A p. 249). Not yet settled on the bench.

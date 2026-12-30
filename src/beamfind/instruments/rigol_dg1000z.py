@@ -26,12 +26,11 @@ from typing import Any, ClassVar, Final
 
 from beamfind.config import UnitConfig
 from beamfind.generator.levels import Load, Setting, Settings, at_load, load_text
-from beamfind.instruments._scpi_generator import ScpiGenerator
+from beamfind.instruments._scpi_generator import SETTINGS, WORDS, ScpiGenerator
 from beamfind.instruments._two_channels import (
     ENDS,
     MODES,
     MOVES,
-    PARTS,
     SWING,
     TwoChannelGenerator,
     TwoChannelRow,
@@ -81,42 +80,18 @@ _HAS: Final = {
     for shape in ("sine", "square", "ramp", "pulse")
 } | {"dc": {"offset"}}
 _TAKES: Final = with_modes(_HAS, MODES)  # PG pp. 2-84, 2-131 and 2-167
-# Each setting's catalog entry, and its argument's name there.
-_SETTINGS: Final = {
-    "shape": ("source.function", "shape"),
-    "polarity": ("output.polarity", "polarity"),
-    "ramp_symmetry": ("source.ramp.symmetry", "symmetry"),
-    "pulse_width": ("source.pulse.width", "width"),
-    "pulse_duty": ("source.pulse.duty", "duty"),
+_SETTINGS: Final = SETTINGS | {
     "pulse_leading": ("source.pulse.rise", "rise"),
     "pulse_trailing": ("source.pulse.fall", "fall"),
-    **{name: (f"source.{name}", name) for name in _ALWAYS},
-    "sweep": ("source.sweep", "state"),
+    "phase": ("source.phase", "phase"),
     "sweep_mode": ("source.sweep.source", "source"),
-    **{
-        f"sweep_{x}": (f"source.sweep.{x}", x)
-        for x in ("start", "stop", "time", "spacing")
-    },
-    "burst": ("source.burst", "state"),
-    "burst_mode": ("source.burst.mode", "mode"),
-    "burst_cycles": ("source.burst.cycles", "cycles"),
     "burst_idle": ("source.burst.idle", "idle"),
     "trigger_source": ("source.burst.source", "source"),
-    "trigger_timer": ("source.burst.period", "period"),
-    **{name: (name.replace("fm_", "source.fm."), name[3:]) for name in PARTS["fm"]},
 }
-_WORDS: Final = {
-    "shape": {"sine": "SINUSOID", "square": "SQUARE", "ramp": "RAMP"}
-    | {"pulse": "PULSE", "dc": "DC"},
-    "polarity": {"normal": "NORMAL", "inverted": "INVERTED"},
-    "sweep_spacing": {"linear": "LINEAR", "logarithmic": "LOGARITHMIC"},
+_WORDS: Final = WORDS | {
     "sweep_mode": {"auto": "INTERNAL", "manual": "MANUAL"},
-    "burst_mode": {"triggered": "TRIGGERED"},
     "burst_idle": {"low": "BOTTOM", "center": "CENTER", "high": "TOP"},
     "trigger_source": {"timer": "INTERNAL", "manual": "MANUAL"},
-    "fm_source": {"internal": "INTERNAL"},
-    "fm_shape": {"sine": "SINUSOID", "square": "SQUARE", "triangle": "TRIANGLE"}
-    | {"ramp": "RAMP", "negative_ramp": "NRAMP"},
 }
 _SPACINGS: Final = {"LIN": "linear", "LOG": "logarithmic", "STE": "step"}
 _SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
@@ -276,6 +251,7 @@ class RigolDG1000Z(ScpiGenerator):
     switch = _SWITCH
     sources = _SOURCES
     spacings = _SPACINGS
+    fm_shapes = _FM_SHAPES
     as_new = _AS_NEW
     # An owner's gave no answer for 0.35 s after a new waveform, and nobody knows it for a mode.
     # untested: dg1000z-new-waveform
@@ -449,17 +425,7 @@ class RigolDG1000Z(ScpiGenerator):
         kind = found and found[0].lower()
         if kind != "fm":
             return {"modulation": kind or True, "fm": False}
-        source = self._word(ctx, "source.fm.source", _SOURCES, channel)
-        settings: Settings = {"modulation": kind, "modulation_source": source}
-        up = None
-        if source == "internal":
-            up = self._number(ctx, "source.fm.deviation", channel)
-        if up is None:
-            return settings | {"fm": None}
-        settings |= {"fm": True, "fm_source": source, "fm_deviation": up}
-        settings["fm_frequency"] = self._number(ctx, "source.fm.frequency", channel)
-        settings["fm_shape"] = self._word(ctx, "source.fm.shape", _FM_SHAPES, channel)
-        return settings
+        return self._fm(ctx, channel)
 
     def _burst(self, ctx: SequenceContext, channel: str) -> Settings:
         """As ``_sweep``. Its timer, its delay and where it waits can be None by themselves."""

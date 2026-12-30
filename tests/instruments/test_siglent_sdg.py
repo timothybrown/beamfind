@@ -11,6 +11,7 @@ import pytest
 from sdg_log import SDGLog
 
 from beamfind import daemon
+from beamfind.sim.keysight33220a import SimKeysight33220A
 from beamfind.sim.rigol_dg800 import SimRigolDG800
 from beamfind.sim.rigol_dg1000z import SimRigolDG1000Z
 from beamfind.sim.siglent_sdg import AM, BURST, FM, MODELS, SWEEP, SimSiglentSDG
@@ -590,6 +591,7 @@ FAMILIES = [
     ("rigol_dg1000z", SimRigolDG1000Z, "DG1032Z", "1ab1", "0642"),
     ("rigol_dg800", SimRigolDG800, "DG822", "1ab1", "0643"),
     ("rigol_dg800", SimRigolDG800, "DG992", "1ab1", "0642"),  # as Rigol's guide has it
+    ("keysight33220a", SimKeysight33220A, "33210A", "0957", "1507"),
 ]
 
 
@@ -610,22 +612,23 @@ async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
         else:
             reachable(monkeypatch, behind, app)
             rows = edited(await client.call_tool("bench_scan"))["supported"]
-            [way] = [
+            way = next(  # one behind an adapter comes after it
                 row
                 for row in rows
                 if row["driver"] == driver and row["connects_by"] == "network"
-            ]
+            )
             call = {"address": ADDRESS, "driver": driver}
             call |= {name: way[name] for name in ("sends", "note")}
             asked = edited(await client.call_tool("bench_identify_network", call))
         assert asked["outcome"] == "identified" and model in asked["model"], asked
         assert "nobody has confirmed" in str(asked["notes"])
         assert asked["serial"] == asked["add"]["instrument_serial"]
-        assert asked["channels"] == ["CH1", "CH2"]
+        both = ("CH1", "CH2")[: 1 + (driver != "keysight33220a")]
+        assert asked["channels"] == [*both]
         range_ = {"high": 1, "low": -1, "load": "high_z"}
         entry = asked["add"] | {"wiring_date": "2026-12-27"}
-        entry |= {"limits": {"CH1": range_, "CH2": range_}}
-        entry |= {"wiring": dict.fromkeys(("CH1", "CH2"), "nothing")}
+        entry |= {"limits": dict.fromkeys(both, range_)}
+        entry |= {"wiring": dict.fromkeys(both, "nothing")}
         read = {"proposed": {name: entry[name] for name in ("driver", "limits")}}
         shown = edited(await client.call_tool("bench_file_read", read))["shown"]
         refused = await edit(client, "gen", after=entry, shown=shown)
