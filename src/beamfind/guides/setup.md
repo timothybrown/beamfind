@@ -183,7 +183,9 @@ PGH03109-1110.
     Track Set > On/Off has to say Disable (UG pp. 2-11 and 2-12).
 - Give `volts` and `amps` for each output it has: CH1, CH2 and CH3 on a DP832, CH1 and
   CH2 on a DP821 or DP822. There are no combined outputs. `"none"` allows the output's
-  rating. For a board, suggest a little over its voltage and the current it draws. For an
+  rating. For a board, suggest a little over its voltage and the current it draws. Never go
+  above the rating: 30 V, 3 A on CH1 and CH2 and 5 V, 3 A on CH3 of a DP832, 60 V, 1 A on CH1
+  and 8 V, 10 A on CH2 of a DP821, and 20 V, 5 A on CH1 and 5 V, 16 A on CH2 of a DP822. For an
   unused output suggest 0 V and 0.1 A, with neither of the shutoffs below. Limits don't
   bind the panel.
 - **Ask whether the supply itself should also shut an output off at its limits,** with
@@ -519,21 +521,23 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34460A, 34461A, 34465A or 34470A, a Siglent SDM3045X, SDM3055,
-SDM3065X, SDM4055A or SDM4065A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN module, a
-Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, a Siglent SDG2000X or
-SDG1000X, a Rigol DG1000Z, a DG800 or DG900 with a USB network adapter, or a Rigol DP800,
-for which you propose USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user which one they want, since only
-one can be in the bench file. For the network, ask for the instrument's own IPv4 address,
-from its network menu (an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's:
-Utility, page 2, Interface. There LAN State has to be On, and LAN Setup has the address
-and DHCP, which is off from the factory. A Siglent SDM's: Utility, I/O Config, LAN
-Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN. A DG800's: Utility, Interface,
-LAN). It should be a fixed one. Tell
-them that everybody on that network can operate it too, and turn an output on, without a
-password and without Beamfind's prompts. Then call `bench_identify_network` without
-`link`, with `sends` and `note` from the driver's row in `supported` that connects by
-network. If nothing comes, follow `reason`. Each call needs another approval.
+An instrument can be on one if its driver has a row in `supported` whose `connects_by` is
+network and whose `sends` doesn't name an adapter. One that does is for a GPIB adapter, which
+is the next section. A Tektronix MSO/DPO2000 or 2000B needs a DPO2CONN module for that, an
+AFG2021 option GL, and a Rigol DG800 or DG900 a USB network adapter. For a Rigol DP800 you
+propose USB first (its section says why). **A Rigol DS1000Z's or DS1000Z-E's USB cable has to
+be out first, and stay out:** with it in, an owner's scope didn't answer on its network port.
+Most of these instruments have USB too, and the AFGs GPIB: see "Behind a network adapter".
+Ask the user which one they want, since only one can be in the bench file. For the network,
+ask for the instrument's own IPv4 address, from its network menu (an AFG's: Utility, I/O
+Interface, Ethernet. A Siglent SDG's: Utility, page 2, Interface. There LAN State has to be
+On, and LAN Setup has the address and DHCP, which is off from the factory. A Siglent SDM's:
+Utility, I/O Config, LAN Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN. A DG800's:
+Utility, Interface, LAN). It should be a fixed one. Tell them that everybody on that network
+can operate it too, and turn an output on, without a password and without Beamfind's prompts.
+Then call `bench_identify_network` without `link`, with `sends` and `note` from the driver's
+row in `supported` that connects by network. If nothing comes, follow `reason`. Each call
+needs another approval.
 
 ## Behind a network adapter
 
