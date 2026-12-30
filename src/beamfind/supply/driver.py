@@ -242,15 +242,33 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return None
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
-        """Only an identified supply's ratings are known."""
+        """Only an identified supply's ratings are known. So what doesn't fit them may be in
+        force already, where the rating holds. A new value must fit."""
         if problem := self._no_level_problem(channel, policy):
             return problem
         if self.row is None:
             return None
         if channel not in self.row.channels:
             return f"{channel}: a {self.row.idn_model} has no {channel}"
-        found = [above_rating(channel, policy, self.rated(channel))]
-        found += [self._cap_problem(channel, quantity, policy) for quantity in SHUTOFFS]
+        return self._misfit(channel, policy, self.policy(channel))
+
+    def limits_misfit(self, row: SupplyModelRow) -> str | None:
+        self.row = row
+        found = (self._misfit(o, self.policy(o), {}) for o in self.unit.limits)
+        return next(filter(None, found), None)
+
+    def _misfit(
+        self, output: str, policy: ChannelPolicy, before: Mapping[str, Any]
+    ) -> str | None:
+        """What doesn't fit the model, but for what ``before`` has as well."""
+        new = {name for name, value in policy.items() if before.get(name) != value}
+        asked = {**policy, **{q: NONE for q in SHUTOFFS if q not in new}}
+        found = [above_rating(output, asked, self.rated(output))]
+        found += [
+            self._cap_problem(output, quantity, policy)
+            for quantity in SHUTOFFS
+            if new & {quantity, f"supply_{quantity}_cap"}
+        ]
         return next(filter(None, found), None)
 
     def _no_level_problem(self, output: str, table: Mapping[str, Any]) -> str | None:

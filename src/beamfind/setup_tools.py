@@ -2772,9 +2772,12 @@ def _ask_about_manual(driver: type[Driver]) -> str:
 
 
 def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
-    """Refuse a new entry that leaves out ``unconfirmed = true`` where its instrument
-    needs it, or gives it where it doesn't: there it would answer a question that hasn't
-    been asked yet, such as the next firmware's. Returns notes for the result."""
+    """Refuse a new entry whose limits don't fit its model, that leaves out ``unconfirmed
+    = true`` where its instrument needs it, or gives it where it doesn't: there it would
+    answer a question that hasn't been asked yet, such as the next firmware's. Returns notes
+    for the result."""
+    if problem := driver.limits_misfit(identity.row):
+        raise ToolError(f"{UNCHANGED} {problem}.", next_step="give limits that fit it")
     given = driver.unit.unconfirmed
     if identity.unconfirmed and not given:
         raise ToolError(

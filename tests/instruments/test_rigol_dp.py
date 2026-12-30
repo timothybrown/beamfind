@@ -7,6 +7,7 @@ import pytest
 
 from beamfind.instruments.base import ToolError, live_in
 from beamfind.instruments.rigol_dp800 import RigolDP800, fitted_options
+from beamfind.setup_tools import _check_accepted
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
 from tests.supply.conformance import (
@@ -335,6 +336,45 @@ async def test_conformance(check, tmp_path, monkeypatch):
     await run_conformance(
         ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check
     )
+
+
+@pytest.mark.parametrize(
+    "ch3,said,worse",
+    [
+        ("volts = 5.5, amps = 0.5", "above CH3's rating", {"volts": 5.2}),
+        # An unused output that still asks for the supply's own shutoffs.
+        (f"volts = 0, amps = 0.1, {CAPS}", "too low", {"amps": 0}),
+    ],
+)
+async def test_a_limit_that_never_fitted_stops_no_other_change(
+    tmp_path, monkeypatch, ch3, said, worse
+):
+    """It can be in the file from before the supply was known. A new one is refused, by
+    setup too."""
+    limits = {"CH1": "volts = 6, amps = 1", "CH2": "volts = 6, amps = 1", "CH3": ch3}
+    adapter = replace(ADAPTER, bench=with_limits(BENCH, limits))
+    async with supply_rig(adapter, tmp_path, monkeypatch) as r:
+        await r.call("psu_status")
+        path = r.app.bench_file.path
+        with pytest.raises(ToolError, match=said):
+            _check_accepted(RigolDP800(r.driver.unit), r.state.identity)
+
+        async def change(tool, taken=True, **arguments):
+            before = path.read_bytes()
+            found = await r.call(tool, **arguments)
+            assert found.error is not taken, found.text
+            assert taken or (said in found.text and path.read_bytes() == before)
+            assert r.app.frozen_reason is None
+            return found
+
+        await change("psu_limits_lower", limits={"CH1": {"volts": 5}})
+        await change("psu_limits_lower", limits={"CH3": {"amps": 0.05}})
+        await change("psu_limits_lower", False, limits={"CH3": worse})
+        now = {ch: dict(r.driver.policy(ch)) for ch in limits}
+        up = now | {"CH1": now["CH1"] | {"volts": 7}}
+        shown = (await change("psu_status", after=up)).data["change"]
+        given = {"before": now, "after": up, "change": shown}
+        await change("psu_limits_raise", **given)
 
 
 async def test_an_off_that_only_the_partner_takes_is_told_apart(tmp_path, monkeypatch):

@@ -1690,6 +1690,12 @@ class Driver:
         base finds none."""
         return None
 
+    def limits_misfit(self, row: ModelRow) -> str | None:
+        """Why a new entry's limits don't fit this model, for a driver that knows its
+        ratings only once the instrument has said who it is, or None. For setup, on a
+        driver of its own. A connection takes such limits, and the rating holds."""
+        return None
+
     @classmethod
     def untested(cls, identity: Identity) -> str | None:
         """The untested notice for an accepted identity (``untested_notice``, from
