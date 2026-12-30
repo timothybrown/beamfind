@@ -220,7 +220,11 @@ async def test_what_can_move_an_output_blocks_a_setting_and_an_on_and_no_stop(
         press()
         found = await change()
         assert found.error and says in found.text and quiet(), found.text
+        notes = str((await r.call("psu_status")).data["notes"])
+        told = says == "Series or parallel mode is on"
+        assert notes.count(f"in {mode} mode: CH1 drives both") == told
         let_go()
+        assert "drives both" not in str((await r.call("psu_status")).data["notes"])
         # Or behind the first of two settings: the one that goes up stays where it is.
         r.behind, r.act = ["CH1:CURRent 0.4"], press
         found = await change(amps=0.4)

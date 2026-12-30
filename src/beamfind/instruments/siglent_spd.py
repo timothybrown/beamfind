@@ -391,6 +391,14 @@ class SiglentSPD(SeparateSwitchSupply):
                 " itself, whatever Beamfind set. Switch that timer off at the panel, or call"
                 f" {self.unit.name}_output_off."
             )
+        adds = {_SERIES: ("series", "volts"), _PARALLEL: ("parallel", "amps")}
+        if self.row.modes and (found := adds.get((self._word or 0) & _MODE)):
+            ctx.note(
+                f"The supply is in {found[0]} mode: CH1 drives both outputs, and their"
+                f" {found[1]} add up. Beamfind only turns them off until somebody ends that"
+                " at the panel.",
+                once=True,
+            )
         mode = "CC" if said.after & bits.limit else "CV"
         return Measured(said.volts, said.amps, None, mode if on else None)
 
