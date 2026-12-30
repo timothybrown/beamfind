@@ -1,8 +1,11 @@
 """Rigol's DS1000Z oscilloscopes: the DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus. The
-DS1074Z-S Plus and DS1104Z-S Plus have a generator too, and a driver of their own.
+DS1074Z-S Plus and DS1104Z-S Plus have a generator too, and a driver of their own. And the
+DS1000Z-E ones, the DS1202Z-E and DS1102Z-E, with two channels and an external trigger input.
 
 Nobody on the project owns one. Every command is from Rigol's DS1000Z Programming Guide
-of May 2019, PGA19110-1110 (DS1000Z PG)."""
+of May 2019, PGA19110-1110 (DS1000Z PG). The DS1000Z-E has a guide of its own, of April
+2020, PGA27101-1110 (DS1000Z-E PG). What Beamfind sends has the same parameters and replies
+there, but for the channels, EXT and the fastest time per division."""
 
 import math
 import re
@@ -39,25 +42,37 @@ ABSENT_NEXT_STEP = (
 )
 TRIGGER_OUT = (
     "The Trigger Out connector on the rear. Beamfind doesn't switch it. It can pulse if a"
-    " pass/fail test was left running at the panel (DS1000Z PG p. 2-114)."
+    " pass/fail test was left running at the panel (DS1000Z PG p. 2-114, DS1000Z-E PG"
+    " p. 2-94)."
 )
 
 
-def _row(model: str, megahertz: int) -> ScopeModelRow:
+def _row(
+    model: str,
+    megahertz: int,
+    channels: int = 4,
+    fastest_s: float = 5e-9,  # p. 2-162
+    profile: str = "ds1000z",
+) -> ScopeModelRow:
     return ScopeModelRow(
         idn_maker="RIGOL TECHNOLOGIES",
         idn_model=model,
-        pid="04ce",  # p. 1-4
+        pid="04ce",  # p. 1-4 of both guides
         name_seen=False,
         bench_checked=frozenset(),
         from_manual=True,
-        profile="ds1000z",
-        analog_channels=4,
+        profile=profile,
+        analog_channels=channels,
         bandwidth_hz=megahertz * 1e6,
         # With one channel on, p. 2-5. Two take half of each, and more a quarter.
         record_lengths=(12_000, 120_000, 1_200_000, 12_000_000, 24_000_000),
-        seconds_per_div=(5e-9, 50.0),  # p. 2-162
+        seconds_per_div=(fastest_s, 50.0),
     )
+
+
+def _e_row(model: str, megahertz: int) -> ScopeModelRow:
+    """DS1000Z-E PG pp. II and 2-121."""
+    return _row(model, megahertz, 2, 2e-9, "ds1000ze")
 
 
 # P. II, and p. 1-4 for the DS1104Z.
@@ -66,6 +81,8 @@ _ROWS = (
     _row("DS1104Z", 100),
     _row("DS1074Z Plus", 70),
     _row("DS1104Z Plus", 100),
+    _e_row("DS1202Z-E", 200),
+    _e_row("DS1102Z-E", 100),
 )
 _S_ROWS = (_row("DS1074Z-S Plus", 70), _row("DS1104Z-S Plus", 100))
 
@@ -110,7 +127,7 @@ class RigolDS1000Z(RigolScope):
     identity_sequence = IdentitySequence()
     probe_ratios = PROBES
     codes_per_div = levels = 25  # p. 2-228
-    sources = SOURCES | {"AC": "line"}
+    sources = SOURCES | {"AC": "line", "EXT": "external"}  # DS1000Z-E PG p. 2-126
     line_source = "AC"
     trigger_types = ("NEDG", "VID", "TIM", "SHOL", "RS232", "IIC", "SPI")  # p. 2-163
     acquisitions = MappingProxyType(
@@ -171,6 +188,15 @@ class RigolDS1000Z(RigolScope):
                 " this driver knows no digital channels"
             )
         return said
+
+    def read_errors(self, ctx: SequenceContext) -> list[str]:
+        """An owner's DS1202Z-E gave this question no answer once it had ignored a setting,
+        and a lost answer costs the connection. What was set is read back anyway."""
+        # untested: ds1000z-e-errors
+        assert ctx.unit.identity is not None
+        if ctx.unit.identity.row.profile == "ds1000ze":
+            return []
+        return super().read_errors(ctx)
 
     def outputs_inventory(self) -> list[str]:
         return [TRIGGER_OUT]

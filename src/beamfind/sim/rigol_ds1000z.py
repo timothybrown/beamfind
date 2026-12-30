@@ -1,7 +1,8 @@
 """Rigol DS1000Z oscilloscopes over USBTMC, simulated from Rigol's guide alone.
 
 No DS1000Z has been on the bench. Each behaviour here is either what Rigol's
-MSO1000Z/DS1000Z Programming Guide (May 2019, PGA19110-1110) says or a guess.
+MSO1000Z/DS1000Z Programming Guide (May 2019, PGA19110-1110) says or a guess. That of the
+DS1000Z-E is its DS1000Z-E Programming Guide (April 2020, PGA27101-1110).
 ``SIM_ASSUMPTIONS`` is the list of them, each with its page, in
 ``tests/sim/assumptions/rigol_ds1000z.txt``. Where a guess decides what a driver may
 believe, both answers can be played: ``Answers`` has one field for each question.
@@ -10,7 +11,8 @@ What it shares with the other scopes that don't count their recordings, and what
 can see of a recording, is in ``_scope_records.py``.
 
 ``SimRigolDS1000Z`` is a DS1054Z, DS1074Z or DS1104Z, the last two also as a Plus or an S
-Plus, whose generator is in ``_rigol_generator.py``. The MSOs answer ``*IDN?`` and nothing else.
+Plus, whose generator is in ``_rigol_generator.py``, or a DS1202Z-E or DS1102Z-E. The MSOs
+answer ``*IDN?`` and nothing else.
 """
 
 import hashlib
@@ -48,6 +50,8 @@ MODELS = {
     "DS1104Z Plus": True,
     "DS1074Z-S Plus": True,
     "DS1104Z-S Plus": True,
+    "DS1202Z-E": True,
+    "DS1102Z-E": True,
     "MSO1074Z": False,
     "MSO1104Z": False,
     "MSO1074Z-S": False,
@@ -303,7 +307,7 @@ _COMMANDS = tuple(
                 (":ACQuire:AVERages", "averages", {str(2**n): 2**n for n in range(1, 11)}),
                 (":TRIGger:SWEep", "sweep", words("AUTO NORMal SINGle")),
                 (":TRIGger:MODE", "trigger_type", words(_TYPES + " RS232 IIC SPI")),
-                (":TRIGger:EDGe:SOURce", "source", _SOURCES | {"AC": "AC"}),
+                (":TRIGger:EDGe:SOURce", "source", _SOURCES | {"AC": "AC", "EXT": "EXT"}),
                 (":TRIGger:EDGe:SLOPe", "slope", words("POSitive NEGative RFALl")),
                 (":TRIGger:EDGe:LEVel", "level", None),
                 (":TRIGger:COUPling", "trigger_coupling", words("AC DC LFReject HFReject")),
@@ -350,6 +354,8 @@ class SimRigolDS1000Z(GeneratorInside, RecordingScope):
         answers: Answers | None = None,
     ) -> None:
         answers = answers or Answers()
+        self.two = model.endswith("-E")
+        self.channels = CHANNELS[:2] if self.two else CHANNELS
         super().__init__(model, serial, firmware, clock, answers, MODELS[model])
 
     def _power_up(self) -> None:
@@ -475,12 +481,13 @@ class SimRigolDS1000Z(GeneratorInside, RecordingScope):
         elif name == "probe" and value not in PROBES:
             raise _Refused(-224)
         elif name == "time_scale":
-            value = nearest_step(within(value, 5e-9, 50), 5e-9, 50)
+            fastest = 2e-9 if self.two else 5e-9
+            value = nearest_step(within(value, fastest, 50), fastest, 50)
         elif name == "time_offset":
             stopped = -now.length_s, 1 + now.length_s / 2
             within(value, *(now.time_offsets if run else stopped))
         elif name == "level":
-            if now.source == "AC":
+            if now.source not in now.inputs:
                 raise _Refused(-221)
             within(value, *self._levels(now))
         elif name == "holdoff":
@@ -523,12 +530,12 @@ class SimRigolDS1000Z(GeneratorInside, RecordingScope):
         self._none(args)
         self.errors.clear()
 
-    def _q_error(self, args: list[str]) -> str:
+    def _q_error(self, args: list[str]) -> str | None:
         self._none(args)
         if not self.errors:
             return '0,"No error"'
         code = self.errors.pop()
-        return f'{code},"{ERRORS[code]}"'
+        return None if self.two else f'{code},"{ERRORS[code]}"'
 
     def _s_locked(self, args: list[str]) -> None:
         self.locked = self._one(args, _BOOL)

@@ -1,6 +1,6 @@
 # Rigol DS1000Z (`rigol_ds1000z`)
 
-[How to use this list](README.md). "The sheet" is [scope-ds1000z.md](../scope-ds1000z.md). PG is Rigol's *MSO1000Z/DS1000Z Programming Guide*, PGA19110-1110. Much of the code is in the class that the DHO800 and the SDS800X HD use too.
+[How to use this list](README.md). "The sheet" is [scope-ds1000z.md](../scope-ds1000z.md). PG is Rigol's *MSO1000Z/DS1000Z Programming Guide*, PGA19110-1110. The DS1202Z-E and DS1102Z-E are from the *DS1000Z-E Programming Guide*, PGA27101-1110. Much of the code is in the class that the DHO800 and the SDS800X HD use too.
 
 ## ds1000z-new-recording
 
@@ -50,6 +50,13 @@
 - **What isn't known:** Whether only the texts are wrong. That's a DS1202Z-E's owner's report, with firmware 00.06.04.
 - **What settles it:** The sheet, step 3: a whole picture.
 - **If it turns out fine:** Nothing to take out: without wrong texts it does nothing. If the image's own parts are wrong too, take the picture as a BMP24, which that owner found to be right.
+
+## ds1000z-e-errors
+
+- **What we do:** On a DS1202Z-E or DS1102Z-E Beamfind never asks for the scope's list of errors. A setting that the scope refused shows only in what it reads back.
+- **What isn't known:** Whether the question really gets no answer after a setting that the scope ignored. One owner's DS1202Z-E did that, with firmware 00.06.04. The next question worked again.
+- **What settles it:** No step yet, since Beamfind can't send it there. It takes a program of its own: a record length that the scope doesn't have, then `:SYSTem:ERRor?`.
+- **If it turns out fine:** Take `read_errors` out of `rigol_ds1000z.py`, and the sentence off the page. The catalog needs that question's page for these two then (DS1000Z-E PG p. 2-116).
 
 ## ds1000z-network
 

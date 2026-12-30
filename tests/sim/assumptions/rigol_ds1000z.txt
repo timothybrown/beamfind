@@ -47,6 +47,12 @@ Unread replies: guess: a command that arrives before the last reply was read sti
 and the old reply stays in front, so the next read gets it in place of its own. Not yet
 settled on the bench.
 
+DS1202Z-E and DS1102Z-E: two channels, 2 ns a division as the fastest, and EXT as a trigger
+source (DS1000Z-E PG pp. II, 2-121 and 2-126). An owner's gave no answer to the question for
+an error that a setting had left, and worked again after it. Guess: any error is like that,
+and EXT has the mains' signal here. All else is as on the DS1000Z. Not yet settled on the
+bench.
+
 Long answers over USB: by owners' reports a DS1202Z-E and a DS1054Z send packets of 64 bytes
 where the standard has 512. With 12 bytes of header in the first one, Linux's own driver
 gave the DS1202Z-E's owner 52 bytes of an answer and lost the rest (cut_after). Guess: that

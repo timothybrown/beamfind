@@ -3,7 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "guide": "DS1000Z PG",
-  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read the screen's points <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and none has been tried on a real scope.",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read the screen's points <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guides, and none has been tried on a real scope.",
   "entries": [
     {
       "id": "common.idn",
@@ -18,7 +18,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": ["*IDN?"]}
+        "manual_by_profile": {"ds1000z": ["*IDN?"], "ds1000ze": {"*IDN?": "DS1000Z-E PG p. 2-70"}}
       }
     },
     {
@@ -50,7 +50,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
         "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
-        "manual_by_profile": {"ds1000z": [":SYSTem:LOCKed"]}
+        "manual_by_profile": {"ds1000z": [":SYSTem:LOCKed"], "ds1000ze": {":SYSTem:LOCKed": "DS1000Z-E PG p. 2-117"}}
       },
       "query": {
         "wire": ":SYSTem:LOCKed?",
@@ -58,7 +58,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":SYSTem:LOCKed?"]}
+        "manual_by_profile": {"ds1000z": [":SYSTem:LOCKed?"], "ds1000ze": {":SYSTem:LOCKed?": "DS1000Z-E PG p. 2-117"}}
       }
     },
     {
@@ -72,7 +72,7 @@
         "wire": ":RUN",
         "effect": "CONFIGURE",
         "internal": "use <unit>_configure to let the scope run",
-        "manual_by_profile": {"ds1000z": [":RUN"]}
+        "manual_by_profile": {"ds1000z": [":RUN"], "ds1000ze": {":RUN": "DS1000Z-E PG p. 2-2"}}
       }
     },
     {
@@ -86,7 +86,7 @@
         "wire": ":STOP",
         "effect": "CONFIGURE",
         "internal": "use <unit>_configure to stop the scope",
-        "manual_by_profile": {"ds1000z": [":STOP"]}
+        "manual_by_profile": {"ds1000z": [":STOP"], "ds1000ze": {":STOP": "DS1000Z-E PG p. 2-2"}}
       }
     },
     {
@@ -100,7 +100,7 @@
         "wire": ":SINGle",
         "effect": "CONFIGURE",
         "internal": "use <unit>_capture or <unit>_arm. A Single on its own could replace a record that somebody is reading",
-        "manual_by_profile": {"ds1000z": [":SINGle"]}
+        "manual_by_profile": {"ds1000z": [":SINGle"], "ds1000ze": {":SINGle": "DS1000Z-E PG p. 2-3"}}
       }
     },
     {
@@ -114,7 +114,7 @@
         "wire": ":TFORce",
         "effect": "CONFIGURE",
         "internal": "to force a trigger, use <unit>_capture with if_no_trigger",
-        "manual_by_profile": {"ds1000z": [":TFORce"]}
+        "manual_by_profile": {"ds1000z": [":TFORce"], "ds1000ze": {":TFORce": "DS1000Z-E PG p. 2-3"}}
       }
     },
     {
@@ -128,7 +128,7 @@
         "wire": ":CLEar",
         "effect": "CONFIGURE",
         "internal": "it wipes what somebody may be looking at",
-        "manual_by_profile": {"ds1000z": [":CLEar"]}
+        "manual_by_profile": {"ds1000z": [":CLEar"], "ds1000ze": {":CLEar": "DS1000Z-E PG p. 2-2"}}
       }
     },
     {
@@ -150,7 +150,7 @@
         "max_bytes": 2000000,
         "deadline_s": 30.0,
         "internal": "use <unit>_screenshot",
-        "manual_by_profile": {"ds1000z": [":DISPlay:DATA? ON,OFF,PNG"]}
+        "manual_by_profile": {"ds1000z": [":DISPlay:DATA? ON,OFF,PNG"], "ds1000ze": {":DISPlay:DATA? ON,OFF,PNG": "DS1000Z-E PG p. 2-54"}}
       }
     },
     {
@@ -158,7 +158,7 @@
       "header": ":ACQuire:MDEPth",
       "page": "2-5",
       "group": ":ACQuire Commands",
-      "description": "How many points a record has, or AUTO. The lengths depend on how many channels are on: 12000 to 24000000 points with one, half of each with two, a quarter with three or four.",
+      "description": "How many points a record has, or AUTO. The lengths depend on how many channels are on: 12000 to 24000000 points with one, half of each with two, a quarter with three or four. A DS1000Z-E has only the first two kinds.",
       "pattern": "ACQuire:MDEPth",
       "set": {
         "wire": ":ACQuire:MDEPth",
@@ -174,7 +174,7 @@
           }
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":ACQuire:MDEPth"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:MDEPth"], "ds1000ze": {":ACQuire:MDEPth": "DS1000Z-E PG p. 2-5"}}
       },
       "query": {
         "wire": ":ACQuire:MDEPth?",
@@ -182,7 +182,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":ACQuire:MDEPth?"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:MDEPth?"], "ds1000ze": {":ACQuire:MDEPth?": "DS1000Z-E PG p. 2-5"}}
       }
     },
     {
@@ -197,7 +197,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "type", "type": "enum", "values": ["NORMal", "PEAK", "HRESolution"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":ACQuire:TYPE"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:TYPE"], "ds1000ze": {":ACQuire:TYPE": "DS1000Z-E PG p. 2-5"}}
       },
       "query": {
         "wire": ":ACQuire:TYPE?",
@@ -205,7 +205,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":ACQuire:TYPE?"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:TYPE?"], "ds1000ze": {":ACQuire:TYPE?": "DS1000Z-E PG p. 2-5"}}
       }
     },
     {
@@ -226,7 +226,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":ACQuire:AVERages?"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:AVERages?"], "ds1000ze": {":ACQuire:AVERages?": "DS1000Z-E PG p. 2-4"}}
       }
     },
     {
@@ -242,7 +242,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":ACQuire:SRATe?"]}
+        "manual_by_profile": {"ds1000z": [":ACQuire:SRATe?"], "ds1000ze": {":ACQuire:SRATe?": "DS1000Z-E PG p. 2-6"}}
       }
     },
     {
@@ -264,7 +264,11 @@
             ":CHANnel2:DISPlay",
             ":CHANnel3:DISPlay",
             ":CHANnel4:DISPlay"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:DISPlay": "DS1000Z-E PG p. 2-9",
+            ":CHANnel2:DISPlay": "DS1000Z-E PG p. 2-9"
+          }
         }
       },
       "query": {
@@ -279,7 +283,11 @@
             ":CHANnel2:DISPlay?",
             ":CHANnel3:DISPlay?",
             ":CHANnel4:DISPlay?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:DISPlay?": "DS1000Z-E PG p. 2-9",
+            ":CHANnel2:DISPlay?": "DS1000Z-E PG p. 2-9"
+          }
         }
       }
     },
@@ -305,7 +313,11 @@
         ],
         "internal": "use <unit>_configure",
         "manual_by_profile": {
-          "ds1000z": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]
+          "ds1000z": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"],
+          "ds1000ze": {
+            ":CHANnel1:SCALe": "DS1000Z-E PG p. 2-13",
+            ":CHANnel2:SCALe": "DS1000Z-E PG p. 2-13"
+          }
         }
       },
       "query": {
@@ -320,7 +332,11 @@
             ":CHANnel2:SCALe?",
             ":CHANnel3:SCALe?",
             ":CHANnel4:SCALe?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:SCALe?": "DS1000Z-E PG p. 2-13",
+            ":CHANnel2:SCALe?": "DS1000Z-E PG p. 2-13"
+          }
         }
       }
     },
@@ -343,7 +359,11 @@
             ":CHANnel2:OFFSet",
             ":CHANnel3:OFFSet",
             ":CHANnel4:OFFSet"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:OFFSet": "DS1000Z-E PG p. 2-10",
+            ":CHANnel2:OFFSet": "DS1000Z-E PG p. 2-10"
+          }
         }
       },
       "query": {
@@ -358,7 +378,11 @@
             ":CHANnel2:OFFSet?",
             ":CHANnel3:OFFSet?",
             ":CHANnel4:OFFSet?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:OFFSet?": "DS1000Z-E PG p. 2-10",
+            ":CHANnel2:OFFSet?": "DS1000Z-E PG p. 2-10"
+          }
         }
       }
     },
@@ -381,7 +405,11 @@
             ":CHANnel2:COUPling",
             ":CHANnel3:COUPling",
             ":CHANnel4:COUPling"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:COUPling": "DS1000Z-E PG p. 2-9",
+            ":CHANnel2:COUPling": "DS1000Z-E PG p. 2-9"
+          }
         }
       },
       "query": {
@@ -396,7 +424,11 @@
             ":CHANnel2:COUPling?",
             ":CHANnel3:COUPling?",
             ":CHANnel4:COUPling?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:COUPling?": "DS1000Z-E PG p. 2-9",
+            ":CHANnel2:COUPling?": "DS1000Z-E PG p. 2-9"
+          }
         }
       }
     },
@@ -414,7 +446,11 @@
         "args": [{"name": "ratio", "type": "number", "min": 0.01, "max": 1000}],
         "internal": "use <unit>_configure",
         "manual_by_profile": {
-          "ds1000z": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]
+          "ds1000z": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"],
+          "ds1000ze": {
+            ":CHANnel1:PROBe": "DS1000Z-E PG p. 2-13",
+            ":CHANnel2:PROBe": "DS1000Z-E PG p. 2-13"
+          }
         }
       },
       "query": {
@@ -429,7 +465,11 @@
             ":CHANnel2:PROBe?",
             ":CHANnel3:PROBe?",
             ":CHANnel4:PROBe?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:PROBe?": "DS1000Z-E PG p. 2-13",
+            ":CHANnel2:PROBe?": "DS1000Z-E PG p. 2-13"
+          }
         }
       }
     },
@@ -452,7 +492,11 @@
             ":CHANnel2:BWLimit",
             ":CHANnel3:BWLimit",
             ":CHANnel4:BWLimit"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:BWLimit": "DS1000Z-E PG p. 2-8",
+            ":CHANnel2:BWLimit": "DS1000Z-E PG p. 2-8"
+          }
         }
       },
       "query": {
@@ -467,7 +511,11 @@
             ":CHANnel2:BWLimit?",
             ":CHANnel3:BWLimit?",
             ":CHANnel4:BWLimit?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:BWLimit?": "DS1000Z-E PG p. 2-8",
+            ":CHANnel2:BWLimit?": "DS1000Z-E PG p. 2-8"
+          }
         }
       }
     },
@@ -496,7 +544,11 @@
             ":CHANnel2:UNITs?",
             ":CHANnel3:UNITs?",
             ":CHANnel4:UNITs?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:UNITs?": "DS1000Z-E PG p. 2-14",
+            ":CHANnel2:UNITs?": "DS1000Z-E PG p. 2-14"
+          }
         }
       }
     },
@@ -525,7 +577,11 @@
             ":CHANnel2:INVert?",
             ":CHANnel3:INVert?",
             ":CHANnel4:INVert?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:INVert?": "DS1000Z-E PG p. 2-10",
+            ":CHANnel2:INVert?": "DS1000Z-E PG p. 2-10"
+          }
         }
       }
     },
@@ -548,7 +604,11 @@
             ":CHANnel2:VERNier",
             ":CHANnel3:VERNier",
             ":CHANnel4:VERNier"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:VERNier": "DS1000Z-E PG p. 2-14",
+            ":CHANnel2:VERNier": "DS1000Z-E PG p. 2-14"
+          }
         }
       },
       "query": {
@@ -563,7 +623,11 @@
             ":CHANnel2:VERNier?",
             ":CHANnel3:VERNier?",
             ":CHANnel4:VERNier?"
-          ]
+          ],
+          "ds1000ze": {
+            ":CHANnel1:VERNier?": "DS1000Z-E PG p. 2-14",
+            ":CHANnel2:VERNier?": "DS1000Z-E PG p. 2-14"
+          }
         }
       }
     },
@@ -572,7 +636,7 @@
       "header": ":TIMebase[:MAIN]:SCALe",
       "page": "2-162",
       "group": ":TIMebase Commands",
-      "description": "Seconds per division, only in steps of 1, 2 and 5, which the driver has to keep to. Roll mode starts at 0.2 s. In MAIN mode a change is invalid from 0.2 s on while the scope is coming to a stop.",
+      "description": "Seconds per division, only in steps of 1, 2 and 5, which the driver has to keep to. A DS1000Z starts at 5 ns and a DS1000Z-E at 2 ns. Roll mode starts at 0.2 s, on a DS1000Z-E at 0.1 s. In MAIN mode a change is invalid from 0.2 s on while the scope is coming to a stop.",
       "pattern": "TIMebase[:MAIN]:SCALe",
       "set": {
         "wire": ":TIMebase:SCALe",
@@ -582,13 +646,13 @@
             "name": "seconds_per_div",
             "type": "number",
             "unit": "s",
-            "min": 5e-09,
+            "min": 2e-09,
             "max": 50,
             "nr3": true
           }
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TIMebase:SCALe"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:SCALe"], "ds1000ze": {":TIMebase:SCALe": "DS1000Z-E PG p. 2-121"}}
       },
       "query": {
         "wire": ":TIMebase:SCALe?",
@@ -596,7 +660,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TIMebase:SCALe?"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:SCALe?"], "ds1000ze": {":TIMebase:SCALe?": "DS1000Z-E PG p. 2-121"}}
       }
     },
     {
@@ -620,7 +684,7 @@
           }
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TIMebase:OFFSet"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:OFFSet"], "ds1000ze": {":TIMebase:OFFSet": "DS1000Z-E PG p. 2-121"}}
       },
       "query": {
         "wire": ":TIMebase:OFFSet?",
@@ -628,7 +692,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TIMebase:OFFSet?"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:OFFSet?"], "ds1000ze": {":TIMebase:OFFSet?": "DS1000Z-E PG p. 2-121"}}
       }
     },
     {
@@ -643,7 +707,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["MAIN"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TIMebase:MODE"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:MODE"], "ds1000ze": {":TIMebase:MODE": "DS1000Z-E PG p. 2-122"}}
       },
       "query": {
         "wire": ":TIMebase:MODE?",
@@ -651,7 +715,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TIMebase:MODE?"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:MODE?"], "ds1000ze": {":TIMebase:MODE?": "DS1000Z-E PG p. 2-122"}}
       }
     },
     {
@@ -672,7 +736,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TIMebase:DELay:ENABle?"]}
+        "manual_by_profile": {"ds1000z": [":TIMebase:DELay:ENABle?"], "ds1000ze": {":TIMebase:DELay:ENABle?": "DS1000Z-E PG p. 2-119"}}
       }
     },
     {
@@ -687,7 +751,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "type", "type": "enum", "values": ["EDGE"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:MODE"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:MODE"], "ds1000ze": {":TRIGger:MODE": "DS1000Z-E PG p. 2-123"}}
       },
       "query": {
         "wire": ":TRIGger:MODE?",
@@ -695,7 +759,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:MODE?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:MODE?"], "ds1000ze": {":TRIGger:MODE?": "DS1000Z-E PG p. 2-123"}}
       }
     },
     {
@@ -710,7 +774,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "sweep", "type": "enum", "values": ["AUTO", "NORMal"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:SWEep"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:SWEep"], "ds1000ze": {":TRIGger:SWEep": "DS1000Z-E PG p. 2-124"}}
       },
       "query": {
         "wire": ":TRIGger:SWEep?",
@@ -718,7 +782,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:SWEep?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:SWEep?"], "ds1000ze": {":TRIGger:SWEep?": "DS1000Z-E PG p. 2-124"}}
       }
     },
     {
@@ -742,7 +806,7 @@
           }
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:HOLDoff"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:HOLDoff"], "ds1000ze": {":TRIGger:HOLDoff": "DS1000Z-E PG p. 2-125"}}
       },
       "query": {
         "wire": ":TRIGger:HOLDoff?",
@@ -750,7 +814,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:HOLDoff?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:HOLDoff?"], "ds1000ze": {":TRIGger:HOLDoff?": "DS1000Z-E PG p. 2-125"}}
       }
     },
     {
@@ -771,7 +835,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:COUPling?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:COUPling?"], "ds1000ze": {":TRIGger:COUPling?": "DS1000Z-E PG p. 2-124"}}
       }
     },
     {
@@ -792,7 +856,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:NREJect?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:NREJect?"], "ds1000ze": {":TRIGger:NREJect?": "DS1000Z-E PG p. 2-125"}}
       }
     },
     {
@@ -808,7 +872,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:STATus?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:STATus?"], "ds1000ze": {":TRIGger:STATus?": "DS1000Z-E PG p. 2-124"}}
       }
     },
     {
@@ -824,7 +888,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:POSition?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:POSition?"], "ds1000ze": {":TRIGger:POSition?": "DS1000Z-E PG p. 2-125"}}
       }
     },
     {
@@ -832,7 +896,7 @@
       "header": ":TRIGger:EDGe:SOURce",
       "page": "2-167",
       "group": ":TRIGger Commands",
-      "description": "The edge trigger's source: CHAN1 to CHAN4, or AC. The query can also read D0 to D15, which only models with digital channels have. There, CHAN4 can't be the source while one of D0 to D7 is on, nor CHAN3 while one of D8 to D15 is.",
+      "description": "The edge trigger's source: CHAN1 to CHAN4, or AC. A DS1000Z-E has CHAN1, CHAN2, AC and EXT, its external input, which Beamfind reads and doesn't set. The query can also read D0 to D15, which only models with digital channels have. There, CHAN4 can't be the source while one of D0 to D7 is on, nor CHAN3 while one of D8 to D15 is.",
       "pattern": "TRIGger:EDGe:SOURce",
       "set": {
         "wire": ":TRIGger:EDGe:SOURce",
@@ -845,7 +909,7 @@
           }
         ],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SOURce"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SOURce"], "ds1000ze": {":TRIGger:EDGe:SOURce": "DS1000Z-E PG p. 2-126"}}
       },
       "query": {
         "wire": ":TRIGger:EDGe:SOURce?",
@@ -853,7 +917,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SOURce?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SOURce?"], "ds1000ze": {":TRIGger:EDGe:SOURce?": "DS1000Z-E PG p. 2-126"}}
       }
     },
     {
@@ -868,7 +932,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "slope", "type": "enum", "values": ["POSitive", "NEGative", "RFALl"]}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SLOPe"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SLOPe"], "ds1000ze": {":TRIGger:EDGe:SLOPe": "DS1000Z-E PG p. 2-126"}}
       },
       "query": {
         "wire": ":TRIGger:EDGe:SLOPe?",
@@ -876,7 +940,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SLOPe?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:SLOPe?"], "ds1000ze": {":TRIGger:EDGe:SLOPe?": "DS1000Z-E PG p. 2-126"}}
       }
     },
     {
@@ -891,7 +955,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "min": -150000, "max": 150000}],
         "internal": "use <unit>_configure",
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:LEVel"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:LEVel"], "ds1000ze": {":TRIGger:EDGe:LEVel": "DS1000Z-E PG p. 2-127"}}
       },
       "query": {
         "wire": ":TRIGger:EDGe:LEVel?",
@@ -899,7 +963,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:LEVel?"]}
+        "manual_by_profile": {"ds1000z": [":TRIGger:EDGe:LEVel?"], "ds1000ze": {":TRIGger:EDGe:LEVel?": "DS1000Z-E PG p. 2-127"}}
       }
     },
     {
@@ -920,7 +984,7 @@
           }
         ],
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:SOURce"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:SOURce"], "ds1000ze": {":WAVeform:SOURce": "DS1000Z-E PG p. 2-175"}}
       },
       "query": {
         "wire": ":WAVeform:SOURce?",
@@ -929,7 +993,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:SOURce?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:SOURce?"], "ds1000ze": {":WAVeform:SOURce?": "DS1000Z-E PG p. 2-175"}}
       }
     },
     {
@@ -944,7 +1008,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["NORMal", "RAW"]}],
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:MODE"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:MODE"], "ds1000ze": {":WAVeform:MODE": "DS1000Z-E PG p. 2-175"}}
       },
       "query": {
         "wire": ":WAVeform:MODE?",
@@ -953,7 +1017,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:MODE?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:MODE?"], "ds1000ze": {":WAVeform:MODE?": "DS1000Z-E PG p. 2-175"}}
       }
     },
     {
@@ -968,7 +1032,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "format", "type": "enum", "values": ["BYTE"]}],
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:FORMat"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:FORMat"], "ds1000ze": {":WAVeform:FORMat": "DS1000Z-E PG p. 2-176"}}
       },
       "query": {
         "wire": ":WAVeform:FORMat?",
@@ -977,7 +1041,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:FORMat?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:FORMat?"], "ds1000ze": {":WAVeform:FORMat?": "DS1000Z-E PG p. 2-176"}}
       }
     },
     {
@@ -994,7 +1058,7 @@
         "max_bytes": 250012,
         "deadline_s": 30.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:DATA?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:DATA?"], "ds1000ze": {":WAVeform:DATA?": "DS1000Z-E PG p. 2-176"}}
       }
     },
     {
@@ -1011,7 +1075,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:XINCrement?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:XINCrement?"], "ds1000ze": {":WAVeform:XINCrement?": "DS1000Z-E PG p. 2-179"}}
       }
     },
     {
@@ -1028,7 +1092,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:XORigin?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:XORigin?"], "ds1000ze": {":WAVeform:XORigin?": "DS1000Z-E PG p. 2-180"}}
       }
     },
     {
@@ -1045,7 +1109,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:XREFerence?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:XREFerence?"], "ds1000ze": {":WAVeform:XREFerence?": "DS1000Z-E PG p. 2-180"}}
       }
     },
     {
@@ -1062,7 +1126,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:YINCrement?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:YINCrement?"], "ds1000ze": {":WAVeform:YINCrement?": "DS1000Z-E PG p. 2-180"}}
       }
     },
     {
@@ -1079,7 +1143,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:YORigin?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:YORigin?"], "ds1000ze": {":WAVeform:YORigin?": "DS1000Z-E PG p. 2-181"}}
       }
     },
     {
@@ -1096,7 +1160,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:YREFerence?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:YREFerence?"], "ds1000ze": {":WAVeform:YREFerence?": "DS1000Z-E PG p. 2-181"}}
       }
     },
     {
@@ -1111,7 +1175,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:STARt"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:STARt"], "ds1000ze": {":WAVeform:STARt": "DS1000Z-E PG p. 2-181"}}
       },
       "query": {
         "wire": ":WAVeform:STARt?",
@@ -1120,7 +1184,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:STARt?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:STARt?"], "ds1000ze": {":WAVeform:STARt?": "DS1000Z-E PG p. 2-181"}}
       }
     },
     {
@@ -1135,7 +1199,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:STOP"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:STOP"], "ds1000ze": {":WAVeform:STOP": "DS1000Z-E PG p. 2-182"}}
       },
       "query": {
         "wire": ":WAVeform:STOP?",
@@ -1144,7 +1208,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:STOP?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:STOP?"], "ds1000ze": {":WAVeform:STOP?": "DS1000Z-E PG p. 2-182"}}
       }
     },
     {
@@ -1161,7 +1225,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
-        "manual_by_profile": {"ds1000z": [":WAVeform:PREamble?"]}
+        "manual_by_profile": {"ds1000z": [":WAVeform:PREamble?"], "ds1000ze": {":WAVeform:PREamble?": "DS1000Z-E PG p. 2-182"}}
       }
     },
     {

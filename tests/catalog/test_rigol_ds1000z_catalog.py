@@ -1,5 +1,6 @@
 """The DS1000Z's catalog. Rigol's DS1000Z Programming Guide of May 2019 is the only
-source of its commands, so each one that can be sent names its page there."""
+source of its commands, so each one that can be sent names its page there. The DS1000Z-E's
+guide has the same commands on other pages."""
 
 import itertools
 import math
@@ -99,7 +100,7 @@ SETS = {
     ":CHANnel{n}:PROBe": ("2-14", "0.01 1000", "0.009 1001"),
     ":CHANnel{n}:BWLimit": ("2-9", "20M OFF", "20 20MHZ ON"),
     ":CHANnel{n}:VERNier": ("2-15", "ON OFF", "2"),
-    ":TIMebase:SCALe": ("2-162", "5.000000E-09 5.000000E+01", "4.9E-9 50.1"),
+    ":TIMebase:SCALe": ("2-162", "2.000000E-09 5.000000E+01", "1.9E-9 50.1"),
     ":TIMebase:OFFSet": ("2-161", "-6.000000E+02 5.000000E+02", "-601 501"),
     ":TIMebase:MODE": ("2-162", "MAIN", "XY ROLL"),
     ":TRIGger:MODE": ("2-163", "EDGE", "PULSE"),
@@ -202,7 +203,9 @@ def test_each_command_is_cited_on_its_page(catalog, index):
     for entry, kind, form in forms(catalog):
         assert not form.verified_on_bench and not form.verified_by_profile
         sent = not (entry.refused or form.refused)
-        assert form.manual_by_profile.keys() == ({"ds1000z"} if sent else set())
+        assert form.manual_by_profile.keys() - {"ds1000ze"} == (
+            {"ds1000z"} if sent else set()
+        )
         for text, page in form.manual_by_profile.get("ds1000z", {}).items():
             assert page == f"DS1000Z PG p. {entry.page}", text
             cited[text] = entry.page
@@ -216,6 +219,16 @@ def test_each_command_is_cited_on_its_page(catalog, index):
     }
     assert cited == reads | driver_only
     assert internal == driver_only.keys()
+    # Its two channels, no generator, and no question for its errors.
+    also = {
+        text: page
+        for _, _, form in forms(catalog)
+        for text, page in form.manual_by_profile.get("ds1000ze", {}).items()
+    }
+    lacks = r":CHANnel[34]:.*|:OUTPut.*|:SYSTem:(ERRor|SETup)\?"
+    assert also.keys() == {text for text in cited if not re.fullmatch(lacks, text)}
+    page = r"DS1000Z-E PG p\. 2-\d+"
+    assert all(re.fullmatch(page, cite) for cite in also.values())
 
 
 def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):

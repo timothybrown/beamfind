@@ -222,7 +222,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes). <!-- untested: tds2000-usb-ids -->
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
 
-### Rigol DS1000Z (`rigol_ds1000z` and `rigol_ds1000z_s` drivers)
+### Rigol DS1000Z and DS1000Z-E (`rigol_ds1000z` and `rigol_ds1000z_s` drivers)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
@@ -230,6 +230,8 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 | `DS1104Z` | 4 | 100 MHz | The same | — |
 | `DS1074Z Plus` | 4 | 70 MHz | The same | — |
 | `DS1104Z Plus` | 4 | 100 MHz | The same | — |
+| `DS1202Z-E` | 2 | 200 MHz | The same | — |
+| `DS1102Z-E` | 2 | 100 MHz | The same | — |
 | `DS1074Z-S Plus` | 4 | 70 MHz | The same | — |
 | `DS1104Z-S Plus` | 4 | 100 MHz | The same | — |
 

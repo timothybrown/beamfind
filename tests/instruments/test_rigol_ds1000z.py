@@ -28,13 +28,13 @@ DATA = ":WAVeform:DATA?"
 
 @pytest.fixture(name="bench")
 def rigol_bench(tmp_path, unit_config, monkeypatch):
-    def start(**answers):
+    def start(model="DS1054Z", **answers):
         answers = Answers(**({"recovers_by": "reopen"} | answers))
         return scope_bench(
             tmp_path,
             scope_unit(unit_config, RigolDS1000Z),
             RigolDS1000Z,
-            lambda clock: SimRigolDS1000Z(clock=clock, answers=answers),
+            lambda clock: SimRigolDS1000Z(model, clock=clock, answers=answers),
             monkeypatch,
         )
 
@@ -75,7 +75,9 @@ async def test_conformance(check, tmp_path, family):
         ("ds1074z-s-plus", ToolError("its driver is rigol_ds1000z_s")),
         ("DS1074Z", ToolError("only as a DS1074Z Plus")),
         ("MSO1104Z", ToolError("no digital channels")),
-        ("DS1202Z-E", ToolError("isn't one this driver lists")),
+        ("DS1202Z-E", "DS1202Z-E"),
+        ("DS1102Z-E", "DS1102Z-E"),
+        ("DS1202Z", ToolError("isn't one this driver lists")),
     ],
 )
 def test_only_the_guides_models_without_a_generator(unit_config, name, taken):
@@ -86,6 +88,30 @@ def test_only_the_guides_models_without_a_generator(unit_config, name, taken):
         return
     with pytest.raises(ToolError, match=str(taken)):
         driver.check_identity(reply)
+
+
+async def test_one_with_two_channels_is_asked_only_what_it_answers(bench):
+    """A question that gets no answer costs the connection."""
+    async with bench("DS1202Z-E") as (call, sim, tap, _, _):
+        sim.panel_set(source="EXT")
+        status = await call("scope_status")
+        assert [*status["channels"]] == ["CH1", "CH2"]
+        trigger = status["trigger"]
+        assert (trigger["source"], trigger["level"]) == ("external", None)
+        missing = {"channels": ["CH3"], "record": "on_screen"}
+        assert "no CH3" in await call("scope_capture", fails=True, **missing)
+        ask = {"instrument": "scope", "command": ":CHANnel3:SCALe?"}
+        assert "wasn't sent" in await call("command_query", fails=True, **ask)
+        # A length that only four channels have: it leaves an error.
+        length = {"timebase": {"record_length": 3000}}
+        said = await call("scope_configure", fails=True, **length)
+        assert "3000 was asked for" in said and sim.errors
+        fast = await call("scope_configure", timebase={"seconds_per_div": 2e-9})
+        assert fast["settings"]["timebase seconds_per_div"]["accepted"] == 2e-9
+        out = await call("scope_capture", record="on_screen")
+        assert out["channels"]["CH1"]["points"] == 1200
+        assert tap.received.count("*IDN?") == 1 and sim.errors
+        assert not any("nel3" in message for message in tap.received)
 
 
 async def test_an_amps_channel_and_an_inverted_one_say_so_everywhere(bench):

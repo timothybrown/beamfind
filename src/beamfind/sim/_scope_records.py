@@ -438,7 +438,7 @@ class RecordingScope:
     def _next_trigger(self, run: Acquisition) -> tuple[float, Cause]:
         now, due = self.settings, inf
         after = max(self._scan_from, self._ready(run))
-        if now.trigger_type == "EDGE" and now.source == self.mains:
+        if now.trigger_type == "EDGE" and now.source not in now.inputs:
             due = LINE.crosses(0.0, now.slope, after)
         elif now.trigger_type == "EDGE":
             signal = now.channel(now.source).sees(self.signals[now.source][-1][1])
@@ -574,7 +574,7 @@ class RecordingScope:
         low, high = new.time_offsets
         if running and not low <= new.time_offset <= high:
             new = replace(new, time_offset=min(max(new.time_offset, low), high))
-        if new.source != self.mains:
+        if new.source in new.inputs:
             low, high = self._levels(new)
             new = replace(new, level=min(max(new.level, low), high))
         return new

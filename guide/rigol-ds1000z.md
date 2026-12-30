@@ -1,8 +1,8 @@
-# Using a Rigol DS1054Z, or another DS1000Z
+# Using a Rigol DS1054Z, DS1202Z-E or another DS1000Z
 
-This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and the DS1074Z-S Plus and DS1104Z-S Plus, which have [a generator of their own](#the-s-models-own-generator). They connect over the USB port on their back or [their own network port](#usb-or-network). Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
+This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, the DS1202Z-E and DS1102Z-E, and the DS1074Z-S Plus and DS1104Z-S Plus, which have [a generator of their own](#the-s-models-own-generator). They connect over the USB port on their back or [their own network port](#usb-or-network). Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
 
-**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. <!-- untested: ds1000z-new-recording --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below) and, for the two with an E, from the *DS1000Z-E Programming Guide* (PGA27101-1110, April 2020), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. <!-- untested: ds1000z-new-recording --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 ## What it does, and what it doesn't yet
 
@@ -64,7 +64,9 @@ This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and
 - **`probe_ratio` first, or in the same call.** A new ratio also moves the scale, the offset and the trigger's level. The result lists everything else that changed.
 - **A channel can be in amps or watts, or inverted,** if somebody set that at the panel. The results give the unit beside each number.
 - **`offset` moves the trace up** if it's positive.
-- **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A stopped scope may take a new length only as it starts. <!-- untested: ds1000z-stopped-length -->
+- **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A DS1202Z-E or DS1102Z-E has two channels. A stopped scope may take a new length only as it starts. <!-- untested: ds1000z-stopped-length -->
+- **A DS1202Z-E's or DS1102Z-E's external trigger input is chosen at the panel.** `scope_status` then says `external`, without a level.
+- **On these two, settings that the scope refused show only in what it reads back.** Beamfind never asks them for their list of errors, since an owner's gave no answer to that. <!-- untested: ds1000z-e-errors -->
 - **XY, roll and the zoom are set at the panel.** With XY or the zoom on, the screen's points have no times, so Beamfind doesn't read them.
 - **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, Beamfind takes no new recording, since that could be a mix of two. <!-- untested: ds1000z-average --> It still reads what's on the screen, and the result says that it's an average.
 
