@@ -1,6 +1,6 @@
 """The normalized operations a family supplies to the generator sequences."""
 
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -9,15 +9,11 @@ from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
 from beamfind.generator.types import InstrumentError
 from beamfind.instruments.base import OutputState, ToolError
+from beamfind.output.switched import OutputHooks
 from beamfind.workers import SequenceContext
 
 
-class GeneratorHooks(ABC):
-    # untested: sdg-off-gap
-    # untested: dg1000z-off-gap
-    # Seconds between one channel's first OFF of a stop and the next one's, for a family
-    # that can lose one that comes too soon after another. The first waits for nothing.
-    off_gap_s = 0.0
+class GeneratorHooks(OutputHooks):
     # untested: dg1000z-pause-before-on
     # Seconds that a turn-on waits before it reads anything that it goes by, for a family
     # whose output can still give the signal from before the last setting.
@@ -29,10 +25,6 @@ class GeneratorHooks(ABC):
     approval_caveat: str | None = None
 
     @abstractmethod
-    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
-        """On or off as read, else unknown. Never infer it from other state."""
-
-    @abstractmethod
     def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
         """The channel whose output a query of this catalog entry reads, if any. One entry
         can read every channel, by its ``args``."""
@@ -41,16 +33,6 @@ class GeneratorHooks(ABC):
     def output_state(self, reply: str, channel: str) -> OutputState:
         """The reply to a query of this channel's output as on or off, else unknown. A
         reply that names another channel is unknown."""
-
-    # untested: dg1000z-gated-unknown
-    def unknown_because(self, channel: str) -> str | None:
-        """Why the channel last read unknown although the generator answered, in sentences
-        that also say how to end that, or None. The status and a stop's result say it."""
-        return None
-
-    @abstractmethod
-    def send_off(self, ctx: SequenceContext, channel: str) -> None:
-        """Send the channel's turn-off, and nothing else."""
 
     @abstractmethod
     def send_on(self, ctx: SequenceContext, channel: str) -> None:

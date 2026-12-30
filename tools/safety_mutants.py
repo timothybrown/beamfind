@@ -572,6 +572,7 @@ _HELD_TAKEOVER = (
 _APPROVED = "src/beamfind/output/approved.py"
 _BEGIN = "        self.timer.begin(self.op_id, plan)\n"
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
+_SWITCHED = "src/beamfind/output/switched.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
 _GEN_COVERS = "src/beamfind/cover.py"
@@ -603,7 +604,7 @@ _GEN_PREDICTED = (
 )
 _GEN_READ_INSIDE = "            elif not current.within(row, bound):\n"
 _GEN_OFF_READ = (
-    "                    for ch in self.unit.limits:\n"
+    "                    for ch in self.switched:\n"
     "                        readings[ch] = self.output_now(ctx, ch)\n"
 )
 _GEN_CLAIM = (
@@ -3188,7 +3189,7 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
+                _SWITCHED,
                 _GEN_OFF_READ,
                 _GEN_OFF_READ.replace("self.output_now(ctx, ch)", '"off"'),
             ),
