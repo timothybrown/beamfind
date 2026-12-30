@@ -57,10 +57,18 @@ from beamfind.instruments.base import (
 from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
 from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.hp34401a import Sim34401A, SimLine34401A, sim_adapter
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.base import NothingHeard, ReplyContract, ReplyKind
 from beamfind.transports.line import LineTransport
-from beamfind.transports.open import Ar488, Serial, Vxi11, gpib_address, kind_of
+from beamfind.transports.open import (
+    Ar488,
+    Serial,
+    UsbGpib,
+    Vxi11,
+    gpib_address,
+    kind_of,
+)
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.workers import SequenceContext
 
@@ -137,6 +145,7 @@ class HP34401A(ScpiMultimeter):
         Vxi11(behind_adapter=True, untried=True),
         Serial(LineTransport, untried=True),
         Ar488(untried=True),
+        UsbGpib(untried=True),  # untested: usbgpib-instruments
     )
     allow_usb_port = True  # many cables have no serial number
     line_framing = LineFraming(
@@ -209,13 +218,15 @@ class HP34401A(ScpiMultimeter):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway | SimLine34401A | SimAr488:
+    ) -> SimGateway | SimLine34401A | SimAr488 | SimUsbGpib:
         kind = kind_of(unit, HP34401A)
         if kind == "serial":
             return SimLine34401A(clock, HP34401A.line_settings_for(unit))
         assert unit.link is not None
-        if kind == "ar488":
+        if kind != "adapter":
             there = {gpib_address(unit.link): Sim34401A(clock=clock)}
+            if kind == "usbgpib":
+                return SimUsbGpib(there, clock=clock)
             return SimAr488(there, unit.gateway_serial)
         assert unit.gateway_serial is not None
         return sim_adapter(

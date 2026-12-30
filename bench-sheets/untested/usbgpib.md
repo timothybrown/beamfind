@@ -32,7 +32,7 @@
 
 ## usbgpib-instruments
 
-- **What we do:** An HP 3488A can be behind a UsbGpib, with nothing else on it.
-- **What isn't known:** Whether it works as it should there, and whether the adapter always finds it as it's switched on. A change for some slow old instruments is still open in the adapter's project (117).
-- **What settles it:** [The 3488A's own sheet](../hp3488a.md).
+- **What we do:** An HP 3488A and an HP 34401A can be behind a UsbGpib, one on each adapter, with nothing else on it.
+- **What isn't known:** Whether they work as they should there, and whether the adapter always finds it as it's switched on. A change for some slow old instruments is still open in the adapter's project (117).
+- **What settles it:** [The 3488A's own sheet](../hp3488a.md), and for the 34401A [the short version of its own](../meter34401a.md).
 - **If it turns out fine:** Take `untried=True` out of the driver's link, and the tag.

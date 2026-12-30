@@ -5,13 +5,17 @@ too, and tested there."""
 from types import SimpleNamespace
 
 import pytest
+from meter import conformance
 from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conformance
 
-from beamfind.config import ConfigError
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.hp34401a import HP34401A, HPMeasureArgs
 from beamfind.sim.hp34401a import IDENTITY, Sim34401A, SimLine34401A
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.open import link_of
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -52,6 +56,25 @@ on_an_ar488.entry = {
     "usb_serial": "A1B2C3D4",
     "link": "gpib0,22",
 }
+
+
+def on_a_usbgpib(*, clock, **_):
+    return Sim34401A(clock)
+
+
+on_a_usbgpib.entry = {"usb_serial": "GPIB_22_0123456789ABCDEF0123", "link": "gpib0,22"}
+
+
+class OnAUsbGpib(conformance.MeterRig):
+    def open_transport(self):
+        time = {"clock": self.clock.monotonic, "sleep": self.clock.sleep}
+        there = SimUsbGpib({22: self.sim}, clock=self.clock.monotonic)
+        self.server = self.server or there
+        return link_of(FAMILY, self.unit).over(
+            FAMILY, self.unit, lambda: SimKernelPort(self.server, **time), **time
+        )
+
+
 LINKS = pytest.mark.parametrize("make_sim", [Sim34401A, on_a_line, on_an_ar488])
 REMOTE, BACK = "SYSTem:REMote", "SYSTem:LOCal"
 
@@ -81,12 +104,23 @@ async def test_conformance(check, make_sim, tmp_path):
 
 @pytest.mark.parametrize("header", ["READ", "FUNC", "SYST:VERS", "TRIG:DEL"])
 @pytest.mark.parametrize("unread", ["whole", "alone", "stray", "gone"])
-@pytest.mark.parametrize("make_sim", [Sim34401A, on_an_ar488])
+@pytest.mark.parametrize("make_sim", [Sim34401A, on_an_ar488, on_a_usbgpib])
 async def test_an_old_reply_is_never_taken_for_a_new_one(
-    tmp_path, make_sim, unread, header
+    tmp_path, monkeypatch, make_sim, unread, header
 ):
     """A reply that came too late waits in the meter for the next question."""
-    async with rig_for(tmp_path, make_sim) as rig:
+    unit = None
+    if make_sim is on_a_usbgpib:
+        monkeypatch.setattr(conformance, "MeterRig", OnAUsbGpib)
+        unit = UnitConfig(
+            name="meter",
+            driver="hp34401a",
+            **on_a_usbgpib.entry,
+            wiring=dict.fromkeys(FAMILY.wiring_keys, "nothing"),
+            wiring_date="2026-12-30",
+            unconfirmed=True,
+        )
+    async with rig_for(tmp_path, make_sim, unit=unit) as rig:
         sim = rig.sim
         if make_sim is on_an_ar488:
             rig.server.restarts = False  # so nothing is cleared as it's opened again
