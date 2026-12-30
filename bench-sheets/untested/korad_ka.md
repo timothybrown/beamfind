@@ -60,7 +60,7 @@
 
 ## korad-other-models
 
-- **What we do:** The Tenma 72-2550 and the Korad KA6002P and KA6005P are refused by name.
-- **What isn't known:** Whether these commands work on them. Nobody has shown it for the 72-2550, and Korad's guide contradicts itself on the other two.
-- **What settles it:** For the 72-2550, the script. No step yet for the other two.
+- **What we do:** The Korad KA6002P and KA6005P are refused by name.
+- **What isn't known:** Whether these commands work on them. Korad's guide contradicts itself on both.
+- **What settles it:** No step yet.
 - **If it turns out fine:** Give the model a row in `_ROWS`, take it out of `REFUSED`, and correct the page, the sheet and INSTRUMENTS.md.

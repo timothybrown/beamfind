@@ -40,7 +40,7 @@ LINK_RESET_S = 0.5
 CAPACITOR_F = 330e-6
 BLEED_OHMS = 300.0
 
-# Each model's maker, volts and amps. The catalog has nothing for the 72-2550.
+# Each model's maker, volts and amps.
 MODELS = {
     "KA3003P": ("KORAD", 30, 3),
     "KA3005P": ("KORAD", 30, 5),

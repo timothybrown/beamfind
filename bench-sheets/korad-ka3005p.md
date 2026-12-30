@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** a Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535 or 72-2540. No step sets more than 5 V or 0.5 A.
+**For:** a Korad KA3003P, KA3005P or KA6003P, an RND 320-KA3005P, or a Tenma 72-2535, 72-2540 or 72-2550. No step sets more than 5 V or 0.5 A.
 
 **You may be the first to try this.** Beamfind's commands for these supplies come from the makers' sheets and from what owners have written, and nobody has sent them to a real one through Beamfind. That includes the turn-off, so **stay within reach of the supply's power button the whole time.** In doubt, use it at once.
 

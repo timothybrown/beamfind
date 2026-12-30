@@ -118,11 +118,12 @@ async def test_a_stop_goes_out_at_once_and_twice(
 
 @pytest.mark.parametrize("stop", STOPS)
 @pytest.mark.parametrize("serial", ["1234567", None])
+@pytest.mark.parametrize("model", ["KA3005P", "72-2550"])
 async def test_a_stop_that_fails_says_why_and_what_helps(
-    tmp_path, monkeypatch, stop, serial
+    tmp_path, monkeypatch, stop, serial, model
 ):
-    sides = Sides(volts_while_off="terminals")
-    async with korad_rig(tmp_path, monkeypatch, sides=sides, serial=serial) as r:
+    how = {"sides": Sides(volts_while_off="terminals"), "model": model}
+    async with korad_rig(tmp_path, monkeypatch, serial=serial, **how) as r:
         await turned_on(r)
         name = r.sim.name
         other = name.replace("1234567", "7654321").replace("V2.0", "V1.3")
@@ -298,7 +299,8 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         ("KORAD KA3005P V5.", None),
         ("KORAD KA3005P", None),
         ("VELLEMANPS3005DV2.0", None),
-        ("TENMA 72-2550 V2.0", "nobody has shown yet that these commands work"),
+        ("TENMA 72-2550 V5.8 SN:1234567", "1234567"),
+        ("TENMA72-2550V2.0", "TENMA/72-2550/V2.0"),
         ("KORADKD3005PV2.0", "its knob brings the output back"),
         ("KORAD KA3010P V5.8 SN:1234567", "10 A"),
     ],

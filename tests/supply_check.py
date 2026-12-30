@@ -156,6 +156,7 @@ PAIRS |= {"MADE-UP": ("CH1", "CH2")}
 # answered in the DP800's words (``korad_log``).
 KORADS = {"KA3003P": (30, 3), "KA3005P": (30, 5), "KA6003P": (60, 3)}
 KORADS |= {"320-KA3005P": (30, 5), "72-2535": (30, 3), "72-2540": (30, 5)}
+KORADS |= {"72-2550": (60, 3)}
 RATED |= {model: {"CH1": rated} for model, rated in KORADS.items()}
 # Agilent's 5962-8196 and 5962-8194, both p. 49. Their log uses the DP800's words (``hp66xx_log``).
 HPS = {"6631B": (8, 10), "6632B": (20, 5), "6633B": (50, 2), "6634B": (100, 1)}

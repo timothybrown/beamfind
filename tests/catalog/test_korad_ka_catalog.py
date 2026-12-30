@@ -1,5 +1,5 @@
 """The catalog of Korad's KA3005P family. Two makers' command sheets are the only source of
-its commands, and Tenma's has a program beside Korad's, run on two of its models."""
+its commands, and Tenma's has a program beside Korad's, run on three of its models."""
 
 import re
 from pathlib import Path
@@ -22,7 +22,7 @@ from beamfind.transports.serial import LineFraming, LineSettings
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 FRAMING = LineFraming(b"", (), None, after_reply_s=0.25, after_set_s=0.6, quiet_s=0.1)
 LINE = LineSettings(9600, 8, "none", 1, "none", FRAMING)
-TENMAS = "the program tenma-serial, run on a 72-2535 and a 72-2540"
+TENMAS = "the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"
 # Each profile's model and where its commands are. The sheets agree on every page here.
 PROFILES = {
     "korad": ("KA3005P", "KA Syntax V4.0 p. {}"),

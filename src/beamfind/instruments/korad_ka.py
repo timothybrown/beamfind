@@ -147,15 +147,13 @@ _ROWS = tuple(
         ("RND", "320-KA3005P", 30, 5),
         ("TENMA", "72-2535", 30, 3),
         ("TENMA", "72-2540", 30, 5),
+        ("TENMA", "72-2550", 60, 3),
     )
 )
 _TEN_AMPS = "it gives 10 A or more, and its answers for the amps have another form"
 _KD = "after a trip its knob brings the output back"
 # Models known by name only, and why Beamfind doesn't drive them.
 REFUSED: Final = {
-    # untested: korad-other-models
-    "72-2550": "nobody has shown yet that these commands work on it. Its owner can help"
-    " with the short check that Beamfind has for these supplies",
     # untested: korad-other-models
     "KA6002P": "Korad's guide contradicts itself on it",
     "KA6005P": "Korad's guide contradicts itself on it",

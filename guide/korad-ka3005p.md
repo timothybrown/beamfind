@@ -1,6 +1,6 @@
 # Using a Korad KA3005P supply
 
-This page is for the Korad KA3003P, KA3005P and KA6003P, and for the RND 320-KA3005P and the Tenma 72-2535 and 72-2540, which are the same inside. Each has one output, which Beamfind calls CH1. They connect by their USB port, or by RS-232 through a USB-serial cable.
+This page is for the Korad KA3003P, KA3005P and KA6003P, and for the RND 320-KA3005P and the Tenma 72-2535, 72-2540 and 72-2550, which are the same inside. Each has one output, which Beamfind calls CH1. They connect by their USB port, or by RS-232 through a USB-serial cable.
 
 > [!WARNING]
 > **We haven't tested this on a real supply yet.** Beamfind's commands come from the makers' command sheets and from what owners have written, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply's power button. We still have some questions, above all whether its output is really off each time it says so. <!-- untested: korad-off-caveat --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/korad-ka3005p.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
@@ -51,4 +51,3 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 - **Whether its "off" is always true.** That's the first thing the bench sheet finds out. <!-- untested: korad-off-caveat -->
 - **Whether an OFF can get lost** right after another command, and how long a pause it needs. <!-- untested: korad-off-twice --> <!-- untested: korad-pauses -->
 - **Whether a newer one, from about V5, answers more than one question for its name after each power-up.** One owner's didn't. Beamfind asks twice during setup, and doesn't take one like that. <!-- untested: korad-name-twice -->
-- **The Tenma 72-2550.** Beamfind refuses it until somebody has shown that these commands work on it. [This check](https://github.com/timothybrown/beamfind/issues/6) would tell. <!-- untested: korad-other-models -->

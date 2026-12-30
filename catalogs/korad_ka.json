@@ -21,7 +21,7 @@
         "manual_by_profile": {
           "korad": ["*IDN?"],
           "rnd": {"*IDN?": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"*IDN?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"*IDN?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -41,7 +41,7 @@
         "manual_by_profile": {
           "korad": ["STATUS?"],
           "rnd": {"STATUS?": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"STATUS?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"STATUS?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -61,7 +61,7 @@
         "manual_by_profile": {
           "korad": ["VSET1:"],
           "rnd": {"VSET1:": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VSET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"VSET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       },
       "query": {
@@ -73,7 +73,7 @@
         "manual_by_profile": {
           "korad": ["VSET1?"],
           "rnd": {"VSET1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VSET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"VSET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -93,7 +93,7 @@
         "manual_by_profile": {
           "korad": ["ISET1:"],
           "rnd": {"ISET1:": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"ISET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"ISET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       },
       "query": {
@@ -105,7 +105,7 @@
         "manual_by_profile": {
           "korad": ["ISET1?"],
           "rnd": {"ISET1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"ISET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"ISET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -126,7 +126,7 @@
         "manual_by_profile": {
           "korad": ["VOUT1?"],
           "rnd": {"VOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"VOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -147,7 +147,7 @@
         "manual_by_profile": {
           "korad": ["IOUT1?"],
           "rnd": {"IOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"IOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"IOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
@@ -166,7 +166,7 @@
         "manual_by_profile": {
           "korad": ["OUT0", "OUT1"],
           "rnd": {"OUT0": "RND 320-KA Syntax V3.0 p. 2", "OUT1": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"OUT0": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540", "OUT1": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+          "tenma": {"OUT0": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550", "OUT1": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
         }
       }
     },
