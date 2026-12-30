@@ -19,6 +19,7 @@ Beamfind is an MCP server that lets Claude Code drive power supplies, oscillosco
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
+- `drivers/`: the pages behind `DRIVERS.md`: one for each kind of instrument, and four that they share.
 - `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
 - `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
 - `bench-sheets/`: short tests that a person and their Claude run on a real instrument, and the form for the result. `untested/` lists what each driver does only because nobody has tested it. A driver written from a manual gets its list in the same change, and a bench report that settles an entry takes it out.
