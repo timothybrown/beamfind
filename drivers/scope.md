@@ -72,7 +72,8 @@ The result then only says that the trigger came between the two, and that nobody
 
 ## Fixed signals and clears
 
-Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
+Scopes require `output_bearing=False`. Only one with a generator inside has outputs: build it on `GeneratorScope`
+(`src/beamfind/scope/with_generator.py`), which reads them and switches them off. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
 clear hung a busy scope on the bench, so the class never sends one, and requires
 `stb_mode=StbMode.NONE`. It declares `no_class_requests`, the reason in words. A family over USB can only

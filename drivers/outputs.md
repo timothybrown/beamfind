@@ -84,12 +84,15 @@ See step 9 for the limits gate.
 
 ## Share what the output classes share
 
-Use these five modules for a new class with outputs, as the generator and load classes do.
+Use these modules for a new class with outputs, as the generator and load classes do.
 
 - **`src/beamfind/output/readings.py`** keeps what each output last read, on the instrument's
   `UnitState`. Pass `store` the fresh readings after every read, with `whole=True` if one that isn't
   among them is no longer known, and always on the first read after someone may have used the panel.
   `not_off` and `not_idle` answer the checks before a removal and a restart.
+- **`src/beamfind/output/switched.py`** reads outputs, switches them off and tries again by the service
+  timer. Generators and a scope's own generator are on its `SwitchedOutputs`. A family names its outputs
+  and says how to read one and how to send its OFF.
 - **`src/beamfind/output/approved.py`** frames a turn-on, or a live change that asks first. Open
   `ApprovedChange` around the write sequence, make every check, then plan the timer on every output
   that the call turns on or changes while it's on, which can be more than it named. Its `commit`

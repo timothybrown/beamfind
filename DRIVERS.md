@@ -49,7 +49,8 @@ This page is for every driver. The rest is in the folder [`drivers/`](drivers), 
 - **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
 
 The instrument has to connect over USB through Linux's `usbtmc` driver, over a serial port, over a network port
-of its own that speaks VXI-11, or [behind a network adapter](drivers/links.md#reach-an-instrument-behind-a-network-adapter).
+of its own that speaks VXI-11, [behind a network adapter](drivers/links.md#reach-an-instrument-behind-a-network-adapter)
+or behind [an AR488](drivers/links.md#say-which-links-lead-to-it), if it has no outputs.
 One with outputs can use a network only if its equipment class says `over_network = True`, as those for
 generators and for supplies with a switch for each output do. For loads, generators, scopes, meters, relay
 switches and supplies with a switch for each output, a shared equipment class holds most of the safety rules.
