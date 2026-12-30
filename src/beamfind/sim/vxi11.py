@@ -285,12 +285,14 @@ class SimGateway:
         error = self._refusal(stream, link)
         if error:
             return 0.0, results(error)
+        began = self.clock()
         if link in self._rest:
             said = (0.0, *self._rest.pop(link))
         else:
             said = self.devices[link].say(size, timeout_s)
         if said is None:
-            return timeout_s + self.late_s.get(link, 0.0), results(IO_TIMEOUT)
+            left = max(0.0, timeout_s - (self.clock() - began))  # ``say`` may take time
+            return left + self.late_s.get(link, 0.0), results(IO_TIMEOUT)
         delay, data, ended = said
         at = data.find(LF) + 1 if stop else 0
         if at and at < len(data):

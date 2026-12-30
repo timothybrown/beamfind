@@ -13,7 +13,9 @@ its own leads to one instrument, which says once who it is."""
 
 import asyncio
 import struct
+import time
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -700,7 +702,9 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
             assert state.generation > connection  # which ends every cover
             [unit] = (await call("bench_status")).structured_content["units"]
             assert unit["outputs"]["CH1"] == "unknown"
+        began = bus.clock.monotonic()
         said = text(await call(rig.stop))
+        assert len(replies) > 1 or bus.clock.monotonic() - began < 15, said
         assert not bus.live and ('"CH1":"off"' in said) is counts, said
         assert ("goes on trying" in said) is not counts, said
         bus.names = []
@@ -853,6 +857,58 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
         again = await call(rig.stop)
         assert not again.is_error is fits and not rig.live(there)
         bus.server.devices[LINK] = ours
+        await call(rig.stop)
+        await stop_through(call, bus)
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("then", ["a neighbour", "silence", "a stop"])
+async def test_an_answer_waits_for_the_bus_and_no_stop_for_it(bench, rig, then):
+    """A neighbour takes the bus between a question and its answer. If it's the instrument
+    that says nothing, a turn-off waits as long as one answer takes, and no longer. On a
+    port of its own there's no bus to wait for."""
+    own = rig.link != LINK
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        assert not (await call("status")).is_error
+        rig.on(bus.sim)
+        worker, now = call.app.workers["out"], bus.clock.monotonic
+        loop, stops, heard = asyncio.get_running_loop(), [], bus._handle
+        session = copy_context()
+
+        def ask_to_stop():
+            stops.append(asyncio.ensure_future(call(rig.stop)))
+
+        def once(message):
+            bus.sim.handle = heard
+            if then == "a neighbour":
+                heard(message)
+                return bus.hold(12)
+            bus.began = now()
+            if then == "a stop":
+                loop.call_soon_threadsafe(ask_to_stop, context=session)
+                until = time.monotonic() + 10
+                while not worker._turn_off_waiting():
+                    assert time.monotonic() < until
+                    time.sleep(0.001)
+
+        def handle(message):
+            if rig.asks_on in message:
+                return once(message)
+            return heard(message)
+
+        bus.sim.handle = handle
+        found = await call("status")
+        if then == "a neighbour":
+            assert found.is_error is own, text(found)
+            assert (worker.state.health == "ok") is not own and bus.live
+        elif then == "silence":
+            assert found.is_error and now() - bus.began < (3 if own else 21)
+        else:
+            said = text(await stops[0])
+            assert not bus.live and now() - bus.began < 6, said
+        bus.hold(0)
+        bus.sim._replies.clear()
         await call(rig.stop)
         await stop_through(call, bus)
 

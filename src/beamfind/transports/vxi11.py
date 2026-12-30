@@ -58,7 +58,12 @@ its own too. If the connection has died by then, as after a power cycle, opening
 what finds it out: ``DeviceGone``, since no message had gone out.
 
 ``receive`` is for a reply that something sent before is owed, so there every failure is
-ambiguous.
+ambiguous. **Behind an adapter that reply waits for the bus too,** for up to ``BUS_WAIT_S``,
+since another instrument can take it between a question and its answer. It's read again each
+time that its own time passes with nothing read, which loses nothing (bench 2026-12-25: two
+reads of 1 s and one of 5.5 s came to nothing, and the next had the reply, whole). Nothing is
+sent again. A turn-off that waits ends that after the read under way, so it waits no longer
+than for any other answer, and a stop's own questions don't wait like this.
 
 **Time.** Each call gets the time left until its deadline. The server is told a little
 less, so that its own time-out still arrives here (B.4.4 and Observation B.4.6).
@@ -116,7 +121,9 @@ _ERRORS = {
 # sooner than Beamfind the server gives up; what an idle connection's keepalive asks.
 OPEN_S = 5.0
 BUS_POLL_S = 0.2  # between a stop's tries at a bus that's in use
-BUS_WAIT_S = 20.0  # how long one tries at an adapter's own link as it connects
+# How long a stop tries at an adapter's own link as it connects, and how long an answer is
+# waited for behind an adapter. A 5335A listens for 15 s if it has no signal.
+BUS_WAIT_S = 20.0
 CONNECT_S = 3.0
 RESET_PAUSE_S = 0.2  # before the portmapper is asked again after a reset
 # An adapter's portmapper takes only so many connections at a time (bench: two), and cuts off
@@ -336,6 +343,8 @@ class Vxi11Transport(Transport):
         self.address, self.link = address, link
         # Set by the worker for a stop: go on trying while the server says error 11.
         self.waits_for_bus = False
+        # The worker's own too: whether a turn-off waits for the call under way.
+        self.stop_waits: Callable[[], object] = lambda: False
         self._sleep = sleep
         self._door = adapter or link  # the link that opens with the connection
         self.own_port = adapter is None  # so there's no bus that others use
@@ -560,7 +569,10 @@ class Vxi11Transport(Transport):
         # A reply is owed from here on, so failing to read all of it is ambiguous.
         if self._clock() >= end:
             raise self._ambiguous("read", "deadline passed before the reply was read")
-        return self._read_message(core, self._owes, contract, end)
+        until = 0.0
+        if self._door != self._owes and not self.waits_for_bus:
+            until = min(deadline, self._clock() + BUS_WAIT_S)
+        return self._read_message(core, self._owes, contract, end, until=until)
 
     def listen(self, contract: ReplyContract, deadline: float) -> bytes:
         """The next message of a device that sends one unasked. Nothing is owed yet, so
@@ -623,7 +635,9 @@ class Vxi11Transport(Transport):
         end: float,
         *,
         unasked: bool = False,
+        until: float = 0.0,
     ) -> bytes:
+        """``until`` is how long to go on reading if nothing comes by ``end``, 0 for not."""
         if contract.kind not in (ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY):
             raise ValueError(f"no VXI-11 reply to read for a {contract.kind} contract")
         data = bytearray()
@@ -634,6 +648,10 @@ class Vxi11Transport(Transport):
             again = self.waits_for_bus and self._clock() + BUS_POLL_S < end
             if error == _LOCKED and not data and again:
                 self._sleep(BUS_POLL_S)
+                continue
+            waits = self._clock() + SERVER_MARGIN_S < until
+            if error == _TIMED_OUT and not data and waits and not self.stop_waits():
+                end = min(until, self._clock() + contract.deadline_s)
                 continue
             if unasked and error == _LOCKED and not data:
                 raise self._in_use(link)

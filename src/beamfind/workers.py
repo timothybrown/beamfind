@@ -2078,6 +2078,7 @@ class SequenceContext:
         """On a shared bus a stop goes on trying while it's in use, and nothing else."""
         if hasattr(transport, "waits_for_bus"):
             transport.waits_for_bus = self.authority.route == "safe"
+            transport.stop_waits = self._worker._turn_off_waiting
 
     def _know_who(self) -> None:
         """In a stop that sent its OFF first: before anything is read, ask who is there. A
