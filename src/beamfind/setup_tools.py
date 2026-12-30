@@ -2044,6 +2044,8 @@ def _identify_one(
         notes += _may_be_filed(app, found, entry)
     if problem is None and identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(driver)}")
+    if problem is None:
+        notes[:0] = option_question(app, driver, identity)
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -2159,12 +2161,26 @@ def _may_be_filed(
     return notes
 
 
+def option_question(app: App, cls: type[Driver], identity: Identity) -> list[str]:
+    """What to ask the user before the add, if this model can have two drivers."""
+    pair, model = cls.option_pair, identity.row.idn_model
+    names = (pair.without, pair.with_it) if pair else ()
+    drivers = [app.driver_classes.get(name) for name in names]
+    if not pair or not all(
+        known and model in {row.idn_model for row in known.models} for known in drivers
+    ):
+        return []
+    ask = f"Ask the user before you add it. {pair.ask}"
+    named = f"If yes, its driver is {pair.with_it}, otherwise {pair.without}"
+    return [f"{ask} {named}: change `driver` in add to that."]
+
+
 def filed_by_serial(app: App, cls: type[Driver], serial: str) -> str | None:
     """The entry that gives this serial number for one of ``cls``' instruments."""
-    models = {name: known.model for name, known in app.driver_classes.items()}
+    models = {name: known.one_of() for name, known in app.driver_classes.items()}
     for name, filed in app.file_config.units.items():
         known = models.get(filed.driver), filed.instrument_serial
-        if known == (cls.model, serial) and not known_by_cable(cls, serial):
+        if known == (cls.one_of(), serial) and not known_by_cable(cls, serial):
             return name
     return None
 
@@ -2970,7 +2986,8 @@ def _check_network(app: App, driver: Driver) -> Identity:
     entry = driver.unit
     assert entry.address is not None
     said = app.network_answers.get((entry.address, entry.link))
-    if said is None or said[0] != type(driver).model:
+    heard = said and app.driver_classes.get(said[0])
+    if said is None or not heard or heard.one_of() != driver.one_of():
         raise ToolError(
             f"{UNCHANGED} Beamfind adds an instrument on a network, or moves it to"
             " another address or link, only once it has heard it there. It hasn't"

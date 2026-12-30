@@ -393,6 +393,16 @@ class ModelRow:
 
 
 @dataclass(frozen=True)
+class OptionPair:
+    """Two drivers for the same models, ``without`` an option and ``with_it``, where asking
+    the instrument for that option isn't safe. ``ask`` is setup's question to the user."""
+
+    without: str
+    with_it: str
+    ask: str
+
+
+@dataclass(frozen=True)
 class Identity:
     """An identity ``check_identity`` accepted: the table's row for it, the serial
     and the firmware it read."""
@@ -918,6 +928,8 @@ class Driver:
       isn't known, so they stand for all;
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
+    - ``option_pair``: for models that ``*IDN?`` doesn't show an option of, the two
+      drivers that they can have (``OptionPair``). Both have it.
     - ``over_network``: a class with outputs can turn them off over a network, where a
       stop may have to wait for the bus or the port. A class may say so once it passes
       ``tests/test_behind_adapter.py``, with a rig of its own there. There the worker
@@ -982,6 +994,7 @@ class Driver:
     aliases_by_model: ClassVar[Mapping[str, str]] = {}
     other_ids: ClassVar[tuple[str, ...]] = ()
     named_ids: ClassVar[Mapping[str, str]] = {}
+    option_pair: ClassVar[OptionPair | None] = None
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -1121,6 +1134,11 @@ class Driver:
         return tuple(
             dict.fromkeys(row.pid.lower() for row in cls.models if row.pid is not None)
         )
+
+    @classmethod
+    def one_of(cls) -> str:
+        """What tells its instruments from other drivers': its name, or its pair's."""
+        return cls.option_pair.without if cls.option_pair else cls.model
 
     @classmethod
     def usb_ids(cls) -> tuple[str, ...]:
@@ -2630,6 +2648,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
             isinstance(v, tuple)
             and all(isinstance(ids, str) and _usb_ids(ids) for ids in v)
         ),
+    ),
+    "option_pair": (
+        "an OptionPair or None",
+        lambda v: v is None or isinstance(v, OptionPair),
     ),
     "catalog_file": (
         "a .json file's name, with no folder",

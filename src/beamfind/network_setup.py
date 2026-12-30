@@ -55,6 +55,7 @@ from beamfind.setup_tools import (
     filed_by_serial,
     frozen,
     network_words,
+    option_question,
 )
 from beamfind.transports.open import kinds_of, link_by
 from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
@@ -362,6 +363,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         )
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
+    notes[:0] = option_question(app, cls, identity)
     return answer(
         "identified",
         **known,
@@ -394,8 +396,12 @@ def _same_instrument(
 
     def same(entry: UnitConfig) -> bool:
         if link is None:
-            known = app.driver_classes.get(entry.driver), entry.instrument_serial
-            return known == (cls, identity.serial)
+            known = app.driver_classes.get(entry.driver)
+            return (
+                known is not None
+                and known.one_of() == cls.one_of()
+                and entry.instrument_serial == identity.serial
+            )
         return (entry.gateway_serial, entry.link) == (serial, link)
 
     there = next((n for n, u in app.file_config.units.items() if same(u)), None)

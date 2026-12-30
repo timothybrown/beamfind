@@ -450,7 +450,7 @@ class App:
                 )
             # Else each could undo what the other set, and the looser limits would hold.
             if serial := unit.instrument_serial:
-                own: tuple[object, ...] = (cls, serial)
+                own: tuple[object, ...] = (cls.one_of(), serial)
                 if known_by_cable(cls, serial):
                     cable = unit.usb_serial.strip(), unit.usb_port, unit.address
                     own += (unit.usb_vid, unit.usb_pid, *cable)

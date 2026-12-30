@@ -18,10 +18,12 @@ from pathlib import Path
 import anyio
 import pytest
 
-from beamfind import setup_record, setup_tools
+from beamfind import daemon, setup_record, setup_tools
 from beamfind.bench_tools import STATUS_READ_S
 from beamfind.cli import render_status
+from beamfind.config import ConfigError
 from beamfind.doctor import _claims
+from beamfind.instruments.base import OptionPair
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.sim.hp3488a import Sim3488A
@@ -609,6 +611,39 @@ async def test_setup_sees_one_that_is_in_the_file_by_another_link(
         shown = ["CH1 −1 V to +1 V at 50 Ω"]
         refused = await edit(client, "gen2", after=after, shown=shown)
         assert refused.is_error and add in text(refused), text(refused)
+
+
+async def test_the_user_says_which_of_two_drivers_a_model_takes(
+    tmp_path, bus, monkeypatch
+):
+    """The one with an option and the one without. They're one instrument's all the same."""
+    pair = OptionPair("keithley2230", "mine", "Does it have the option?")
+    monkeypatch.setattr(Keithley2230, "option_pair", pair)
+    path = example_path(tmp_path)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "mine.py").write_text(ASKS_AS_THE_SUPPLY_DOES)
+    bus.plug(0, "2-1", new_supply(), serial="A1")
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        [asked] = await identify(client, "2-1")
+        assert asked["add"] is not None
+        question = asked["notes"][0]
+        assert pair.ask in question and "mine, otherwise keithley2230" in question
+        [other] = {pair.without, pair.with_it} - {asked["add"]["driver"]}
+        edited(await edit(client, "supply2", after={**NEW, "driver": other}))
+        bus.plug(1, "2-2", new_supply(), serial="A2")
+        [again] = await identify(client, "2-2")
+        assert again["add"] is None and "It's `supply2`" in " ".join(again["notes"])
+    filed = path.read_text()
+    again = filed[filed.index("[units.supply2]") :].replace(
+        "units.supply2", "units.spare"
+    )
+    again = again.replace(f'"{other}"', f'"{asked["add"]["driver"]}"')
+    again = again.replace('"A1"', '"A2"')
+    path.write_text(f"{filed}\n{again}")
+    with pytest.raises(ConfigError, match="supply2 and spare are the same instrument"):
+        daemon.build_app(path, drivers_dir=folder, simulate=True)
 
 
 async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
