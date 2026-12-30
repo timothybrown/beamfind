@@ -566,8 +566,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
                 if error.kind != "power on":
                     errors.append(error)
                 elif not connecting:  # behind an adapter nothing else tells
-                    self._end_covers()
-                    self._record(ctx, {}, whole=True)
+                    ctx.restarted()
         except ErrorsRemain as e:
             errors.append(InstrumentError("fault", str(e)))
         return errors

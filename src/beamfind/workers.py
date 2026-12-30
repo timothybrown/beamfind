@@ -1140,6 +1140,11 @@ class SequenceContext:
         finally:
             self._optional = outer
 
+    def restarted(self) -> None:
+        """The instrument says that it was switched off and on, and its link didn't
+        notice: a new connection begins, which ends every grant and cover for it."""
+        self._worker._new_connection()
+
     def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
         if self._optional is None:
             return
@@ -4027,7 +4032,7 @@ class InstrumentWorker:
 
     def _new_connection(self) -> None:
         """Begin the next connection generation, on a link just opened, or on one whose
-        instrument has restarted (``_observe_identity``)."""
+        instrument has restarted (``_observe_identity``, ``restarted``)."""
         self._on_connect_done = False
         state = self.state
         # A new connection drops what was cached about the last one (Design 5.2),

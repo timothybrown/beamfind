@@ -956,13 +956,19 @@ DOUBTS = {
 async def test_no_live_change_goes_out_after_a_doubt_who_is_there(bench, rig, doubt):
     """The session may change the signal within the approved range, until an answer to who
     is there isn't the right one or a new connection begins. The right answer afterwards
-    doesn't bring that back."""
+    doesn't bring that back, nor a grant."""
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus)
         assert not (await call(tool, **args)).is_error
         assert not (await call("configure", frequency=2000)).is_error
         assert rig.needs in call.app.drivers["out"].grant_notes({})[-1]
+        grant = {"CH1": {"high": 1, "low": -1}}
+        notes = (await call("preview_output_on", grant=grant)).structured_content
+        given = {"envelope": {"out": grant}, "notes": notes["grant_notes"]}
+        armed = await call("bench_arm", minutes=30, label="a sweep", **given)
+        # Only a confirmed one can have a grant.
+        assert armed.is_error is (rig.model != "AFG2021"), text(armed)
         if doubt == "a new connection" or rig.link != LINK:  # which is asked only then
             call.disconnect()
         DOUBTS[doubt](bus)
@@ -971,6 +977,7 @@ async def test_no_live_change_goes_out_after_a_doubt_who_is_there(bench, rig, do
             assert refused.is_error, text(refused)
             bus.clock.sleep(2)
         assert bus.live and bus.sim.setup.frequency == 2000
+        assert not (await call("bench_status")).structured_content["grants"]
         if doubt == "no answer":  # after which nothing goes out before a stop
             await call(rig.stop)
             rig.on(bus.sim)
