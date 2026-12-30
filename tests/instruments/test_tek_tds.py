@@ -20,6 +20,7 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_tds import TekTDS
 from beamfind.scope.bitmap import png_of
 from beamfind.sim.tek_tds import Signal, SimTekTDS
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 
 pytestmark = pytest.mark.anyio
@@ -29,13 +30,15 @@ SERIAL, LINK = "0123456789ABCDEF", "gpib0,4"
 @pytest.fixture(name="bench")
 def tds_bench(tmp_path, monkeypatch):
     @asynccontextmanager
-    async def start(change=lambda sim: None, model="TDS 784C"):
+    async def start(change=lambda sim: None, model="TDS 784C", usb=False):
+        way = {"address": "192.0.2.10", "gateway_serial": SERIAL}
+        if usb:
+            way = {"usb_serial": "GPIB_04_0123456789ABCDEF0123"}
         unit = UnitConfig(
             name="scope",
             driver=TekTDS.model,
-            address="192.0.2.10",
             link=LINK,
-            gateway_serial=SERIAL,
+            **way,
             wiring={},
             wiring_date=date(2026, 12, 25),
             unconfirmed=True,
@@ -51,6 +54,8 @@ def tds_bench(tmp_path, monkeypatch):
         server = SimGateway(
             {"inst0": says, LINK: sim}, clock=clock.monotonic, sleep=clock.sleep
         )
+        if usb:
+            server = SimUsbGpib({4: sim}, clock=clock.monotonic)
         app = App(
             BenchConfig(units={"scope": unit}, state_dir=tmp_path),
             simulate=True,
@@ -328,9 +333,10 @@ def recorded(app, out, ch):
 
 
 @pytest.mark.parametrize("percent,points", [(20, 500), (80, 5000)])
+@pytest.mark.parametrize("usb", [False, True])
 @pytest.mark.parametrize("mode,step", [("SAMple", 1.0), ("AVErage", 1 / 256)])
 async def test_a_recording_has_the_signals_volts_at_their_times(
-    bench, mode, step, percent, points
+    bench, mode, step, percent, points, usb
 ):
     """Two channels, each with an offset and a position of its own. The trigger is where the
     first one rises through 0 V, and that's time 0. Another program left its own encoding and
@@ -352,7 +358,7 @@ async def test_a_recording_has_the_signals_volts_at_their_times(
         ):
             sim.turn(header, value)
 
-    async with bench(panel) as (call, sim, app, _):
+    async with bench(panel, usb=usb) as (call, sim, app, _):
         out = await call("capture", channels=["CH1", "CH2"])
         record = sim.records[-1]
         truth = record.at + record.times()
@@ -501,8 +507,9 @@ async def test_a_signal_below_the_screen_is_a_clipped_recording(bench, mode):
         assert "new capture" in why and "back on the screen" in why
 
 
-async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
-    async with bench(lambda s: s.signals.update(CH1=Signal())) as (
+@pytest.mark.parametrize("usb", [False, True])
+async def test_an_armed_scope_gives_its_record_to_the_fetch(bench, usb):
+    async with bench(lambda s: s.signals.update(CH1=Signal()), usb=usb) as (
         call,
         sim,
         app,

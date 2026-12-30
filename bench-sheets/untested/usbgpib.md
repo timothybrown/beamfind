@@ -32,7 +32,7 @@
 
 ## usbgpib-instruments
 
-- **What we do:** An HP 3488A and an HP 34401A can be behind a UsbGpib, one on each adapter, with nothing else on it.
-- **What isn't known:** Whether they work as they should there, and whether the adapter always finds it as it's switched on. A change for some slow old instruments is still open in the adapter's project (117).
-- **What settles it:** [The 3488A's own sheet](../hp3488a.md), and for the 34401A [the short version of its own](../meter34401a.md).
+- **What we do:** An HP 3488A, an HP 34401A and a TDS 540C, 754C or 784C can be behind a UsbGpib, one on each adapter, with nothing else on it.
+- **What isn't known:** Whether they work as they should there, whether a long recording comes in the time that Beamfind allows (about 90 kB/s), and whether the adapter always finds it as it's switched on. A change for some slow old instruments is still open in the adapter's project (117).
+- **What settles it:** [The 3488A's own sheet](../hp3488a.md), for the 34401A [the short version of its own](../meter34401a.md), and for a TDS [the scope's](../scope-tds.md).
 - **If it turns out fine:** Take `untried=True` out of the driver's link, and the tag.

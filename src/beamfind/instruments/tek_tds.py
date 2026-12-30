@@ -1,4 +1,4 @@
-"""Tektronix's TDS 540C, 754C and 784C oscilloscopes, behind a network adapter.
+"""Tektronix's TDS 540C, 754C and 784C oscilloscopes, behind a GPIB adapter.
 
 They speak much as the MSO2000 does (``TekScope``). The commands come from the TDS Family
 Oscilloscopes Programmer Manual (070-9876-00, "TDS PM"), and the limits also from the
@@ -73,9 +73,10 @@ from beamfind.scope.types import (
     TimebaseChange,
     TriggerSettings,
 )
-from beamfind.sim.tek_tds import sim_adapter
+from beamfind.sim.tek_tds import SimTekTDS, sim_adapter
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.transports.open import Vxi11
+from beamfind.transports.open import UsbGpib, Vxi11, gpib_address, kind_of
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import SequenceContext
 
@@ -175,7 +176,10 @@ OUTPUTS = [
 
 class TekTDS(TekTDSScope):
     model = "tek_tds"
-    reached_by = (Vxi11(behind_adapter=True),)
+    reached_by = (
+        Vxi11(behind_adapter=True),
+        UsbGpib(untried=True),  # untested: usbgpib-instruments
+    )
     models = _ROWS
     vid = None
     catalog_file = "tek_tds.json"
@@ -232,8 +236,12 @@ class TekTDS(TekTDSScope):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway:
-        assert unit.link is not None and unit.gateway_serial is not None
+    ) -> SimGateway | SimUsbGpib:
+        assert unit.link is not None
+        if kind_of(unit, TekTDS) == "usbgpib":
+            there = {gpib_address(unit.link): SimTekTDS(clock=clock)}
+            return SimUsbGpib(there, clock=clock)
+        assert unit.gateway_serial is not None
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
