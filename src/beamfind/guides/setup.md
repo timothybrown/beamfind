@@ -473,7 +473,7 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
+For now that's a Keysight 34460A, 34461A, 34465A or 34470A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
 MSO/DPO2000 or 2000B with a DPO2CONN module, a Rigol DHO800 or DHO900, an AFG3021B, an
 AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, a Rigol DG1000Z, or a Rigol
 DP800, for which you propose USB first (its section says why). All have USB too, and the
@@ -585,7 +585,7 @@ That's a GPIB adapter that people build from an Arduino. It's on USB, and shows 
 
 ## Meter
 
-A Keysight 34461A and a Siglent SDM connect by USB or their own network port, an HP 34401A
+A Keysight 34460A, 34461A, 34465A or 34470A and a Siglent SDM connect by USB or their own network port, an HP 34401A
 and a Keithley 2000 through a network adapter or on a serial cable, and an HP 3478A and the
 older Keithleys through a network adapter. Their points are at the end of this section. The others are for any other meter on
 a serial cable.
@@ -615,9 +615,12 @@ a serial cable.
 - It has no limits or timer. **`bench_safe` skips it, and it has no off tool. Have the
   user isolate the circuit before moving any lead.**
 
-For a Keysight 34461A (`keysight34461a`):
+For a Keysight 34460A, 34461A, 34465A or 34470A (`keysight34461a`):
 
-- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear. In current,
+- **A 34470A only by its network port,** since nobody has named its USB ID yet. If `bench_scan`
+  shows one, ask the user to send us its `support_request`. A 34460A's network port is an option.
+- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear. A 34460A has only
+  the 3 A one, at the front. In current,
   autorange measures on that jack. **A lead left in one may short what it touches.**
 - `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a
   3.3 V pulse after each measurement,** so ask what's connected to it.

@@ -1,4 +1,4 @@
-# Keysight 34461A (`keysight34461a`)
+# Keysight 34460A, 34461A, 34465A and 34470A (`keysight34461a`)
 
 [How to use this list](README.md). "The sheet" is [meter34461a.md](../meter34461a.md). The pages are those of Keysight's *Truevolt Series Operating and Service Guide*, 34460-90901, Edition 13. Some of the code is in the class that the HP 34401A's driver uses too.
 
@@ -25,10 +25,17 @@
 
 ## k34461a-usb-id
 
-- **What we do:** Beamfind looks for the meter under the USB ID `2a8d:1301`. It names an older Agilent one under `0957:1a07`, and doesn't use it.
-- **What isn't known:** Whether these are right. The guide has no USB ID. Several projects on GitHub use the first for a 34461A.
+- **What we do:** Beamfind looks for a 34461A under the USB ID `2a8d:1301`, a 34460A under `2a8d:1601` and a 34465A under `2a8d:0101`. It names a probable 34470A under `2a8d:0201` and an older Agilent 34461A under `0957:1a07`, and uses neither.
+- **What isn't known:** Whether these are right. The guide has no USB ID. Several projects on GitHub use the first for a 34461A, one owner's log has the second, sigrok's wiki the third, and a public program has `2a8d:0201` for one of these meters without saying which.
 - **What settles it:** The sheet, step 1, over USB: with another ID the meter isn't found. For an older Agilent one, what `bench_scan` shows.
-- **If it turns out fine:** Take "Its USB ID is inferred" out of INSTRUMENTS.md, and the comment on `ROWS`. To use the older one, the driver has to take a second maker's ID.
+- **If it turns out fine:** Take "The USB IDs are inferred" out of INSTRUMENTS.md, and the comment on `ROWS`. Give the 34470A its ID there. To use the older one, the driver has to take a second maker's ID.
+
+## k34461a-capacitance
+
+- **What we do:** A 34465A's or 34470A's capacitance is read if somebody chose it at the panel. Beamfind doesn't choose it, and gives no range with the reading.
+- **What isn't known:** Whether the reading comes within the 20 seconds that Beamfind waits, and what unit the last reading has.
+- **What settles it:** No step yet: a capacitor of a known value, `meter_read` with `fresh` and with `latest`.
+- **If it turns out fine:** Capacitance can join the functions that `meter_measure` chooses.
 
 ## k34461a-last-unit
 

@@ -180,7 +180,7 @@ class Settings(_Record):
     null: bool | None = None
     null_value: float | None = None
     null_waits: bool | None = None  # for a first reading, which becomes the null value
-    scaling: Literal["off", "dB", "dBm"] | None
+    scaling: Literal["off", "dB", "dBm", "percent", "Mx-B"] | None
     scaling_waits: bool | None = None  # the same for the reference of dB
     trigger_source: str | None
     trigger_count: float | None = Field(description="9.9e37 is without end")
@@ -721,7 +721,8 @@ class ScpiMultimeter(Multimeter):
             acquisition="fresh",
             may_be_arbitrarily_old=False,
             sample_index=index,
-            resolution=part * reach if part and reach else None,
+            # Rounded, or three steps could be a hair more than three times this.
+            resolution=float(f"{part * reach:.6g}") if part and reach else None,
         )
         return [reading]
 
@@ -990,13 +991,14 @@ class TruevoltLike(ScpiMultimeter):
     by ``CALCulate:SCALe``, and ``DATA:LAST?``, which gives the last reading's unit too."""
 
     last_reading_step = 'read with mode "latest" gives the last reading'
+    # By what the meter calls them, in capitals.
+    scales: ClassVar[Mapping[str, str]] = {"DB": "dB", "DBM": "dBm"}
 
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
         scaled = _switch(ctx.query("scaling"))
         if not scaled:
             return {"scaling": "off" if scaled is False else None}
-        names = {"DB": "dB", "DBM": "dBm"}
-        kind = names.get(ctx.query("scaling.function").strip())
+        kind = self.scales.get(ctx.query("scaling.function").strip().upper())
         waits = kind != "dBm" and _switch(ctx.query("scaling.auto"))
         return {"scaling": kind, "scaling_waits": waits}
 
@@ -1031,7 +1033,8 @@ class TruevoltLike(ScpiMultimeter):
         given = (match[2] or "").upper().replace(" ", "")
         empty = math.isclose(float(match[1]), _NO_DATA, rel_tol=1e-6)
         # Without a function there's no unit to expect, only one to know.
-        fits = _SAYS if now.function is None else now.gives()
+        plain = now.scaling not in ("percent", "Mx-B")  # else it isn't what it says
+        fits = now.gives() if now.function else _SAYS if plain else ()
         if not empty and given not in fits:
             expected = (
                 f"a reading in {now.unit}, as its function and scaling would give now"

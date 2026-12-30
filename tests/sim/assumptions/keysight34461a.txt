@@ -8,6 +8,13 @@
 Identity: *IDN? gives Keysight Technologies, 34461A, the serial number and the revisions
 (pp. 265 and 266). The revisions are made up. Not yet settled on the bench.
 
+Sisters: a 34460A is a 34461A without the 10 A jack, its command and the rear inputs. A 34465A and
+a 34470A have two more ranges for DC current, one for ohms, the speed 0.06, a gate of 1 ms, percent
+and Mx-B scaling, and capacitance (pp. 203, 219, 309, 320, 322, 325, 333 and 349). Guess: a 34460A
+answers the command for the jack with an error, and a last reading in farads has the unit F. Not yet
+settled on the bench.
+untested: k34461a-capacitance
+
 Functions: FUNC? gives the short name in double quotes, without the words that can be left
 out (p. 309, which shows four of them). Guess: the others follow the same rule. Not yet
 settled on the bench.

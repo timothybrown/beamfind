@@ -324,18 +324,20 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. <!-- untested: fluke45-two-queries --> `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
 
-### Keysight 34461A (`keysight34461a` driver)
+### Keysight 34460A, 34461A, 34465A and 34470A (`keysight34461a` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
 | Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, amps, ohms, frequency, continuity and diodes, from its manual | — |
-| 34460A, 34465A, 34470A | | No | — |
+| Keysight or Agilent 34460A | USB, ID `2a8d:1601`, or its network port, which is an option | The same, with current up to 3 A | — |
+| 34465A | USB, ID `2a8d:0101`, or its own network port | The same as the 34461A, and capacitance once it's chosen at the panel | — |
+| 34470A | Its own network port. We don't know its USB ID yet | The same as the 34465A | — |
 
 **Not tested yet.** [Its part of the guide](guide/meter.md#the-keysight-34461a), and its [bench sheet](bench-sheets/meter34461a.md).
 
-- **Current:** up to 3 A or 10 A, by the jack. The range picks the jack, and autorange takes the one in the bench file. A change in current can open the circuit there, and the result says so. <!-- untested: k34461a-current -->
-- **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use. <!-- untested: k34461a-usb-id -->
-- **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
+- **Current:** up to 3 A or 10 A, by the jack. A 34460A has only the 3 A one. The range picks the jack, and autorange takes the one in the bench file. A change in current can open the circuit there, and the result says so. <!-- untested: k34461a-current -->
+- **The USB IDs are inferred.** The manual gives none. Several projects on GitHub use the 34461A's, and the other two are from one owner's report each. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use. <!-- untested: k34461a-usb-id -->
+- **A meter that calls itself a 34401A, 34410A or 34411A is refused.** These four can be set to do so. Choose the meter's own number as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
 
 ### Siglent SDM3045X, SDM3055 and SDM3065X (`siglent_sdm` driver)

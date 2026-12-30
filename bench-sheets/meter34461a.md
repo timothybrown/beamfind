@@ -1,10 +1,10 @@
-# Meter sheet for the Keysight 34461A
+# Meter sheet for the Keysight 34460A, 34461A, 34465A and 34470A
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** the Keysight 34461A over USB, or by its own network port with [part 4](#part-4-by-its-own-network-port-10-minutes). Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13).
+**For:** the Keysight 34460A, 34461A, 34465A and 34470A over USB (not the 34470A yet), or by its own network port with [part 4](#part-4-by-its-own-network-port-10-minutes). Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13).
 
 **What it shows:** the meter gives its name as expected, and Beamfind's settings and readings match the display, in current too. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 minutes more. Only part 4 has approval prompts, for asking the meter who it is and for changing the bench file.
 
@@ -28,6 +28,8 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 - **Nothing on VM Comp and Ext Trig at the back,** or nothing that a 3.3 V pulse could set off. Each measurement gives one at VM Comp (p. 457).
 - **The panel is in DC volts,** not in current. Press **DCV** if it isn't.
 - **Null and Math are off,** and nobody needs the readings stored in the meter. Write down any setting that has to come back.
+
+**A 34460A has no Front/Rear switch and no 10 A jack.** Leave out what the steps say about that switch, `CURR:DC:TERM?` in step 5 and the 10 A part of step 11. There `meter_measure(range=10)` is **refused**, and that's the pass.
 
 ## Part 1: no leads on the meter
 

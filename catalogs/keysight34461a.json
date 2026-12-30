@@ -18,7 +18,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 2.0,
-        "manual_by_profile": {"k34461a": ["*IDN?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["*IDN?"]}
       }
     },
     {
@@ -35,7 +35,7 @@
         "max_bytes": 512,
         "deadline_s": 5.0,
         "internal": "the driver reads the error list before and after each call and reports what it finds",
-        "manual_by_profile": {"k34461a": ["SYSTem:ERRor?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["SYSTem:ERRor?"]}
       }
     },
     {
@@ -49,7 +49,7 @@
         "wire": "SYSTem:LOCal",
         "effect": "CONFIGURE",
         "internal": "the driver gives the panel back after each call, except while a session holds the meter",
-        "manual_by_profile": {"k34461a": ["SYSTem:LOCal"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["SYSTem:LOCal"]}
       }
     },
     {
@@ -65,7 +65,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["SYSTem:LFRequency?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["SYSTem:LFRequency?"]}
       }
     },
     {
@@ -86,7 +86,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["FUNCtion"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FUNCtion"]}
       },
       "query": {
         "wire": "FUNCtion?",
@@ -94,7 +94,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FUNCtion?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FUNCtion?"]}
       }
     },
     {
@@ -110,7 +110,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["ROUTe:TERMinals?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["ROUTe:TERMinals?"]}
       }
     },
     {
@@ -133,7 +133,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:RANGe"]}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe?",
@@ -141,7 +141,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:RANGe?"]}
       }
     },
     {
@@ -164,7 +164,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe:AUTO?",
@@ -172,7 +172,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:RANGe:AUTO?"]}
       }
     },
     {
@@ -194,7 +194,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:NULL"]}
       },
       "query": {
         "wire": "VOLTage:DC:NULL?",
@@ -202,7 +202,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:NULL?"]}
       }
     },
     {
@@ -218,7 +218,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:NULL:VALue?"]}
       }
     },
     {
@@ -234,7 +234,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:DC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -257,7 +257,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:RANGe"]}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe?",
@@ -265,7 +265,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:RANGe?"]}
       }
     },
     {
@@ -288,7 +288,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe:AUTO?",
@@ -296,7 +296,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:RANGe:AUTO?"]}
       }
     },
     {
@@ -318,7 +318,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:NULL"]}
       },
       "query": {
         "wire": "VOLTage:AC:NULL?",
@@ -326,7 +326,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:NULL?"]}
       }
     },
     {
@@ -342,7 +342,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:NULL:VALue?"]}
       }
     },
     {
@@ -358,7 +358,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -380,7 +380,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["VOLTage:NPLC"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:NPLC"]}
       },
       "query": {
         "wire": "VOLTage:NPLC?",
@@ -388,7 +388,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:NPLC?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:NPLC?"]}
       }
     },
     {
@@ -412,7 +412,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:BANDwidth"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:BANDwidth"]}
       },
       "query": {
         "wire": "VOLTage:AC:BANDwidth?",
@@ -420,7 +420,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:AC:BANDwidth?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:AC:BANDwidth?"]}
       }
     },
     {
@@ -439,7 +439,7 @@
             "type": "bool"
           }
         ],
-        "manual_by_profile": {"k34461a": ["VOLTage:IMPedance:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:IMPedance:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:IMPedance:AUTO?",
@@ -447,7 +447,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["VOLTage:IMPedance:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["VOLTage:IMPedance:AUTO?"]}
       }
     },
     {
@@ -465,12 +465,12 @@
             "name": "value",
             "type": "number",
             "min": 100,
-            "max": 100000000.0,
+            "max": 1000000000.0,
             "unit": "ohm"
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["RESistance:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:RANGe"]}
       },
       "query": {
         "wire": "RESistance:RANGe?",
@@ -478,7 +478,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:RANGe?"]}
       }
     },
     {
@@ -501,7 +501,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["RESistance:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:RANGe:AUTO"]}
       },
       "query": {
         "wire": "RESistance:RANGe:AUTO?",
@@ -509,7 +509,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:RANGe:AUTO?"]}
       }
     },
     {
@@ -531,7 +531,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["RESistance:NPLC"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NPLC"]}
       },
       "query": {
         "wire": "RESistance:NPLC?",
@@ -539,7 +539,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:NPLC?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NPLC?"]}
       }
     },
     {
@@ -561,7 +561,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["RESistance:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NULL"]}
       },
       "query": {
         "wire": "RESistance:NULL?",
@@ -569,7 +569,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NULL?"]}
       }
     },
     {
@@ -585,7 +585,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NULL:VALue?"]}
       }
     },
     {
@@ -601,7 +601,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["RESistance:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["RESistance:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -619,12 +619,12 @@
             "name": "value",
             "type": "number",
             "min": 100,
-            "max": 100000000.0,
+            "max": 1000000000.0,
             "unit": "ohm"
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["FRESistance:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:RANGe"]}
       },
       "query": {
         "wire": "FRESistance:RANGe?",
@@ -632,7 +632,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:RANGe?"]}
       }
     },
     {
@@ -655,7 +655,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["FRESistance:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:RANGe:AUTO"]}
       },
       "query": {
         "wire": "FRESistance:RANGe:AUTO?",
@@ -663,7 +663,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:RANGe:AUTO?"]}
       }
     },
     {
@@ -685,7 +685,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["FRESistance:NPLC"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NPLC"]}
       },
       "query": {
         "wire": "FRESistance:NPLC?",
@@ -693,7 +693,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:NPLC?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NPLC?"]}
       }
     },
     {
@@ -715,7 +715,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["FRESistance:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NULL"]}
       },
       "query": {
         "wire": "FRESistance:NULL?",
@@ -723,7 +723,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NULL?"]}
       }
     },
     {
@@ -739,7 +739,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NULL:VALue?"]}
       }
     },
     {
@@ -755,7 +755,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FRESistance:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FRESistance:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -777,7 +777,7 @@
             "unit": "V"
           }
         ],
-        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:VOLTage:RANGe"]}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe?",
@@ -785,7 +785,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:VOLTage:RANGe?"]}
       }
     },
     {
@@ -808,7 +808,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:VOLTage:RANGe:AUTO"]}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe:AUTO?",
@@ -816,7 +816,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:VOLTage:RANGe:AUTO?"]}
       }
     },
     {
@@ -838,7 +838,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["FREQuency:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:NULL"]}
       },
       "query": {
         "wire": "FREQuency:NULL?",
@@ -846,7 +846,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:NULL?"]}
       }
     },
     {
@@ -862,7 +862,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:NULL:VALue?"]}
       }
     },
     {
@@ -878,7 +878,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -900,7 +900,7 @@
             "unit": "V"
           }
         ],
-        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:VOLTage:RANGe"]}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe?",
@@ -908,7 +908,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:VOLTage:RANGe?"]}
       }
     },
     {
@@ -931,7 +931,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:VOLTage:RANGe:AUTO"]}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe:AUTO?",
@@ -939,7 +939,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:VOLTage:RANGe:AUTO?"]}
       }
     },
     {
@@ -961,7 +961,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["PERiod:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:NULL"]}
       },
       "query": {
         "wire": "PERiod:NULL?",
@@ -969,7 +969,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["PERiod:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:NULL?"]}
       }
     },
     {
@@ -985,7 +985,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["PERiod:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:NULL:VALue?"]}
       }
     },
     {
@@ -1001,7 +1001,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["PERiod:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["PERiod:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1009,7 +1009,7 @@
       "header": "[SENSe:]FREQuency:APERture",
       "page": "333",
       "group": "SENSe:FREQuency and PERiod",
-      "description": "Controls the gate time of frequency and period in seconds: 0.01, 0.1 or 1.",
+      "description": "Controls the gate time of frequency and period in seconds: 0.01, 0.1 or 1, and 0.001 on a 34465A or 34470A.",
       "pattern": "[SENSe:]FREQuency:APERture",
       "set": {
         "wire": "FREQuency:APERture",
@@ -1018,12 +1018,12 @@
           {
             "name": "value",
             "type": "number",
-            "min": 0.01,
+            "min": 0.001,
             "max": 1,
             "unit": "s"
           }
         ],
-        "manual_by_profile": {"k34461a": ["FREQuency:APERture"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:APERture"]}
       },
       "query": {
         "wire": "FREQuency:APERture?",
@@ -1031,7 +1031,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:APERture?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:APERture?"]}
       }
     },
     {
@@ -1055,7 +1055,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["FREQuency:RANGe:LOWer"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:RANGe:LOWer"]}
       },
       "query": {
         "wire": "FREQuency:RANGe:LOWer?",
@@ -1063,7 +1063,69 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["FREQuency:RANGe:LOWer?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["FREQuency:RANGe:LOWer?"]}
+      }
+    },
+    {
+      "id": "capacitance.null",
+      "header": "[SENSe:]CAPacitance:NULL[:STATe]",
+      "page": "310",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads whether null is on for capacitance. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]CAPacitance:NULL[:STATe]",
+      "set": {
+        "wire": "CAPacitance:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {"k34465a, k34470a": ["CAPacitance:NULL"]}
+      },
+      "query": {
+        "wire": "CAPacitance:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"k34465a, k34470a": ["CAPacitance:NULL?"]}
+      }
+    },
+    {
+      "id": "capacitance.null.value",
+      "header": "[SENSe:]CAPacitance:NULL:VALue",
+      "page": "311",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads the value that null subtracts from each reading of capacitance.",
+      "pattern": "[SENSe:]CAPacitance:NULL:VALue",
+      "query": {
+        "wire": "CAPacitance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"k34465a, k34470a": ["CAPacitance:NULL:VALue?"]}
+      }
+    },
+    {
+      "id": "capacitance.null.auto",
+      "header": "[SENSe:]CAPacitance:NULL:VALue:AUTO",
+      "page": "312",
+      "group": "SENSe:CAPacitance",
+      "description": "Reads whether the next reading of capacitance becomes the null value.",
+      "pattern": "[SENSe:]CAPacitance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CAPacitance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {"k34465a, k34470a": ["CAPacitance:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1085,7 +1147,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["TEMPerature:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TEMPerature:NULL"]}
       },
       "query": {
         "wire": "TEMPerature:NULL?",
@@ -1093,7 +1155,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TEMPerature:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TEMPerature:NULL?"]}
       }
     },
     {
@@ -1109,7 +1171,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TEMPerature:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TEMPerature:NULL:VALue?"]}
       }
     },
     {
@@ -1125,7 +1187,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TEMPerature:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TEMPerature:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1141,7 +1203,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["UNIT:TEMPerature?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["UNIT:TEMPerature?"]}
       }
     },
     {
@@ -1158,13 +1220,13 @@
           {
             "name": "value",
             "type": "number",
-            "min": 0.0001,
+            "min": 0.000001,
             "max": 3,
             "unit": "A"
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:RANGe"]}
       },
       "query": {
         "wire": "CURRent:DC:RANGe?",
@@ -1172,7 +1234,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:RANGe?"]}
       }
     },
     {
@@ -1195,7 +1257,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "CURRent:DC:RANGe:AUTO?",
@@ -1203,7 +1265,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:RANGe:AUTO?"]}
       }
     },
     {
@@ -1226,7 +1288,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:DC:TERMinals"]}
+        "manual_by_profile": {"k34461a, k34465a, k34470a": ["CURRent:DC:TERMinals"]}
       },
       "query": {
         "wire": "CURRent:DC:TERMinals?",
@@ -1234,7 +1296,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:TERMinals?"]}
+        "manual_by_profile": {"k34461a, k34465a, k34470a": ["CURRent:DC:TERMinals?"]}
       }
     },
     {
@@ -1256,7 +1318,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:NULL"]}
       },
       "query": {
         "wire": "CURRent:DC:NULL?",
@@ -1264,7 +1326,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:NULL?"]}
       }
     },
     {
@@ -1280,7 +1342,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:NULL:VALue?"]}
       }
     },
     {
@@ -1296,7 +1358,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:DC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1319,7 +1381,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:RANGe"]}
       },
       "query": {
         "wire": "CURRent:AC:RANGe?",
@@ -1327,7 +1389,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:RANGe?"]}
       }
     },
     {
@@ -1350,7 +1412,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "CURRent:AC:RANGe:AUTO?",
@@ -1358,7 +1420,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:RANGe:AUTO?"]}
       }
     },
     {
@@ -1381,7 +1443,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:AC:TERMinals"]}
+        "manual_by_profile": {"k34461a, k34465a, k34470a": ["CURRent:AC:TERMinals"]}
       },
       "query": {
         "wire": "CURRent:AC:TERMinals?",
@@ -1389,7 +1451,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:TERMinals?"]}
+        "manual_by_profile": {"k34461a, k34465a, k34470a": ["CURRent:AC:TERMinals?"]}
       }
     },
     {
@@ -1411,7 +1473,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:NULL"]}
       },
       "query": {
         "wire": "CURRent:AC:NULL?",
@@ -1419,7 +1481,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:NULL?"]}
       }
     },
     {
@@ -1435,7 +1497,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL:VALue?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:NULL:VALue?"]}
       }
     },
     {
@@ -1451,7 +1513,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL:VALue:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1473,7 +1535,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["CURRent:NPLC"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:NPLC"]}
       },
       "query": {
         "wire": "CURRent:NPLC?",
@@ -1481,7 +1543,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:NPLC?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:NPLC?"]}
       }
     },
     {
@@ -1505,7 +1567,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["CURRent:AC:BANDwidth"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:BANDwidth"]}
       },
       "query": {
         "wire": "CURRent:AC:BANDwidth?",
@@ -1513,7 +1575,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CURRent:AC:BANDwidth?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CURRent:AC:BANDwidth?"]}
       }
     },
     {
@@ -1535,7 +1597,7 @@
             ]
           }
         ],
-        "manual_by_profile": {"k34461a": ["CALCulate:SCALe"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CALCulate:SCALe"]}
       },
       "query": {
         "wire": "CALCulate:SCALe?",
@@ -1543,7 +1605,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CALCulate:SCALe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CALCulate:SCALe?"]}
       }
     },
     {
@@ -1551,7 +1613,7 @@
       "header": "CALCulate:SCALe:FUNCtion",
       "page": "219",
       "group": "CALCulate",
-      "description": "Reads which scaling is chosen, dB or dBm, on or off.",
+      "description": "Reads which scaling is chosen, on or off: dB or dBm, and on a 34465A or 34470A also percent or Mx-B.",
       "pattern": "CALCulate:SCALe:FUNCtion",
       "query": {
         "wire": "CALCulate:SCALe:FUNCtion?",
@@ -1559,7 +1621,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CALCulate:SCALe:FUNCtion?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CALCulate:SCALe:FUNCtion?"]}
       }
     },
     {
@@ -1575,7 +1637,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["CALCulate:SCALe:REFerence:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["CALCulate:SCALe:REFerence:AUTO?"]}
       }
     },
     {
@@ -1598,7 +1660,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["TRIGger:SOURce"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:SOURce"]}
       },
       "query": {
         "wire": "TRIGger:SOURce?",
@@ -1606,7 +1668,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TRIGger:SOURce?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:SOURce?"]}
       }
     },
     {
@@ -1628,7 +1690,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["TRIGger:COUNt"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:COUNt"]}
       },
       "query": {
         "wire": "TRIGger:COUNt?",
@@ -1636,7 +1698,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TRIGger:COUNt?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:COUNt?"]}
       }
     },
     {
@@ -1652,7 +1714,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TRIGger:DELay?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:DELay?"]}
       }
     },
     {
@@ -1675,7 +1737,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["TRIGger:DELay:AUTO"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:DELay:AUTO"]}
       },
       "query": {
         "wire": "TRIGger:DELay:AUTO?",
@@ -1683,7 +1745,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["TRIGger:DELay:AUTO?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["TRIGger:DELay:AUTO?"]}
       }
     },
     {
@@ -1705,7 +1767,7 @@
           }
         ],
         "internal": "use <unit>_measure, which reads the setting back",
-        "manual_by_profile": {"k34461a": ["SAMPle:COUNt"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["SAMPle:COUNt"]}
       },
       "query": {
         "wire": "SAMPle:COUNt?",
@@ -1713,7 +1775,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["SAMPle:COUNt?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["SAMPle:COUNt?"]}
       }
     },
     {
@@ -1730,7 +1792,7 @@
         "max_bytes": 512,
         "deadline_s": 20.0,
         "internal": "only the driver sends it, after it has read the meter's function and checked that the reading can't wait for ever: use <unit>_read",
-        "manual_by_profile": {"k34461a": ["READ?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["READ?"]}
       }
     },
     {
@@ -1746,7 +1808,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["DATA:LAST?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["DATA:LAST?"]}
       }
     },
     {
@@ -1762,7 +1824,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["DATA:POINts?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["DATA:POINts?"]}
       }
     },
     {
@@ -1778,7 +1840,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {"k34461a": ["OUTPut:TRIGger:SLOPe?"]}
+        "manual_by_profile": {"k34460a, k34461a, k34465a, k34470a": ["OUTPut:TRIGger:SLOPe?"]}
       }
     },
     {

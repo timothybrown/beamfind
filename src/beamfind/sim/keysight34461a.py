@@ -1,4 +1,4 @@
-"""Keysight's 34461A multimeter over USB, simulated from its manual alone.
+"""Keysight's 34461A multimeter and its three sisters, simulated from their manual alone.
 
 The manual is the Truevolt Series Operating and Service Guide (34460-90901, Edition 13).
 Nobody has checked any of this on a bench. Where the manual is silent, the guess is the
@@ -104,12 +104,12 @@ _DELAYS: dict[str, dict[float, tuple[float, float, float]]] = {
         1e4: (130e-6, 160e-6, 190e-6),
         1e5: (540e-6, 670e-6, 800e-6),
         1e6: (5e-3, 6e-3, 7.5e-3),
-        1e8: (60e-3, 70e-3, 84e-3),
+        1e9: (60e-3, 70e-3, 84e-3),
     },
     "FRES": {
         1e5: (1e-3, 1e-3, 1.5e-3),
         1e6: (10e-3, 10e-3, 15e-3),
-        1e8: (100e-3, 100e-3, 100e-3),
+        1e9: (100e-3, 100e-3, 100e-3),
     },
 }
 _AC_DELAYS = {3.0: 2.5, 20.0: 0.625, 200.0: 0.025}  # by the filter (p. 455)
@@ -125,6 +125,24 @@ UNITS = {
     "CURR": "ADC",
     "CURR:AC": "AAC",
 }
+
+
+def _settings_of(model: str) -> dict[str, tuple[Any, tuple]]:
+    """A 34460A has no 10 A jack to choose (p. 322). The two bigger ones have more ranges,
+    one more speed, a shorter gate and two more kinds of scaling."""
+    if model == "34460A":
+        return {k: v for k, v in SETTINGS.items() if not k.endswith(":TERM")}
+    if model == "34461A":
+        return SETTINGS
+    speeds = (10.0, (_SPEEDS[0], 0.06, *_SPEEDS[1:]))
+    return SETTINGS | {
+        **_null("CAP"),
+        "CURR:RANG": (1.0, (1e-6, 1e-5, *_AMPS)),
+        "RES:RANG": (1000.0, (*_OHMS, 1e9)),
+        "FREQ:APER": (0.1, (0.001, 0.01, 0.1, 1.0)),
+        "CALC:SCAL:FUNC": ("DBM", ("DB", "DBM", "PCT", "SCAL")),
+        **{f"{name}:NPLC": speeds for name in ("VOLT", "RES", "CURR")},
+    }
 
 
 class _Refused(Exception):
@@ -173,15 +191,24 @@ class Sim34461A:
 
     # What a meter that took over its commands has otherwise.
     settings: Mapping[str, tuple[Any, tuple]] = SETTINGS
-    keeps: ClassVar[Mapping[str, tuple[str | None, str | None]]] = _KEEPS
+    keeps: Mapping[str, tuple[str | None, str | None]] = _KEEPS
     shared: ClassVar[Mapping[str, str]] = _SHARED
-    units: ClassVar[Mapping[str, str]] = UNITS
+    units: Mapping[str, str] = UNITS
 
     def __init__(
-        self, clock: Callable[[], float] = time.monotonic, serial: str = "1234567"
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        serial: str = "1234567",
+        *,
+        model: str = "34461A",
     ) -> None:
         self.clock = clock
-        self.identity = f"{MAKER},34461A,{serial},A.03.03-03.15-03.03-00.52-04-01"
+        self.identity = f"{MAKER},{model},{serial},A.03.03-03.15-03.03-00.52-04-01"
+        if model != "34461A":
+            self.settings = _settings_of(model)
+        if model in ("34465A", "34470A"):
+            self.keeps = _KEEPS | {"CAP": (None, "CAP")}
+            self.units = UNITS | {"CAP": "F"}
         self.values: dict[str, Any] = {
             k: start for k, (start, _) in self.settings.items()
         }
@@ -394,7 +421,7 @@ class Sim34461A:
             return {"FREQ": 1.0, "PER": 1.0, "CURR:AC": 0.25}.get(name, 0.0)
         group = self.keeps[name][0]
         limit, cycles = self.values[f"{group}:RANG"], self.values[f"{group}:NPLC"]
-        column = 2 if cycles >= 1 else 1 if cycles >= 0.2 else 0
+        column = 2 if cycles >= 1 else 1 if cycles >= 0.06 else 0
         return next(d[column] for top, d in _DELAYS[name].items() if limit <= top)
 
     # Measuring

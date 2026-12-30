@@ -1,5 +1,7 @@
-"""Keysight's 34461A, whose driver was written from its manual, over its simulator."""
+"""Keysight's 34461A and its sisters, whose driver was written from their manual, over its
+simulator."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ from meter.conformance import (
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
+from beamfind.instruments._scpi_meter import SELECTS
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.keysight34461a import (
     NOT_GIVEN_BACK,
@@ -43,8 +46,16 @@ PANEL = SimpleNamespace(
 )
 
 
-def rig_for(tmp_path, **options):
-    return meter_rig(FAMILY, Sim34461A, tmp_path, **options)
+def sim_of(model):
+    """What makes this model, whose entry has the lead in the 3 A jack."""
+    make = partial(Sim34461A, model=model)
+    make.entry = {"current_jack": "3A"}
+    return make
+
+
+def rig_for(tmp_path, model=None, **options):
+    make = Sim34461A if model is None else sim_of(model)
+    return meter_rig(FAMILY, make, tmp_path, **options)
 
 
 def configure(rig, count=0, **args):
@@ -68,9 +79,81 @@ def acted(lines: list[str]) -> list[str]:
     return [line for line in lines if not line.endswith("?") or line == "READ?"]
 
 
+@pytest.mark.parametrize("model", ["34460A", "34461A", "34465A"])
 @pytest.mark.parametrize("check", USBTMC_CHECKS)
-async def test_conformance(check, tmp_path):
-    await run_conformance(FAMILY, Sim34461A, tmp_path=tmp_path, panel=PANEL, only=check)
+async def test_conformance(check, model, tmp_path):
+    sim = sim_of(model)
+    await run_conformance(FAMILY, sim, tmp_path=tmp_path, panel=PANEL, only=check)
+
+
+@pytest.mark.parametrize(
+    "model,has,lacks,step",
+    [
+        ("34460A", "CURR 3", "CURR 10|CURR 1e-5|CURR:AC 10|RES 1e9|NPLC 0.06", 1e-4),
+        ("34461A", "CURR 10|RES 1e8", "CURR 1e-5|FRES 1e9|NPLC 0.06", 1e-5),
+        ("34465A", "CURR 1e-6|CURR 1e-5|RES 1e9|NPLC 0.06", "CURR:AC 1e-5", 1e-6),
+        ("34470A", "CURR 1e-6|CURR 10|FRES 1e9|NPLC 0.06", "NPLC 0.001", 3e-7),
+    ],
+)
+async def test_each_model_has_its_own_ranges_speeds_and_jacks(
+    tmp_path, model, has, lacks, step
+):
+    """``step`` is what its last digit is worth on 10 V at the factory's speed."""
+    words = {name: word for word, name in SELECTS.items()}
+
+    def asked(text):
+        name, value = text.split()
+        if name == "NPLC":
+            return {"function": "dc_volts", "nplc": float(value)}
+        return {"function": words[name], "range": float(value)}
+
+    async with rig_for(tmp_path, model) as rig:
+        sim, small, big = rig.sim, model == "34460A", model in ("34465A", "34470A")
+        sim.running, sim.signal["VOLT"] = False, 5.0
+        await configure(rig, function="dc_volts", range=10)
+        assert (await rig.read()).readings[0].resolution == pytest.approx(step)
+        for each in lacks.split("|"):
+            start = len(rig.lines)
+            with pytest.raises(ToolError, match=r"can be .*No setting was sent"):
+                await configure(rig, **asked(each))
+            assert acted(rig.lines[start:]) == [LOCAL]
+        for each in has.split("|"):
+            assert (await configure(rig, **asked(each))).stopped is None, each
+        if big:  # exactly, since three steps are compared with it
+            asked_for = {"function": "dc_volts", "range": 10, "nplc": 0.06}
+            await configure(rig, **asked_for)
+            [reading] = (await rig.read()).readings
+            assert reading.resolution == {"34465A": 1.5e-5, "34470A": 5e-6}[model]
+        for gate in (0.001, 0.05):
+            if big and gate == 0.001:
+                await rig.set(f"FREQ:APER {gate}")
+            else:
+                with pytest.raises(ToolError, match="gate time"):
+                    await rig.set(f"FREQ:APER {gate}")
+        # The lowest range counts as set only with autorange off.
+        low = 1e-6 if big else 1e-4
+        sim.garbled = {"CURR:RANG:AUTO": "ON"}
+        done = await configure(rig, function="dc_current", range=low)
+        assert "range.auto reads ON, not OFF" in done.stopped
+        sim.garbled = {}
+        # The panel can choose capacitance, and Beamfind reads it where the model has it.
+        sim.signal["CAP"], sim.function = 2e-9, "CAP"
+        rig.driver.forget()
+        if big:
+            [reading] = (await rig.read()).readings
+            assert (reading.value, reading.unit) == (2e-9, "F")
+        else:
+            with pytest.raises(ToolError, match=REFUSED):
+                await rig.read()
+        status = (await rig.status()).summary()
+        assert ("Front/Rear" in status) is not small
+        assert any("TERM" in line for line in rig.lines) is not small
+    ours = FAMILY(meter_unit(FAMILY, current_jack="10A"))
+    if small:
+        with pytest.raises(ToolError, match="has no 10 A jack"):
+            ours.check_identity(sim.identity)
+    else:
+        assert ours.check_identity(sim.identity).unconfirmed
 
 
 @pytest.mark.parametrize("answer", ['"CAP"', "VOLT"], ids=["another name", "no quotes"])
@@ -309,11 +392,11 @@ CURRent:NPLC CURRent:AC:RANGe CURRent:AC:RANGe:AUTO CURRent:AC:TERMinals TRIGger
 TRIGger:COUNt TRIGger:DELay:AUTO SAMPle:COUNt"""
 DIRECT = """VOLTage:AC:BANDwidth VOLTage:IMPedance:AUTO FREQuency:APERture
 FREQuency:RANGe:LOWer CALCulate:SCALe VOLTage:DC:NULL VOLTage:AC:NULL RESistance:NULL
-FRESistance:NULL FREQuency:NULL PERiod:NULL TEMPerature:NULL CURRent:AC:BANDwidth
+FRESistance:NULL FREQuency:NULL PERiod:NULL TEMPerature:NULL CAPacitance:NULL CURRent:AC:BANDwidth
 CURRent:DC:NULL CURRent:AC:NULL
 FREQuency:VOLTage:RANGe PERiod:VOLTage:RANGe"""
 ASKS = """*IDN? FUNCtion? ROUTe VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
-CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut SYSTem"""
+CAPacitance CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut SYSTem"""
 NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:DC|CONF:VOLT:DC|FUNC "CURR"|FUNC "VOLT"
 *RST|SYST:PRES|*RCL|MMEM:LOAD:STAT|MMEM:LOAD:PREF|MMEM:STAT:REC:AUTO ON|INIT|*TRG|READ?
 CURR:DC:TERM 10|CURR:DC:RANG 1|CURR:AC:RANG:AUTO ON|CURR:DC:ZERO:AUTO ONCE|CURR:NPLC 1
@@ -353,13 +436,13 @@ async def test_what_can_be_sent(tmp_path):
 
 
 async def test_which_names_it_takes(tmp_path, monkeypatch):
-    """Only a 34461A under either maker's name. The refusals help, and an ID that's only
-    probably one of these meters is named without being asked."""
+    """The four under their own names, two of them also under Agilent's. The refusals help,
+    and an ID that's only probably one of these meters is named without being asked."""
     replies = {
         "2-1": "Keysight Technologies,34461A",
         "2-2": "Agilent Technologies,34461A",
         "2-3": "HEWLETT-PACKARD,34401A",
-        "2-4": "Keysight Technologies,34465A",
+        "2-4": "Agilent Technologies,34410A",
     }
     bus, sims = Bus(tmp_path, monkeypatch), []
     for minor, (path, name) in enumerate(replies.items()):
@@ -368,7 +451,7 @@ async def test_which_names_it_takes(tmp_path, monkeypatch):
         sims.append(sim)
         ids = {"vid": "2a8d", "pid": "1301", "serial": f"A{minor}", "product": ""}
         bus.plug(minor, path, sim, **ids)
-    for minor, (vid, pid) in enumerate((("2a8d", "0101"), ("0957", "1a07")), 4):
+    for minor, (vid, pid) in enumerate((("2a8d", "0201"), ("0957", "1a07")), 4):
         sims.append(Sim34461A())
         bus.plug(minor, f"3-{minor}", sims[-1], vid=vid, pid=pid, serial=f"B{minor}")
     async with served(example_path(tmp_path)) as (app, client):
@@ -385,20 +468,14 @@ async def test_which_names_it_takes(tmp_path, monkeypatch):
     for found in (new, old):
         assert found["add"]["driver"] == "keysight34461a"
         assert {"current_jack", "unconfirmed"} <= set(found["add_also_needs"])
-    assert hp["outcome"] == "not_usable" and "so can a 34460A" in hp["reason"]
-    assert "choose 34461A as its SCPI ID" in hp["reason"]
-    assert other["add"] is None
-    assert "Beamfind doesn't support the 34465A yet" in other["notes"][-1]
+    assert hp["outcome"] == "not_usable" and "34460A or 34461A can" in hp["reason"]
+    assert "choose its own number as its SCPI ID" in hp["reason"]
+    assert other["add"] is None and "34465A or 34470A can" in other["reason"]
     assert [found["driver"] for found in scanned[-2:]] == [None, None]
     said = {found["usb_path"]: found["note"] for found in scanned}
-    assert "probably a Keysight 34465A" in said["3-4"]
+    assert "probably a Keysight 34470A" in said["3-4"]
     assert "probably an older 34461A" in said["3-5"]
     assert [sim.received for sim in sims] == [["*IDN?"]] * 4 + [[]] * 2
-    # An entry written by hand doesn't get another model driven either.
-    with pytest.raises(ToolError, match="doesn't support the 34470A yet"):
-        FAMILY(meter_unit(FAMILY)).check_identity(
-            "Keysight Technologies,34470A,1234567,A.03.03"
-        )
 
 
 @pytest.mark.parametrize(
@@ -412,12 +489,14 @@ async def test_which_names_it_takes(tmp_path, monkeypatch):
         ({"TRIG:DEL": 3600.0, "TRIG:DEL:AUTO": False}, "delay in seconds is 3600"),
         ({"VOLT:NULL": True, "VOLT:NULL:VAL:AUTO": True}, "null may be waiting"),
         ({"CALC:SCAL": True, "CALC:SCAL:FUNC": "DB"}, "dB scaling may be waiting"),
+        ({"CALC:SCAL": True, "CALC:SCAL:FUNC": "PCT"}, "scaling (percent) is on"),
+        ({"CALC:SCAL": True, "CALC:SCAL:FUNC": "SCALe"}, "scaling (Mx-B) is on"),
     ],
 )
 async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
     tmp_path, values, said
 ):
-    async with rig_for(tmp_path) as rig:
+    async with rig_for(tmp_path, "34465A") as rig:
         rig.sim.running = False
         rig.sim.values |= values
         for mode in ("fresh", "settled", "burst"):
@@ -507,6 +586,7 @@ async def test_what_a_number_means(
         ("VOLT", None, "+5.0E+00 VDC,+6.0E+00 VDC", None),
         ("CURR:AC", None, "+5.0E+00 VDC", None),
         ("VOLT", "?", "+2.2E+00 VDC", None),  # and that may be dBm
+        (None, "PCT", "+2.2E+00 VDC", None),  # which isn't volts
     ],
 )
 async def test_the_last_reading_counts_only_in_a_unit_that_fits(
@@ -514,9 +594,12 @@ async def test_the_last_reading_counts_only_in_a_unit_that_fits(
 ):
     async with rig_for(tmp_path) as rig:
         sim = rig.sim
-        sim.function, sim.values["CALC:SCAL"] = function, scaling is not None
+        sim.function = function or "VOLT"
+        sim.values["CALC:SCAL"] = scaling is not None
         sim.garbled = {"DATA:LAST": reply}
         sim.garbled |= {"CALC:SCAL": "?"} if scaling == "?" else {}
+        if function is None:
+            sim.garbled |= {"FUNC": "?", "CALC:SCAL:FUNC": scaling}
         rig.driver.forget()
         if validity is not None:
             [reading] = (await rig.read(mode="latest")).readings
@@ -527,7 +610,8 @@ async def test_the_last_reading_counts_only_in_a_unit_that_fits(
             return
         with pytest.raises(ToolError, match="That isn't") as refused:
             await rig.read(mode="latest")
-        assert 'mode "fresh"' in refused.value.next_step
+        again = 'mode "fresh"' if function else "look at the meter's display"
+        assert again in refused.value.next_step
         assert rig.health is Health.OK
         assert "READ?" not in rig.lines
 

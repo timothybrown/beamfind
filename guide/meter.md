@@ -23,15 +23,28 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 ## The Keysight 34461A
 
-**We haven't tested this on a real 34461A yet.** It was written from Keysight's manual. We still have some questions, above all whether a circuit in an amps jack stays closed as the function changes. <!-- untested: k34461a-current --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter34461a.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+This is also for its sisters, the 34460A, 34465A and 34470A, which have the same manual. **We haven't tested this on a real one of the four yet.** It was written from Keysight's manual. We still have some questions, above all whether a circuit in an amps jack stays closed as the function changes. <!-- untested: k34461a-current --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/meter34461a.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 The pages here are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13). The meter connects by USB or by [its own network port](bench-file.md#an-instrument-on-its-own-network-port). The network way is from the manual too (p. 403). <!-- untested: k34461a-network --> VXI-11 is on when the meter leaves the factory. If you switched it off, a change there counts only after you've switched the meter off and on (p. 145). The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
+
+**What differs from one to the next:**
+
+| | 34460A | 34461A | 34465A, 34470A | Page |
+|---|---|---|---|---|
+| Amps jacks | 3 A, at the front | 3 A front and rear, 10 A at the front | as the 34461A | 24, 25 |
+| Lowest DC current range | 100 µA | 100 µA | 1 µA | 320 |
+| Highest ohms range | 100 MΩ | 100 MΩ | 1 GΩ | 349 |
+| `nplc` | 0.02, 0.2, 1, 10, 100 | the same | also 0.06 | 325 |
+| Capacitance | no | no | `meter_read` reads it once you've chosen it at the panel | 309 |
+| Connects by | USB. Its network port is an option | USB or its network port | 34465A the same, **34470A its network port only so far** | 26 |
+
+<!-- untested: k34461a-capacitance --><!-- untested: k34461a-usb-id -->The manual gives none of their USB IDs, so the ones that Beamfind looks for come from owners' reports. Nobody has named the 34470A's. **If you have one, please send us what `bench_scan` shows of it.** The digitizing option (DIG) of the two bigger ones has faster speeds. Beamfind doesn't set those, since it can't see whether the option is there.
 
 **To measure current,** put the lead in one of the two amps jacks and LO in series with the circuit, and ask for `{"function":"dc_current"}` or `"ac_current"`.
 
 - **The range picks the jack** (p. 322): 10 A is the 10 A jack, and every other range is the 3 A one. `"auto"`, or no range, takes the jack that `current_jack` in the bench file names. If the meter then measures on another jack than that, the result says so: a reading of 0 can mean that no lead is there.
 - **The 10 A jack is at the front only** (p. 24). With the Front/Rear switch at the rear, `"auto"` takes the 3 A one, and 10 A is refused.
-- **The circuit can open.** The manual doesn't say whether it stays closed when the function, the range or the jack changes, so the result of each such change says that it may have opened. <!-- untested: k34461a-current --> In `"auto"` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first.
+- **The circuit can open.** The manual doesn't say whether it stays closed when the function, the range or the jack changes. Only of the 34465A and 34470A it says that a change of range on the 3 A jack keeps it closed, as they come from the factory (p. 329). So the result of each such change says that it may have opened. <!-- untested: k34461a-current --> In `"auto"` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first.
 - **Take the lead out of the amps jack when you're done.** The jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may short what it touches, whatever the meter shows.
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. It sets the meter and then takes a new reading. Compare the number with the display.
@@ -45,7 +58,7 @@ The pages here are those of the *Truevolt Series Operating and Service Guide* (3
   - On the mains: 300 V AC, and only at an outlet or something plugged in to one (CAT II), never in a distribution panel or fixed wiring. Above 300 V AC, only circuits isolated from the mains.
 - **Before you measure hazardous voltages,** the manual asks for a full self-test at the panel with every lead off (p. 15). Beamfind never starts one.
 - **Ohms, continuity and diode tests** pass up to about 1 mA through the circuit, more on the low ranges than on the high ones (pp. 162, 242 and 244).
-- **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null or dB scaling waits for its first reading, which would become the new zero (pp. 222 and 373).
+- **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null or dB scaling waits for its first reading, which would become the new zero (pp. 222 and 373). On a 34465A or 34470A, percent and Mx-B scaling (p. 219) have to be off: Beamfind doesn't read numbers in those.
 - **Null and scaling change the number.** The result says when either is on. The meter's 9.9E37 is never given as a number: the result says whether it's an overload, an open diode or a scaled result out of bounds. 0 Hz can mean no signal (p. 282).
 - **Every measurement gives a 3.3 V pulse at the rear VM Comp connector** (p. 457), the panel's own ones too, and no command stops that. Say in the bench file's `vm_comp` what's connected there.
 - **The panel.** Any call may put the meter in remote and end readings running at the panel. Beamfind gives the panel back after each call unless a session holds the meter, and that clears the stored readings (p. 99). <!-- untested: k34461a-panel-back --> If it can't read the meter's function, it doesn't, and the result says so. After Beamfind has connected by itself, press **Local** too if the panel doesn't react. <!-- untested: k34461a-panel-back -->
@@ -98,7 +111,7 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 - **A fresh reading is refused if it might never come:** with an external or bus trigger, more than one reading for each call, or a delay of more than 1 s that somebody set. `{"trigger":"immediate"}` puts that right.
 - **If another program left it waiting for a trigger, the meter probably answers nothing at all.** It helps to give the trigger, to have that program send a device clear (p. 160), or to switch the meter off and on. The last resets its settings: DC volts, autorange, math off, and trigger and filter as from the factory (p. 101).
 - **Interface firmware 2, 3 or 4** may lose replies: service notes of HP's are said to name a GPIB fault in all three (34401A-08) and an RS-232 fault in 3 and 4 (34401A-07). We haven't seen the notes. It's the middle one of the three numbers under REVISION in the SYS MENU (pp. 3 and 89), and `meter_status` says so too.
-- **A 34461A that calls itself a 34401A is refused.** It can be set to give that name. Choose 34461A as its SCPI ID at its panel, connect it by USB or its network port, and use [its own driver](#the-keysight-34461a).
+- **A 34460A or 34461A that calls itself a 34401A is refused.** It can be set to give that name. Choose its own number as its SCPI ID at its panel, connect it by USB or its network port, and use [its own driver](#the-keysight-34461a).
 
 ### Its RS-232 port
 
