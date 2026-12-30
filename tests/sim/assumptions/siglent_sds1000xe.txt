@@ -62,6 +62,11 @@ p. 33). An owner's scope ignored one of the other kind, and three owners' ignore
 stopped, as one did with the acquisition mode. Guess: a change of the channels halves or
 doubles it. Not yet settled on the bench.
 
+SDS1104X-U: it has one memory for all channels, 14K to 14M with one on, 7K to 7M with two and
+3.5K to 3.5M with more (user manual UM0101E-E05A p. 45), and its fastest rate is split
+likewise (data sheet p. 7). Guess: MSIZ has the shortest ones in the same form, and all else
+is as on the X-E. Not yet settled on the bench.
+
 Sample rate: 1 GSa/s divided by 1, 2, 4, 10, 20, 50 and so on, the slowest that fills the
 memory, so a recording can be up to twice as long as its length. That fits an owner's
 list, whose longest was a quarter longer. Guess: a stopped scope gives the rate of its recording. Not yet settled on the bench.

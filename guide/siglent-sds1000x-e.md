@@ -1,6 +1,6 @@
-# Using a Siglent SDS1104X-E, SDS1204X-E or SDS1202X-E
+# Using a Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E or SDS1104X-U
 
-This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.md) speak another language and have a page of their own.
+This page is for these four scopes. Siglent's [newer ones](siglent-sds800x-hd.md) speak another language and have a page of their own.
 
 **We haven't tested this on a real scope yet.** Beamfind's commands come from Siglent's *Digital Oscilloscopes Programming Guide* (EN02E, "PG" below), and some of how it reads the answers from what owners have found. We've tried them only on a simulated scope. We still have some questions, above all whether a recording that Beamfind calls new always is, and which way the scope counts its delay. <!-- untested: sds1000xe-new-recording --> <!-- untested: sds1000xe-delay-sign --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-sds1000xe.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
@@ -8,9 +8,11 @@ This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.m
 
 **By its network port,** give the scope a fixed address and tell Claude that address. The [bench file page](bench-file.md#an-instrument-on-its-own-network-port) has the rest. **Anybody on that network can operate the scope too.** Close other programs that use it first, since by owners' reports it can stop answering if two do. Nobody has tried Beamfind over this port yet. <!-- untested: sds1000xe-network -->
 
-**By USB,** only an SDS1104X-E or SDS1204X-E: plug it in, and Claude finds it with `bench_scan` and [adds it with you](bench-file.md). Beamfind reads it in small pieces, because owners' scopes lost the link at larger ones. <!-- untested: sds1000xe-usb-reads --> So the network port may be faster: over USB a picture may take 40 seconds or more, and a long recording a few minutes.
+**By USB,** all but the SDS1202X-E: plug it in, and Claude finds it with `bench_scan` and [adds it with you](bench-file.md). Beamfind reads it in small pieces, because owners' scopes lost the link at larger ones. <!-- untested: sds1000xe-usb-reads --> So the network port may be faster: over USB a picture may take 40 seconds or more, and a long recording a few minutes.
 
-**The SDS1202X-E works by its network port only.** Over USB it shows another vendor's number than the other two, which Beamfind can't look for yet in one driver. <!-- untested: sds1000xe-usb-ids -->
+**The SDS1202X-E works by its network port only.** Over USB it shows another vendor's number than the others, which Beamfind can't look for yet in one driver. <!-- untested: sds1000xe-usb-ids -->
+
+**If `bench_scan` doesn't find an SDS1104X-U,** it may have another USB ID than ours, which is from one owner's program. Use its network port then, and please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the ID that `lsusb` shows for it. <!-- untested: sds1000xe-usb-ids -->
 
 ## What it does, and what it doesn't yet
 
@@ -28,7 +30,7 @@ This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.m
 
 **A stopped scope ignores a new length** (by owners' reports). It has to run first, with `{"run": true, "trigger": {"mode": "auto"}}`, and the refusal says so. <!-- untested: sds1000xe-stopped -->
 
-**The lengths go by the channels that are on** (PG p. 33). CH1 and CH2 are a pair, and so are CH3 and CH4. With one channel of each pair on, it's 14,000, 140,000, 1,400,000 or 14,000,000. With both of any pair on, it's 7,000, 70,000, 700,000 or 7,000,000. A recording can be longer than its length, by a quarter in an owner's list, and shorter at a short time per division.
+**The lengths go by the channels that are on** (PG p. 33). CH1 and CH2 are a pair, and so are CH3 and CH4. With one channel of each pair on, it's 14,000, 140,000, 1,400,000 or 14,000,000. With both of any pair on, it's 7,000, 70,000, 700,000 or 7,000,000. **An SDS1104X-U has one memory for all channels:** with one channel on it's the first four, with any two the second four, and with three or four it's 3,500, 35,000, 350,000 or 3,500,000. <!-- untested: sds1000xe-x-u --> A recording can be longer than its length, by a quarter in an owner's list, and shorter at a short time per division.
 
 ## Which way does the delay count?
 
@@ -48,7 +50,7 @@ This page is for these three scopes. Siglent's [newer ones](siglent-sds800x-hd.m
 - **A signal that leaves the screen** counts as cut off, since we don't know how far beyond it the scope's points are right. <!-- untested: sds1000xe-cut-off --> Take a larger scale and record again.
 - **Switch the sequence mode off at the scope.** It splits the memory, and the scope can't tell Beamfind that it's on.
 - **Stop the scope before you read what's on its screen,** if you want to compare channels. While it runs, each channel can come from another moment, and the result says so.
-- **Beamfind doesn't switch these outputs:** the 1 kHz test signal, the Pass/Fail and Trigger Out connector on the back, which can pulse, and Siglent's USB generator module, if one is plugged into a scope with four channels.
+- **Beamfind doesn't switch these outputs:** the 1 kHz test signal, the Pass/Fail and Trigger Out connector on the back, which can pulse, and Siglent's USB generator module, if one is plugged into an SDS1104X-E or SDS1204X-E.
 
 ## A first look
 
@@ -84,5 +86,5 @@ Beamfind never clears this scope's connection. After a lost answer the next call
 ## Not supported
 
 - **Digital lines,** on the four-channel scopes with that option.
-- **Other older Siglent scopes,** such as the SDS2000X-E and SDS1000X-U.
+- **Other older Siglent scopes,** such as the SDS2000X-E. And scopes like these that another maker sells under its own name.
 - **The generator module,** math, the scope's own measurements, decoders, saved setups, and any trigger but edge in `scope_configure`.

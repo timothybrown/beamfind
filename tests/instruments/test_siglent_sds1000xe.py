@@ -54,10 +54,11 @@ async def test_conformance(check, tmp_path):
 async def test_only_the_models_that_it_knows(bench, unit_config):
     driver = SiglentSDS1000XE(scope_unit(unit_config, SiglentSDS1000XE))
     said = "Siglent Technologies,{},1234567,8.2.6.1.37R9"
-    for other in ("SDS1104X HD", "SDS1104X-U", "SDS2204X-E"):
+    for other in ("SDS1104X HD", "SDS2204X-E"):
         with pytest.raises(ToolError, match="isn't one this driver lists"):
             driver.check_identity(said.format(other))
-    for name, count in {"SDS1202X-E": 2, "SDS1104X-E": 4, "SDS1204X-E": 4}.items():
+    four = dict.fromkeys(("SDS1104X-E", "SDS1204X-E", "SDS1104X-U"), 4)
+    for name, count in {"SDS1202X-E": 2, **four}.items():
         assert (
             len(driver.check_identity(said.format(name)).row.channel_names()) == count
         )
@@ -273,28 +274,33 @@ async def test_a_setting_that_got_lost_is_never_called_taken(
 
 
 @pytest.mark.parametrize(
-    "stopped,pair,depth",
+    "stopped,also_on,depth,length,model",
     [
-        (False, False, 14_000_000),
-        (False, True, 14_000_000),
-        (True, False, 14_000_000),
-        (False, True, 1_400_000),  # 700,000 each, which gives twice as many here
+        (False, (), 14_000_000, 140_000, "SDS1104X-E"),
+        (False, ("C2",), 14_000_000, 70_000, "SDS1104X-E"),
+        (True, (), 14_000_000, 140_000, "SDS1104X-E"),
+        # 700,000 each, which gives twice as many here
+        (False, ("C2",), 1_400_000, 70_000, "SDS1104X-E"),
+        # No pair, so an X-E would keep its longer ones, and an X-U has one memory.
+        (False, ("C3",), 14_000_000, 140_000, "SDS1104X-E"),
+        (False, ("C3",), 14_000_000, 70_000, "SDS1104X-U"),
+        (False, ("C2", "C3"), 14_000_000, 35_000, "SDS1104X-U"),
     ],
 )
 async def test_a_first_capture_that_is_too_long_says_what_to_call(
-    bench, stopped, pair, depth
+    bench, stopped, also_on, depth, length, model
 ):
     """The scope starts with 14 million points. Each call that the refusal names works."""
-    async with bench() as (call, sim, _, _, clock):
+    async with bench(model) as (call, sim, _, _, clock):
         sim.put("C1", SINE)
-        sim.panel_set("C2", on=pair)
+        for channel in also_on:
+            sim.panel_set(channel, on=True)
         ask = {} if depth == 14_000_000 else {"channels": ["CH1"]}
         sim.panel_set(time_scale=2e-3 if ask else 1e-3, level=1.0, depth=depth)
         clock.sleep(1)
         if stopped:
             sim.panel_run_stop()
         why = await call("scope_capture", fails=True, **ask)
-        length = 70_000 if pair else 140_000
         last = f'scope_configure with {{"timebase": {{"record_length": {length}}}}}'
         first = 'scope_configure with {"run": true, "trigger": {"mode": "auto"}}'
         assert last in why and (first in why) is stopped

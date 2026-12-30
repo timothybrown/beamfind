@@ -130,7 +130,7 @@
       "header": "MEMORY_SIZE|MSIZ",
       "page": "33",
       "group": "ACQUIRE",
-      "description": "The most points that a channel's recording may have: 14K to 14M with one channel of each pair on, and 7K to 7M with both. By owners' reports a stopped scope ignores a new one.",
+      "description": "The most points that a channel's recording may have: 14K to 14M with one channel of each pair on, and 7K to 7M with both. An SDS1104X-U has one memory: 14K to 14M with one channel on, 7K to 7M with two and 3.5K to 3.5M with more (user manual UM0101E-E05A p. 45; this guide doesn't spell those). By owners' reports a stopped scope ignores a new one.",
       "pattern": "MSIZ",
       "set": {
         "wire": "MSIZ",
@@ -140,6 +140,10 @@
             "name": "points",
             "type": "enum",
             "values": [
+              "3.5K",
+              "35K",
+              "350K",
+              "3.5M",
               "7K",
               "70K",
               "700K",

@@ -1,8 +1,8 @@
-# Scope sheet for the Siglent SDS1104X-E, SDS1204X-E and SDS1202X-E
+# Scope sheet for the Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** one of these three scopes, over its network port, or over USB with four channels. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+**For:** one of these four scopes, over its network port, or over USB with four channels. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, and takes recordings with the right volts and times. **Step 4 comes first of all that matters:** it shows which way the scope counts its delay, which Siglent's guide and its owners have the other way round.
 

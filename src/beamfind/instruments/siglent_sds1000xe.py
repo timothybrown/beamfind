@@ -1,4 +1,4 @@
-"""Siglent's SDS1104X-E, SDS1204X-E and SDS1202X-E oscilloscopes.
+"""Siglent's SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U oscilloscopes.
 
 Nobody on the project owns one. Every command is from Siglent's older programming guide,
 EN02E (SDS PG). They share none of the commands of Siglent's newer scopes
@@ -61,6 +61,11 @@ DIGITS = 3  # of its answers
 # With both channels of a pair on, and with one (p. 33).
 _SHORTER = {7_000: "7K", 70_000: "70K", 700_000: "700K", 7_000_000: "7M"}
 _LONGER = {14_000: "14K", 140_000: "140K", 1_400_000: "1.4M", 14_000_000: "14M"}
+# An SDS1104X-U has one memory: the longer ones are for one channel, the shorter for two and
+# these for more (user manual UM0101E-E05A p. 45). The guide doesn't spell these.
+# untested: sds1000xe-x-u
+_SHORTEST = {3_500: "3.5K", 35_000: "35K", 350_000: "350K", 3_500_000: "3.5M"}
+_LENGTHS = _SHORTEST | _SHORTER | _LONGER
 _SWITCH = {"ON": True, "OFF": False}
 _COUPLINGS = {"D1M": "dc", "A1M": "ac", "GND": "gnd"}
 _SEND_COUPLING = {word: said for said, word in _COUPLINGS.items()}
@@ -114,8 +119,8 @@ TRIGGER_OUT = (
     " can pulse at each trigger, or if a pass/fail test was left running at the panel."
 )
 GENERATOR = (
-    "Siglent's USB generator module, if one is plugged in, which only the scopes with four"
-    " channels take. Beamfind can't see it, and doesn't switch its output off: do that at"
+    "Siglent's USB generator module, if one is plugged in, which only the SDS1104X-E and"
+    " SDS1204X-E take. Beamfind can't see it, and doesn't switch its output off: do that at"
     " the scope's panel."
 )
 # untested: sds1000xe-force
@@ -126,7 +131,14 @@ FORCED = (
 NO_RECORDING = "the scope has no recording of it"
 
 
-def _row(model: str, channels: int, megahertz: int, pid: str | None) -> ScopeModelRow:
+def _row(
+    model: str,
+    channels: int,
+    megahertz: int,
+    pid: str | None,
+    lengths: Mapping[int, str] = _SHORTER | _LONGER,
+    fastest_s: float = 1e-9,
+) -> ScopeModelRow:
     return ScopeModelRow(
         idn_maker="Siglent Technologies",
         idn_model=model,
@@ -138,17 +150,19 @@ def _row(model: str, channels: int, megahertz: int, pid: str | None) -> ScopeMod
         profile="sds1000xe",
         analog_channels=channels,
         bandwidth_hz=megahertz * 1e6,
-        record_lengths=tuple(sorted(_SHORTER | _LONGER)),
-        seconds_per_div=(1e-9, 100.0),
+        record_lengths=tuple(sorted(lengths)),
+        seconds_per_div=(fastest_s, 100.0),
     )
 
 
-# Siglent's data sheet, EN04D. The USB ID is from owners' programs, and the guide has none.
+# Siglent's data sheets, EN04D and the SDS1000X-U's (pp. 2 and 8). The USB IDs are from
+# owners' programs, and the guide has none.
 # untested: sds1000xe-usb-ids
 _ROWS = (
     _row("SDS1104X-E", 4, 100, "ee38"),
     _row("SDS1204X-E", 4, 200, "ee38"),
     _row("SDS1202X-E", 2, 200, None),
+    _row("SDS1104X-U", 4, 100, "1012", _LENGTHS, 2e-9),
 )
 
 
@@ -401,7 +415,7 @@ class SiglentSDS1000XE(UncountedScope):
                     once=True,
                 )
         if (depth := change.record_length_nominal) is not None:
-            ctx.send("acquire.depth", {"points": (_SHORTER | _LONGER)[depth]})
+            ctx.send("acquire.depth", {"points": _LENGTHS[depth]})
         return self.timebase_get(ctx)
 
     # Trigger
@@ -515,14 +529,17 @@ class SiglentSDS1000XE(UncountedScope):
 
     def _lengths(self, ctx: SequenceContext) -> tuple[int, ...]:
         """The lengths that it takes with the channels that are on (p. 33). C1 and C2 share a
-        converter, and so do C3 and C4."""
+        converter, and so do C3 and C4. On an SDS1104X-U all four share one."""
         assert ctx.unit.identity is not None
-        names = ctx.unit.identity.row.channel_names()
+        row = ctx.unit.identity.row
+        names = row.channel_names()
         on = [
             self._word(ctx, "channel.switch", _SWITCH, self._n(ctx, c)) for c in names
         ]
         if None in on:
             return ()
+        if row.idn_model == "SDS1104X-U":
+            return tuple({0: _LONGER, 1: _LONGER, 2: _SHORTER}.get(sum(on), _SHORTEST))
         both = any(len(pair) == 2 and all(pair) for pair in (on[:2], on[2:]))
         return tuple(_SHORTER if both else _LONGER)
 

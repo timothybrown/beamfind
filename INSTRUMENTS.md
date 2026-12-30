@@ -277,19 +277,20 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **50 Ω inputs** on all but the SDS800X HD. Claude has to give the highest voltage at the input, and more than 5 V is refused.
 - **Not supported:** digital lines, and the generator of a 2000X, which Beamfind and `bench_safe` don't switch off.
 
-### Siglent SDS1104X-E, SDS1204X-E and SDS1202X-E (`siglent_sds1000xe` driver)
+### Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U (`siglent_sds1000xe` driver)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
 | `SDS1104X-E` | 4 | 100 MHz | `f4ec:ee38` | — |
 | `SDS1204X-E` | 4 | 200 MHz | The same | — |
 | `SDS1202X-E` | 2 | 200 MHz | By its network port only | — |
+| `SDS1104X-U` | 4 | 100 MHz | `f4ec:1012` | — |
 
 **Not tested yet.** [Its page](guide/siglent-sds1000x-e.md), and its [bench sheet](bench-sheets/scope-sds1000xe.md). The four-channel ones connect over USB or their own network port.
 
 - **It reads the settings, sets them, takes screenshots and saves the scope's own points,** 1,250,000 at most. New recordings are [a best guess](guide/siglent-sds1000x-e.md#is-a-recording-really-new): Beamfind can't ask the scope whether one is new.
 - **Its times aren't sure when the trigger isn't in the middle of the screen,** and each result says so.
-- **Not supported:** the SDS2000X-E and SDS1000X-U, digital lines, and Siglent's generator module, which Beamfind and `bench_safe` don't switch off.
+- **Not supported:** the SDS2000X-E, digital lines, and Siglent's generator module, which Beamfind and `bench_safe` don't switch off.
 
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 

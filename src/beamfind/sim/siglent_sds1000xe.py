@@ -1,4 +1,4 @@
-"""Siglent's SDS1000X-E oscilloscopes, simulated from Siglent's older guide alone.
+"""Siglent's SDS1000X-E and SDS1000X-U oscilloscopes, simulated from its older guide alone.
 
 None of them has been on the bench. Each behaviour here is what the programming guide
 EN02E says, what an owner has published, or a guess. ``SIM_ASSUMPTIONS`` is the list of
@@ -15,6 +15,7 @@ import struct
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -29,7 +30,7 @@ from beamfind.sim._scope_records import (
 )
 from beamfind.sim.rigol_dp800 import _Refused
 
-MODELS = {"SDS1202X-E": 2, "SDS1104X-E": 4, "SDS1204X-E": 4}
+MODELS = {"SDS1202X-E": 2, "SDS1104X-E": 4, "SDS1204X-E": 4, "SDS1104X-U": 4}
 CHANNELS = ("C1", "C2", "C3", "C4")
 DIVISIONS = 14  # across the screen, p. 249
 LEVELS = 25  # codes a division, p. 248
@@ -40,6 +41,7 @@ DIVIDERS = [
 ]  # as owners' rates have it
 DEPTHS = {"7K": 7_000, "70K": 70_000, "700K": 700_000, "7M": 7_000_000}
 LONGER = {"14K": 14_000, "140K": 140_000, "1.4M": 1_400_000, "14M": 14_000_000}
+QUARTERS = {"3.5K": 3_500, "35K": 35_000, "350K": 350_000, "3.5M": 3_500_000}
 RATIOS = [n * 10**p / 10 for p in range(6) for n in (1, 2, 5)][:16]
 SCREEN = (800, 480)
 
@@ -110,6 +112,7 @@ class Settings(ScopeSettings):
     time_mode: str = "YT"
     history: bool = False
     depth: int = 14_000_000  # with one channel of each pair on
+    one_memory: bool = False  # as on an SDS1104X-U, for all its channels
     type: str = "SAMPLING"
     sweep: str = "AUTO"
     trigger_type: str = "EDGE"
@@ -120,19 +123,20 @@ class Settings(ScopeSettings):
     holdoff: float = 0.0  # none
 
     @property
-    def paired(self) -> bool:
+    def share(self) -> int:
         on = [channel.on for channel in self.channels]
-        return all(on[:2]) or all(on[2:])
+        paired = all(on[:2]) or all(on[2:])
+        return super().share if self.one_memory else 1 + paired
 
     @property
     def most(self) -> int:
-        return self.depth // 2 if self.paired else self.depth
+        return self.depth // self.share
 
     @property
     def rate(self) -> float:
         """The slowest that still fills the memory, so a record can be longer."""
         wanted = self.most / (DIVISIONS * self.time_scale)
-        fastest = FASTEST / (2 if self.paired else 1)
+        fastest = FASTEST / self.share
         rates = [FASTEST / n for n in DIVIDERS if FASTEST / n <= fastest]
         return min((r for r in rates if r >= wanted * 0.999), default=fastest)
 
@@ -238,6 +242,7 @@ class SimSiglentSDS1000XE(RecordingScope):
         answers: Answers | None = None,
     ) -> None:
         self.channels = CHANNELS[: MODELS[model]]
+        self.factory = partial(Settings, one_memory=model == "SDS1104X-U")
         super().__init__(model, serial, firmware, clock, answers or Answers())
 
     def _power_up(self) -> None:
@@ -380,14 +385,14 @@ class SimSiglentSDS1000XE(RecordingScope):
 
     def _s_depth(self, args: list[str]) -> None:
         """Only those that it has with the channels that are on (p. 33)."""
-        doubled = {word: 2 * points for word, points in DEPTHS.items()}
-        self._assign(
-            "depth", self._one(args, doubled if self.settings.paired else LONGER)
-        )
+        share = self.settings.share
+        words = {1: LONGER, 2: DEPTHS, 4: QUARTERS}[share]
+        self._assign("depth", share * self._one(args, words))
 
     def _q_depth(self, args: list[str]) -> str:
         self._none(args)
-        return {n: word for word, n in (DEPTHS | LONGER).items()}[self.settings.most]
+        words = QUARTERS | DEPTHS | LONGER
+        return {n: word for word, n in words.items()}[self.settings.most]
 
     def _s_type(self, args: list[str]) -> None:
         names = ("SAMPLING", "PEAK_DETECT", "HIGH_RES")

@@ -1,4 +1,4 @@
-# Siglent SDS1104X-E, SDS1204X-E and SDS1202X-E (`siglent_sds1000xe`)
+# Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U (`siglent_sds1000xe`)
 
 [How to use this list](README.md). "The sheet" is [scope-sds1000xe.md](../scope-sds1000xe.md). PG is Siglent's *Digital Oscilloscopes Programming Guide*, EN02E. Some of the code is in the class that Rigol's DS1000Z and DHO800 and Siglent's newer scopes use too.
 
@@ -51,6 +51,13 @@
 - **What settles it:** No step yet. The sheet can show that these waits are enough, not that shorter ones would be.
 - **If it turns out fine:** Shorten `AFTER_TIMEBASE_S` and `AFTER_SET_S`.
 
+## sds1000xe-x-u
+
+- **What we do:** An SDS1104X-U goes by the X-E's commands, with record lengths of its own. Beamfind sends `MSIZ 3.5K`, `35K`, `350K` or `3.5M` with three or four channels on.
+- **What isn't known:** Whether the scope takes these four words. The programming guide has only the longer ones (PG p. 33), and the user manual the lengths (UM0101E-E05A p. 45). Its whole `*IDN?` reply, of which we have only the model. Whether USB needs the 48 bytes at a time there too. And one owner's, with firmware 3.2.1.1.5R6, sometimes sent no points at first and then did when asked again: Beamfind leaves the channel out then, and says that the scope has no recording.
+- **What settles it:** The sheet, steps 1 to 8, and a call with three channels on that sets `record_length` to 35000.
+- **If it turns out fine:** Take the tag out. If it wants other words, correct them in `_SHORTEST` and the catalog.
+
 ## sds1000xe-usb-reads
 
 - **What we do:** Over USB Beamfind asks for 48 bytes at a time. A picture is 16,003 reads then, so it gets 120 s, a channel's points get 120 s, and each such call 120 s more than on other scopes. The page says that a picture may take 40 s or more.
@@ -60,8 +67,8 @@
 
 ## sds1000xe-usb-ids
 
-- **What we do:** The four-channel scopes are found by `f4ec:ee38`, which other instruments of Siglent's have too. The SDS1202X-E is reached by its network port alone, and the scan says so of `f4ed:ee3a`.
-- **What isn't known:** Whether they all have these. They're from owners' programs.
+- **What we do:** The four-channel scopes are found by `f4ec:ee38`, which other instruments of Siglent's have too, and the SDS1104X-U by `f4ec:1012`. The SDS1202X-E is reached by its network port alone, and the scan says so of `f4ed:ee3a`.
+- **What isn't known:** Whether they all have these. They're from owners' programs, the SDS1104X-U's from one alone.
 - **What settles it:** The sheet, step 17, with the line of `lsusb`.
 - **If it turns out fine:** Take the tag out. USB for the SDS1202X-E needs a second vendor ID, which a scope's driver can't have yet.
 

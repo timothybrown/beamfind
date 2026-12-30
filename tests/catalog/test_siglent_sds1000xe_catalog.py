@@ -33,7 +33,7 @@ ASKED = {
 SETS = {
     "STOP": (29, "", "1"),
     "ACQW": (30, "SAMPLING PEAK_DETECT HIGH_RES", "AVERAGE AVERAGE,16"),
-    "MSIZ": (33, "7K 70K 700K 7M 14K 140K 1.4M 14M", "10K 14000"),
+    "MSIZ": (33, "3.5K 35K 350K 3.5M 7K 70K 700K 7M 14K 140K 1.4M 14M", "10K 14000"),
     "C{n}:ATTN": (42, "0.1 10 10000", "0.09 10001"),
     "BWL": (43, "C1,ON C4,OFF", "C5,ON ON"),
     "C{n}:CPL": (44, "D1M A1M GND", "D50 A50"),  # they have no 50 ohms
