@@ -69,6 +69,10 @@ async def test_what_turns_one_off_turns_all_off_and_ends_their_timers(
             }
             found = await r.call("psu_set_live", **now, timer_s=timer_s, amps=amps)
             assert "P25V's timer ends first" in found.text, found.text
+            [unit] = (await r.call("bench_status")).data["units"]
+            assert unit["no_timer"] == [], timer_s
+            assert "P25V's timer ends first" in str(unit["notices"])
+            assert r.sim.remote and unit["remote"] == "unknown"
 
         def pending():
             return [name for name in NAMES if r.driver.timer.pending_op(name)]

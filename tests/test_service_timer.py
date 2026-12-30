@@ -141,6 +141,7 @@ def test_a_slow_write_never_leaves_an_older_end_record(tmp_path):
     book = make_book(tmp_path, FakeClock(), channels=("CH1", "CH2"), write=slow)
     turn_on(book, "op-1", 60, channels=("CH1", "CH2"))
     book.verified_off("CH1", book.before_off("CH1"))
+    assert not book.notices()  # CH2's timer ends nothing but CH2
     assert book.write_end_record() is None
     assert written == ["begun", ["CH1", "CH2"], ["CH1"], ["CH1", "CH2"]]
 

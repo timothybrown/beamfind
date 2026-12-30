@@ -38,5 +38,5 @@ def test_reading_one_output_leaves_another_and_what_a_reader_holds_as_they_were(
 
     held = state.snapshot
     as_read = copy.deepcopy(held)
-    readings.refresh_timers(state, SimpleNamespace(pending_op=lambda name: "op-2"))
+    readings.refresh_timers(state, SimpleNamespace(turns_off=lambda name: True))
     assert state.snapshot != held == as_read

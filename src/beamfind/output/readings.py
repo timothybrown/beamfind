@@ -35,7 +35,7 @@ def store(
     for name in outputs:
         live = live_in(fresh if name in readings else kept, name)
         pending = timer.pending_op(name) if timer else None
-        timer_on = pending is not None if timer else None
+        timer_on = timer.turns_off(name) if timer else None
         extra = (details or {}).get(name, {})
         channels[name] = {"live": live, "timer_on": timer_on, **extra}
         if live == "off":
@@ -56,7 +56,7 @@ def refresh_timers(state: UnitState, timer: TimerBook | None) -> None:
     if timer is None or snapshot is None:
         return
     channels = {
-        name: {**entry, "timer_on": timer.pending_op(name) is not None}
+        name: {**entry, "timer_on": timer.turns_off(name)}
         for name, entry in snapshot["channels"].items()
     }
     state.snapshot = {**snapshot, "channels": channels}

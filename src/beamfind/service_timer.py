@@ -739,6 +739,11 @@ class TimerBook:
             found = self._channels.get(channel)
             return None if found is None else self._earliest(found.obligations)
 
+    def turns_off(self, channel: str) -> bool:
+        """Whether a timer will turn the channel off. With one switch any channel's does."""
+        names = self._channels if self.one_switch else [channel]
+        return any(self.earliest(name) is not None for name in names)
+
     def pending_op(self, channel: str) -> str | None:
         """The newest operation whose obligation stands on the channel: a channel
         read on while it does is Beamfind's."""
@@ -835,11 +840,20 @@ class TimerBook:
             return self._stopped
 
     def notices(self) -> list[str]:
-        """List channels due for a stop without confirmation and channels that
-        may have a timer the journal couldn't show."""
+        """List channels due for a stop without confirmation, channels that may have a
+        timer the journal couldn't show, and with one switch the timer that ends first, if
+        they aren't all alike."""
         now = self.clock()
         lines = []
         with self._lock:
+            ends = [self._earliest(c.obligations) for c in self._channels.values()]
+            first = self._earliest([end for end in ends if end is not None])
+            alike = len({end and end.deadline for end in ends}) == 1
+            if self.one_switch and not alike and first.deadline > now:
+                lines.append(
+                    f"{NOTICE_PREFIX} {self.unit} {first.channel}'s timer ends first, at"
+                    f" {_clock_text(first.deadline_wall)}, and turns all outputs off."
+                )
             for name, channel in sorted(self._channels.items()):
                 if channel.unreadable:
                     lines.append(
