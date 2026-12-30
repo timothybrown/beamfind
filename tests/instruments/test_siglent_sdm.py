@@ -388,6 +388,12 @@ async def test_only_an_sdm4000a_gets_its_panel_back(tmp_path, model):
         said = notes(await rig.status())
         assert rig.sim.remote and ("touch its screen" in said) is newer, said
         assert ("Shift" in said) is not newer
+        # An older one that answers with the same serial number is none of that.
+        serial = rig.unit.instrument_serial
+        rig.sim.__init__("SDM3055", clock=rig.clock.monotonic, serial=serial)
+        rig.sim.gone, rig.sim.gone = True, False
+        said = notes(await rig.status())
+        assert "Shift" in said and "gives a voltage pulse" in said, said
 
 
 async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_shift(

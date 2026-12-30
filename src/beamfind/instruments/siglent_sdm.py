@@ -270,10 +270,10 @@ class SiglentSDM(TruevoltLike):
         row = ctx.unit.identity.row
         assert isinstance(row, SDMRow)
         self.functions, self.resolution = row.functions, row.steps
-        self._card = row.card
-        if row.newer:
-            self.gives_back, self.not_given_back = True, NOT_GIVEN_BACK
-            self.pulse = "5 V"  # UM65 p. 21
+        self._card, self.gives_back = row.card, row.newer
+        own = SiglentSDM.not_given_back, SiglentSDM.pulse
+        newer = NOT_GIVEN_BACK, "5 V"  # UM65 p. 21
+        self.not_given_back, self.pulse = newer if row.newer else own
 
     # What its base asks for
 
