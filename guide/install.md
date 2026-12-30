@@ -153,6 +153,7 @@ For an instrument on a serial cable, trace the cable yourself. `bench_scan` list
 | Tektronix AFG2021, AFG3021B | Trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them |
 | Siglent SDG2000X, SDG1000X | Its [network port](siglent-sdg.md#connect-it). USB works too, but owners have had trouble with it on Linux. <!-- untested: sdg-network-first --> Find its two Output keys |
 | Rigol DG1000Z | Its [network port or USB](rigol-dg1000z.md#connect-it). Find its two Output keys and its Help key |
+| Rigol DG800 or DG900 | [USB, or a USB network adapter](rigol-dg800.md#connect-it). Find its Output keys and its Help/Local key |
 | Rigol DP800 | USB, if you can. [What to switch off at its panel](rigol-dp800.md#before-the-first-turn-on) |
 | HP or Agilent 66xx | GPIB. Under its **Address** key, `LANG` has to say `SCPI`. [What to watch with a battery](hp66xx.md#with-a-battery-on-it) |
 | HP E3631A | A USB-serial cable and a null modem that crosses DTR and DSR too, for this supply alone, or GPIB. Choose which under its **I/O Config** key. Switch it off and on once, with nothing connected. [The steps](hp-e3631a.md#connect-it), and [what never to connect](hp-e3631a.md#before-you-connect-something) |

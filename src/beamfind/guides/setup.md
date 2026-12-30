@@ -344,7 +344,7 @@ Over USB alone, not by its network port. QS is Siglent's quick start, EN_02A.
 
 ## Generator
 
-The first points are a Tektronix's. A Siglent SDG and a Rigol DG1000Z have two channels and no
+The first points are a Tektronix's. A Siglent SDG and a Rigol DG have two channels and no
 Trigger Out: use their own parts below, with what's said here about `load`, the limits, their
 preview and the timer.
 
@@ -422,6 +422,26 @@ A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-11
   only if it's lit. It toggles (UG p. 1-6).
 - `guide/rigol-dg1000z.md` has the rest.
 
+### Rigol DG800 and DG900 (`rigol_dg800`)
+
+A DG811, DG812, DG821, DG822, DG831, DG832, DG952, DG972 or DG992. Not a DG800 Pro or DG900 Pro.
+UG is Rigol's *DG800 User's Guide*, UGB11102-1110. It's as for the DG1000Z but for this:
+
+- **Say first that we haven't tested this driver on a real generator yet,** its turn-off
+  included.
+- USB is the usual way. Its network port is a USB adapter that the user plugs in (UG p. 3-2), with
+  the address under Utility, Interface, LAN.
+- **A DG811, DG821 or DG831 has one channel:** `CH1` alone in `limits` and `wiring`. With Rigol's
+  option for the second one, give both.
+- No PA1011 to ask for. The sockets on the back are the same, and as live.
+- **Have the user check these.** Under CoupleSet in the channel's settings, every coupling and Track
+  Mode are off (UG pp. 2-85 to 2-88). Neither channel is on Sequence, PRBS or RS232, which switch
+  the other channel too (UG p. 2-30).
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press Help/Local once,
+  which gives the panel back (UG p. 3-1). Then press a channel's Output key only if it's lit. It
+  toggles (UG p. 1-4).
+- `guide/rigol-dg800.md` has the rest.
+
 ## Scope
 
 It has no limits, no timer and, but for a generator inside it, no switchable outputs. A Tektronix's PROBE COMP stays on after
@@ -476,14 +496,16 @@ Guide*, 34401-90004). Before the call:
 
 For now that's a Keysight 34460A, 34461A, 34465A or 34470A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
 MSO/DPO2000 or 2000B with a DPO2CONN module, a Rigol DHO800 or DHO900, an AFG3021B, an
-AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, a Rigol DG1000Z, or a Rigol
-DP800, for which you propose USB first (its section says why). All have USB too, and the
+AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, a Rigol DG1000Z, a
+DG800 or DG900 with a USB network adapter, or a Rigol DP800, for which you propose USB
+first (its section says why). All have USB too, and the
 AFGs GPIB: see "Behind a network adapter". Ask the user which one they want, since only
 one can be in the bench file. For the network, ask for the instrument's own IPv4 address,
 from its network menu (an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's:
 Utility, page 2, Interface. There LAN State has to be On, and LAN Setup has the address
 and DHCP, which is off from the factory. A Siglent SDM's: Utility, I/O Config, LAN
-Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN). It should be a fixed one. Tell
+Settings. A Rigol DG1000Z's: Utility, I/O Config, LAN. A DG800's: Utility, Interface,
+LAN). It should be a fixed one. Tell
 them that everybody on that network can operate it too, and turn an output on, without a
 password and without Beamfind's prompts. Then call `bench_identify_network` without
 `link`, with `sends` and `note` from the driver's row in `supported` that connects by

@@ -499,7 +499,22 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 - **While tracking or a coupling is on,** Beamfind changes nothing and turns nothing on. A turn-off always goes.
 - **The three sockets on the back** can be live with both outputs off. Neither `gen_output_off` nor `bench_safe` switches them.
 - **What we know from owners** is all from the DG1022Z.
-- **Not supported:** modulation other than FM, one of the three that a signal at the back starts or moves, gated and endless bursts, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG800 and the DG900.
+- **Not supported:** modulation other than FM, one of the three that a signal at the back starts or moves, gated and endless bursts, harmonics, noise, stored and your own waveforms, gated outputs, a square's duty cycle, the PA1011 amplifier, GPIB, and other DG models such as the DG2000 and the DG4000.
+
+### Rigol DG800 and DG900 (`rigol_dg800` driver)
+
+| Model | Switchable outputs | Sine up to | USB ID | Bench-checked firmware |
+|---|---|---:|---|---|
+| `DG811`, `DG821`, `DG831` | CH1, and CH2 with Rigol's option | 10, 25 and 35 MHz | `1ab1:0643`, `1ab1:0642` | — |
+| `DG812`, `DG822`, `DG832` | CH1, CH2 | 10, 25 and 35 MHz | the same | — |
+| `DG952`, `DG972`, `DG992` | CH1, CH2 | 50, 70 and 100 MHz | the same | — |
+
+**Not tested yet.** [Its page](guide/rigol-dg800.md) says how to stop it, too. [Bench sheet](bench-sheets/rigol-dg800.md). It connects over USB, or to a network with a USB adapter. We aren't sure yet whether it takes a turn-off right behind a new waveform, and what it answers with an advanced waveform.
+
+- **It takes the DG1000Z's commands,** and what the driver does and refuses is the same but for what's here.
+- **With Sequence, PRBS or RS232 on either channel,** Beamfind changes nothing and turns nothing on, since one of these on one channel switches the other to it too. A turn-off always goes.
+- **Its first USB ID is from owners,** the second from Rigol's guide. Beamfind goes by the name that the generator gives.
+- **Not supported:** what the DG1000Z's driver doesn't support either, the advanced waveforms, the generator's own level limit, the counter, and the DG800 Pro and DG900 Pro.
 
 ## Electronic loads
 

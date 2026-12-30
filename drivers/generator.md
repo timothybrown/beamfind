@@ -9,7 +9,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | Class | Families | What they're an example of |
 |---|---|---|
 | `GeneratorDriver` | `tek_afg.py`, `tek_afg3000.py` | One channel. The second is a subclass of the first, from its manuals |
-| | `siglent_sdg.py`, `rigol_dg1000z.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`) |
+| | `siglent_sdg.py`, `rigol_dg1000z.py` and, on that one, `rigol_dg800.py` | Two channels, on `TwoChannelGenerator` (`_two_channels.py`) |
 
 ## Generator families
 
