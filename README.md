@@ -169,7 +169,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z can stay live too.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
 - **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
-- **The generator in a Rigol DS1000Z-S Plus, DHO914S or DHO924S** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
+- **The generator in a Rigol DS1000Z-S Plus, DHO914S or DHO924S** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too.
 - **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps on your instrument's page first. [The table above](#is-my-instrument-supported) links to it.
 
 ## Contributing
