@@ -199,6 +199,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
     """
 
     models: ClassVar = MODELS
+    spelt: ClassVar = _SPELT
+    steps: ClassVar = ((10e6, 10.0), (30e6, 5.0))  # above each, the most Vpp
     amplifier: Literal["ON", "OFF"] | None = None
 
     def __init__(self, model: str = "DG1022Z", **how: Any) -> None:
@@ -242,11 +244,10 @@ class SimRigolDG1000Z(SimSiglentSDG):
     # An owner's came back with a USBTMC clear.
     clear = SimSiglentSDG.on_open
 
-    @staticmethod
-    def _spelt(header: str) -> tuple[str | None, str]:
+    def _spelt(self, header: str) -> tuple[str | None, str]:
         """What a header is for, and of which channel. Without a number that's CH1."""
         header = header.upper() if header[:1] in "*:" else f":{header.upper()}"
-        for pattern, key in _SPELT:
+        for pattern, key in self.spelt:
             if (found := pattern.fullmatch(header)) is not None:
                 number = "".join(filter(None, found.groups())) or "1"
                 if number in ("1", "2"):
@@ -399,8 +400,8 @@ class SimRigolDG1000Z(SimSiglentSDG):
                 amplitude = min(amplitude, 2.0)
         # Here the amplitude goes first. An offset that no longer fits goes to the upper
         # limit, one below zero too.
-        steps = 20.0, 10.0, 5.0
-        top = steps[(channel.highest > 10e6) + (channel.highest > 30e6)]
+        above = [vpp for hz, vpp in self.steps if channel.highest > hz]
+        top = min(above, default=20.0)
         channel.amplitude = min(amplitude, top)
         most = self._peak(channel) - channel.amplitude / 2
         channel.offset = offset if abs(offset) <= most + 1e-9 else most

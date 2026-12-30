@@ -1,7 +1,7 @@
 """Signed, settled signal levels at the load declared for each output."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from math import isfinite
@@ -29,6 +29,8 @@ class GeneratorModelRow(ModelRow):
     open_peak_v: float
     load_range: tuple[float, float]
     resolution_v: float
+    # Channels that an option adds. The name in *IDN? may not say so, but the bench file does.
+    added: tuple[str, ...] = field(default=(), kw_only=True)
 
     # Whether an approval's first line says how FM, a sweep and bursts go.
     names_modes: ClassVar[bool] = False

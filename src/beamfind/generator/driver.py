@@ -4,6 +4,7 @@ import json
 import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any, ClassVar, NoReturn
 
@@ -209,7 +210,8 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
     def row_problem(self, row: GeneratorModelRow) -> str | None:
         if not row.supported:
             return f"Beamfind doesn't support the {row.idn_model} yet"
-        if set(row.channels) != self.unit.limits.keys():
+        both = {*row.channels, *row.added}
+        if self.unit.limits.keys() not in ({*row.channels}, both):
             return "this model does not match the configured generator channels"
         return None
 
@@ -935,7 +937,10 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         self._end_covers()
         self._record(ctx, {}, whole=True)
         identity = super().identify(ctx)
-        self._identified = identity.row
+        row = identity.row
+        if len(self.unit.limits) > len(row.channels):
+            row = replace(row, channels=(*row.channels, *row.added))
+        self._identified = row
         for channel, cover in covers.items():
             if cover.generation == ctx.unit.generation:
                 self._covers()[channel] = cover

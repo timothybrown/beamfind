@@ -289,6 +289,12 @@ class RigolDG1000Z(TwoChannelGenerator):
     off_only += ("burst", "burst_mode", "burst_idle", "trigger_source")
     off_only += ("fm", "fm_source", "fm_shape")
     not_peaks = _NOT_PEAKS
+    # What a later family of the same commands hasn't got. Then it isn't asked.
+    has_gate = True
+    has_range = True
+    says_pulse_hold = True
+    # What an owner saw as a level changed on an output that was on.
+    jumped = "once to -10 V on the way to -5 V"
     turn_off = ""  # each of them says how
     no_peaks = _NO_PEAKS
     menus = ("Utility > Coupling Set, where Track is too",)
@@ -383,6 +389,8 @@ class RigolDG1000Z(TwoChannelGenerator):
         return "off"
 
     def _gate(self, ctx: SequenceContext, channel: str) -> bool | None:
+        if not self.has_gate:
+            return False
         words = {"NORMAL": False, "GATED": True}
         return self._word(ctx, "output.mode", words, channel)
 
@@ -393,8 +401,9 @@ class RigolDG1000Z(TwoChannelGenerator):
         return f"CH{args['n']}" if entry_id == "output.state" else None
 
     def output_state(self, reply: str, channel: str) -> OutputState:
-        """By the switch alone, which isn't enough for off."""
-        return "on" if reply == "ON" else "unknown"
+        """By the switch alone, which isn't enough for off if the output can be gated."""
+        off = "unknown" if self.has_gate or reply != "OFF" else "off"
+        return "on" if reply == "ON" else off
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         ohms = self._number(ctx, "output.load", channel, _LOAD)
@@ -415,8 +424,9 @@ class RigolDG1000Z(TwoChannelGenerator):
             settings[name] = self._word(ctx, f"source.{name}", _SWITCH, channel)
         settings |= self._modulation(ctx, channel)
         settings |= self._sweep(ctx, channel) | self._burst(ctx, channel)
-        held = {"ON": False, "OFF": True}
-        settings["range_hold"] = self._word(ctx, "source.range", held, channel)
+        if self.has_range:
+            held = {"ON": False, "OFF": True}
+            settings["range_hold"] = self._word(ctx, "source.range", held, channel)
         return settings | {"gated": self._gate(ctx, channel)}
 
     def _wave(self, ctx: SequenceContext, channel: str) -> Settings:
@@ -446,7 +456,7 @@ class RigolDG1000Z(TwoChannelGenerator):
         }
         for name, entry in _OWN.get(shape, {}).items():
             settings[name] = self._number(ctx, entry, channel)
-        if shape == "pulse":
+        if shape == "pulse" and self.says_pulse_hold:
             kept = {"WIDT": "width", "DUTY": "duty"}
             settings["pulse_hold"] = self._word(ctx, "source.pulse.hold", kept, channel)
         return settings
@@ -764,8 +774,8 @@ class RigolDG1000Z(TwoChannelGenerator):
             )
         if changes.keys() & SWING:
             return (
-                "A level change can make this generator's output jump, once to -10 V on the"
-                f" way to -5 V. Turn {channel} off, set it, and turn it on again, or leave"
+                f"A level change can make this generator's output jump, {self.jumped}."
+                f" Turn {channel} off, set it, and turn it on again, or leave"
                 " that out to change the rest."
             )
         if (problem := super().live_problem(channel, changes, settings)) is not None:

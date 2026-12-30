@@ -13,7 +13,7 @@ cycle as the frequency changes, else its width."""
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Context, Decimal
 from math import degrees, inf, isclose, radians
 from typing import Any, ClassVar, NoReturn
@@ -118,6 +118,8 @@ class TwoChannelRow(GeneratorModelRow):
     timer_cycles: ClassVar[int]  # the most that a burst has with it
     sweeps_down: ClassVar[bool] = False  # with a start above the stop
     fm_rate_below: ClassVar[bool]  # whether it stays below the waveform's frequency
+    # The highest frequency of a burst's signal, if that's less than the waveform has.
+    burst_max_hz: float = field(default=inf, kw_only=True)
 
     def may_change_now(self, settings: Settings) -> str:
         on = [what for mode, what in _MAY_CHANGE.items() if settings.get(mode)]
@@ -574,6 +576,10 @@ class TwoChannelGenerator(GeneratorDriver):
             return None
         if hz < 0.002:
             return f"A burst's signal has at least 0.002 Hz, not {hz:.10g} Hz."
+        # A new waveform can bring the frequency down first.
+        top, new = self._row.burst_max_hz, "shape" in changes
+        if hz > top and ("frequency" in changes or not new):
+            return f"A burst's signal goes up to {top:.10g} Hz, not {hz:.10g} Hz."
         if waits or not isinstance(cycles, int) or timer is None:
             return None
         least = (cycles / hz + self._row.burst_gap_s) * (1 - 1e-9)
