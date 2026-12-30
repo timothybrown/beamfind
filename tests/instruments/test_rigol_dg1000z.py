@@ -111,6 +111,34 @@ async def test_a_stop_sends_its_offs_first_and_gets_through(rig, port, stop, bef
         assert r.live() == {"CH1": "off", "CH2": "off"}
 
 
+@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
+@pytest.mark.parametrize("then", ["", "it's lost at first", "the mode is unclear"])
+async def test_a_stop_is_over_once_only_the_mode_keeps_an_output_unknown(
+    rig, stop, then
+):
+    """It would go on for good, and keep the other output from being turned on."""
+    async with rig() as r:
+        r.sim.channels["CH1"].gated = True
+        await r.call("gen_configure", channel="CH2")
+        if then == "it's lost at first":
+            r.reached(False)
+            assert (await r.call("gen_status")).error
+        elif then == "the mode is unclear":
+            r.tap.rewrite = lambda sent: (
+                (lambda reply: b"?\n") if ":MODE?" in sent else None
+            )
+        found = await r.call(stop)
+        assert ("goes on trying" in f"{found.text}{found.data}") is bool(then)
+        await r.wait(0)  # for a try that's under way
+        r.reached(True)
+        await r.wait(11)
+        assert bool(r.timer.stopping()) is (then == "the mode is unclear")
+        r.tap.rewrite = None
+        await r.wait(11)
+        seen = await r.call("gen_preview_output_on", channels=["CH2"])
+        assert seen.data["arguments"] and r.live() == {"CH1": "unknown", "CH2": "off"}
+
+
 MOVED = [("amplitude", 4.2, "expect must be"), ("on", True, "CH1 is on")]
 MOVED += [("load", 50, "declared load"), ("combined", True, "depend on each other")]
 MOVED += [("phase", 0, "")]

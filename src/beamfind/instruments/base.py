@@ -309,6 +309,14 @@ class SafeReport(ToolResult):
     details: dict[str, str] = {}
     cannot_switch: list[str] = []
     errors: list[str] = []
+    # Those whose own switch read off in this stop, and which only a mode chosen at the
+    # panel keeps unknown. No further OFF can change that.
+    _held: set[str] = PrivateAttr(default_factory=set)
+
+    def to_go_on_with(self, names: Iterable[str]) -> list[str]:
+        """Those of ``names`` that another try could still turn off."""
+        left = [name for name in names if self.outputs.get(name) != "off"]
+        return [name for name in left if name not in self._held]
 
 
 def live_in(snapshot: dict | None, name: str) -> OutputState:
@@ -326,6 +334,7 @@ def stopped_answering(report: SafeReport, ctx: SequenceContext) -> None:
     (``ctx.out_of_step``). Once any has changed, the details of every output that wasn't
     read again say that its reading is from before."""
     unit, doubt = ctx.unit, ctx.out_of_step
+    report._held.clear()
     # After a failed recovery the snapshot can still be the one from before.
     now = unit.snapshot if unit.health is Health.OK else None
     lost = doubt or "read off, then stopped answering before the check finished"
@@ -1504,8 +1513,9 @@ class Driver:
             if raised is error:
                 raise
             raise raised from error
-        left = [o for o in whole if report.outputs.get(o) != "off"]
-        report.notes[:0] = over(left)  # first, since a long answer is cut
+        report.notes[:0] = over(
+            report.to_go_on_with(whole)
+        )  # first, since a long answer is cut
         report.notes.extend(missing)
         try:
             holds, grants = await self._ways_back_on(call)

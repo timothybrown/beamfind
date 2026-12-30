@@ -4,10 +4,10 @@
 
 ## dg1000z-gated-unknown
 
-- **What we do:** While a channel's output mode is Gated, a switch that says OFF counts as `unknown`, never as off. The status and each stop say why. A stop isn't over until somebody sets the mode to Normal at the generator, and until then nothing is set or turned on.
+- **What we do:** While a channel's output mode is Gated, a switch that says OFF counts as `unknown`, never as off. The status and each stop say why. Until somebody sets the mode to Normal at the generator, nothing is set on that channel, and it isn't turned on. A stop that has read the switch as off doesn't go on.
 - **What isn't known:** Whether the switch wins over the signal at the rear panel. The guide only says that this signal controls the output (PG p. 2-57), and that with a negative gate a low one lets it out (PG p. 2-55).
 - **What settles it:** The sheet, step 18: what comes out after Beamfind's OFF, with a positive and a negative gate and nothing at the rear panel. For a signal there that's high and low, the person needs one.
-- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` out of the driver. No other driver needs it, so the class can lose it too. Take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and step 18 out of the sheet.
+- **If it turns out fine:** Let `read_output` go by the switch alone, and take `unknown_because` and `held_by_mode` out of the driver. No other driver needs the second, so the class can lose it too. Take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and step 18 out of the sheet.
 
 ## dg1000z-pause-before-on
 

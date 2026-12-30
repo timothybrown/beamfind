@@ -46,6 +46,13 @@ class OutputHooks(ABC):
         that also say how to end that, or None. The status and a stop's result say it."""
         return None
 
+    # untested: dg1000z-gated-unknown
+    def held_by_mode(self, channel: str) -> bool:
+        """Whether the channel's own switch was just read as off, and only a mode chosen
+        at the panel, read right after it, keeps the channel unknown. A stop doesn't go on
+        with that. Never say it of an answer that is missing or unclear."""
+        return False
+
     @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         """Send the channel's turn-off, and nothing else."""
@@ -297,7 +304,7 @@ class SwitchedOutputs(OutputHooks, Driver):
                 ctx.note(problem)
         if not lost and readings and all(v == "off" for v in readings.values()):
             ctx.unit.off_verified = True
-        return SafeReport(
+        report = SafeReport(
             unit=unit,
             outputs=readings,
             details={
@@ -313,6 +320,9 @@ class SwitchedOutputs(OutputHooks, Driver):
             cannot_switch=list(self.fixed_outputs().values()),
             errors=found,
         )
+        unknown = [ch for ch in channels if readings[ch] == "unknown"]
+        report._held.update(filter(self.held_by_mode, unknown))
+        return report
 
     def turn_off_channel(
         self,
@@ -327,10 +337,13 @@ class SwitchedOutputs(OutputHooks, Driver):
         alone. It only sends and reads: the timer's item takes the marks, ends
         the obligations and writes the end record itself. Every output read
         off sets ``off_verified``, as bench_safe's turn-off does. Returns the
-        channel's reading after the OFF."""
+        channel's reading after the OFF. A stop that goes on is over once only a mode
+        keeps the channel unknown."""
         report = self._turn_off(
             ctx, [channel], emergency=emergency, sending=sending, timer_item=True
         )
+        if channel in report._held and self.timer and not self.timer.in_doubt():
+            self.timer.stop_over(channel)
         return report.outputs.get(channel, "unknown")
 
     def _first_off(

@@ -480,17 +480,25 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
 
 
 @pytest.mark.parametrize("stop", [SCOPE_PORT.stop, "bench_safe"])
-async def test_a_stop_of_a_scopes_generator_goes_on_too(bench, stop):
+@pytest.mark.parametrize("why", ["the port is in use", "a Bode plot isn't read"])
+async def test_a_stop_of_a_scopes_generator_goes_on_too(bench, stop, why):
     """Beamfind never turns that on, so no turn-on has made its timer."""
     bus = Bus(SCOPE_PORT)
     async with bench(bus) as call:
         await call("status")
         bus.rig.on(bus.sim)
-        bus.in_use[WRITE] = 1e9
+        if why == "the port is in use":
+            bus.in_use[WRITE] = 1e9
+        else:  # it starts again after each OFF, and the output's own switch reads off
+            on = {"on": lambda sim: sim.panel_bode(True)}
+            bus.rig = SimpleNamespace(**vars(SCOPE_PORT) | on)
+            bus.stuck, bus.sim.odd = True, {"bode": "?"}
         stopped = await call(stop)
         said = f"{text(stopped)} {stopped.structured_content}"
         assert bus.live and "goes on trying to turn off GEN1" in said, said
         bus.in_use.clear()
+        bus.stuck = False
+        bus.sim.odd.clear()
         for _ in range(3):
             await pass_time(call, bus, 10)
         assert not bus.live and not call.app.drivers["out"].timer.stopping()

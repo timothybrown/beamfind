@@ -397,6 +397,9 @@ class RigolDG1000Z(TwoChannelGenerator):
     def unknown_because(self, channel: str) -> str | None:
         return _GATED if channel in self._gated else None
 
+    def held_by_mode(self, channel: str) -> bool:
+        return channel in self._gated
+
     def output_entry(self, entry_id: str, args: Mapping[str, Any]) -> str | None:
         return f"CH{args['n']}" if entry_id == "output.state" else None
 
