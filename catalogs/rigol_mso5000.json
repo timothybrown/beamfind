@@ -1,0 +1,1438 @@
+{
+  "model": "rigol_mso5000",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "MSO5000 PG",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and to read the screen's points <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and we have tried none on a real scope.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-81",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads four fields: the maker, which is RIGOL TECHNOLOGIES, the model, the serial number and the software version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": ":SYSTem:ERRor[:NEXT]?",
+      "page": "2-164",
+      "group": ":SYSTem Commands",
+      "description": "Reads the latest error and takes it away: a number, a comma and a text in double quotes, such as -113,\"Undefined header; command cannot be found\". The guide doesn't say what comes when there is none.",
+      "pattern": "SYSTem:ERRor[:NEXT]",
+      "query": {
+        "wire": ":SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading an error removes it, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {"mso5000": [":SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.lock",
+      "header": ":SYSTem:LOCKed",
+      "page": "2-170",
+      "group": ":SYSTem Commands",
+      "description": "Whether the keyboard is locked, 1 or 0.",
+      "pattern": "SYSTem:LOCKed",
+      "set": {
+        "wire": ":SYSTem:LOCKed",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "enum", "values": ["OFF"]}
+        ],
+        "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
+        "manual_by_profile": {"mso5000": [":SYSTem:LOCKed"]}
+      },
+      "query": {
+        "wire": ":SYSTem:LOCKed?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":SYSTem:LOCKed?"]}
+      }
+    },
+    {
+      "id": "system.channels",
+      "header": ":SYSTem:RAMount?",
+      "page": "2-169",
+      "group": ":SYSTem Commands",
+      "description": "Reads how many analog channels the scope has: 2 on an MSO5072 or MSO5102 without the option for four.",
+      "pattern": "SYSTem:RAMount",
+      "query": {
+        "wire": ":SYSTem:RAMount?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":SYSTem:RAMount?"]}
+      }
+    },
+    {
+      "id": "acquire.run",
+      "header": ":RUN",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Lets the scope run, as its key on the front panel does.",
+      "pattern": "RUN",
+      "set": {
+        "wire": ":RUN",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to let the scope run",
+        "manual_by_profile": {"mso5000": [":RUN"]}
+      }
+    },
+    {
+      "id": "acquire.stop",
+      "header": ":STOP",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Stops the scope, as its key on the front panel does. The guide doesn't say what is left of a recording that isn't finished.",
+      "pattern": "STOP",
+      "set": {
+        "wire": ":STOP",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to stop the scope",
+        "manual_by_profile": {"mso5000": [":STOP"]}
+      }
+    },
+    {
+      "id": "acquire.single",
+      "header": ":SINGle",
+      "page": "2-3",
+      "group": "(no group)",
+      "description": "Waits for one trigger, then stops, as the key for a Single does. It also changes the sweep to SINGle. It is invalid while waveform recording is on or plays back.",
+      "pattern": "SINGle",
+      "set": {
+        "wire": ":SINGle",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_capture or <unit>_arm. A Single on its own could replace a recording that somebody is reading",
+        "manual_by_profile": {"mso5000": [":SINGle"]}
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": ":TFORce",
+      "page": "2-3",
+      "group": "(no group)",
+      "description": "Triggers at once, as the key for it does. Only in the normal and single sweeps.",
+      "pattern": "TFORce",
+      "set": {
+        "wire": ":TFORce",
+        "effect": "CONFIGURE",
+        "internal": "to force a trigger, use <unit>_capture with if_no_trigger",
+        "manual_by_profile": {"mso5000": [":TFORce"]}
+      }
+    },
+    {
+      "id": "screen.clear",
+      "header": ":CLEar",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Wipes all waveforms off the screen, as the key for it does. The guide doesn't say whether the recording in memory goes too.",
+      "pattern": "CLEar",
+      "refused": "never sent because it wipes what somebody may be looking at"
+    },
+    {
+      "id": "screen.clear.display",
+      "header": ":DISPlay:CLEar",
+      "page": "2-70",
+      "group": ":DISPlay Commands",
+      "description": "Does the same as :CLEar. While the scope runs, new waveforms still appear.",
+      "pattern": "DISPlay:CLEar",
+      "refused": "never sent because it wipes what somebody may be looking at"
+    },
+    {
+      "id": "screen.image",
+      "header": ":DISPlay:DATA?",
+      "page": "2-72",
+      "group": ":DISPlay Commands",
+      "description": "The screen as a BMP, in a block with a header in front. There's no other format. The screen has 1024 x 600 points, so there is room for more than four bytes for each. Beamfind makes a PNG of it.",
+      "pattern": "DISPlay:DATA",
+      "query": {
+        "wire": ":DISPlay:DATA?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 4000000,
+        "deadline_s": 30.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {"mso5000": [":DISPlay:DATA?"]}
+      }
+    },
+    {
+      "id": "acquire.depth",
+      "header": ":ACQuire:MDEPth",
+      "page": "2-4",
+      "group": ":ACQuire Commands",
+      "description": "How many points a recording has, or AUTO. At most 200M with one channel on, 100M with one of CH1 and CH2 and one of CH3 and CH4, and 50M with more, some of it by an option. The answer is in scientific notation, such as 1.0000E+06. An owner found that a stopped scope ignores a new one without an error.",
+      "pattern": "ACQuire:MDEPth",
+      "set": {
+        "wire": ":ACQuire:MDEPth",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "points", "type": "enum", "values": ["AUTO", "1K", "10K", "100K", "1M", "10M", "25M", "50M", "100M", "200M"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":ACQuire:MDEPth"]}
+      },
+      "query": {
+        "wire": ":ACQuire:MDEPth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":ACQuire:MDEPth?"]}
+      }
+    },
+    {
+      "id": "acquire.type",
+      "header": ":ACQuire:TYPE",
+      "page": "2-5",
+      "group": ":ACQuire Commands",
+      "description": "How samples become points: NORMal, PEAK, AVERages or HRESolution. Beamfind doesn't set AVERages. The answer is NORM, PEAK, AVER or HRES. An owner found that a stopped scope ignores a new one without an error.",
+      "pattern": "ACQuire:TYPE",
+      "set": {
+        "wire": ":ACQuire:TYPE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "type", "type": "enum", "values": ["NORMal", "PEAK", "HRESolution"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":ACQuire:TYPE"]}
+      },
+      "query": {
+        "wire": ":ACQuire:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":ACQuire:TYPE?"]}
+      }
+    },
+    {
+      "id": "acquire.averages",
+      "header": ":ACQuire:AVERages",
+      "page": "2-4",
+      "group": ":ACQuire Commands",
+      "description": "How many acquisitions an average takes, a power of two from 2 to 65536.",
+      "pattern": "ACQuire:AVERages",
+      "set": {
+        "wire": ":ACQuire:AVERages",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":ACQuire:AVERages?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":ACQuire:AVERages?"]}
+      }
+    },
+    {
+      "id": "acquire.rate",
+      "header": ":ACQuire:SRATe?",
+      "page": "2-5",
+      "group": ":ACQuire Commands",
+      "description": "The sample rate now, in samples per second. It goes with the time per division. The answer reads like 1.00000E+6.",
+      "pattern": "ACQuire:SRATe",
+      "query": {
+        "wire": ":ACQuire:SRATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":ACQuire:SRATe?"]}
+      }
+    },
+    {
+      "id": "channel.display",
+      "header": ":CHANnel<n>:DISPlay",
+      "page": "2-47",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n> is on, 1 or 0.",
+      "pattern": "CHANnel<n>:DISPlay",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:DISPlay",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:DISPlay", ":CHANnel2:DISPlay", ":CHANnel3:DISPlay", ":CHANnel4:DISPlay"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:DISPlay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:DISPlay?", ":CHANnel2:DISPlay?", ":CHANnel3:DISPlay?", ":CHANnel4:DISPlay?"]}
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": ":CHANnel<n>:SCALe",
+      "page": "2-49",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s volts per division, or its own unit's: 500 uV to 10 V with a 1X probe. The limits here are worked out from that for the lowest and the highest probe ratio. The driver has to keep to the range that applies. An owner found that a channel that's off ignores a new one without an error.",
+      "pattern": "CHANnel<n>:SCALe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:SCALe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "volts_per_div", "type": "number", "unit": "V", "min": 5e-08, "max": 500000, "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:SCALe", ":CHANnel2:SCALe", ":CHANnel3:SCALe", ":CHANnel4:SCALe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:SCALe?", ":CHANnel2:SCALe?", ":CHANnel3:SCALe?", ":CHANnel4:SCALe?"]}
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": ":CHANnel<n>:OFFSet",
+      "page": "2-48",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s offset in volts. The range depends on the volts per division: 1 V either way up to 50 mV, 30 V up to 260 mV and 100 V above. The guide doesn't say what a probe changes there. The limits here are worked out for its highest ratio, as if the ranges were for 1X. An owner found that a channel that's off ignores a new one without an error.",
+      "pattern": "CHANnel<n>:OFFSet",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "volts", "type": "number", "unit": "V", "min": -5000000, "max": 5000000, "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:OFFSet", ":CHANnel2:OFFSet", ":CHANnel3:OFFSet", ":CHANnel4:OFFSet"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:OFFSet?", ":CHANnel2:OFFSet?", ":CHANnel3:OFFSet?", ":CHANnel4:OFFSet?"]}
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": ":CHANnel<n>:COUPling",
+      "page": "2-47",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s input coupling: AC, DC or GND, which blocks the signal.",
+      "pattern": "CHANnel<n>:COUPling",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "coupling", "type": "enum", "values": ["AC", "DC", "GND"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:COUPling", ":CHANnel2:COUPling", ":CHANnel3:COUPling", ":CHANnel4:COUPling"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:COUPling?", ":CHANnel2:COUPling?", ":CHANnel3:COUPling?", ":CHANnel4:COUPling?"]}
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": ":CHANnel<n>:PROBe",
+      "page": "2-49",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s probe ratio, 10 for a 10X probe. The guide has only 27 ratios, 1, 2 and 5 times a power of ten from 0.0001 to 50000, and the driver has to keep to them. A change moves the range of the scale.",
+      "pattern": "CHANnel<n>:PROBe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:PROBe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "ratio", "type": "number", "min": 0.0001, "max": 50000}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:PROBe", ":CHANnel2:PROBe", ":CHANnel3:PROBe", ":CHANnel4:PROBe"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:PROBe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:PROBe?", ":CHANnel2:PROBe?", ":CHANnel3:PROBe?", ":CHANnel4:PROBe?"]}
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": ":CHANnel<n>:BWLimit",
+      "page": "2-46",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s bandwidth limit: 20M or OFF, 100M as well on an MSO5204 and MSO5354, and 200M on an MSO5354.",
+      "pattern": "CHANnel<n>:BWLimit",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:BWLimit",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "limit", "type": "enum", "values": ["20M", "100M", "200M", "OFF"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:BWLimit", ":CHANnel2:BWLimit", ":CHANnel3:BWLimit", ":CHANnel4:BWLimit"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:BWLimit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:BWLimit?", ":CHANnel2:BWLimit?", ":CHANnel3:BWLimit?", ":CHANnel4:BWLimit?"]}
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": ":CHANnel<n>:UNITs",
+      "page": "2-50",
+      "group": ":CHANnel<n> Commands",
+      "description": "The unit that channel <n>'s values are in: VOLT, WATT, AMP or UNKN.",
+      "pattern": "CHANnel<n>:UNITs",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:UNITs",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:UNITs?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:UNITs?", ":CHANnel2:UNITs?", ":CHANnel3:UNITs?", ":CHANnel4:UNITs?"]}
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": ":CHANnel<n>:INVert",
+      "page": "2-47",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s waveform is turned upside down, 1 or 0. Its values change sign with it.",
+      "pattern": "CHANnel<n>:INVert",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:INVert",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:INVert?", ":CHANnel2:INVert?", ":CHANnel3:INVert?", ":CHANnel4:INVert?"]}
+      }
+    },
+    {
+      "id": "channel.fine_scale",
+      "header": ":CHANnel<n>:VERNier",
+      "page": "2-50",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s scale can be set in fine steps, 1 or 0.",
+      "pattern": "CHANnel<n>:VERNier",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:VERNier",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":CHANnel1:VERNier", ":CHANnel2:VERNier", ":CHANnel3:VERNier", ":CHANnel4:VERNier"]}
+      },
+      "query": {
+        "wire": ":CHANnel{n}:VERNier?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":CHANnel1:VERNier?", ":CHANnel2:VERNier?", ":CHANnel3:VERNier?", ":CHANnel4:VERNier?"]}
+      }
+    },
+    {
+      "id": "timebase.scale",
+      "header": ":TIMebase[:MAIN]:SCALe",
+      "page": "2-173",
+      "group": ":TIMebase Commands",
+      "description": "Seconds per division: from 1 ns on an MSO5354, 2 ns on an MSO5204 and 5 ns on the others, to 1000 s. In roll mode it's 200 ms and more. The answer reads like 2.000000E-4.",
+      "pattern": "TIMebase[:MAIN]:SCALe",
+      "set": {
+        "wire": ":TIMebase:MAIN:SCALe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "seconds_per_div", "type": "number", "unit": "s", "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TIMebase:MAIN:SCALe"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MAIN:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TIMebase:MAIN:SCALe?"]}
+      }
+    },
+    {
+      "id": "timebase.offset",
+      "header": ":TIMebase[:MAIN]:OFFSet",
+      "page": "2-173",
+      "group": ":TIMebase Commands",
+      "description": "How far the waveform is shifted in time, in seconds. The range depends on the time mode and on whether the scope runs, and the guide gives no numbers.",
+      "pattern": "TIMebase[:MAIN]:OFFSet",
+      "set": {
+        "wire": ":TIMebase:MAIN:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "seconds", "type": "number", "unit": "s", "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TIMebase:MAIN:OFFSet"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MAIN:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TIMebase:MAIN:OFFSet?"]}
+      }
+    },
+    {
+      "id": "timebase.mode",
+      "header": ":TIMebase:MODE",
+      "page": "2-174",
+      "group": ":TIMebase Commands",
+      "description": "MAIN for voltage over time, XY for one channel over another, or ROLL, which the scope can go into by itself from 200 ms a division on (user guide p. 4-4). Beamfind sets only MAIN.",
+      "pattern": "TIMebase:MODE",
+      "set": {
+        "wire": ":TIMebase:MODE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "mode", "type": "enum", "values": ["MAIN"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TIMebase:MODE"]}
+      },
+      "query": {
+        "wire": ":TIMebase:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TIMebase:MODE?"]}
+      }
+    },
+    {
+      "id": "timebase.zoom",
+      "header": ":TIMebase:DELay:ENABle",
+      "page": "2-172",
+      "group": ":TIMebase Commands",
+      "description": "Whether the delayed sweep is on, which stretches a part of the waveform, 1 or 0.",
+      "pattern": "TIMebase:DELay:ENABle",
+      "set": {
+        "wire": ":TIMebase:DELay:ENABle",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TIMebase:DELay:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TIMebase:DELay:ENABle?"]}
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": ":TRIGger:MODE",
+      "page": "2-178",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's type, such as EDGE or PULS. Beamfind sets only EDGE.",
+      "pattern": "TRIGger:MODE",
+      "set": {
+        "wire": ":TRIGger:MODE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "type", "type": "enum", "values": ["EDGE"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:MODE"]}
+      },
+      "query": {
+        "wire": ":TRIGger:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:MODE?"]}
+      }
+    },
+    {
+      "id": "trigger.sweep",
+      "header": ":TRIGger:SWEep",
+      "page": "2-179",
+      "group": ":TRIGger Commands",
+      "description": "What the scope does without a trigger: AUTO shows a waveform all the same, NORMal keeps the last one, and SINGle waits for one trigger and stops. Beamfind doesn't set SINGle here, since that is the same as :SINGle (p. 2-3). The answer is AUTO, NORM or SING.",
+      "pattern": "TRIGger:SWEep",
+      "set": {
+        "wire": ":TRIGger:SWEep",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "sweep", "type": "enum", "values": ["AUTO", "NORMal"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:SWEep"]}
+      },
+      "query": {
+        "wire": ":TRIGger:SWEep?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:SWEep?"]}
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": ":TRIGger:HOLDoff",
+      "page": "2-179",
+      "group": ":TRIGger Commands",
+      "description": "How long the scope waits before it can trigger again, 8 ns to 10 s. Not for the types video, timeout, setup/hold, Nth edge and the serial buses. The answer reads like 2.000000E-7.",
+      "pattern": "TRIGger:HOLDoff",
+      "set": {
+        "wire": ":TRIGger:HOLDoff",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "seconds", "type": "number", "unit": "s", "min": 8e-09, "max": 10, "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:HOLDoff"]}
+      },
+      "query": {
+        "wire": ":TRIGger:HOLDoff?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:HOLDoff?"]}
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": ":TRIGger:COUPling",
+      "page": "2-178",
+      "group": ":TRIGger Commands",
+      "description": "How an analog channel's signal reaches the edge trigger: AC, DC, LFR without low frequencies or HFR without high ones. Only for the edge trigger, with an analog channel as its source.",
+      "pattern": "TRIGger:COUPling",
+      "set": {
+        "wire": ":TRIGger:COUPling",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:COUPling?"]}
+      }
+    },
+    {
+      "id": "trigger.noise_reject",
+      "header": ":TRIGger:NREJect",
+      "page": "2-180",
+      "group": ":TRIGger Commands",
+      "description": "Whether noise rejection is on for the trigger, 1 or 0. Only for an analog channel as the source.",
+      "pattern": "TRIGger:NREJect",
+      "set": {
+        "wire": ":TRIGger:NREJect",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:NREJect?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:NREJect?"]}
+      }
+    },
+    {
+      "id": "trigger.status",
+      "header": ":TRIGger:STATus?",
+      "page": "2-178",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's state: TD, WAIT, RUN, AUTO or STOP. The guide explains none of these words.",
+      "pattern": "TRIGger:STATus",
+      "query": {
+        "wire": ":TRIGger:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:STATus?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.source",
+      "header": ":TRIGger:EDGE:SOURce",
+      "page": "2-181",
+      "group": ":TRIGger:EDGE Commands",
+      "description": "The edge trigger's source: CHAN1 to CHAN4, ACL for the mains, or D0 to D15, its digital channels, which Beamfind doesn't set.",
+      "pattern": "TRIGger:EDGE:SOURce",
+      "set": {
+        "wire": ":TRIGger:EDGE:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "source", "type": "enum", "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4", "ACLine"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:SOURce"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.slope",
+      "header": ":TRIGger:EDGE:SLOPe",
+      "page": "2-181",
+      "group": ":TRIGger:EDGE Commands",
+      "description": "The edge that triggers: POSitive rises, NEGative falls, RFALl is either. The answer is POS, NEG or RFAL.",
+      "pattern": "TRIGger:EDGE:SLOPe",
+      "set": {
+        "wire": ":TRIGger:EDGE:SLOPe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "slope", "type": "enum", "values": ["POSitive", "NEGative", "RFALl"]}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:SLOPe"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:SLOPe?"]}
+      }
+    },
+    {
+      "id": "trigger.edge.level",
+      "header": ":TRIGger:EDGE:LEVel",
+      "page": "2-181",
+      "group": ":TRIGger:EDGE Commands",
+      "description": "The edge trigger's level, in its source's unit. The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones.",
+      "pattern": "TRIGger:EDGE:LEVel",
+      "set": {
+        "wire": ":TRIGger:EDGE:LEVel",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "volts", "type": "number", "unit": "V", "min": -7250000, "max": 7250000, "nr3": true}
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:LEVel"]}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGE:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"mso5000": [":TRIGger:EDGE:LEVel?"]}
+      }
+    },
+    {
+      "id": "waveform.source",
+      "header": ":WAVeform:SOURce",
+      "page": "2-244",
+      "group": ":WAVeform Commands",
+      "description": "The channel that the waveform commands read. Digital channels and math can be a source too, but Beamfind doesn't set them.",
+      "pattern": "WAVeform:SOURce",
+      "set": {
+        "wire": ":WAVeform:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "source", "type": "enum", "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4"]}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:SOURce"]}
+      },
+      "query": {
+        "wire": ":WAVeform:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:SOURce?"]}
+      }
+    },
+    {
+      "id": "waveform.mode",
+      "header": ":WAVeform:MODE",
+      "page": "2-245",
+      "group": ":WAVeform Commands",
+      "description": "What the waveform commands read: NORMal the screen, RAW the memory, and MAXimum one or the other, depending on whether the scope runs. Beamfind reads only the screen, so it sets only NORMal. The answer is NORM, MAX or RAW.",
+      "pattern": "WAVeform:MODE",
+      "set": {
+        "wire": ":WAVeform:MODE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "mode", "type": "enum", "values": ["NORMal"]}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:MODE"]}
+      },
+      "query": {
+        "wire": ":WAVeform:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:MODE?"]}
+      }
+    },
+    {
+      "id": "waveform.format",
+      "header": ":WAVeform:FORMat",
+      "page": "2-245",
+      "group": ":WAVeform Commands",
+      "description": "How the points are sent: BYTE in one byte, which is the default, WORD in two with the upper one 0, or ASCii as volts. Beamfind sets only BYTE.",
+      "pattern": "WAVeform:FORMat",
+      "set": {
+        "wire": ":WAVeform:FORMat",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "format", "type": "enum", "values": ["BYTE"]}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:FORMat"]}
+      },
+      "query": {
+        "wire": ":WAVeform:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:FORMat?"]}
+      }
+    },
+    {
+      "id": "waveform.points",
+      "header": ":WAVeform:POINts",
+      "page": "2-246",
+      "group": ":WAVeform Commands",
+      "description": "How many points a read gives, 1 to 1000 for the screen. The guide doesn't say how that goes together with the start and the stop point.",
+      "pattern": "WAVeform:POINts",
+      "set": {
+        "wire": ":WAVeform:POINts",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "points", "type": "int", "min": 1, "max": 1000}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:POINts"]}
+      },
+      "query": {
+        "wire": ":WAVeform:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:POINts?"]}
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": ":WAVeform:DATA?",
+      "page": "2-246",
+      "group": ":WAVeform Commands",
+      "description": "Reads the points in a block, with a header of 11 bytes in front (p. 2-246). There is room for the 1000 points of the screen at one byte, and for no more.",
+      "pattern": "WAVeform:DATA",
+      "query": {
+        "wire": ":WAVeform:DATA?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 1012,
+        "deadline_s": 30.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:DATA?"]}
+      }
+    },
+    {
+      "id": "waveform.x_increment",
+      "header": ":WAVeform:XINCrement?",
+      "page": "2-247",
+      "group": ":WAVeform Commands",
+      "description": "The time from one point to the next in seconds. For the screen it is a hundredth of the time per division.",
+      "pattern": "WAVeform:XINCrement",
+      "query": {
+        "wire": ":WAVeform:XINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:XINCrement?"]}
+      }
+    },
+    {
+      "id": "waveform.x_origin",
+      "header": ":WAVeform:XORigin?",
+      "page": "2-248",
+      "group": ":WAVeform Commands",
+      "description": "When the screen's waveform starts, in seconds for a channel.",
+      "pattern": "WAVeform:XORigin",
+      "query": {
+        "wire": ":WAVeform:XORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:XORigin?"]}
+      }
+    },
+    {
+      "id": "waveform.x_reference",
+      "header": ":WAVeform:XREFerence?",
+      "page": "2-248",
+      "group": ":WAVeform Commands",
+      "description": "The point that the times count from. It reads 0, the first one.",
+      "pattern": "WAVeform:XREFerence",
+      "query": {
+        "wire": ":WAVeform:XREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:XREFerence?"]}
+      }
+    },
+    {
+      "id": "waveform.y_increment",
+      "header": ":WAVeform:YINCrement?",
+      "page": "2-248",
+      "group": ":WAVeform Commands",
+      "description": "Volts for each step of a point. For the screen it's the volts per division over 25, but the scope works with the scale that it really has, which can differ from the one it shows.",
+      "pattern": "WAVeform:YINCrement",
+      "query": {
+        "wire": ":WAVeform:YINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:YINCrement?"]}
+      }
+    },
+    {
+      "id": "waveform.y_origin",
+      "header": ":WAVeform:YORigin?",
+      "page": "2-249",
+      "group": ":WAVeform Commands",
+      "description": "The offset in steps of a point's code, a whole number. For the screen it is the offset divided by the step.",
+      "pattern": "WAVeform:YORigin",
+      "query": {
+        "wire": ":WAVeform:YORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:YORigin?"]}
+      }
+    },
+    {
+      "id": "waveform.y_reference",
+      "header": ":WAVeform:YREFerence?",
+      "page": "2-249",
+      "group": ":WAVeform Commands",
+      "description": "The code at the middle of the screen, which is always 128.",
+      "pattern": "WAVeform:YREFerence",
+      "query": {
+        "wire": ":WAVeform:YREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:YREFerence?"]}
+      }
+    },
+    {
+      "id": "waveform.start",
+      "header": ":WAVeform:STARt",
+      "page": "2-249",
+      "group": ":WAVeform Commands",
+      "description": "The first point to read. The screen's points count from 1 to 1000.",
+      "pattern": "WAVeform:STARt",
+      "set": {
+        "wire": ":WAVeform:STARt",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "point", "type": "int", "min": 1, "max": 1000}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:STARt"]}
+      },
+      "query": {
+        "wire": ":WAVeform:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:STARt?"]}
+      }
+    },
+    {
+      "id": "waveform.stop",
+      "header": ":WAVeform:STOP",
+      "page": "2-250",
+      "group": ":WAVeform Commands",
+      "description": "The last point to read, 1000 by default. The screen's points count from 1 to 1000.",
+      "pattern": "WAVeform:STOP",
+      "set": {
+        "wire": ":WAVeform:STOP",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "point", "type": "int", "min": 1, "max": 1000}
+        ],
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:STOP"]}
+      },
+      "query": {
+        "wire": ":WAVeform:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:STOP?"]}
+      }
+    },
+    {
+      "id": "waveform.preamble",
+      "header": ":WAVeform:PREamble?",
+      "page": "2-250",
+      "group": ":WAVeform Commands",
+      "description": "Ten numbers about the waveform: format (1 for WORD), mode (0 for the screen), points, averages, then increment, origin and reference for time and for level. The averages read 1 in every other acquisition type.",
+      "pattern": "WAVeform:PREamble",
+      "query": {
+        "wire": ":WAVeform:PREamble?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read what's on the screen, use <unit>_capture. A direct read could hold the link for long",
+        "manual_by_profile": {"mso5000": [":WAVeform:PREamble?"]}
+      }
+    },
+    {
+      "id": "generator.output",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+      "page": "2-160",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Turns an output of the generator, GI or GII, on or off. The number after SOURce decides which. It takes the generator option (p. 2-148).",
+      "pattern": "SOURce<n>:OUTPut[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:OUTPut:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "enum", "values": ["OFF"]}
+        ],
+        "internal": "it works the scope's built-in generator, which lets power out. Beamfind only switches it off, with <unit>_gen_output_off, on a model that has one",
+        "manual_by_profile": {"mso5000": [":SOURce1:OUTPut:STATe", ":SOURce2:OUTPut:STATe"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:OUTPut:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it asks the scope's built-in generator, which only some models have. <unit>_status says whether it's on",
+        "manual_by_profile": {"mso5000": [":SOURce1:OUTPut:STATe?", ":SOURce2:OUTPut:STATe?"]}
+      }
+    },
+    {
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one",
+      "commands": [
+        {"[:SOURce[<n>]]:FREQuency[:FIXed]": ["SOURce<n>:FREQuency[:FIXed]"]},
+        {"[:SOURce[<n>]]:PHASe[:ADJust]": ["SOURce<n>:PHASe[:ADJust]"]},
+        {"[:SOURce[<n>]]:PHASe:INITiate": ["SOURce<n>:PHASe:INITiate"]},
+        {"[:SOURce[<n>]]:FUNCtion[:SHAPe]": ["SOURce<n>:FUNCtion[:SHAPe]"]},
+        {"[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry": ["SOURce<n>:FUNCtion:RAMP:SYMMetry"]},
+        {"[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]": ["SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]"]},
+        {"[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet": ["SOURce<n>:VOLTage[:LEVel][:IMMediate]:OFFSet"]},
+        {"[:SOURce[<n>]]:PULSe:DCYCle": ["SOURce<n>:PULSe:DCYCle"]},
+        {"[:SOURce[<n>]]:TYPE": ["SOURce<n>:TYPE"]},
+        {"[:SOURce[<n>]]:MOD:TYPE": ["SOURce<n>:MOD:TYPE"]},
+        {"[:SOURce[<n>]]:MOD:AM[:DEPTh]": ["SOURce<n>:MOD:AM[:DEPTh]"]},
+        {"[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency": ["SOURce<n>:MOD:AM:INTernal:FREQuency"]},
+        {"[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency": ["SOURce<n>:MOD:FM:INTernal:FREQuency"]},
+        {"[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion": ["SOURce<n>:MOD:AM:INTernal:FUNCtion"]},
+        {"[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion": ["SOURce<n>:MOD:FM:INTernal:FUNCtion"]},
+        {"[:SOURce[<n>]]:MOD:FM[:DEVIation]": ["SOURce<n>:MOD:FM[:DEVIation]"]},
+        {"[:SOURce[<n>]]:SWEep:TYPE": ["SOURce<n>:SWEep:TYPE"]},
+        {"[:SOURce[<n>]]:SWEep:STIMe": ["SOURce<n>:SWEep:STIMe"]},
+        {"[:SOURce[<n>]]:SWEep:BTIMe": ["SOURce<n>:SWEep:BTIMe"]},
+        {"[:SOURce[<n>]]:BURSt:TYPE": ["SOURce<n>:BURSt:TYPE"]},
+        {"[:SOURce[<n>]]:BURSt:CYCLes": ["SOURce<n>:BURSt:CYCLes"]},
+        {"[:SOURce[<n>]]:BURSt:DELay": ["SOURce<n>:BURSt:DELay"]},
+        {"[:SOURce[<n>]]:APPLy?": ["SOURce<n>:APPLy"]},
+        {"[:SOURce[<n>]]:APPLy:NOISe": ["SOURce<n>:APPLy:NOISe"]},
+        {"[:SOURce[<n>]]:APPLy:PULSe": ["SOURce<n>:APPLy:PULSe"]},
+        {"[:SOURce[<n>]]:APPLy:RAMP": ["SOURce<n>:APPLy:RAMP"]},
+        {"[:SOURce[<n>]]:APPLy:SINusoid": ["SOURce<n>:APPLy:SINusoid"]},
+        {"[:SOURce[<n>]]:APPLy:SQUare": ["SOURce<n>:APPLy:SQUare"]},
+        {"[:SOURce[<n>]]:APPLy:USER": ["SOURce<n>:APPLy:USER"]},
+        {"[:SOURce[<n>]]:OUTPut[<n>]:IMPedance": ["SOURce<n>:OUTPut:IMPedance"]},
+        {"[:TRACe[<n>]]:DATA:DAC16": ["TRACe<n>:DATA:DAC<b>"]}
+      ]
+    },
+    {
+      "id": "bode.run",
+      "header": ":BODeplot:ENABle",
+      "page": "2-7",
+      "group": ":BODeplot Commands",
+      "description": "Starts a Bode plot or stops it, and reads whether it runs. While it runs, the generator's first output gives a sweep (p. 2-8).",
+      "pattern": "BODeplot:ENABle",
+      "set": {
+        "wire": ":BODeplot:ENABle",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "state", "type": "enum", "values": ["OFF"]}
+        ],
+        "internal": "it works the scope's built-in generator, which lets power out. Beamfind only switches it off, with <unit>_gen_output_off, on a model that has one",
+        "manual_by_profile": {"mso5000": [":BODeplot:ENABle"]}
+      },
+      "query": {
+        "wire": ":BODeplot:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it asks the scope's built-in generator, which only some models have. <unit>_status says whether it's on",
+        "manual_by_profile": {"mso5000": [":BODeplot:ENABle?"]}
+      }
+    },
+    {
+      "refused": "never sent because a Bode plot makes the scope's built-in generator sweep, which lets power out on a model that has one",
+      "commands": [
+        ":BODeplot:DISPtype",
+        ":BODeplot:SOURce",
+        ":BODeplot:SWEeptype",
+        ":BODeplot:REFin",
+        ":BODeplot:REFout",
+        ":BODeplot:IMPedance",
+        ":BODeplot:STARt",
+        ":BODeplot:STOP",
+        ":BODeplot:POINT",
+        ":BODeplot:VOLTage",
+        ":BODeplot:VOLTage:PROFile",
+        ":BODeplot:GMARgin?",
+        ":BODeplot:GMARgin:FREQuency?",
+        ":BODeplot:PMARgin?",
+        ":BODeplot:PMARgin:FREQuency?"
+      ]
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-82",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts the scope back to its factory settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it puts the settings back to their defaults. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "autoscale",
+      "header": ":AUToscale",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Picks scales, time and trigger by the signal, as the AUTO key does.",
+      "pattern": "AUToset",
+      "refused": "never sent because it changes scales, time and trigger all at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "system.lock.auto",
+      "header": ":SYSTem:AUToscale",
+      "page": "2-163",
+      "group": ":SYSTem Commands",
+      "description": "Whether the panel's AUTO key works.",
+      "pattern": "SYSTem:AUToscale",
+      "refused": "never sent because it can take the AUTO key away from the person at the scope"
+    },
+    {
+      "refused": "never sent because it shifts one channel in time against the others. Set it at the scope's panel",
+      "commands": [
+        ":CHANnel<n>:TCALibrate"
+      ]
+    },
+    {
+      "refused": "never sent because a self-test can take the scope away from whoever uses it. Do it at the scope",
+      "commands": [
+        "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because the guide doesn't say what counts as done, such as a recording. <unit>_capture waits for one in its own way",
+      "commands": [
+        "*OPC"
+      ]
+    },
+    {
+      "id": "measure.item",
+      "header": ":MEASure:ITEM",
+      "page": "2-120",
+      "group": ":MEASure Commands",
+      "description": "Adds a measurement to the screen, or reads one, such as a peak-to-peak voltage.",
+      "pattern": "MEASure:ITEM",
+      "refused": "never sent, not even as a question. An owner's scope gave some measurements no answer, which costs the connection, and each one adds itself to the screen. Use <unit>_capture and work it out from the points"
+    },
+    {
+      "refused": "never sent, not even as a question. An owner's scope gave some measurements no answer, which costs the connection, and each one adds itself to the screen. Use <unit>_capture and work it out from the points",
+      "commands": [
+        ":MEASure:SOURce",
+        ":MEASure:CLEar",
+        ":MEASure:AMSource",
+        ":MEASure:STATistic:DISPlay",
+        ":MEASure:STATistic:RESet",
+        ":MEASure:STATistic:ITEM",
+        ":MEASure:SETup:MAX",
+        ":MEASure:SETup:MID",
+        ":MEASure:SETup:MIN",
+        ":MEASure:SETup:PSA",
+        ":MEASure:SETup:PSB",
+        ":MEASure:SETup:DSA",
+        ":MEASure:SETup:DSB",
+        ":MEASure:THReshold:SOURce",
+        ":MEASure:THReshold:DEFault",
+        ":MEASure:AREA",
+        ":MEASure:CATegory",
+        ":MEASure:MODE",
+        ":MEASure:CREGion:CAX",
+        ":MEASure:CREGion:CBX"
+      ]
+    },
+    {
+      "id": "setup",
+      "header": ":SYSTem:SETup",
+      "page": "2-169",
+      "group": ":SYSTem Commands",
+      "description": "The scope's settings as one block. As a set, it puts them back.",
+      "pattern": "SYSTem:SETup",
+      "refused": "never sent because it is a block that only the scope understands, and sending one replaces many settings at once. To read the settings, use <unit>_status, and to change them <unit>_configure"
+    },
+    {
+      "refused": "never sent because it replaces the settings with stored ones. To change settings, use <unit>_configure. To load a setup, use the scope's panel",
+      "commands": [
+        "*RCL",
+        ":LOAD:SETup"
+      ]
+    },
+    {
+      "refused": "never sent because it works on files in the scope, on a drive or on the network, and can overwrite some. For a picture use <unit>_screenshot, and for the screen's points <unit>_capture",
+      "commands": [
+        "*SAV",
+        ":BUS<n>:EEXPort",
+        ":SAVE:IMAGe:INVert",
+        ":SAVE:IMAGe:COLor",
+        ":SAVE:IMAGe",
+        ":SAVE:SETup",
+        ":SAVE:WAVeform",
+        ":SAVE:STATus?",
+        ":SAVE:CSV",
+        ":SAVE:CSV:LENGth",
+        ":SAVE:CSV:CHANnel",
+        ":SAVE:IMAGe:TYPE"
+      ]
+    },
+    {
+      "refused": "never sent because it can overwrite a stored reference waveform. Use the scope's panel",
+      "commands": [
+        ":REFerence:SAVE"
+      ]
+    },
+    {
+      "refused": "never sent because it changes what a key on the scope does. Set it at the scope's panel",
+      "commands": [
+        ":QUICk:OPERation"
+      ]
+    },
+    {
+      "refused": "never sent because a Single is invalid while waveform recording is on or plays back (p. 2-3). Record at the scope's panel",
+      "commands": [
+        ":RECord:ENABle",
+        ":RECord:STARt",
+        ":RECord:FRAMes",
+        ":RECord:CURRent",
+        ":RECord:PLAY"
+      ]
+    },
+    {
+      "id": "mask.enable",
+      "header": ":MASK:ENABle",
+      "page": "2-95",
+      "group": ":MASK Commands",
+      "description": "Whether the pass/fail test is on.",
+      "pattern": "MASK:ENABle",
+      "refused": "never sent because the pass/fail test can send pulses out of the TRIG OUT connector at the back (p. 2-163). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.operate",
+      "header": ":MASK:OPERate",
+      "page": "2-96",
+      "group": ":MASK Commands",
+      "description": "Runs the pass/fail test, or ends it.",
+      "pattern": "MASK:OPERate",
+      "refused": "never sent because the pass/fail test can send pulses out of the TRIG OUT connector at the back (p. 2-163). Run it at the scope's panel"
+    },
+    {
+      "refused": "never sent because the pass/fail test can send pulses out of the TRIG OUT connector at the back (p. 2-163). Run it at the scope's panel",
+      "commands": [
+        ":MASK:SOURce",
+        ":MASK:X",
+        ":MASK:Y",
+        ":MASK:CREate",
+        ":MASK:RESet",
+        ":MASK:FAILed?",
+        ":MASK:PASSed?",
+        ":MASK:TOTal?",
+        ":MASK:MDISplay"
+      ]
+    },
+    {
+      "id": "system.aux_out",
+      "header": ":SYSTem:AOUTput",
+      "page": "2-163",
+      "group": ":SYSTem Commands",
+      "description": "What the TRIG OUT connector at the back gives: a signal at each trigger, or a pulse from the pass/fail test.",
+      "pattern": "SYSTem:AOUTput",
+      "refused": "never sent because it changes the signal at the AUX OUT connector at the back. Set it at the scope's panel"
+    },
+    {
+      "refused": "never sent because it changes what the scope does when power comes back. Set it at the scope's panel",
+      "commands": [
+        ":SYSTem:PON"
+      ]
+    },
+    {
+      "refused": "never sent because it can cut the scope off the network. Set it at the scope's panel",
+      "commands": [
+        ":LAN:DHCP",
+        ":LAN:AUToip",
+        ":LAN:GATeway",
+        ":LAN:DNS",
+        ":LAN:MAC?",
+        ":LAN:MANual",
+        ":LAN:IPADdress",
+        ":LAN:SMASk",
+        ":LAN:STATus?",
+        ":LAN:VISA?",
+        ":LAN:MDNS",
+        ":LAN:HOST:NAME",
+        ":LAN:DESCription",
+        ":LAN:APPLy",
+        ":LAN:DSErver?"
+      ]
+    },
+    {
+      "refused": "never sent because an owner's scope gave some of these no answer over USB, and then nothing more until it was switched off and on. Set the digital channels at the scope's panel",
+      "commands": [
+        ":LA:STATe",
+        ":LA:ACTive",
+        ":LA:AUTOsort",
+        ":LA:DELete",
+        ":LA:DIGital:DISPlay",
+        ":LA:DIGital:POSition",
+        ":LA:DIGital:LABel",
+        ":LA:POD<n>:DISPlay",
+        ":LA:DISPlay",
+        ":LA:POD<n>:THReshold",
+        ":LA:SIZE",
+        ":LA:TCALibrate",
+        ":LA:GROup:APPend"
+      ]
+    },
+    {
+      "refused": "never sent because an owner's scope stopped answering when a decoder that was off was asked for its data. Look at the scope's screen",
+      "commands": [
+        ":BUS<n>:DATA?"
+      ]
+    },
+    {
+      "refused": "never sent because it changes what the scope can do. Its options are the user's affair",
+      "commands": [
+        ":SYSTem:OPTion:INSTall",
+        ":SYSTem:OPTion:UNINstall"
+      ]
+    },
+    {
+      "refused": "never sent because a scope of another Rigol family hung when an owner's program asked it. The scope's Help menu lists its options",
+      "commands": [
+        ":SYSTem:OPTion:STATus?"
+      ]
+    },
+    {
+      "refused": "never sent because it presses the scope's keys, and one of them switches the generator's output",
+      "commands": [
+        ":SYSTem:KEY:PRESs",
+        ":SYSTem:KEY:INCRease",
+        ":SYSTem:KEY:DECRease"
+      ]
+    }
+  ]
+}

@@ -246,14 +246,55 @@ def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):
                 parse(catalog, text.format(n=n))
 
 
-def test_no_direct_command_changes_the_scope(catalog, index):
-    for group, why in REFUSED_GROUPS.items():
-        headers = [e.header.replace(" ", "") for e in index if e.group == group]
+# The MSO5000's (PGA25105-1110), whose catalog is made from this one.
+MSO5000 = {
+    "[:SOURce[<n>]] Commands": "generator, which lets power out",
+    "[:TRACe[<n>]] Command": "generator, which lets power out",
+    ":BODeplot Commands": "generator sweep, which lets power out",
+    ":MEASure Commands": "no answer",
+    ":MASK Commands": "TRIG OUT",
+    ":RECord Commands": "waveform recording",
+    ":LAN Commands": "off the network",
+    ":LA Commands": "switched off and on",
+}
+MSO5000_REFUSED = {
+    text: REFUSED[text]
+    for text in ("*RST", ":SYST:SET?", ":CLE", "*TST?", "*RCL", ":CHAN1:INV ON")
+} | {
+    ":SYST:KEY:PRES GI": "generator's output",
+    ":SYST:OPT:UNIN": "the user's affair",
+    ":BUS1:DATA?": "stopped answering",
+    ":WAV:FORM WORD": "scope_capture",
+    ":DISP:DATA?": "scope_screenshot",
+    ":SYST:LOCK ON": "only to release the lock",
+}
+MSO5000_SWITCHES = (":SOURce1:OUTPut", ":SOURce2:OUTPut:STATe", ":BODeplot:ENABle")
+
+
+def plain(header: str) -> str:
+    """A printed header with its numbers and without what may be left out."""
+    header = header.replace(" ", "").replace("[:SOURce[<n>]]", ":SOURce1")
+    header = header.replace("[:TRACe[<n>]]", ":TRACe1").replace("[<n>]", "")
+    return re.sub(r"\[:\w+\]", "", header).replace("<n>", "1")
+
+
+@pytest.mark.parametrize(
+    "name,groups,texts,switches",
+    [
+        ("rigol_dho800", REFUSED_GROUPS, REFUSED | INTERNAL, SWITCHES),
+        ("rigol_mso5000", MSO5000, MSO5000_REFUSED, MSO5000_SWITCHES),
+    ],
+)
+def test_no_direct_command_changes_the_scope(name, groups, texts, switches):
+    catalog = load_catalog(CATALOGS / f"{name}.json")
+    index = load_index(CATALOGS / f"{name}.index.json")
+    for group, why in groups.items():
+        headers = [plain(e.header) for e in index if e.group == group]
         assert headers, group
         for header, end in itertools.product(headers, ("", "?")):
             long = header.rstrip("?")
             for text in (long, re.sub("[a-z]", "", long)):
-                if long in SWITCHES:  # the driver alone asks these, and sends their OFF
+                if long in switches:  # the driver alone asks these, and sends their OFF
                     for value in (" ON", " 1", " OFF", "", "?"):
                         tool = "command_query" if value == "?" else "command_set"
                         with pytest.raises(ToolError):
@@ -262,7 +303,7 @@ def test_no_direct_command_changes_the_scope(catalog, index):
                 with pytest.raises(CommandRefused, match=why) as refused:
                     parse(catalog, text + end)
                 assert refused.value.catalog, text
-    for text, why in (REFUSED | INTERNAL).items():
+    for text, why in texts.items():
         tool = "command_query" if "?" in text else "command_set"
         with pytest.raises(ToolError, match=why):
             _prepared(tool, catalog, "scope", text, None)

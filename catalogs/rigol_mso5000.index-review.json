@@ -1,0 +1,15 @@
+{
+  "alphabetical": 552,
+  "group_tables": 552,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Rigol MSO5000 Programming Guide, May 2025, PGA25105-1110. A script read each heading of chapter 2 (pp. 2-2 to 2-250) that has a Syntax field from the PDF's text, with its section's title as the group and the page number printed on the page where the heading stands. alphabetical counts those headings. group_tables is the same count: the guide's own lists leave out the first six and the network's.",
+    "headers": "As the headings print them. The first six commands stand before any section, so their group is (no group).",
+    "discrepancies": "The guide's example address has the USB ID 0514 and the user guide's has 3514, and owners' scopes have 0515. The older edition of 2018 has other page numbers."
+  }
+}

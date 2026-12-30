@@ -116,6 +116,7 @@ async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
         ("1ab1:0517", "DS1202Z-E", "rigol_ds1000z"),
         ("1ab1:044d", "DHO924", "rigol_dho800"),
         ("1ab1:044d", "DHO924S", "rigol_dho800_s"),
+        ("1ab1:0515", "MSO5354", "rigol_mso5000"),
     ],
 )
 def test_setup_tells_a_scope_with_a_generator_from_one_without(usb, name, driver):

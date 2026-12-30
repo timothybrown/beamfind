@@ -11,6 +11,7 @@ from beamfind import daemon
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
+from beamfind.sim.rigol_mso5000 import SimRigolMSO5000
 from beamfind.sim.siglent_sds import SimSiglentSDS
 from beamfind.sim.siglent_sds1000xe import SimSiglentSDS1000XE
 from beamfind.sim.tek_mso2000 import SimMSO2000
@@ -225,6 +226,7 @@ SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
 SIGLENT = "siglent_sds", SimSiglentSDS, {"wiring": {"CH1": "nothing"}}, YES, {}
 OLDER = "siglent_sds1000xe", SimSiglentSDS1000XE, *SIGLENT[2:]
 RIGOL = "rigol_ds1000z", SimRigolDS1000Z, *SIGLENT[2:]
+MSO = "rigol_mso5000", SimRigolMSO5000, *SIGLENT[2:]
 
 
 @pytest.mark.parametrize(
@@ -235,6 +237,7 @@ RIGOL = "rigol_ds1000z", SimRigolDS1000Z, *SIGLENT[2:]
         (SIGLENT, "", None),
         (OLDER, "", None),
         (RIGOL, "", None),
+        (MSO, "", None),
         (METER, BY_USB, "remove that entry and add it again"),
         (METER, DVM.replace(ADDRESS, "192.0.2.21"), "Change dvm's address"),
         (METER, "", "can't show"),
@@ -247,6 +250,7 @@ RIGOL = "rigol_ds1000z", SimRigolDS1000Z, *SIGLENT[2:]
         "a Siglent scope",
         "an older one",
         "a Rigol scope",
+        "one that may have a generator",
         "there by USB",
         "moved",
         "words for Claude",
@@ -302,5 +306,8 @@ async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
         for wrong, reason in ((no, why), other):
             refused = text(await edit(client, "meter2", after=entry | wrong))
             assert reason in refused, refused
+        if who is MSO:  # the user says that it has one, and it isn't asked again
+            assert "rigol_mso5000_s, otherwise rigol_mso5000" in asked["notes"][0]
+            entry["driver"] = "rigol_mso5000_s"
         edited(await edit(client, "meter2", after=entry | yes))
         assert b.meter.heard == ["*IDN?"]

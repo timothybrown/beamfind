@@ -14,11 +14,14 @@ from test_server import wait_for
 
 from beamfind.instruments.rigol_dho800 import RigolDHO800S
 from beamfind.instruments.rigol_ds1000z import RigolDS1000ZS
+from beamfind.instruments.rigol_mso5000 import RigolMSO5000S
 from beamfind.scope.with_generator import GAVE_WAY
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_dho800 import Answers as DHOAnswers
 from beamfind.sim.rigol_dho800 import SimRigolDHO800
 from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
+from beamfind.sim.rigol_mso5000 import Answers as MSOAnswers
+from beamfind.sim.rigol_mso5000 import SimRigolMSO5000
 
 pytestmark = pytest.mark.anyio
 STEP = Signal("step", 2.0, 0.0, at=1e9, noise=2)  # it never comes
@@ -26,6 +29,7 @@ OFF = "scope_gen_output_off"
 FAMILIES = {
     "ds1000z": (RigolDS1000ZS, SimRigolDS1000Z, Answers),
     "dho800": (RigolDHO800S, SimRigolDHO800, DHOAnswers),
+    "mso5000": (RigolMSO5000S, SimRigolMSO5000, MSOAnswers),
 }
 
 
@@ -239,7 +243,9 @@ async def test_a_stop_goes_past_a_takeover(bench, tmp_path):
 async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatch):
     async with bench() as (call, _, tap, app, _):
         assert all(m == "*IDN?" or m.endswith("?") for m in tap.received)
-        assert len(tap.received) == 3  # who it is, and two switches
+        # Who it is, and two switches, or for each of two outputs its own and a Bode plot's.
+        both = isinstance(app.drivers["scope"], RigolMSO5000S)
+        assert len(tap.received) == (5 if both else 3)
         marked = Mock()  # it would hold up the first stop after a crash
         monkeypatch.setattr(app.journal, "busy", marked)
         status = await call("scope_status")
@@ -272,6 +278,9 @@ async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatc
         ("dho800", {"bode": ""}, (), True, {"GEN1": "unknown"}),
         ("dho800", {"output": "2"}, (), False, {"GEN1": "unknown"}),
         ("dho800", {"bode": ""}, (1,), False, {"GEN1": "on"}),
+        ("mso5000", {}, (2,), False, {"GEN1": "off", "GEN2": "on"}),
+        ("mso5000", {}, (2,), True, {"GEN1": "on", "GEN2": "on"}),
+        ("mso5000", {"bode": ""}, (), True, dict.fromkeys(("GEN1", "GEN2"), "unknown")),
     ],
     indirect=["bench"],
 )  # fmt: skip
@@ -294,6 +303,18 @@ async def test_off_is_only_what_was_read_off(bench, odd, on, sweeps, reads):
         assert fixed and fixed == status["outputs"][1:]
         assert out["all_off"] is (not odd) and not sim.live
         assert "unknown" in str(out["units"]) or not odd
+
+
+@pytest.mark.parametrize("bench", ["mso5000"], indirect=True)
+async def test_a_stop_of_one_output_ends_a_bode_plot_first(bench):
+    """The plot's end puts both outputs back to what they were."""
+    async with bench() as (call, sim, tap, _, _):
+        sim.panel_generator(2)
+        sim.panel_bode(True)
+        out = await call(OFF, channels=["gen2"])
+        assert out["outputs"]["GEN2"] == "off" and not sim.live
+        sent = [text for text in tap.received if text.endswith("OFF")]
+        assert sent == [":BODeplot:ENABle OFF", ":SOURce2:OUTPut:STATe OFF"]
 
 
 @pytest.mark.parametrize("bench", ["dho800"], indirect=True)

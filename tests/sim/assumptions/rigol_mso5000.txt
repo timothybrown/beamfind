@@ -1,0 +1,60 @@
+# What the simulator in src/beamfind/sim/rigol_mso5000.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. PG is Rigol's MSO5000
+# Programming Guide, PGA25105-1110, and UG its MSO5000 User Guide, UGA25103-1110. What
+# isn't here is as on the simulated DHO800, whose list is beside this one. A guess is the
+# one that's harder for a driver. What an owner has published settles nothing. A name in
+# brackets, such as (hidden), is the field of Answers that plays the other side.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (PG p. 2-81).
+Owners have published "RIGOL TECHNOLOGIES", MSO5074 and MSO5204, and 00.01.03. Not yet
+settled on the bench.
+
+Commands: the DHO800's but for :TIMebase:XY:ENABle, :TIMebase:ROLL and :TRIGger:POSition?,
+which this guide doesn't have. Guess: one that the scope doesn't know gets no answer, and
+an error in its list, as two owners found on this family. Not yet settled on the bench.
+
+Points of the screen: 1000 of one byte, 25 for a division, with 128 in the middle (PG pp.
+2-245, 2-248, 2-249). The scale that they go by can differ from the one that the scope
+shows (p. 2-248), which gain plays. Not yet settled on the bench.
+untested: mso5000-step
+
+Requests over USB: an owner's program asks for 4096 bytes at a time and warns that the scope
+can crash at another size. Guess: one for more ends the link until it's plugged in again
+(breaks_over). Not yet settled on the bench.
+untested: mso5000-usb-reads
+
+A USBTMC clear: guess: it loses nothing, as on the DS1000Z. Not yet settled on the bench.
+
+A channel that's off: an owner found that it ignores a new scale and offset without an error
+(hidden). Not yet settled on the bench.
+untested: mso5000-hidden-channel
+
+A stopped scope: an owner found that it ignores a new depth and acquisition mode without an
+error (stopped). Not yet settled on the bench.
+untested: mso5000-stopped-settings
+
+Channels: an MSO5072 or MSO5102 has two, or four with an option, and :SYSTem:RAMount? says how
+many (PG pp. 2-168, 2-169). Guess: *IDN? stays the same. Not yet settled on the bench.
+untested: mso5000-four-channels
+
+Scales, offsets, probe ratios and bandwidth limits: the guide's (PG pp. 2-46 to 2-49). Guess:
+a probe ratio multiplies the offset's range, and a limit that the model lacks is refused.
+Not yet settled on the bench.
+
+Time and depth: 1, 2 or 5 ns to 1000 s a division by the model (PG p. 2-173), and 1k to 200M
+points, half with two channels on and a quarter with more (p. 2-4), at up to 8 GSa/s. The
+time mode says ROLL if somebody chose it. Rolling by itself (UG p. 4-4) isn't modelled. Not
+yet settled on the bench.
+untested: mso5000-roll
+
+A picture: a BMP (PG p. 2-72) of 1024 x 600 points. An owner says that it has 1.8 MB, which
+makes 24 bits a point. Not yet settled on the bench.
+untested: mso5000-picture
+
+The generator: two outputs, each with a switch that reads 1 or 0 (PG p. 2-160), and a Bode plot
+that sweeps the first (pp. 2-7, 2-8). Guess: both switches read off while it runs, and its
+end puts them back to what they were. Without the option neither question gets an answer.
+Not yet settled on the bench.
+untested: mso5000-bode
+untested: mso5000-no-generator-option
