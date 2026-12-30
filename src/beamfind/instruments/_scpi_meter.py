@@ -907,6 +907,21 @@ class ScpiMultimeter(Multimeter):
         value = _number(reply)
         return value is not None and math.isclose(value, sent, rel_tol=1e-6)
 
+    def _reads_otherwise(
+        self, ctx: SequenceContext, entry: str, sent: str | float
+    ) -> str | None:
+        """What a setting reads, if it isn't what was sent. The automatic range may have had
+        a fixed one's number already, so that one counts only with autorange off."""
+        wanted = {entry: sent}
+        if entry.endswith(".range"):
+            wanted[f"{entry}.auto"] = "OFF"
+        for asked, value in wanted.items():
+            reply = ctx.query(asked).strip()
+            if not self._reads_as(reply, value):
+                shown = value if isinstance(value, str) else f"{value:g}"
+                return f"{asked} reads {reply}, not {shown}"
+        return None
+
     @contextmanager
     def _in(self, function: str | None) -> Iterator[None]:
         """While its settings go out, ``before_write`` holds each to this function."""
@@ -932,13 +947,12 @@ class ScpiMultimeter(Multimeter):
                 for entry, value in steps:
                     ctx.check_cancelled()
                     self._send(ctx, before, entry, value)
-                    shown = value if isinstance(value, str) else f"{value:g}"
-                    reply = ctx.query(entry).strip()
-                    if not self._reads_as(reply, value):
-                        stopped = f"{entry} reads {reply}, not {shown}."
+                    if wrong := self._reads_otherwise(ctx, entry, value):
+                        stopped = f"{wrong}."
                         break
                     if entry == "function":
                         self._expected = self._own_name(str(value))
+                    shown = value if isinstance(value, str) else f"{value:g}"
                     sent.append(f"{entry} {shown}")
                 function = self._expected
             after = self._seen = self._settings(ctx)
@@ -957,11 +971,8 @@ class ScpiMultimeter(Multimeter):
             if args.count and not stopped:
                 # They're all asked for again, as somebody may have changed one since.
                 for entry, value in steps:
-                    reply = ctx.query(entry).strip()
-                    if not self._reads_as(reply, value):
-                        stopped = (
-                            f"{entry} reads {reply} now, so it may have been changed."
-                        )
+                    if wrong := self._reads_otherwise(ctx, entry, value):
+                        stopped = f"{wrong}, so it may have been changed."
                         taken = none_read(stopped)
                         break
             if args.count and not stopped:

@@ -184,6 +184,11 @@ async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change
             rig.after_reply("voltage.dc.range", again)
             done = await configure(rig, count=1, range=10)
             assert "range reads +1.0" in done.stopped and not done.readings
+            # Or stayed the same number, but automatic.
+            again = lambda n: n == 2 and rig.sim.panel(VOLT_RANG_AUTO=True)
+            rig.after_reply("voltage.dc.range.auto", again)
+            done = await configure(rig, count=1, range=10)
+            assert "range.auto reads 1" in done.stopped and not done.readings
             # The text says why there's no reading, and a failure at the end what went.
             rig.after_reply("read", lambda n: n == 1 and rig.sim.panel(**change))
             assert said in (await configure(rig, count=1)).summary()
@@ -576,6 +581,7 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
             1,
             "reads ?, not",
         ),
+        ({"range": 10}, {"?": "VOLT:RANG:AUTO"}, 0, "range.auto reads ?, not OFF"),
         # What waits in the new function shows only there, so the refusal has what went.
         (
             {"function": "ac_volts"},
