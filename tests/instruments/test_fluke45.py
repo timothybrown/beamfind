@@ -2078,6 +2078,10 @@ def unreadable(query: str):
     return arrange
 
 
+def emulating(rig) -> None:
+    rig.sim.emulation_switch()
+
+
 def recalled(rig) -> None:
     """An S key recalls a setup right after the step went."""
     rig.sim.save_slot(1, function="OHMS")
@@ -2144,6 +2148,8 @@ async def test_a_step_not_in_effect_is_named(tmp_path, args, arrange, sent, said
         ({"rate": "F"}, ("trigger", 4), None, "unavailable with trigger type 4"),
         ({"rate": "F"}, ("modifier", "HOLD"), None, "Touch Hold is on"),
         ({"rate": "F"}, not_taken("RATE F"), ["RATE F"], "RATE? read S, not F"),
+        ({"function": "ohms_2w"}, emulating, None, "in its Fluke 45 mode"),
+        ({"function": "ohms_4w"}, emulating, None, "in its Fluke 45 mode"),
     ],
 )
 async def test_measure_sets_the_meter_and_then_reads_it_in_one_call(

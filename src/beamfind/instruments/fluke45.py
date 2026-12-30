@@ -1852,6 +1852,23 @@ class Fluke45Family(Multimeter):
                 steps.append(self._function_step(display, function, profile))
         step = functools.partial(self._step, profile=profile)
         wires = {"ohms_2w": 2, "ohms_4w": 4}.get(args.function or "")
+        identity = ctx.unit.identity
+        if (
+            wires
+            and profile == FLUKE45_PROFILE
+            and identity is not None
+            and identity.firmware == EMULATING
+        ):
+            raise ToolError(
+                f"{unit} is in its Fluke 45 mode, where Beamfind can't choose between"
+                " 2-wire and 4-wire resistance or tell which is on. No requested setting"
+                " was sent.",
+                unit=unit,
+                next_step=(
+                    "have the user choose the wires at the meter's panel and use function"
+                    " ohms, or switch the meter back to its own mode (DMM4020 p. 2-10)"
+                ),
+            )
         if wires and (wires, profile) != (2, FLUKE45_PROFILE):  # which has no others
             steps.append(step("function.wires", {"n": wires}, None))
         # DBCLR also clears REL and MIN MAX (p. 4-19), which can restore autorange:
