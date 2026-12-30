@@ -442,8 +442,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             ctx.note(f"Beamfind couldn't finish with {self.unit.name}: {error}")
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        """The rest stays for the next call if a turn-off waits."""
         found = []
-        while len(found) < ERRORS_MAX and (error := self.read_error(ctx)) is not None:
+        while len(found) < ERRORS_MAX and not ctx.turn_off_waiting:
+            if (error := self.read_error(ctx)) is None:
+                break
             found.append(error)
         return found
 

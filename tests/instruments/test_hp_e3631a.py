@@ -42,6 +42,19 @@ async def test_a_turn_on_names_every_output_and_sends_one_on(tmp_path, monkeypat
         assert (await r.call("psu_output_off")).data["outputs"] == all_are("off")
 
 
+async def test_old_errors_are_left_if_a_stop_waits(tmp_path, monkeypatch):
+    """Each answer takes a third of a second at 1200 baud."""
+    async with hp_e3631a_rig(tmp_path, monkeypatch) as r:
+        await r.set_up(**LEVELS)
+        await r.turn_on()
+        r.sim.errors[:] = [-113] * 9
+        asked = r.stop_behind("psu_output_off", "SYSTem:ERRor?")
+        r.sent.clear()
+        await r.call("command_query", instrument="psu", command="OUTPut?")
+        assert (await asked[0][1]).data["outputs"] == all_are("off")
+        assert r.texts[: r.texts.index("OUTPut OFF")].count("SYSTem:ERRor?") == 1
+
+
 @pytest.mark.parametrize("how", ["a stop of one", "a timer that's due"])
 async def test_what_turns_one_off_turns_all_off_and_ends_their_timers(
     tmp_path, monkeypatch, how
