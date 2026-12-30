@@ -35,8 +35,8 @@ CLASSES = {
     "LoadDriver": ("Electronic load", "limits, timer, input"),
     "SwitchDriver": ("Relay switch", "opens before it closes"),
 }
-# Only what two kinds have in common, so its classes hang on the one above it.
-LEFT_OUT = ("ScopeDriver",)
+# Only what several have in common, so what's on them hangs on the class or family above.
+LEFT_OUT = ("ScopeDriver", "GeneratorScope")
 THEMES = {
     "light": {
         "page": "#FBFCFA", "box": "#FFFFFF", "class": "#EAF3EC", "root": "#15231C",
