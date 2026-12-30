@@ -1,6 +1,8 @@
 """HP's 3488A behind a network adapter, through the real service, the real VXI-11 transport
 and a pretend adapter in memory."""
 
+import asyncio
+import threading
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -364,6 +366,26 @@ async def test_a_part_that_does_not_fit_its_card_moves_nothing(
         position = "closed" if "relay" in part else "a"
         result = await b.call("select", part="more", position=position)
         assert result.is_error and problem in text(result) and not b.moves()
+
+
+async def test_a_cancelled_select_leaves_the_relays_as_they_were(tmp_path):
+    async with bench(tmp_path) as b:
+        await b.call("select", part="meter", position="+6 V")
+        b.unit.received.clear()
+        loop, scope = asyncio.get_running_loop(), anyio.CancelScope()
+        gone = threading.Event()
+
+        def cancel(command):  # while it still reads what is closed
+            if command == "VIEW 307" and not gone.is_set():
+                loop.call_soon_threadsafe(scope.cancel)
+                gone.wait(5)
+
+        b.unit.before = cancel
+        with scope:
+            await b.call("select", part="meter", position="+18 V")
+        gone.set()
+        await settle(b.app)
+        assert not b.moves() and b.unit.contacts
 
 
 async def test_another_instrument_at_the_address_gets_the_question_alone(

@@ -534,6 +534,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
         there = bool(wanted) and {*found} == {*wanted}
         opened = [] if there else found
         if not there:
+            ctx.check_cancelled()  # before the old path opens, too
             self.open(ctx, fit)
             now |= {relay: self.contact(ctx, relay) for relay in opened}
             self._all_clear(args, part, now, {"open"}, self.trouble(ctx))
