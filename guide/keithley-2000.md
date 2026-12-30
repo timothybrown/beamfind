@@ -13,7 +13,7 @@ The pages here are those of the *Model 2000 Multimeter User's Manual* (2000-900-
 
 **To measure current,** put the lead in the AMPS jack and the front LO in series with the circuit, set INPUTS to front (p. 2-22), and ask for `{"function":"dc_current"}` or `"ac_current"`. A change into, within or out of current can open that circuit, for a moment or for good, and the result says so. <!-- untested: k2000-current --> In `auto` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first. With INPUTS at the rear Beamfind takes no reading in current.
 
-**Never take one reading as proof that a circuit is dead.** With **REL** on, 0 can mean any voltage. AC volts doesn't show DC. And the meter measures only the side that its INPUTS button shows, front or rear.
+**Never take one reading as proof that a circuit is dead.** With **REL** on, 0 can mean any voltage. AC volts doesn't show DC. And the meter measures only the side that its INPUTS button shows. The result says if that's the rear.
 
 - **Over RS-232 the panel stays yours** (p. 5-67). Leave it alone during a call all the same.
 - **Over GPIB any call locks the panel,** and so does the question who it is, which Beamfind asks when it starts. REM lights, the meter goes on measuring, and only the **LOCAL** key gives the panel back (pp. 4-14 and 4-18).

@@ -50,7 +50,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter import adapter
-from beamfind.meter.driver import Multimeter
+from beamfind.meter.driver import AT_THE_REAR, Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     NEW_READINGS,
@@ -152,7 +152,6 @@ MOVED = (
     "The Front/Rear switch moved during the call, so not all of these readings are from the"
     " same terminals: each says which."
 )
-AT_THE_REAR = "The meter measured its rear terminals, as its Front/Rear switch says."
 
 
 def _own_reading(reply: bytes) -> str | None:

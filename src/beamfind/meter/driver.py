@@ -39,6 +39,11 @@ TOOLS: Final = {"status": Effect.PASSIVE, "read": Effect.PASSIVE}
 MAY_HAVE_OPENED = (
     "This may have opened the circuit in the amps jack, for a moment or for good."
 )
+AT_THE_REAR = "The meter measured its rear terminals, as its Front/Rear switch says."
+WHICH_TERMINALS = (
+    "The meter didn't say whether it measures its front or its rear terminals. Ask the user"
+    " how its Front/Rear switch stands, and whether the leads are on that side."
+)
 
 
 @equipment_class

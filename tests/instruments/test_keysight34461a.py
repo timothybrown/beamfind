@@ -22,7 +22,7 @@ from beamfind.instruments.keysight34461a import (
     Keysight34461A,
     MeasureArgs,
 )
-from beamfind.meter.driver import MAY_HAVE_OPENED
+from beamfind.meter.driver import AT_THE_REAR, MAY_HAVE_OPENED, WHICH_TERMINALS
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.transports.base import AmbiguousIO
 from beamfind.workers import Health
@@ -558,6 +558,25 @@ async def test_what_a_number_means(
         assert (
             "when the last reading was taken" in notes(await rig.status())
         ) is shifted
+
+
+@pytest.mark.parametrize(
+    "model,mode,answer,said",
+    [
+        ("34461A", "fresh", "REAR", [AT_THE_REAR]),
+        ("34461A", "fresh", "?", [WHICH_TERMINALS]),
+        ("34461A", "latest", "REAR", ["is at the rear now, but maybe wasn't"]),
+        ("34460A", "fresh", "?", []),  # which has no such switch
+    ],
+)
+async def test_a_reading_that_may_not_be_from_the_front_says_so(
+    tmp_path, model, mode, answer, said
+):
+    async with rig_for(tmp_path, model) as rig:
+        rig.sim.garbled = {"ROUT:TERM": answer}
+        await rig.status()  # which takes the notes of a new connection
+        found = (await rig.read(mode=mode)).notes
+        assert len(found) == len(said) and all(map(str.__contains__, found, said))
 
 
 @pytest.mark.parametrize(

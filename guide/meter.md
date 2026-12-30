@@ -44,6 +44,7 @@ The pages here are those of the *Truevolt Series Operating and Service Guide* (3
 
 - **The range picks the jack** (p. 322): 10 A is the 10 A jack, and every other range is the 3 A one. `"auto"`, or no range, takes the jack that `current_jack` in the bench file names. If the meter then measures on another jack than that, the result says so: a reading of 0 can mean that no lead is there.
 - **The 10 A jack is at the front only** (p. 24). With the Front/Rear switch at the rear, `"auto"` takes the 3 A one, and 10 A is refused.
+- **Only the side that the Front/Rear switch shows is measured,** and the result says if that's the rear.
 - **The circuit can open.** The manual doesn't say whether it stays closed when the function, the range or the jack changes. Only of the 34465A and 34470A it says that a change of range on the 3 A jack keeps it closed, as they come from the factory (p. 329). So the result of each such change says that it may have opened. <!-- untested: k34461a-current --> In `"auto"` the meter also changes its range by itself, during readings too, and nothing says so then. If your circuit can't take that, switch it off first.
 - **Take the lead out of the amps jack when you're done.** The jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may short what it touches, whatever the meter shows.
 
@@ -90,7 +91,7 @@ The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10).
 - **The diode test stops at about 1.2 V,** 20% above its fixed 1 V range (pp. 61 and 217). Many LEDs need more, so a good one reads as open.
 - **How long it takes:** at 100 power line cycles about 4 s for each reading at 50 Hz, half of that for the meter's own zero (pp. 59 and 217). AC volts waits 1 s for each, and 7 s with the 3 Hz filter (p. 81).
 
-**The display stands still while the meter is in remote** (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58).
+**The display stands still while the meter is in remote** (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58), and the result says if that's the rear.
 
 - **Over GPIB any call puts it in remote and leaves it there,** and so does the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): no command does (p. 178). It stays in remote even after the session that held the meter has released it.
 - **Over RS-232 the panel comes back after each call.** While a session holds the meter, it comes back only when the session lets go. If the meter's function can't be read, it doesn't come back, and the result says so: press LOCAL. After a lost answer it can stay in remote too, until the next call or LOCAL.

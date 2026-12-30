@@ -75,7 +75,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter.adapter import StatusResult, adapter_status
-from beamfind.meter.driver import Multimeter
+from beamfind.meter.driver import WHICH_TERMINALS, Multimeter
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     FunctionWord,
@@ -193,10 +193,6 @@ ZERO_OFF = (
     " temperature changes. In 4-wire ohms a change of the leads isn't corrected either."
 )
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
-WHICH_TERMINALS = (
-    "The meter didn't say whether it measures its front or its rear terminals. Ask the user"
-    " how its FRONT/REAR switch stands, and whether the leads are on that side."
-)
 OVERWRITTEN = (
     "What was set at the meter's panel is overwritten, and Beamfind couldn't tell what it"
     " was."

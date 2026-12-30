@@ -32,7 +32,12 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import ToolError, ToolInput, status_identity
-from beamfind.meter.driver import MAY_HAVE_OPENED, Multimeter
+from beamfind.meter.driver import (
+    AT_THE_REAR,
+    MAY_HAVE_OPENED,
+    WHICH_TERMINALS,
+    Multimeter,
+)
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     NEW_READINGS,
@@ -818,6 +823,14 @@ class ScpiMultimeter(Multimeter):
             state = [_UNREAD]
         for note in (*state, *self._reading_notes(result.readings, now)):
             ctx.note(note)
+        if self.rear and result.readings and now.terminals != "front":
+            side = AT_THE_REAR if now.terminals else WHICH_TERMINALS
+            if now.terminals and args.mode == "latest":
+                side = (
+                    "The meter's Front/Rear switch is at the rear now, but maybe wasn't"
+                    " when this was measured."
+                )
+            ctx.note(side)
         self._note_jack(ctx, now)
         return result
 
