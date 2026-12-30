@@ -13,7 +13,7 @@ from beamfind.instruments.base import OutputState
 from beamfind.supply.limits import Rated
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.supply.voltage import OFF_VOLTS
-from beamfind.workers import SequenceContext
+from beamfind.workers import RemoteMode, SequenceContext
 
 
 class SupplyWords(NamedTuple):
@@ -55,6 +55,9 @@ class SupplyHooks(ABC):
     # a key nor a command for that. It has no ``local_key``, and ``release_panel`` sends
     # nothing. A status and a turn-on's prompt say it.
     keys_return: ClassVar[str | None] = None
+    # The mode that ``release_panel`` leaves it in: "unknown" where only its Local key ends
+    # remote, which nothing reads.
+    left_in: ClassVar[RemoteMode] = "local"
     # What a turn-on's prompt says too, if the supply is on a network port of its own.
     own_port: ClassVar[str | None] = None
     # What a turn-on's prompt and a stop that reads off say about its word for "off".

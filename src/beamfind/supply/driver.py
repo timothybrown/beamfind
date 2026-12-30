@@ -345,7 +345,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """The last thing sent, since the next query takes the panel again."""
         self.release_panel(ctx)
         ctx.skip_error_collection()
-        ctx.record_remote("local")
+        ctx.record_remote(self.left_in)
 
     def _give_back(self, ctx: SequenceContext) -> None:
         """End a sequence with the panel back, held or not, unless a turn-off waits. A

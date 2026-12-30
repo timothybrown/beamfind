@@ -145,6 +145,7 @@ class HPE3631A(SeparateSwitchSupply):
         "it has none. Nothing but the current limit protects the circuit",
     )
     keys_return = "Its keys stay locked after Beamfind's last question to it, until you press Local."
+    left_in = "unknown"
 
     _old = False  # whether the last answer to *IDN? was no name
     # The switch, and each output's volts and amps as set, as they were last read.

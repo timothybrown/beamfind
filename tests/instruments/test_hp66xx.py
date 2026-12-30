@@ -153,6 +153,9 @@ async def test_a_supply_at_its_current_limit_is_said_to_give_less(
         )
         assert line in (await r.turn_on()).text
         assert line in (await r.call("psu_status")).text
+        # Only its Local key ends remote.
+        [unit] = (await r.call("bench_status")).data["units"]
+        assert unit["remote"] == "unknown"
         r.sim.connect(ohms=100)
         assert "current limit" not in (await r.call("psu_status")).text
 

@@ -139,6 +139,7 @@ class HP66xx(SeparateSwitchSupply):
     # untested: hp66xx-trip-state
     trip_reads_on = True
     keys_return = "Its keys stay locked after Beamfind's last question to it, until you press Local."
+    left_in = "unknown"
 
     # What *OPT? named last, or None if that couldn't be read.
     _options = None
