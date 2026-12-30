@@ -10,7 +10,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.siglent_sds import TIMES, WAVEGEN, SiglentSDS
-from beamfind.scope.uncounted import LEFT_STOPPED, RAN_ON
+from beamfind.scope.uncounted import BY_TRIGGER, IN_AUTO, LEFT_STOPPED, RAN_ON
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
 
@@ -248,6 +248,24 @@ async def test_a_recording_is_called_new_only_if_it_is(
             True,
         )
         assert tap.received.count("*IDN?") == 1  # no connection was lost
+
+
+async def test_one_made_in_auto_after_the_arm_has_no_known_trigger(bench):
+    """The armed one is over, and then somebody lets the scope run and stops it."""
+    async with bench() as (call, sim, _, _, clock):
+        sim.put("C1", Signal("level", 0, noise=2))
+        sim.panel_set(time_scale=1e-3, level=1.0, depth=10_000, sweep="NORM")
+        await call("scope_arm")
+        sim.put("C1", Signal("step", 2.0, 0.0, at=clock.now + 0.02, noise=2))
+        clock.sleep(0.1)
+        assert not sim.running and sim.memory.by == "trigger"
+        sim.panel_set(sweep="AUTO")
+        clock.sleep(1)
+        sim.panel_run_stop()
+        assert sim.memory.by == "auto" and sim.memory.whole
+        out = await call("scope_fetch")
+        assert (out["recording"], out["trigger"]) == ("new", "not known")
+        assert IN_AUTO in out["notes"] and BY_TRIGGER not in out["notes"]
 
 
 # What the preamble has for the delay, or which way a delay goes, and what is wrong then.

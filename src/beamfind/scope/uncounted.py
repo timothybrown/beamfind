@@ -125,6 +125,10 @@ UNTRIED = (
     " github.com/timothybrown/beamfind/issues."
 )
 BY_TRIGGER = "Its trigger or the Force key started it: the scope doesn't say which."
+IN_AUTO = (
+    "The scope's trigger mode reads auto now, in which it records without a trigger, too. So"
+    " Beamfind can't tell whether this recording had one."
+)
 RAN_ON = (
     "The scope ran on after Beamfind forced it, and was then stopped. This can be parts of"
     " two recordings, with a false step between them."
@@ -1380,7 +1384,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             )
             new = single is not None and why is None
             by: Literal["triggered", "forced", "reused"] = "reused"
-            if single is not None and new:
+            # No Single ends in auto, so somebody ran the scope since, or it took no other.
+            auto = "auto" in (before.trigger.mode, after.trigger.mode)
+            if single is not None and new and (single[1] or not auto):
                 by = "forced" if single[1] else "triggered"
             still = new and before.running is False and after.running is False
             moments = self._moments(before, after, 1 if still else len(wanted))
@@ -1390,8 +1396,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 first = [NEW if new else f"{CANT_TELL}{why}"]
                 stopped = [self.left_stopped] if after.running is False else []
                 first += [UNTRIED, points_are, *stopped]
-            if by == "triggered":
-                first.append(BY_TRIGGER)
+            if new and not single[1]:
+                first.append(IN_AUTO if auto else BY_TRIGGER)
             notes = [*first, *self._doubts, *left_out, *moments]
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")

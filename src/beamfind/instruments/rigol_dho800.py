@@ -257,6 +257,13 @@ class RigolDHO800(RigolScope):
             ctx.note(SET_TO_NORMAL)
         # untested: dho800-waits
         self.sleep(SETTLES_S)
+        if mode != "normal" and self._word(ctx, "trigger.sweep", SWEEPS) != "normal":
+            raise ToolError(
+                "the scope didn't take the normal trigger mode, and in another one a single"
+                " recording can end without a trigger",
+                unit=self.unit.name,
+                next_step="set the trigger mode to normal at the scope, then try again",
+            )
         super().single(ctx)
 
     # The screen's points

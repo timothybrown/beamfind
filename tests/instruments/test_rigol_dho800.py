@@ -247,6 +247,15 @@ async def test_a_recording_is_called_new_only_if_it_is(
         assert not any(event.kind == "clear" for event in sim.log)
 
 
+async def test_no_single_starts_in_auto(bench):
+    """It would end without a trigger."""
+    async with bench() as (call, sim, tap, _, _):
+        sim.panel_set(sweep="AUTO")
+        tap.drop = lambda message: message.startswith(":TRIGger:SWEep NORM")
+        assert "didn't take the normal" in await call("scope_arm", fails=True)
+        assert ":SINGle" not in tap.received
+
+
 def setting(**settings):
     return {"channels": {"CH1": settings}}
 
