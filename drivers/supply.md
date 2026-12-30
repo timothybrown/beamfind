@@ -83,7 +83,7 @@ doesn't load:
 | Attribute | What it says |
 |---|---|
 | `words` | A `SupplyWords`: how long an ON can take, how a second output follows, how a person raises a shutoff at the panel, why an output may stay off with no trip to show for it, and what a person stops it with |
-| `keys_return` | On a supply with neither a key nor a command that ends remote: when its keys come back. It has no `local_key`, and its `release_panel` sends nothing |
+| `keys_return` | On a supply with neither a key nor a command that ends remote: when its keys come back. It has no `local_key`, and its `release_panel` sends nothing. Set `left_in = "unknown"` with it, so that `bench_status` doesn't call it local |
 | `no_level` | The shutoffs that can be read but have no level of their own, and why, as a `Lacking`. Their `Trip.level` is `None`. The bench file can't ask for them |
 | `unreadable` | The shutoffs that Beamfind can neither set nor read, or that the supply hasn't got, and why. A status and a turn-on's prompt say so, and the bench file can't ask for them |
 | `no_clear` | What a person does about a trip, if Beamfind sends no command that clears one. A trip then blocks a turn-on |
