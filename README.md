@@ -43,6 +43,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Korad KA3003P, KA3005P and KA6003P](guide/korad-ka3005p.md), RND 320-KA3005P, Tenma 72-2535, 72-2540 and 72-2550 | USB or RS-232 | [Not yet](bench-sheets/korad-ka3005p.md) |
 | | [OWON SPE3051, SPE3102, SPE3103, SPE6053, SPE6102 and SPE6103](guide/owon-spe.md), Kiprim DC310S | USB | [Not yet](bench-sheets/owon-spe.md) |
 | | [Siglent SPD3303X and SPD3303X-E](guide/siglent-spd3303x.md), CH1 and CH2. CH3 can only be turned off, not read | USB | [Not yet](bench-sheets/siglent-spd3303x.md) |
+| | [Siglent SPD1305X and SPD1168X](guide/siglent-spd1000x.md) | USB | [Not yet](bench-sheets/siglent-spd1000x.md) |
 | **Oscilloscope** | [Tektronix MSO/DPO2000 and 2000B](guide/scope.md) | USB or, with a DPO2CONN, its network port | MSO2024B, over USB |
 | | [Tektronix TDS 540C, 754C and 784C](guide/tek-tds.md) | GPIB | TDS 784C |
 | | [Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B](guide/tek-tds2000.md) | USB | [Not yet](bench-sheets/scope-tds2000.md) |
@@ -56,13 +57,14 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
 | | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
 | | [HP 3478A](guide/meter.md#the-hp-3478a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3478a.md) |
-| | [Siglent SDM3045X, SDM3055 and SDM3065X](guide/siglent-sdm.md) | Its network port or USB | [Not yet](bench-sheets/meter-sdm.md) |
+| | [Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A](guide/siglent-sdm.md) | Its network port or USB. The last two by their network port only, so far | [Not yet](bench-sheets/meter-sdm.md) |
 | | [Keithley 2000](guide/keithley-2000.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
 | | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md) | GPIB | 197A |
 | **Counter** | [HP 5335A](guide/counter.md) with Option 040 | GPIB | HP 5335A |
 | **Generator** | [Tektronix AFG2021 and AFG3021B](guide/generator.md) | USB, [its network port or GPIB](guide/generator.md#over-your-network-or-gpib) | AFG2021, over USB |
 | | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md) | Its network port or USB | [Not yet](bench-sheets/siglent-sdg.md) |
 | | [Rigol DG1022Z, DG1032Z and DG1062Z](guide/rigol-dg1000z.md) | Its network port or USB | [Not yet](bench-sheets/rigol-dg1000z.md) |
+| | [Rigol DG811, DG812, DG821, DG822, DG831, DG832, DG952, DG972 and DG992](guide/rigol-dg800.md) | USB, or a USB network adapter | [Not yet](bench-sheets/rigol-dg800.md) |
 | **Load** | [OWON OEL15, OEL30 and OEL60](guide/load.md) | USB | OEL1520, up to 60 V and 1.5 A |
 | | [BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+](guide/bk-8500.md) | The makers' USB adapter. **Never an ordinary RS-232 cable,** which can damage them | [Not yet](bench-sheets/bk-8500.md) |
 | **Relay switch** | [HP 3488A](guide/hp3488a.md) with its cards 44470A, 44471A and 44472A. **Closing a relay never asks you,** whatever is wired to it | GPIB | HP 3488A, with all three |
@@ -166,7 +168,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 **To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). A supply with Output Recall on turns its outputs back on when its power returns. For a load, disconnecting its source is surest. What can catch you out:
 
 - **A meter or a relay switch:** `bench_safe` skips both. A meter's power switch may not open a current path, and a relay stays as it is, so isolate the circuit from its sources.
-- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z can stay live too.
+- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
 - **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
 - **The generator in a Rigol DS1000Z-S Plus, DHO914S or DHO924S** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too.
