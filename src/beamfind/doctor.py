@@ -88,6 +88,8 @@ _TTY = re.compile(r"(?:/dev/)?(tty(?:USB|ACM)[0-9]+)")
 _NODE = 'ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", '
 _DEVICE = 'ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", '
 _CABLE = 'ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyUSB*|ttyACM*", '
+# ModemManager would ask a new port whether it's a modem, and an AR488 passes that on.
+_NO_MODEM = ', ENV{ID_MM_PORT_IGNORE}="1"'
 
 # Every rule file starts with this, and --out replaces no other file.
 _MARK = "# Beamfind's udev rule"
@@ -141,7 +143,7 @@ class _Cable:
         else:
             port = _checked(_USB_PORT, self.port or "", "the USB port")
             match += f', KERNELS=="{port}"'
-        return f"{_CABLE}{match}, {_chown()}"
+        return f"{_CABLE}{match}, {_chown()}{_NO_MODEM}"
 
 
 def _ids(key: str, vid: str, pid: str) -> str:
@@ -299,8 +301,9 @@ def _named_earlier(installed: Path) -> list[str]:
     for line in text.split("\n"):
         if found := _CABLE_LINE.fullmatch(line):
             with suppress(Refused):
-                if _Cable(**found.groupdict()).line() == line:
-                    kept.append(line)
+                ours = _Cable(**found.groupdict()).line()
+                if line in (ours, ours.removesuffix(_NO_MODEM)):  # one from before too
+                    kept.append(ours)
     return kept
 
 
