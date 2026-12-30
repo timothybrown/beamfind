@@ -191,15 +191,15 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     load.send("CURR 0.09")
     assert load.exchange("CURR?") == b"0.080\n"
     assert load.exchange("CURR 0.1", 0.249) == b""
-    load.send("FUNC RES")
-    assert load.exchange("FUNC?") == b"current\n"
+    load.send("CURR:LIM 3")
+    assert load.exchange("CURR:LIM?") == b"21.000\n"
     load.send("INP 1", "SYST:LOC")
     assert load.exchange("SYST:REM", 0.249) == b""
     load.send("INP 0")
     assert load.exchange("INP?") == b"ON\n"
     assert [e.detail for e in load.sim.log if e.kind == "dropped"] == [
         "CURR 0.09",
-        "FUNC RES",
+        "CURR:LIM 3",
         "INP 0",
     ]
 

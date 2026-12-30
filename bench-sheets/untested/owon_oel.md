@@ -18,10 +18,10 @@
 
 ## owon-write-gap
 
-- **What we do:** Beamfind waits 0.25 s after each command that gets no answer.
-- **What isn't known:** How short that can be. Two pairs of commands worked at 20 ms on our load, and the others weren't tried any sooner.
+- **What we do:** Beamfind waits 0.25 s after it takes control of the load, hands the panel back or turns the input on or off. After a setting with the input off it waits 0.05 s: our load lost none at 20 ms.
+- **What isn't known:** How short the others can be.
 - **What settles it:** No step yet. Beamfind always waits, so it takes a program of its own.
-- **If it turns out fine:** Shorten `WRITE_GAP_S` to what lost nothing, with some room. A turn-on, which sets the load up first, is then done sooner.
+- **If it turns out fine:** Shorten `WRITE_GAP_S` to what lost nothing, with some room. Each reading of a load that nobody holds is then done sooner. A change with the input on keeps its 0.25 s, since the current takes that long to follow.
 
 ## owon-rear-levels
 

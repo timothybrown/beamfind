@@ -38,6 +38,11 @@ CURR:LIM stores a value without limiting the draw in CR or CV. Range writes do n
 VOLT:ON? gives an empty line, SYST:ERR? always gives 0x0000 and *OPC? gives
 V2.12.2B.1C.D. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
 
+In remote with the input off, FUNC, a setpoint of the active mode and the three PROT
+levels can follow each other from 20 ms, and be read back as soon after: none of 200 was
+lost, nor of 120 at 50 ms. At 10 ms 5 of 200 weren't taken, without an error, and the
+load still answered. Settled on the bench (OEL1520, V1.5.0, on its rear port, 2026-12-30).
+
 In remote CC with input off, CURR followed by CURR or CURR:PROT works from 20 ms. From
 local, INP? works 20 ms after SYST:REM and CURR at 250 ms. Settled on the bench
 (OEL1520, V1.5.0, 2026-12-21).
@@ -219,7 +224,7 @@ constrain CC settings. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21
 VOLT:PROT and POW:PROT accept zero too. Not yet settled on the bench (OEL1520, V1.5.0,
 2026-12-21).
 
-Drop the second write under 20 ms for the two tested pairs and under 250 ms otherwise,
+Drop the second write under 20 ms for two such settings and under 250 ms otherwise,
 even INP 0 after SYST:REM. Count dropped and refused writes for pacing, including a
 write discarded after a partial line. A panel action between writes ends the 20 ms
 exception. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
@@ -235,8 +240,9 @@ after INP 1, CURR:LIM and lowering a level below the live reading. INP? worked 5
 after restoring the level that tripped the input and 250 ms after INP 0. Settled on the
 bench (OEL1520, V1.5.0, 2026-12-21).
 
-Lose and log queries before the observed first poll or 20 ms after a reply. Allow 250 ms
-for untested write and query pairs. A reply to an older command cannot shorten the gap.
+Lose and log queries before the observed first poll or 20 ms after a reply. Need 250 ms
+for untested write and query pairs. Take a setting's own query after 20 ms with the
+input on too. A reply to an older command cannot shorten the gap.
 Reserve fast protection polls for lowering a nonzero level across the live reading and
 restoring that exact level after a trip. Allow one floating-point step at an absolute
 query deadline, capped at 1 ms. Not yet settled on the bench (OEL1520, V1.5.0,

@@ -294,6 +294,22 @@ def test_writes_are_paced():
     assert script.sent_at[-1] == pytest.approx(opened_at + 0.250)
 
 
+@pytest.mark.parametrize(("state", "gap"), [(b"OFF", 0.050), (b"ON", 0.250)])
+def test_only_a_setting_with_the_input_off_waits_less(state, gap):
+    """Behind another setting. A turn-on keeps the long gap to it, and what follows one too."""
+    link, _, script, _ = opened({b"INP?\n": state + b"\n", b"CURR?\n": b"0.100\n"})
+    query(link)
+    link.send("FUNC CURR", deadline=10)
+    link.send("CURR:PROT 1", deadline=10)
+    query(link, "CURR?")
+    for command in ("INP 1", "CURR 1", "CURR 2"):
+        link.send(command, deadline=10)
+    _, first, level, read, on, after_on, last = script.sent_at
+    assert (level - first, read - level) == pytest.approx((gap, gap))
+    assert on - level >= 0.250 - 1e-9
+    assert (after_on - on, last - after_on) == pytest.approx((0.250, 0.250))
+
+
 def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
     link, port, script, clock = opened({b"INP?\n": b"OF"})
     with pytest.raises(AmbiguousIO) as error:

@@ -55,6 +55,12 @@ LINE_FRAMING = LineFraming(
 )
 # untested: owon-write-gap
 WRITE_GAP_S = 0.250
+# Between a setting and the next one or its query, in remote with the input off (OEL1520,
+# V1.5.0, 2026-12-30): at 50 ms and at 20 ms none of 320 was lost, at 10 ms 5 of 200. All
+# else keeps the longer gap to a setting. So does the input when it's on, since a reading
+# right behind a change would still show the current from before it.
+SETTING_GAP_S = 0.050
+_SETTING = re.compile(r"(FUNC|RES|(VOLT|CURR|POW)(:PROT)?)[ ?]")
 REPLY_GAP_S = 0.020
 # Wait longer than the gap between parts of a split fault message.
 # On the bench that gap was about 21 ms or less.
@@ -124,6 +130,7 @@ class OwonOELTransport(Transport):
         self._sleep = sleep
         self.last_look: Callable[[], None] | None = None  # see ``Transport``
         self._next_send = 0.0
+        self._others_from = 0.0  # when anything but a setting or its query may go
         self._command = ""
         self.poisoned = False
         self._why = ""
@@ -132,6 +139,7 @@ class OwonOELTransport(Transport):
         self._written = False  # whether a write began on this connection
         self._introduced = False  # whether *IDN? was answered on this connection
         self._starting = False  # a startup line came, and its wait isn't over
+        self._off = False  # INP? read OFF, and only settings and queries went since
         # A startup line came on this connection. The driver clears it once used.
         self.restarted = False
         self._aside: deque[tuple[SetAside, str]] = deque(maxlen=UNSOLICITED_KEPT)
@@ -168,7 +176,7 @@ class OwonOELTransport(Transport):
         self._pending.clear()
         self._quiet_due = False
         self._written = self._introduced = False
-        self._starting = False
+        self._starting = self._off = False
         self.restarted = False
         self._aside.clear()
         self.unsolicited_dropped = 0
@@ -197,9 +205,11 @@ class OwonOELTransport(Transport):
         look, self.last_look = self.last_look, None
         port = self._usable()
         line = _encode_line(command, LINE_FRAMING)
-        if self._next_send >= deadline:
+        asks, setting = command.endswith("?"), _SETTING.match(command) is not None
+        due = self._next_send if setting else max(self._next_send, self._others_from)
+        if due >= deadline:
             raise DeadlineExceeded("no time for the gap before the next command")
-        gap = self._next_send - self._clock()
+        gap = due - self._clock()
         if gap > 0:
             self._sleep(gap)
             if look is not None:  # so that a stop needn't wait for silence too
@@ -229,12 +239,17 @@ class OwonOELTransport(Transport):
                     self.poisoned = True
                 when = ""
                 self._written = True
+                self._off &= setting or asks
+                short = setting and self._off and not asks
                 try:
                     written = port.write(line)
                 finally:
                     # Even a failed write may have reached the load. Keep its
                     # gap across a clear unless a reply sets the shorter one.
                     self._next_send = self._clock() + WRITE_GAP_S
+                    if short:
+                        self._others_from = self._next_send
+                        self._next_send += SETTING_GAP_S - WRITE_GAP_S
                 if written != len(line):
                     raise AmbiguousIO(
                         "write", command, f"short write: {written} of {len(line)} bytes"
@@ -269,6 +284,8 @@ class OwonOELTransport(Transport):
                 f"a load fault message spoiled the reply to {self._command!r}"
             )
         self.poisoned = False
+        if self._command == "INP?":
+            self._off = line == b"OFF"
         if line == b"ERR":
             raise OELRefused(self._command)
         if len(line) + 1 > contract.max_bytes:

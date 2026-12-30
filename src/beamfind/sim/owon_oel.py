@@ -37,6 +37,10 @@ _SURGE_S = 0.5
 
 _INPUT = {"INP 0": False, "INP 1": True}
 _MODES = {"CURR": "current", "VOLT": "voltage", "RES": "resistance", "POW": "power"}
+# One's query can follow it after 20 ms, taken or not. So can another of these, but only
+# with the input off.
+_SETTINGS = {"FUNC", *_MODES, "CURR:PROT", "VOLT:PROT", "POW:PROT"}
+_READ_BACK = {f"{header}?": 0.020 for header in _SETTINGS}
 _FIXED = {
     "MODE?": "0",
     "SYST:SENS?": "OFF",
@@ -672,10 +676,12 @@ class SimOwonOEL:
             if kind == "refused":
                 reply = "ERR"
         self._log.append(SimEvent(now, "server", kind, text))
+        if kind in ("write", "dropped") and command.partition(" ")[0] in _SETTINGS:
+            self._first_poll = (self._first_poll or {}) | _READ_BACK
         if kind == "write":
             key = command if command in _INPUT else command.partition(" ")[0]
             if key in _FIRST_POLL:
-                self._first_poll = _FIRST_POLL[key]
+                self._first_poll = (self._first_poll or {}) | _FIRST_POLL[key]
             if command in _INPUT:
                 self._input(_INPUT[command], now, "server")
         if reply is not None:
@@ -725,7 +731,7 @@ class SimOwonOEL:
 
     def _write(self, command: str, now: float) -> str:
         header, _, value = command.partition(" ")
-        fast = self._fast_pair and header in ("CURR", "CURR:PROT")
+        fast = self._fast_pair and header in _SETTINGS
         too_soon = now < self._last_write + (0.020 if fast else 0.250)
         self._start_write(now)
         if too_soon:
@@ -742,6 +748,7 @@ class SimOwonOEL:
             if self.short:
                 return "dropped"
             self._set_mode(value, now)
+            self._fast_pair = not self._input_on
         elif header in ("CURR:RANG", "VOLT:RANG") and value:
             return "dropped"
         elif header in self.settings and value:
@@ -769,7 +776,7 @@ class SimOwonOEL:
                     and restore == (header, level)
                 ):
                     self._first_poll = {"INP?": 0.050}
-            self._fast_pair = header == "CURR" and not self._input_on
+            self._fast_pair = header in _SETTINGS and not self._input_on
         else:
             return "refused"
         return "write"
