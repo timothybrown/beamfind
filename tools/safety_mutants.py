@@ -669,6 +669,7 @@ _SUPPLY_DRIVER = "src/beamfind/supply/driver.py"
 _RIGOL = "src/beamfind/instruments/rigol_dp800.py"
 _RIGOL_CATALOG = "catalogs/rigol_dp800.json"
 _SIGLENT = "src/beamfind/instruments/siglent_spd.py"
+_SIGLENT_ONE = "src/beamfind/instruments/siglent_spd1000x.py"
 _SIGLENT_TESTS = "tests/instruments/test_siglent_spd.py"
 # How a test on the supply's rig fails by what the supply check found.
 _SUPPLY_FINDS = 'assert not findings, "\\n".join(findings)'
@@ -3968,6 +3969,21 @@ MUTANTS = (
             "tests/test_behind_adapter.py::test_no_turn_on_comes_late[held-supply]",
         ),
         expect='assert now() - began < (35 if how == "held before" else 15)',
+    ),
+    Mutant(
+        "SUPPLY_OTHER_PLACES",
+        "a supply's output is read where another model's status word has it",
+        None,
+        (
+            (
+                _SIGLENT_ONE,
+                'word={"CH1": Bits(0x01, 0x10, 0x40)},',
+                'word={"CH1": Bits(0x01, 0x20, 0x40)},',
+            ),
+        ),
+        (f"{_SIGLENT_TESTS}::test_only_answers_that_agree_say_off",),
+        "assert found == live and"
+        " (reason is None if why is None else why in reason), reason",
     ),
 )
 
