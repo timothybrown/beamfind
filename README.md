@@ -67,7 +67,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md) | Its network port or USB | [Not yet](bench-sheets/siglent-sdg.md) |
 | | [Rigol DG1022Z, DG1032Z and DG1062Z](guide/rigol-dg1000z.md) | Its network port or USB | [Not yet](bench-sheets/rigol-dg1000z.md) |
 | | [Rigol DG811, DG812, DG821, DG822, DG831, DG832, DG952, DG972 and DG992](guide/rigol-dg800.md) | USB, or a USB network adapter | [Not yet](bench-sheets/rigol-dg800.md) |
-| **Load** | [OWON OEL15, OEL30 and OEL60](guide/load.md) | USB | OEL1520, up to 60 V and 1.5 A |
+| **Load** | [OWON OEL15, OEL30 and OEL60](guide/load.md) | USB or RS-232 | OEL1520, up to 60 V and 1.5 A |
 | | [BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+](guide/bk-8500.md) | The makers' USB adapter. **Never an ordinary RS-232 cable,** which can damage them | [Not yet](bench-sheets/bk-8500.md) |
 | **Relay switch** | [HP 3488A](guide/hp3488a.md) with its cards 44470A, 44471A and 44472A. **Closing a relay never asks you,** whatever is wired to it | GPIB | HP 3488A, with all three |
 
