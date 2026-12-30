@@ -1081,7 +1081,22 @@
       "group": ":SOURce Commands",
       "description": "Turns the generator's output on or off. Only the DHO914S and DHO924S have one (p. 275).",
       "pattern": "SOURce:OUTPut:STATe",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+      "set": {
+        "wire": ":SOURce:OUTPut:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "it works the scope's built-in generator, which lets power out. Beamfind only switches it off, with <unit>_gen_output_off, on a model that has one",
+        "manual_by_profile": {"dho800": [":SOURce:OUTPut:STATe"]}
+      },
+      "query": {
+        "wire": ":SOURce:OUTPut:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it asks the scope's built-in generator, which only some models have. <unit>_status says whether it's on",
+        "manual_by_profile": {"dho800": [":SOURce:OUTPut:STATe?"]}
+      }
     },
     {
       "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one",
@@ -1107,10 +1122,33 @@
       ]
     },
     {
+      "id": "bode.run",
+      "header": ":BODeplot:RUNStop",
+      "page": "65",
+      "group": ":BODeplot Commands",
+      "description": "Runs a Bode plot or stops it. While it runs, the built-in generator gives a sweep. Only the DHO914S and DHO924S have one (p. 64).",
+      "pattern": "BODeplot:RUNStop",
+      "set": {
+        "wire": ":BODeplot:RUNStop",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "it works the scope's built-in generator, which lets power out. Beamfind only switches it off, with <unit>_gen_output_off, on a model that has one",
+        "manual_by_profile": {"dho800": [":BODeplot:RUNStop"]}
+      },
+      "query": {
+        "wire": ":BODeplot:RUNStop?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it asks the scope's built-in generator, which only some models have. <unit>_status says whether it's on",
+        "manual_by_profile": {"dho800": [":BODeplot:RUNStop?"]}
+      }
+    },
+    {
       "refused": "never sent because a Bode plot makes the scope's built-in generator sweep, which lets power out on a model that has one",
       "commands": [
         ":BODeplot:ENABle",
-        ":BODeplot:RUNStop",
         ":BODeplot:SWEeptype",
         ":BODeplot:REF:IN",
         ":BODeplot:REF:OUT",

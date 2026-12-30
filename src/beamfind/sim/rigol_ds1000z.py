@@ -10,7 +10,7 @@ What it shares with the other scopes that don't count their recordings, and what
 can see of a recording, is in ``_scope_records.py``.
 
 ``SimRigolDS1000Z`` is a DS1054Z, DS1074Z or DS1104Z, the last two also as a Plus or an S
-Plus, whose generator it doesn't have. The MSOs answer ``*IDN?`` and nothing else.
+Plus, whose generator is in ``_rigol_generator.py``. The MSOs answer ``*IDN?`` and nothing else.
 """
 
 import hashlib
@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from beamfind.sim._rigol_generator import DS1000Z_OUTPUT, GeneratorInside
 from beamfind.sim._scope_records import (
     NOISE,
     Acquisition,
@@ -324,7 +325,7 @@ class _Wave:
     stop: int = SCREEN_POINTS
 
 
-class SimRigolDS1000Z(RecordingScope):
+class SimRigolDS1000Z(GeneratorInside, RecordingScope):
     """A DS1000Z. See ``RecordingScope`` for what tests can do with it."""
 
     family = "DS1000Z"
@@ -333,6 +334,7 @@ class SimRigolDS1000Z(RecordingScope):
     mains = "AC"
     level_divisions = 5
     commands = _COMMANDS
+    generator_command, generator_says = DS1000Z_OUTPUT, ("OFF", "ON")
     factory = Settings
 
     def __init__(

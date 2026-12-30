@@ -1215,7 +1215,7 @@
       ]
     },
     {
-      "id": "generator.output",
+      "id": "generator.output.both",
       "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
       "page": "2-136",
       "group": "[:SOURce[<n>]] Commands",
@@ -1235,14 +1235,29 @@
       "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
     },
     {
-      "id": "generator.output.output",
+      "id": "generator.output",
       "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
       "page": "2-136",
       "group": "[:SOURce[<n>]] Commands",
       "description": "Turns the generator's output on or off.",
       "pattern": "[SOURce:]OUTPut<n>[:STATe]",
       "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+      "set": {
+        "wire": ":OUTPut{n}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "it works the scope's built-in generator, which lets power out. Beamfind only switches it off, with <unit>_gen_output_off, on a model that has one",
+        "manual_by_profile": {"ds1000z": [":OUTPut1", ":OUTPut2"]}
+      },
+      "query": {
+        "wire": ":OUTPut{n}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it asks the scope's built-in generator, which only some models have. <unit>_status says whether it's on",
+        "manual_by_profile": {"ds1000z": [":OUTPut1?", ":OUTPut2?"]}
+      }
     },
     {
       "id": "generator.output.first",

@@ -58,6 +58,8 @@ OPEN = {
 # of points has 11 bytes in front (p. 2-226) and may have a line feed at its end.
 ASKED = {
     ":SYSTem:ERRor?": ("2-150", *LINE),
+    ":OUTPut1?": ("2-136", *LINE),
+    ":OUTPut2?": ("2-136", *LINE),
     ":SYSTem:SETup?": ("2-152", ReplyKind.BLOCK, 65536),
     ":DISPlay:DATA? ON,OFF,PNG": ("2-63", ReplyKind.BLOCK, 2000000),
     ":WAVeform:DATA?": ("2-224", ReplyKind.BLOCK, 11 + 250000 + 1),
@@ -85,6 +87,8 @@ SETS = {
     ":TFORce": ("2-3", "", "1"),
     ":CLEar": ("2-2", "", "1"),
     ":SYSTem:LOCKed": ("2-151", "OFF", "ON 1"),
+    ":OUTPut1": ("2-136", "OFF", "ON 1"),
+    ":OUTPut2": ("2-136", "OFF", "ON 1"),
     ":ACQuire:MDEPth": ("2-5", f"AUTO {POINTS} 12000000 24000000", "1000 MAX"),
     ":ACQuire:TYPE": ("2-6", "NORMAL PEAK HRESOLUTION", "AVERAGES"),
     ":CHANnel{n}:DISPlay": ("2-10", "ON OFF", "2"),
@@ -109,6 +113,7 @@ SETS = {
     ":WAVeform:STARt": ("2-229", "1 24000000", "0 24000001"),
     ":WAVeform:STOP": ("2-229", "1 24000000", "0 24000001"),
 }
+SWITCH = "[:SOURce[<n>]]:OUTPut[<n>][:STATe]"  # the generator's
 # Groups of the guide that are refused as a whole, and a part of the reason.
 REFUSED_GROUPS = {
     "[:SOURce[<n>]] Commands": "generator, which lets power out",
@@ -214,7 +219,7 @@ def test_each_command_is_cited_on_its_page(catalog, index):
 
 def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):
     clock = FakeClock()
-    sim = SimRigolDS1000Z(clock=clock.monotonic)
+    sim = SimRigolDS1000Z("DS1104Z-S Plus", clock=clock.monotonic)
     port = SimKernelPort(sim, clock.monotonic, clock.sleep)
     for setting in ("ACQ:MDEP 12000", "TRIG:SWE NORM", "TFOR"):
         port.write(f":{setting}\n".encode())  # a record to read
@@ -267,10 +272,17 @@ def test_no_direct_command_changes_the_scope(catalog, index):
         headers = [e.header for e in index if e.group == group]
         assert headers, group
         texts = {t for header in headers for t in spellings(header.rstrip("?"))}
-        for text, end in itertools.product(texts, ("", "?")):
+        switch = spellings(SWITCH) & texts
+        for text, end in itertools.product(texts - switch, ("", "?")):
             with pytest.raises(CommandRefused, match=why) as refused:
                 parse(catalog, text + end)
             assert refused.value.catalog, text
+        for text, end in itertools.product(switch, (" ON", " 1", " OFF", "", "?")):
+            tool = "command_query" if end == "?" else "command_set"
+            with pytest.raises(
+                ToolError
+            ):  # the driver alone asks it, and sends its OFF
+                _prepared(tool, catalog, "scope", text + end, None)
     for text, why in (REFUSED | INTERNAL).items():
         tool = "command_query" if "?" in text else "command_set"
         with pytest.raises(ToolError, match=why):

@@ -393,6 +393,8 @@ _CLASS_LAYER = (
     "poll_running",
     "poll_trigger_state",
     "snapshot",
+    "_keep_view",
+    "_status_call",
     "_arm_view",
     "_saved_setup",
     "status",
@@ -755,8 +757,7 @@ class DigitalScope(ScopeDriver):
         state = self.trigger_state(ctx)
         # A Single can finish between queries. Both views use the same readings.
         snap = self._compact(channels, acquisition.running, state)
-        ctx.unit.snapshot = snap
-        ctx.unit.snapshot_at = snap["observed_at"]
+        self._keep_view(ctx, snap)
         notices = list(ctx.unit.notices)
         frozen = ctx.frozen_notice
         if frozen is not None:
@@ -781,6 +782,14 @@ class DigitalScope(ScopeDriver):
         result._generation = ctx.unit.generation
         return result
 
+    def _keep_view(self, ctx: SequenceContext, view: dict) -> None:
+        """Store what bench_status shows of the scope."""
+        ctx.unit.snapshot, ctx.unit.snapshot_at = view, view["observed_at"]
+
+    def _status_call(self, ctx: SequenceContext) -> ScopeStatus:
+        """What the status tool runs, and no other."""
+        return self._status(ctx)
+
     def _arm_view(self, ctx: SequenceContext) -> ArmView | None:
         """The recording that waits for its trigger, on a type that can arm one."""
         return None
@@ -801,7 +810,7 @@ class DigitalScope(ScopeDriver):
         last capture ID."""
         result = await self.sequence_call(
             call,
-            self._status,
+            self._status_call,
             label="status",
             deadline_s=STATUS_SEQUENCE_S,
             writes=False,

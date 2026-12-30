@@ -2,7 +2,8 @@
 
 It keeps the App's services, runs each tool's sequence on the worker's thread, and holds
 the lease's rules: no write reaches a scope that the user has taken back, and none a
-cancelled call. A scope has no outputs, and is never cleared. What it can say and set is
+cancelled call. A scope has no outputs, but for a generator inside it
+(``beamfind.scope.with_generator``), and is never cleared. What it can say and set is
 its class's, ``DigitalScope``'s (``beamfind.scope.driver``, whose text has the reasons)."""
 
 import time
@@ -24,6 +25,7 @@ from beamfind.instruments.base import (
     equipment_class,
     equipment_type,
 )
+from beamfind.output.switched import SwitchedOutputs
 from beamfind.transports.open import kinds_of
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
@@ -131,11 +133,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def check_class(cls) -> None:
         """No outputs, never a class control request, and its own methods left alone."""
         name = cls.__qualname__
-        if cls.output_bearing is not False:
+        if cls.output_bearing is not issubclass(cls, SwitchedOutputs):
             raise TypeError(
                 f"{name}.output_bearing must be False: a scope has no outputs, and"
                 " a scope's calls are refused, when they must be, only on an instrument"
-                " without outputs"
+                " without outputs. One with a generator inside is a GeneratorScope"
             )
         if cls.stb_mode is not StbMode.NONE:
             raise TypeError(

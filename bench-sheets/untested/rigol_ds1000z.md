@@ -34,7 +34,7 @@
 
 - **What we do:** The page and several messages say that the scope may have nothing to send if it waits, if its screen was cleared, or for a channel that was switched on after the stop.
 - **What isn't known:** What it sends then. One owner got no answer while it waited, and another's program counts on the recording from before. For a channel that was off, one got noise.
-- **What settles it:** The sheet, steps 12 and 30.
+- **What settles it:** The sheet, steps 12 and 31.
 - **If it turns out fine:** If something always comes, take the words out of `ABSENT_NEXT_STEP` here and off the page. The class's own words stay for the DHO800, which has them too.
 
 ## ds1000z-screen-only
@@ -53,7 +53,14 @@
 
 ## ds1000z-generator
 
-- **What we do:** An S model has a driver of its own, `rigol_ds1000z_s`. Its status, and each `bench_safe`, name its generator as an output that Beamfind doesn't switch. It's never asked whether it's on.
-- **What isn't known:** How an S model writes its name in `*IDN?`. We take the guide's, with spaces or hyphens. And whether the scope carries out an OFF for its generator at any time, also while it waits for a trigger.
-- **What settles it:** For the name, that setup could add an S model at all. For the OFF no step yet: it takes a program of its own.
-- **If it turns out fine:** Read the outputs, and send the OFF with a stop. That's a task of its own.
+- **What we do:** An S model has a driver of its own, `rigol_ds1000z_s`, which reads the generator's two outputs and switches them off. Each result of a turn-off says that nobody has checked it on a real scope, and the page says to look at the scope too.
+- **What isn't known:** How an S model writes its name in `*IDN?`. We take the guide's, with spaces or hyphens. And whether the scope carries out an OFF at any time, also while it waits for a trigger, and right after an answer that came too late: a turn-off's last resort is a clear of the USB link, which could also hang it until it's plugged in again.
+- **What settles it:** For the name, that setup could add an S model at all. For the OFF the sheet, steps 28 and 29.
+- **If it turns out fine:** Take `UNCHECKED` out of `scope/with_generator.py`, once the other family is settled too, and the sentence off the page.
+
+## ds1000z-answers-in-time
+
+- **What we do:** On an S model, an answer with points may take 5 s and one with a picture 10 s, in place of 30 s, since a turn-off waits for it. After that the connection counts as lost.
+- **What isn't known:** How long a real scope takes. We expect well under a second for the points, and a few for a picture.
+- **What settles it:** The sheet, steps 3 and 27: how long a picture took.
+- **If it turns out fine:** Shorten both to a little more than what was seen. If a picture took longer than 10 s, give it that.

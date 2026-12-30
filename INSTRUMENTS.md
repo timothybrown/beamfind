@@ -235,7 +235,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 **Not tested yet.** [Its page](guide/rigol-ds1000z.md), and its [bench sheet](bench-sheets/scope-ds1000z.md). It connects over USB.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **An S model's own generator** isn't read or switched off, by `bench_safe` either. [How to stop it](guide/rigol-ds1000z.md#the-s-models-own-generator). These two have the `rigol_ds1000z_s` driver. <!-- untested: ds1000z-generator -->
+- **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-ds1000z.md#the-s-models-own-generator). These two have the `rigol_ds1000z_s` driver. <!-- untested: ds1000z-generator -->
 - **Not supported:** the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
 
 ### Rigol DHO800 and DHO900 (`rigol_dho800` and `rigol_dho800_s` drivers)
@@ -250,7 +250,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 **Not tested yet.** [Its page](guide/rigol-dho800.md), and its [bench sheet](bench-sheets/scope-dho800.md). It connects over USB or its own network port.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **An S model's own generator** isn't read or switched off, by `bench_safe` either. [How to stop it](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
+- **An S model's own generator** is read and switched off, by `bench_safe` too, and never turned on. [More](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
 - **Not supported:** the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
 ### Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus (`siglent_sds` driver)

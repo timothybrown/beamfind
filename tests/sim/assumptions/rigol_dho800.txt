@@ -10,8 +10,8 @@
 
 Identity: *IDN? gives the maker, the model, the serial number and the firmware (DHO PG p.
 126). Owners have published "RIGOL TECHNOLOGIES", DHO804 and DHO814, and 00.01.05. Guess:
-the other models have their names in the same form. A DHO914S and a DHO924S are without
-their generator here. Not yet settled on the bench.
+the other models have their names in the same form. See below for the
+generator of a DHO914S and a DHO924S. Not yet settled on the bench.
 
 Errors: a query takes the oldest off the list (DHO PG p. 268). An owner found -200 where
 the scope wouldn't do something. Guess: 0 and "No error" when there's none. Not yet
@@ -149,3 +149,10 @@ untested: dho800-stopped-time
 A slow recording that isn't done: the same owner read back 422 after 1000 had been sent as
 the last point (DHO PG p. 412), while the scope ran at 100 ms a division. Guess: it's as many
 as there are so far, from 0.5 s over the screen on (slow_stop). Not yet settled on the bench.
+
+Generator: a DHO914S or DHO924S has one output, whose switch reads 1 or 0 (DHO PG pp. 275
+and 276), and a Bode plot that sweeps it, with a switch of its own that reads the same (pp.
+64 and 65). Guess: the scope takes an OFF at any time. Guess: while a Bode plot runs the
+output's switch reads 0, its OFF doesn't end the plot, and the plot's end puts the output
+back to what it was. What the output gives isn't simulated. Not yet settled on the bench.
+untested: dho800-generator

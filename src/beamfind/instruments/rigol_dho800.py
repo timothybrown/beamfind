@@ -10,7 +10,7 @@ one froze an owner's scope until it was switched off."""
 
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -20,12 +20,14 @@ from beamfind.instruments._rigol_scope import (
     SOURCES,
     SWEEPS,
     SWITCH,
+    SWITCHED,
     RigolScope,
 )
-from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import TriggerSettings
 from beamfind.scope.uncounted import NOTHING_TO_SEND, ScopeDetails
+from beamfind.scope.with_generator import GeneratorScope
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
@@ -58,12 +60,6 @@ PROBE_SIGNAL = "The test signal for probes, on the front: a square wave. Beamfin
 AUX_OUT = (
     "The AUX OUT connector on the rear. Beamfind doesn't switch it. It can pulse at each"
     " trigger, or if a pass/fail test was left running at the panel (DHO800 PG p. 267)."
-)
-# untested: dho800-generator
-GENERATOR = (
-    "The scope's own generator, on the AFG OUT connector on the rear, also while it makes a"
-    " Bode plot. Beamfind doesn't read whether it's on, and doesn't switch it off: do that"
-    " at the scope's panel."
 )
 
 
@@ -288,8 +284,11 @@ class RigolDHO800(RigolScope):
         return [PROBE_SIGNAL, AUX_OUT]
 
 
-class RigolDHO800S(RigolDHO800):
-    """The models with a generator, which is only named: none of its commands goes out."""
+class RigolDHO800S(GeneratorScope, RigolDHO800):
+    """The models with a generator. A Bode plot sweeps it too, with a switch of its own (DHO
+    PG pp. 64 and 65). The guide doesn't say whether the output's OFF ends that, nor what
+    the output's switch reads meanwhile. So each stop ends both, and off means that both
+    read off."""
 
     model = "rigol_dho800_s"
     models = _S_ROWS
@@ -298,8 +297,43 @@ class RigolDHO800S(RigolDHO800):
     simulator = _simulated("DHO924S")
     elsewhere = MappingProxyType({row.idn_model: "rigol_dho800" for row in _ROWS})
 
-    def outputs_inventory(self) -> list[str]:
-        return [GENERATOR, *super().outputs_inventory()]
+    switched = ("GEN1",)
+    generator_is = (
+        "The scope's own generator, on the AFG OUT connector on the rear, also while it"
+        " makes a Bode plot:"
+    )
+    # untested: dho800-answers-in-time
+    points_within_s, picture_within_s = 5.0, 10.0
+    never_cleared = True  # an owner's lost its next answer after a clear
+    _sweep_unread = False
 
-    def fixed_outputs(self) -> Mapping[str, str]:
-        return {"Generator": GENERATOR}
+    # untested: dho800-generator
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """Pp. 65 and 275. The Bode plot first: one that ends between the two questions may
+        have put the output on again."""
+        entries = ("bode.run", "generator.output")
+        both = {self._word(ctx, entry, SWITCHED) for entry in entries}
+        self._sweep_unread = None in both
+        if "on" in both:
+            return "on"
+        return "off" if both == {"off"} else "unknown"
+
+    def unknown_because(self, channel: str) -> str | None:
+        if not self._sweep_unread:
+            return None
+        return (
+            "The scope gave no clear answer about its generator's output or its Bode plot,"
+            " which uses it too. Look at both at the scope."
+        )
+
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        """The output's comes last, in case the end of a Bode plot puts back what was
+        before it."""
+        ctx.send("bode.run", {"state": "OFF"})
+        ctx.send("generator.output", {"state": "OFF"})
+
+    def panel_stop(self) -> str:
+        return (
+            "At the scope, end a Bode plot and switch its generator's output off. If"
+            " unsure, use the scope's power switch."
+        )

@@ -18,6 +18,7 @@ from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.loader import load_drivers
 from beamfind.meter.driver import MeterDriver
 from beamfind.scope.driver import DigitalScope
+from beamfind.scope.with_generator import GeneratorScope
 from beamfind.service_timer import TimerHooks
 from tests.generator.test_timer import SERIAL, clock_text, make_book, turn_on
 from tests.test_generator_grants import SleepingClock, call
@@ -224,17 +225,18 @@ async def test_the_app_finds_a_timed_driver_by_its_hook(
 
 
 async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
-    # The generators declare the hook; the supply, scope and meter drivers keep
-    # the base's.
-    kinds = (GeneratorDriver, Keithley2230, DigitalScope, MeterDriver)
+    # The generators declare the hook, and the scopes with one inside; the supply,
+    # scope and meter drivers keep the base's.
+    kinds = (GeneratorDriver, GeneratorScope, Keithley2230, DigitalScope, MeterDriver)
     seen = set()
     for cls in load_drivers(None).values():
         declared = inspect.getattr_static(cls, "service_timer")
         for kind in kinds:
             if issubclass(cls, kind):
                 seen.add(kind)
-                where = GeneratorDriver if kind is GeneratorDriver else Driver
+                where = kind if kind in kinds[:2] else Driver
                 assert declared is vars(where)["service_timer"], cls
+                break
     assert seen == set(kinds)
     # A bench with no timed driver starts on a custom monotonic clock alone.
     clock = FakeClock()

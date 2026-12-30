@@ -10,11 +10,12 @@ import math
 import re
 from abc import ABCMeta
 from collections.abc import Mapping
+from contextlib import nullcontext
 from types import MappingProxyType
 from typing import Any
 
 from beamfind.catalog.scpi import ParsedCommand
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import OutputState, ToolError
 from beamfind.scope.driver import PanelLock, StopAfter, TimedScreenImage
 from beamfind.scope.types import (
     AUTO,
@@ -67,6 +68,10 @@ _SEND = {
     "slope": {"rising": "POSitive", "falling": "NEGative", "either": "RFALl"},
     "mode": {"auto": "AUTO", "normal": "NORMal"},
 }  # fmt: skip
+# The generator's switch: one guide has 1 and 0, the other ON and OFF.
+SWITCHED: Mapping[str, OutputState] = MappingProxyType(
+    {"1": "on", "ON": "on", "0": "off", "OFF": "off"}
+)
 NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?")
 _WHOLE = re.compile(r"[+-]?\d+")
 _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
@@ -92,6 +97,8 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
     - ``point_format``: the word for their format, and its number in the preamble.
       ``counts_apart`` says whether their count is a setting of its own.
     - ``picture``: the arguments that ask for a PNG.
+    - ``points_within_s`` and ``picture_within_s``: how long one answer with points or a
+      picture may take, if that's less than the catalog's time.
     - ``elsewhere``: the models of the family that another driver has, and its name.
 
     They have no annotations here, which ``check_kept`` would take for a change of the
@@ -99,6 +106,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
 
     line_source = None
     counts_apart = False
+    points_within_s = picture_within_s = None
     elsewhere = MappingProxyType({})
 
     @classmethod
@@ -193,9 +201,11 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
 
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """Each query takes one off (DS PG p. 2-150, DHO PG p. 268). 0 is taken for none left,
-        which neither guide says."""
+        which neither guide says. The rest stays for the next call if a turn-off waits."""
         found = []
-        while len(found) < _MOST_ERRORS:
+        while len(found) < _MOST_ERRORS and not (
+            self.output_bearing and ctx.turn_off_waiting
+        ):
             try:
                 reply = ctx.query("system.error").strip()
             except ContractViolation as error:
@@ -482,9 +492,11 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
                 )
         preamble = self._reply(ctx, "waveform.preamble")
         details = self.channel_details(ctx, ch)
-        with ctx.busy(10, f"reading {ch} from the screen"):
+        # One with outputs has no such mark, which would hold up its stop after a restart.
+        reading = f"reading {ch} from the screen"
+        with nullcontext() if self.output_bearing else ctx.busy(10, reading):
             self._check_on(ctx, ch)
-            codes = ctx.query_bytes("waveform.data")
+            codes = ctx.query_bytes("waveform.data", deadline_s=self.points_within_s)
         if len(codes) != count * width:
             came = f"{len(codes) / width:g}"
             raise Turned(f"it came as {came} points, not {count}")
@@ -565,7 +577,9 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
         running, taken = self.running(ctx), self.services.wall()
         if running is None:
             raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
-        png = ctx.query_bytes("screen.image", dict(self.picture))
+        png = ctx.query_bytes(
+            "screen.image", dict(self.picture), deadline_s=self.picture_within_s
+        )
         if not whole_png(png):
             raise ToolError(
                 f"the picture came broken or cut off, in {len(png)} bytes",

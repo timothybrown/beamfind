@@ -72,7 +72,18 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914, DHO924, 
 
 ## The S models' own generator
 
-**Beamfind doesn't switch it off, and neither does `bench_safe`.** A DHO914S or DHO924S has a generator, on the AFG OUT connector on its back. It goes up to ±5 V as the scope shows it (PG p. 280). Rigol doesn't say whether that's for an open output or for 50 Ω, so an open one may have twice that. The scope's Bode plot uses it too (PG p. 64). Beamfind never asks whether it's on, and sends the generator nothing. `bench_safe` names it under `cannot_switch`, and `scope_status` under `outputs`. If other instruments read off, `bench_safe` can say `all_off` while the generator is on. **To stop it, end a Bode plot and switch the generator's output off at the scope.** <!-- untested: dho800-generator -->
+A DHO914S or DHO924S has a generator, on the AFG OUT connector on its back. Beamfind calls it `GEN1`, reads whether it's on, and switches it off. <!-- untested: dho800-generator --> It goes up to ±5 V as the scope shows it (PG p. 280). Rigol doesn't say whether that's for an open output or for 50 Ω, so an open one may have twice that. <!-- untested: dho800-generator-volts --> **Claude can't turn it on or set it,** and no tool here does. You do that at the scope.
+
+| Tool | What it does |
+|---|---|
+| `scope_status` | Says under `outputs` whether each output is on, off or unknown |
+| `scope_gen_output_off` | Switches it off and reads it again, without asking. So does `bench_safe` |
+
+- **A turn-off doesn't wait for the scope.** If the scope records or waits for a trigger, that call ends with "a turn-off was waiting". Only one answer that's already under way is waited for: up to 5 seconds for points and 10 for a picture, if it never comes. <!-- untested: dho800-answers-in-time -->
+- **After a lost answer Beamfind takes the outputs as unknown.** It then refuses every call but a turn-off until they read off. Ask for `scope_gen_output_off`, then go on. If you had the generator on, switch it on again at the scope.
+- **Nobody has tried the turn-off on a real scope,** nor whether the scope takes one while it waits for its trigger. So look at the scope too. **To stop it by hand, end a Bode plot and switch the generator's output off at the scope.** If unsure, use its power switch.
+- **A Bode plot uses the generator too,** with a switch of its own (PG pp. 64 and 65). So a turn-off ends a Bode plot as well, and `GEN1` counts as off only if both read off. While one runs, it counts as on.
+- **If the scope doesn't answer the question about its Bode plot, Beamfind can't use it.** Rigol's guide has that question for these two models, and nobody has tried it. If every call is refused after you add the scope, and `scope_gen_output_off` says unknown each time, please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 An S model has a driver of its own, `rigol_dho800_s`. Setup picks it by itself. In all else it works like the others.
 
@@ -84,5 +95,5 @@ Beamfind never clears this scope's connection. After a lost answer the next call
 
 ## Not supported
 
-- **The generator of an S model.** And the DHO824, which isn't in Rigol's guide.
+- **Turning on or setting the generator of an S model,** and its Bode plot. And the DHO824, which isn't in Rigol's guide.
 - **Digital lines,** math, decoders, saved setups, recording and playback, and any trigger but edge in `scope_configure`.

@@ -48,6 +48,7 @@ from beamfind.instruments.base import (
     check_hooks,
     check_kept,
     equipment_class,
+    equipment_type,
     own_methods,
     tool,
 )
@@ -538,6 +539,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # which trigger mode it had.
     stop_ends_settings: ClassVar[bool] = False
     left_stopped: ClassVar[str] = LEFT_STOPPED
+    takes_no_limits: ClassVar[str] = "a scope has no outputs"  # why, in a refusal
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
@@ -545,7 +547,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     def check_class(cls) -> None:
         check_kept(
             cls,
-            UncountedScope,
+            equipment_type(cls),
             set(own_methods(UncountedScope)) - UncountedScope.__abstractmethods__,
             "the scope class's own policy, which a family doesn't change",
         )
@@ -585,7 +587,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     def validate_unit(self, unit: UnitConfig) -> None:
         if unit.limits:
             raise ConfigError(
-                f"scope {unit.name}: a scope has no outputs, so it takes no limits;"
+                f"scope {unit.name}: {self.takes_no_limits}, so it takes no limits;"
                 f" remove its limits for {', '.join(sorted(unit.limits))}"
             )
 
@@ -607,7 +609,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         word = self.status_word(ctx)
         running = None if word is None else not self.says_stopped(word)
         snap = self._compact(read, running, "unknown")
-        ctx.unit.snapshot, ctx.unit.snapshot_at = snap, snap["observed_at"]
+        self._keep_view(ctx, snap)
         identity = ctx.unit.identity
         assert identity is not None
         source = channels.get(trigger.source or "")

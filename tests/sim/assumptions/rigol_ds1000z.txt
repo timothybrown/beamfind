@@ -14,8 +14,7 @@ guide's table, "DS1104Z Plus" for a Plus (p. II), and the version like the one t
 guide was written for, 00.04.03.SP2 (p. I). Not yet settled on the bench.
 
 Other models: an MSO answers *IDN? and nothing else. That's the simulator's limit, so that
-a driver can be seen to refuse it. One with a generator (-S) is as any other, without its
-generator. The guide covers them all (DS1000Z PG pp. II, 2-1). Not yet settled on the bench.
+a driver can be seen to refuse it. One with a generator (-S) is as any other beside it. The guide covers them all (DS1000Z PG pp. II, 2-1). Not yet settled on the bench.
 
 Spelling: any case will do, and a shortened word needs all its capitals (DS1000Z PG p.
 1-6). A space comes before the first parameter and commas between them (p. 1-5). A
@@ -307,3 +306,8 @@ once, which is the easier guess. Not yet settled on the bench.
 
 Replug: guess: the acquisition and every setting go on as they were. A wedge and unread
 replies are gone, and a read that was waiting fails. Not yet settled on the bench.
+
+Generator: each of an S model's two outputs has its own switch, which reads ON or OFF
+(DS1000Z PG p. 2-136). Guess: the scope takes an OFF at any time, also while it waits for a
+trigger. What the outputs give isn't simulated. Not yet settled on the bench.
+untested: ds1000z-generator

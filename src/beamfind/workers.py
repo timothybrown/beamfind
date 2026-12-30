@@ -277,6 +277,10 @@ OWN_PORT_STEP = (
 # How long the end of a call waits for a network adapter to close a link (``let_go``).
 LET_GO_S = 1.0
 RECOVER_S = 30.0
+# How many connections a stop tries on an instrument that's never cleared, and the least
+# time that it must have left for one more.
+REOPENS = 6
+REOPEN_S = 5.0
 OWN_ITEM_S = 30.0
 # How long an approved call may wait to begin once the server has it (the user's
 # choice), as long as the bridge lets a call wait for the service.
@@ -1997,10 +2001,11 @@ class SequenceContext:
             send = transport.send
             message = payload
         send_by = deadline = self._io_deadline(text)
+        short = self._worker._short_sends
         if (
-            (kind == "set" or getattr(transport, "own_port", False))
+            (kind == "set" or short or getattr(transport, "own_port", False))
             and isinstance(payload, str)
-            and self._worker._networked
+            and (self._worker._networked or short)
             and self._worker._output_bearing
             and not takes_time
             and self.authority.route != "safe"
@@ -2339,6 +2344,7 @@ class InstrumentWorker:
         # Whether the unit has outputs: only then do refusals and notices say that
         # turning them off still works (Task 8).
         self._output_bearing = driver.output_bearing
+        self._short_sends = getattr(driver, "short_sends", False) is True
         self._asked_each_call = self._output_bearing or getattr(
             driver, "asked_each_call", False
         )
@@ -3801,6 +3807,9 @@ class InstrumentWorker:
         Another instrument's whole answer (``_names_another``) isn't a link in trouble, so
         it gets no clear."""
         tried, said = "", "still didn't say who it is"
+        reopens = (
+            REOPENS if getattr(self._driver, "never_cleared", False) is True else 0
+        )
         hurry = getattr(self._transport, "hurry", None)
         if hurry is not None and ctx._opened:
             hurry(asks=True)
@@ -3822,6 +3831,21 @@ class InstrumentWorker:
             clear = getattr(self._transport, "clear_for_stop", None)
             if clear is None or ctx._cleared:
                 break
+            if reopens:
+                # An older answer can still be on its way, or come first. So it's asked
+                # again on new connections, and never cleared.
+                reopens -= 1
+                if not reopens or ctx.remaining_s() < REOPEN_S:
+                    break
+                try:
+                    self._close()
+                    self._open(stop=True)
+                except Exception as error:  # noqa: BLE001 - reported below
+                    failed = error
+                    ctx._note_fault(error)
+                    break
+                tried, ctx._ambiguous = " several times", None
+                continue
             ctx._cleared = True
             tried, began = " and tried to clear it once", self._clock()
             # The audit log's name for it, from a link where it's no USBTMC clear.

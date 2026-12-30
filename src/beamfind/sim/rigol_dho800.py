@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 
+from beamfind.sim._rigol_generator import DHO800_BODE, DHO800_OUTPUT, GeneratorInside
 from beamfind.sim._scope_records import (
     Acquisition,
     Cause,
@@ -36,7 +37,7 @@ from beamfind.sim.rigol_dp800 import _header, _Refused
 # Each model, with its analog channels.
 MODELS = {f"DHO{name}": 2 if name in (802, 812) else 4 for name in (802, 804, 812, 814)}
 MODELS |= {"DHO914": 4, "DHO924": 4}
-MODELS |= {"DHO914S": 4, "DHO924S": 4}  # without their generator
+MODELS |= {"DHO914S": 4, "DHO924S": 4}
 CHANNELS = ("CHAN1", "CHAN2", "CHAN3", "CHAN4")
 DIVISIONS = 10  # across the screen, p. 408
 LEVELS = 7500  # codes a division, p. 410
@@ -289,7 +290,7 @@ class _Wave:
     stop: int = SCREEN_POINTS
 
 
-class SimRigolDHO800(RecordingScope):
+class SimRigolDHO800(GeneratorInside, RecordingScope):
     """A DHO800 or DHO900. See ``RecordingScope`` for what tests can do with it."""
 
     family = "DHO800"
@@ -297,6 +298,7 @@ class SimRigolDHO800(RecordingScope):
     mains = "EXT"  # which has a sine of 50 Hz on it here
     level_divisions = 4.5  # p. 306
     commands = _COMMANDS
+    generator_command, bode_command = DHO800_OUTPUT, DHO800_BODE
     factory = Settings
     acquisition = Record
 

@@ -21,9 +21,11 @@ import pytest
 
 from beamfind import daemon
 from beamfind.instruments.base import IdentitySequence, check_driver, live_in
+from beamfind.instruments.rigol_dho800 import RigolDHO800S
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
+from beamfind.sim.rigol_dho800 import SimRigolDHO800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.tek_afg3000 import SimAFG3021B
@@ -175,6 +177,35 @@ RIGS = [
         for rig in (GENERATOR, CONFIRMED)
     ),
 ]
+
+
+class ScopeOnPort(RigolDHO800S):
+    model = "onport"
+    reached_by = (Vxi11(),)
+    vid, no_class_requests = None, None
+    models = tuple(replace(row, pid=None) for row in RigolDHO800S.models)
+    identity_sequence = IdentitySequence()
+
+
+def scope_there(clock):
+    """A scope's generator, on the scope's own port. Beamfind never turns it on."""
+    sim = SimRigolDHO800("DHO914S", serial="0", clock=clock.monotonic)
+    sim.name = "RIGOL TECHNOLOGIES,DHO914S"
+    return sim
+
+
+SCOPE_PORT = SimpleNamespace(
+    cls="ScopeOnPort",
+    link="inst0",
+    limits="[units.out.wiring]\n",
+    sim=scope_there,
+    on=lambda sim: sim.panel_generator(1),
+    live=lambda sim: bool(sim.live),
+    stop="gen_output_off",
+    off_bytes=b"RUNStop OFF",  # a stop's first message, before the output's own OFF
+    is_off=lambda message: message == ":SOURce:OUTPut:STATe OFF",
+)
+STOPPED = [*RIGS, pytest.param(SCOPE_PORT, id="scope-port")]
 
 
 class Bus:
@@ -334,7 +365,7 @@ async def turned_on(call, bus, timer_s=300):
     return tool, seen.structured_content["arguments"]
 
 
-@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("rig", STOPPED)
 @pytest.mark.parametrize("stop", ["own", "bench_safe"])
 @pytest.mark.parametrize(
     "trouble",
@@ -413,6 +444,23 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
             assert bus.live and not await standing(call)
             return
     assert not bus.live  # the service sent one more OFF as it stopped
+
+
+@pytest.mark.parametrize("stop", [SCOPE_PORT.stop, "bench_safe"])
+async def test_a_stop_of_a_scopes_generator_goes_on_too(bench, stop):
+    """Beamfind never turns that on, so no turn-on has made its timer."""
+    bus = Bus(SCOPE_PORT)
+    async with bench(bus) as call:
+        await call("status")
+        bus.rig.on(bus.sim)
+        bus.in_use[WRITE] = 1e9
+        stopped = await call(stop)
+        said = f"{text(stopped)} {stopped.structured_content}"
+        assert bus.live and "goes on trying to turn off GEN1" in said, said
+        bus.in_use.clear()
+        for _ in range(3):
+            await pass_time(call, bus, 10)
+        assert not bus.live and not call.app.drivers["out"].timer.stopping()
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)
@@ -516,7 +564,7 @@ async def uploading(bus, call):
     bus.rig.on(bus.sim)
 
 
-@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("rig", STOPPED)
 @pytest.mark.parametrize(
     "trouble",
     [silent, lost, lost_and_held, away, never_asked, adapter_in_use, uploading],

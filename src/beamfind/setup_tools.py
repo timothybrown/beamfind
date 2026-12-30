@@ -2643,8 +2643,8 @@ def _ask_about_manual(driver: type[Driver]) -> str:
     """``ASK_ABOUT_MANUAL``, with what matters most about one with outputs."""
     if not driver.output_bearing:
         return ASK_ABOUT_MANUAL
-    each = "Every turn-on will ask them, and no grant covers it."
-    return f"{TURN_OFF_UNTESTED} {ASK_ABOUT_MANUAL} {each}"
+    each = " Every turn-on will ask them, and no grant covers it."
+    return f"{TURN_OFF_UNTESTED} {ASK_ABOUT_MANUAL}{each if driver.turns_on else ''}"
 
 
 def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
@@ -2666,7 +2666,8 @@ def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
         )
     if not given or driver.bench_sheet is None:
         return []
-    each = ", and they approve every turn-on" if driver.output_bearing else ""
+    on = driver.output_bearing and driver.turns_on
+    each = ", and they approve every turn-on" if on else ""
     return [BENCH_TEST_OFFER.format(each, driver.unit.name)]
 
 

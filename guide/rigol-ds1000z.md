@@ -70,15 +70,24 @@ This page is for the DS1054Z and DS1104Z, the DS1074Z Plus and DS1104Z Plus, and
 
 ## The S models' own generator
 
-**Beamfind doesn't switch it off, and neither does `bench_safe`.** A DS1074Z-S Plus or DS1104Z-S Plus has a generator with two outputs, up to ±2.5 V each (PG p. 2-140). Beamfind never asks whether they're on, and sends the generator nothing. `bench_safe` names it under `cannot_switch`, and `scope_status` under `outputs`. If other instruments read off, `bench_safe` can say `all_off` while the generator is on. **To stop it, switch its outputs off at the scope.** <!-- untested: ds1000z-generator -->
+A DS1074Z-S Plus or DS1104Z-S Plus has a generator with two outputs, up to ±2.5 V each (PG p. 2-140). Beamfind calls them `GEN1` and `GEN2`, reads whether they're on, and switches them off. <!-- untested: ds1000z-generator --> **Claude can't turn it on or set it,** and no tool here does. You do that at the scope.
+
+| Tool | What it does |
+|---|---|
+| `scope_status` | Says under `outputs` whether each output is on, off or unknown |
+| `scope_gen_output_off` | Switches it off and reads it again, without asking. So does `bench_safe` |
+
+- **A turn-off doesn't wait for the scope.** If the scope records or waits for a trigger, that call ends with "a turn-off was waiting". Only one answer that's already under way is waited for: up to 5 seconds for points and 10 for a picture, if it never comes. <!-- untested: ds1000z-answers-in-time -->
+- **After a lost answer Beamfind takes the outputs as unknown.** It then refuses every call but a turn-off until they read off. Ask for `scope_gen_output_off`, then go on. If you had the generator on, switch it on again at the scope.
+- **Nobody has tried the turn-off on a real scope,** nor whether the scope takes one while it waits for its trigger. So look at the scope too. **To stop it by hand, switch both outputs off at the scope.** If unsure, use its power switch.
 
 An S model has a driver of its own, `rigol_ds1000z_s`. Setup picks it by itself. In all else it works like the others.
 
 ## If it stops answering
 
-Beamfind never clears this scope's connection. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. <!-- untested: ds1000z-no-answer --> If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
+Beamfind never clears this scope's connection, except as a turn-off's last resort on an S model. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. <!-- untested: ds1000z-no-answer --> If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
 
 ## Not supported
 
-- **The generator of an S model,** and the MSO1000Z, whose digital channels this driver doesn't know.
+- **Turning on or setting the generator of an S model,** and the MSO1000Z, whose digital channels this driver doesn't know.
 - **Its network port,** math, digital lines, the scope's own measurements, saved setups, and any trigger but edge in `scope_configure`.

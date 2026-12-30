@@ -423,14 +423,14 @@ A DG1022Z, DG1032Z or DG1062Z. UG is Rigol's *DG1000Z User's Guide*, UGB09109-11
 
 ## Scope
 
-It has no limits, timer or switchable outputs. A Tektronix's PROBE COMP stays on after
+It has no limits, no timer and, but for a generator inside it, no switchable outputs. A Tektronix's PROBE COMP stays on after
 `bench_safe` (user manual 077-0724-00, p. 38), and so does the test signal of a Rigol DS1000Z,
 DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD, 2000X Plus or SDS1000X-E. On
 those it's a best guess whether a recording is new: say so once, and point to
 `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md`, `guide/siglent-sds800x-hd.md` or
 `guide/siglent-sds1000x-e.md`. An SDS1202X-E is added by its network port only.
-**A DS1000Z-S Plus, DHO914S or DHO924S has a generator that Beamfind doesn't switch off,** and
-`bench_safe` doesn't either: tell the user to switch it off at the scope.
+**A DS1000Z-S Plus, DHO914S or DHO924S has a generator.** Beamfind reads it and switches it off,
+and so does `bench_safe`. Nothing here can turn it on or set it: the user does that at the scope.
 
 ## On a serial port: a meter, a load, or a Korad, OWON or E3631A supply
 

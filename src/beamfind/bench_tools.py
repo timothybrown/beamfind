@@ -292,9 +292,12 @@ def _labelled(notes: Iterable[tuple[str, str]]) -> list[str]:
 
 def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
     """A unit's outputs: the channels the bench file sets limits for (a Keithley
-    supply's name exactly its layout's: CH1 and CH2 on a 2220, CH1 to CH3 on a 2230)
-    and any its snapshot names."""
-    names = set(app.config.units[unit].limits)
+    supply's name exactly its layout's: CH1 and CH2 on a 2220, CH1 to CH3 on a 2230),
+    those its driver names, and any its snapshot names."""
+    names = {
+        *app.config.units[unit].limits,
+        *getattr(app.drivers[unit], "switched", ()),
+    }
     channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
     if isinstance(channels, dict):
         names |= {name for name in channels if isinstance(name, str)}
@@ -1610,7 +1613,7 @@ def _envelope_problems(
                 f" {', '.join(sorted(app.config.units)) or 'none'}"
             )
             continue
-        if not app.drivers[unit].output_bearing:
+        if not (app.drivers[unit].output_bearing and app.drivers[unit].turns_on):
             problems.append(f"{unit} has no outputs to arm")
             continue
         if unit in taken_back:

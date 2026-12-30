@@ -12,7 +12,7 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## How to stop
 
-**Say "stop."** The scope drives only its test signal, and Trigger Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. **An S model's generator is the exception:** no call here turns it on or off. Anybody can press RUN/STOP at the panel.
+**Say "stop."** The scope drives only its test signal, and Trigger Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. **An S model's generator is the exception.** The person turns it on, in steps 28 and 29. `bench_safe()` or `scope_gen_output_off()` turns it off, and so do its keys at the scope. Anybody can press RUN/STOP at the panel.
 
 ## Rules for Claude
 
@@ -85,14 +85,15 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 26. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then step 6 again. The top of the wave is now above the screen. **Write down** the highest volts and `clipped`: we don't know where the points of a real scope stop. Then `scale_per_div` 1 again.
 27. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
 
-28. **The generator, only on an S model.** `bench_safe()`. **Expect:** it names the generator under `cannot_switch`. <!-- untested: ds1000z-generator --> It turns off the other instruments on this bench too.
+28. **The generator, only on an S model.** The person takes the probe off CH1 and connects the generator's first output to CH1 with a BNC cable. **At the scope:** a sine of 1 kHz and 1 V peak to peak, both outputs on. `scope_status()`. **Expect:** `outputs` says that `GEN1` and `GEN2` are on. Then `scope_gen_output_off(channels=["GEN1"])`. **Expect:** `GEN1` reads `off` and `GEN2` `on`, and CH1 is flat. **Write down** what the person sees. <!-- untested: ds1000z-generator -->
+29. **A turn-off while the scope waits. At the scope:** the first output on again. `scope_configure(trigger={"source": "CH1", "level": 3, "mode": "normal"})`, which the signal never reaches, then `scope_arm()` and at once `scope_gen_output_off()`. **Expect:** both read `off`, and CH1 is flat. **Write down** how long it took, and whether the scope took it while it waited. Then the probe back on CH1. <!-- untested: ds1000z-generator -->
 
 ## Put it back
 
-29. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
+30. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
 
 ## One more, if you have a minute
 
 **Only after the report.** This may cost the connection, and a report with a lost answer in it can't confirm the driver.
 
-30. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->
+31. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->

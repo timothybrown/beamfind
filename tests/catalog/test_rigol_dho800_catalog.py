@@ -59,6 +59,8 @@ LINE = (ReplyKind.LINE, 256)
 # points, which are 2.5 MB at four bytes each.
 ASKED = {
     ":SYSTem:ERRor?": (268, *LINE),
+    ":SOURce:OUTPut:STATe?": (275, *LINE),
+    ":BODeplot:RUNStop?": (65, *LINE),
     ":DISPlay:DATA? PNG": (112, ReplyKind.BLOCK, 4000000),
     ":WAVeform:SOURce?": (404, *LINE),
     ":WAVeform:MODE?": (405, *LINE),
@@ -93,6 +95,8 @@ SETS = {
     ":CHANnel{n}:PROBe": (76, "0.001 50000", "0.0009 50001"),
     ":CHANnel{n}:VERNier": (79, "ON OFF", "2"),
     ":SYSTem:LOCKed": (271, "OFF", "ON 1"),
+    ":SOURce:OUTPut:STATe": (275, "OFF", "ON 1"),
+    ":BODeplot:RUNStop": (65, "OFF", "ON 1"),
     ":TIMebase:MAIN:OFFSet": (291, "-2.000000E-04", "1S MAX"),
     ":TIMebase:MAIN:SCALe": (292, "5.000000E-09 5.000000E+02", "1S MAX"),
     ":TIMebase:MODE": (293, "MAIN", "XY ROLL"),
@@ -110,6 +114,7 @@ SETS = {
     ":WAVeform:STARt": (411, "1 1000", "0 1001"),
     ":WAVeform:STOP": (412, "1 1000", "0 1001"),
 }
+SWITCHES = (":SOURce:OUTPut:STATe", ":BODeplot:RUNStop")  # what drives the generator
 # Groups of the guide that are refused as a whole, as sets and as questions, and a part of
 # the reason.
 REFUSED_GROUPS = {
@@ -248,6 +253,12 @@ def test_no_direct_command_changes_the_scope(catalog, index):
         for header, end in itertools.product(headers, ("", "?")):
             long = header.rstrip("?")
             for text in (long, re.sub("[a-z]", "", long)):
+                if long in SWITCHES:  # the driver alone asks these, and sends their OFF
+                    for value in (" ON", " 1", " OFF", "", "?"):
+                        tool = "command_query" if value == "?" else "command_set"
+                        with pytest.raises(ToolError):
+                            _prepared(tool, catalog, "scope", text + value, None)
+                    continue
                 with pytest.raises(CommandRefused, match=why) as refused:
                     parse(catalog, text + end)
                 assert refused.value.catalog, text

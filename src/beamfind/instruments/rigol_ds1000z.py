@@ -7,15 +7,17 @@ of May 2019, PGA19110-1110 (DS1000Z PG)."""
 import math
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from types import MappingProxyType
 
 from beamfind.config import UnitConfig
-from beamfind.instruments._rigol_scope import SOURCES, RigolScope
-from beamfind.instruments.base import IdentitySequence
+from beamfind.instruments._rigol_scope import SOURCES, SWITCHED, RigolScope
+from beamfind.instruments.base import IdentitySequence, OutputState
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.uncounted import NOTHING_TO_SEND
+from beamfind.scope.with_generator import GeneratorScope
 from beamfind.transports.open import Usbtmc
+from beamfind.workers import SequenceContext
 
 # P. 2-14.
 PROBES = tuple(float(f"{s}e{p}") for p in range(-2, 3) for s in (1, 2, 5)) + (1000.0,)
@@ -29,11 +31,6 @@ ABSENT_NEXT_STEP = (
 TRIGGER_OUT = (
     "The Trigger Out connector on the rear. Beamfind doesn't switch it. It can pulse if a"
     " pass/fail test was left running at the panel (DS1000Z PG p. 2-114)."
-)
-# untested: ds1000z-generator
-GENERATOR = (
-    "The scope's own generator, with two outputs. Beamfind doesn't read whether they're"
-    " on, and doesn't switch them off: do that at the scope's panel."
 )
 
 
@@ -168,8 +165,8 @@ class RigolDS1000Z(RigolScope):
         return [TRIGGER_OUT]
 
 
-class RigolDS1000ZS(RigolDS1000Z):
-    """The models with a generator, which is only named: none of its commands goes out."""
+class RigolDS1000ZS(GeneratorScope, RigolDS1000Z):
+    """The models with a generator, which has two outputs (DS1000Z PG p. 2-135)."""
 
     model = "rigol_ds1000z_s"
     models = _S_ROWS
@@ -180,8 +177,27 @@ class RigolDS1000ZS(RigolDS1000Z):
         {_plain(row.idn_model): "rigol_ds1000z" for row in _ROWS}
     )
 
-    def outputs_inventory(self) -> list[str]:
-        return [GENERATOR, *super().outputs_inventory()]
+    switched = ("GEN1", "GEN2")
+    generator_is = "The scope's own generator, with two outputs:"
+    # untested: ds1000z-answers-in-time
+    points_within_s, picture_within_s = 5.0, 10.0
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to a DS1000Z but a stop's last resort,"
+        " since nobody has seen what one does there"
+    )
 
-    def fixed_outputs(self) -> Mapping[str, str]:
-        return {"Generator": GENERATOR}
+    # untested: ds1000z-generator
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """P. 2-136."""
+        return (
+            self._word(ctx, "generator.output", SWITCHED, int(channel[3:])) or "unknown"
+        )
+
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        ctx.send("generator.output", {"n": int(channel[3:]), "state": "OFF"})
+
+    def panel_stop(self) -> str:
+        return (
+            "At the scope, switch both outputs of its generator off. If unsure, use the"
+            " scope's power switch."
+        )

@@ -3,7 +3,6 @@ over its simulated scope, through the server. What it shares with the DS1000Z is
 there. ``scope_truth`` judges what a result says by what the simulator knows of it."""
 
 import re
-from functools import partial
 
 import pytest
 from scope.conformance import CHECKS, run_conformance
@@ -12,13 +11,11 @@ from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
 from beamfind.first_contact import known_from
-from beamfind.instruments import rigol_dho800, rigol_ds1000z
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.loader import load_drivers
-from beamfind.instruments.rigol_dho800 import SET_TO_NORMAL, RigolDHO800
+from beamfind.instruments.rigol_dho800 import SET_TO_NORMAL, RigolDHO800, RigolDHO800S
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_dho800 import Answers, SimRigolDHO800
-from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 
 pytestmark = pytest.mark.anyio
 STEP = Signal("step", 2.0, 0.0, at=1e9, noise=2)  # it never comes
@@ -40,12 +37,16 @@ def rigol_bench(tmp_path, unit_config, monkeypatch):
     return start
 
 
+@pytest.mark.parametrize("family", [RigolDHO800, RigolDHO800S])
 @pytest.mark.parametrize("check", list(CHECKS))
-async def test_conformance(check, tmp_path):
-    check_driver(RigolDHO800)
+async def test_conformance(check, tmp_path, family):
+    if family is RigolDHO800S and check == "waveform_read_is_marked_busy":
+        pytest.skip("one with outputs mustn't be: test_with_generator.py")
+    check_driver(family)
     await run_conformance(
-        RigolDHO800,
+        family,
         lambda clock, serial: SimRigolDHO800(
+            family.models[1].idn_model,
             serial=serial,
             clock=clock,
             # Its transport isn't the driver's own, and has no limit.
@@ -104,32 +105,6 @@ async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
                 said = await call(tool, fails=True, **args)
                 assert "CH4" in said and "internal" not in said
                 assert tap.received[mark:] == []
-
-
-@pytest.mark.parametrize(
-    "module,family,make_sim",
-    [
-        (rigol_ds1000z, rigol_ds1000z.RigolDS1000ZS, SimRigolDS1000Z),
-        (rigol_dho800, rigol_dho800.RigolDHO800S, SimRigolDHO800),
-    ],
-)
-async def test_a_scopes_own_generator_is_named_and_left_alone(
-    tmp_path, unit_config, monkeypatch, module, family, make_sim
-):
-    """A stop doesn't reach it, so whoever asks for one has to hear of it."""
-    unit, model = scope_unit(unit_config, family), family.models[0].idn_model
-    sims = partial(make_sim, model)
-    async with scope_bench(
-        tmp_path, unit, family, lambda clock: sims(clock=clock), monkeypatch
-    ) as (call, _, tap, _, _):
-        out = await call("bench_safe")  # before any call of the scope's own
-        assert out["units"]["scope"]["cannot_switch"] == [module.GENERATOR]
-        assert not out["all_off"]
-        assert module.GENERATOR in (await call("scope_status"))["outputs"]
-        await call("scope_configure", run=True, trigger={"mode": "auto"})
-        await call("scope_capture", record="on_screen")
-        theirs = re.compile(r"^:?(SOUR|OUTP|BOD)", re.IGNORECASE)
-        assert not [text for text in tap.received if theirs.match(text)]
 
 
 @pytest.mark.parametrize(

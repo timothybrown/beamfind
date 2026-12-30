@@ -102,7 +102,21 @@
 
 ## dho800-generator
 
-- **What we do:** An S model has a driver of its own, `rigol_dho800_s`. Its status, and each `bench_safe`, name its generator as an output that Beamfind doesn't switch. It's never asked whether it's on. The page says that an open output may have twice the volts shown.
-- **What isn't known:** Whether the scope carries out an OFF for its generator at any time, also while it waits for a trigger, and whether that ends a Bode plot. Whether the volts shown are for an open output or for 50 Ω. `DHO924S` as a name comes from owners' programs, `DHO914S` from the guide alone.
-- **What settles it:** For the name, that setup could add an S model at all. For the volts and the OFF no step yet: they take a program of its own. The generator on CH1 at 1 MΩ shows the volts in a minute.
-- **If it turns out fine:** Read the output, and send the OFF with a stop. That's a task of its own.
+- **What we do:** An S model has a driver of its own, `rigol_dho800_s`. A turn-off sends an OFF for the Bode plot and then one for the generator's output, and off means that both read off. Each result says that nobody has checked it on a real scope, and the page says to look at the scope too.
+- **What isn't known:** Whether the scope carries out an OFF at any time, also while it waits for a trigger. Whether the end of a Bode plot leaves the output as it was before, and whether the output's own OFF would end one. Whether the scope answers the question about the Bode plot while that's closed: if it doesn't, no turn-off reads off, and Beamfind refuses every other call on that scope. And whether a turn-off gets through after an answer that came too late: it opens up to six connections, and never clears one, since an owner's scope lost its next answer after a clear. `DHO924S` as a name comes from owners' programs, `DHO914S` from the guide alone.
+- **What settles it:** For the names, that setup could add an S model at all. For the rest the sheet, steps 23 to 25.
+- **If it turns out fine:** Take `UNCHECKED` out of `scope/with_generator.py`, once the other family is settled too, and the sentence off the page.
+
+## dho800-generator-volts
+
+- **What we do:** The page says that an open output may have twice the volts that the scope shows.
+- **What isn't known:** Whether the volts are for an open output or for 50 Ω. Neither the guide nor the data sheet says so.
+- **What settles it:** The sheet, step 23.
+- **If it turns out fine:** Put on the page what the volts are for.
+
+## dho800-answers-in-time
+
+- **What we do:** On an S model, an answer with points may take 5 s and one with a picture 10 s, in place of 30 s, since a turn-off waits for it. After that the connection counts as lost.
+- **What isn't known:** How long a real scope takes. We expect well under a second for the points, and a few for a picture.
+- **What settles it:** The sheet, the pictures over USB at its end.
+- **If it turns out fine:** Shorten both to a little more than what was seen. If a picture took longer than 10 s, give it that.

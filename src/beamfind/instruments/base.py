@@ -545,6 +545,7 @@ def untested_notice(
     model_name: str | None = None,
     instrument: str = "instrument",
     outputs: bool = True,
+    turns_on: bool = True,
     untried: str = "",
     unsure: str | None = None,
 ) -> str:
@@ -552,7 +553,8 @@ def untested_notice(
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
     unit's model and firmware, the driver's own ``sentence``, where to report, and what
-    holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not.
+    holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not, and
+    whether Beamfind ever ``turns_on`` one.
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``. ``untried`` is how a confirmed
@@ -570,7 +572,7 @@ def untested_notice(
         issues = "github.com/timothybrown/beamfind/issues"
         lines = [f"{UNTESTED} Beamfind's {family} driver {so_far}. {FROM_MANUAL}"]
         if outputs:
-            lines += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
+            lines += [TURN_OFF_UNTESTED, *([ASKS_EACH_TIME] if turns_on else [])]
         if unsure:
             lines.append(f"We aren't sure yet {unsure}.")
         lines += [
@@ -998,6 +1000,7 @@ class Driver:
     fixed_line: ClassVar[bool] = False
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
+    turns_on: ClassVar[bool] = True  # or only reads its outputs and switches them off
     turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
     predicates: ClassVar[frozenset[str]] = frozenset()
@@ -1027,6 +1030,11 @@ class Driver:
     identity_sequence: ClassVar[IdentitySequence | None] = None
     first_listen: ClassVar[FirstListen | None] = None
     no_class_requests: ClassVar[str | None] = None
+    # Whether no message of an ordinary call may take long to go out over USB either, since a
+    # turn-off waits for it. Over a network that's so for each one with outputs.
+    short_sends: ClassVar[bool] = False
+    # Whether a stop's last resort is some more new connections, and no clear.
+    never_cleared: ClassVar[bool] = False
     unlisted_ids: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
@@ -1686,6 +1694,7 @@ class Driver:
             sentence=cls.untested_sentence,
             instrument=cls.instrument_label,
             outputs=cls.output_bearing,
+            turns_on=cls.turns_on,
             untried=untried,
             unsure=cls.unsure,
         )
@@ -2716,6 +2725,9 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         ),
         lambda v: v is None or (isinstance(v, IdentitySequence) and _sequence(v)),
     ),
+    "never_cleared": ("True or False", lambda v: type(v) is bool),
+    "short_sends": ("True or False", lambda v: type(v) is bool),
+    "turns_on": ("True or False", lambda v: type(v) is bool),
     "no_class_requests": (
         "None or non-empty text: why the instrument gets no USBTMC class request",
         lambda v: v is None or _words(v),

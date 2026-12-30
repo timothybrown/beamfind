@@ -5,6 +5,7 @@ says by what the simulator knows of it."""
 import itertools
 import json
 import re
+from functools import partial
 from unittest.mock import Mock
 
 import pytest
@@ -14,7 +15,7 @@ from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
+from beamfind.instruments.rigol_ds1000z import RigolDS1000Z, RigolDS1000ZS
 from beamfind.scope.uncounted import AGE
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
@@ -38,17 +39,20 @@ def rigol_bench(tmp_path, unit_config, monkeypatch):
     return start
 
 
-def make_sim(*, clock, serial):
+def make_sim(model, *, clock, serial):
     """Its status is current: how the tools wait for a late one is tested below."""
     answers = Answers(stale_s=0.0, recovers_by="reopen")
-    return SimRigolDS1000Z(serial=serial, clock=clock, answers=answers)
+    return SimRigolDS1000Z(model, serial=serial, clock=clock, answers=answers)
 
 
+@pytest.mark.parametrize("family", [RigolDS1000Z, RigolDS1000ZS])
 @pytest.mark.parametrize("check", list(CHECKS))
-async def test_conformance(check, tmp_path):
+async def test_conformance(check, tmp_path, family):
+    if family is RigolDS1000ZS and check == "waveform_read_is_marked_busy":
+        pytest.skip("one with outputs mustn't be: test_with_generator.py")
     await run_conformance(
-        RigolDS1000Z,
-        make_sim,
+        family,
+        partial(make_sim, family.models[1].idn_model),
         tmp_path=tmp_path,
         only=check,
         channel_off=lambda sim, ch: sim.panel_set(f"CHAN{ch[2:]}", on=False),
