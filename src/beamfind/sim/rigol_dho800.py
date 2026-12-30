@@ -36,6 +36,7 @@ from beamfind.sim.rigol_dp800 import _header, _Refused
 # Each model, with its analog channels.
 MODELS = {f"DHO{name}": 2 if name in (802, 812) else 4 for name in (802, 804, 812, 814)}
 MODELS |= {"DHO914": 4, "DHO924": 4}
+MODELS |= {"DHO914S": 4, "DHO924S": 4}  # without their generator
 CHANNELS = ("CHAN1", "CHAN2", "CHAN3", "CHAN4")
 DIVISIONS = 10  # across the screen, p. 408
 LEVELS = 7500  # codes a division, p. 410

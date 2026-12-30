@@ -9,8 +9,8 @@ believe, both answers can be played: ``Answers`` has one field for each question
 What it shares with the other scopes that don't count their recordings, and what tests
 can see of a recording, is in ``_scope_records.py``.
 
-``SimRigolDS1000Z`` is a DS1054Z, DS1074Z or DS1104Z, the last two also as a Plus. The
-models with a generator, and the MSOs, answer ``*IDN?`` and nothing else.
+``SimRigolDS1000Z`` is a DS1054Z, DS1074Z or DS1104Z, the last two also as a Plus or an S
+Plus, whose generator it doesn't have. The MSOs answer ``*IDN?`` and nothing else.
 """
 
 import hashlib
@@ -45,8 +45,8 @@ MODELS = {
     "DS1104Z": True,
     "DS1074Z Plus": True,
     "DS1104Z Plus": True,
-    "DS1074Z-S Plus": False,
-    "DS1104Z-S Plus": False,
+    "DS1074Z-S Plus": True,
+    "DS1104Z-S Plus": True,
     "MSO1074Z": False,
     "MSO1104Z": False,
     "MSO1074Z-S": False,

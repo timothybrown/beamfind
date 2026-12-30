@@ -1,6 +1,6 @@
 # Using a Rigol DHO800 or DHO900
 
-This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO924 with their analog channels. They connect over the USB DEVICE port on their back or their own network port. Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
+This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914, DHO924, DHO914S and DHO924S with their analog channels. The last two have [a generator of their own](#the-s-models-own-generator). They connect over the USB DEVICE port on their back or their own network port. Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
 
 **We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *DHO800/DHO900 Programming Guide* (PGA39106-1110, "PG" below), and some of how it reads the answers from what owners have found. We've tried them only on a simulated scope. We still have some questions, above all whether a recording that Beamfind calls new always is, and how well the scope holds up over USB. <!-- untested: dho800-new-recording --> <!-- untested: dho800-usb-reads --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-dho800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
@@ -68,7 +68,13 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO92
 
 **Its network port** should work too, and nobody has tried it with Beamfind. <!-- untested: dho800-network --> Tell Claude the IPv4 address from the scope's network settings. [More](bench-file.md#an-instrument-on-its-own-network-port).
 
-**A DHO914 or DHO924 that `bench_scan` doesn't find over USB** may have another USB ID than the DHO800. Use its network port then, and please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the ID that `lsusb` shows for it. <!-- untested: dho800-dho900-usb-id -->
+**A DHO900 that `bench_scan` doesn't find over USB** may have another USB ID than the DHO800. Use its network port then, and please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the ID that `lsusb` shows for it. <!-- untested: dho800-dho900-usb-id -->
+
+## The S models' own generator
+
+**Beamfind doesn't switch it off, and neither does `bench_safe`.** A DHO914S or DHO924S has a generator, on the AFG OUT connector on its back. It goes up to ±5 V as the scope shows it (PG p. 280). Rigol doesn't say whether that's for an open output or for 50 Ω, so an open one may have twice that. The scope's Bode plot uses it too (PG p. 64). Beamfind never asks whether it's on, and sends the generator nothing. `bench_safe` names it under `cannot_switch`, and `scope_status` under `outputs`. If other instruments read off, `bench_safe` can say `all_off` while the generator is on. **To stop it, end a Bode plot and switch the generator's output off at the scope.** <!-- untested: dho800-generator -->
+
+An S model has a driver of its own, `rigol_dho800_s`. Setup picks it by itself. In all else it works like the others.
 
 ## If it stops answering
 
@@ -78,5 +84,5 @@ Beamfind never clears this scope's connection. After a lost answer the next call
 
 ## Not supported
 
-- **The DHO914S and DHO924S,** which have a generator: Beamfind wouldn't switch that output off. The DHO824 isn't in Rigol's guide.
+- **The generator of an S model.** And the DHO824, which isn't in Rigol's guide.
 - **Digital lines,** math, decoders, saved setups, recording and playback, and any trigger but edge in `scope_configure`.

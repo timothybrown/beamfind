@@ -429,6 +429,8 @@ DHO800 or DHO900 or a Siglent SDS800X HD, 1000X HD, 2000X HD, 2000X Plus or SDS1
 those it's a best guess whether a recording is new: say so once, and point to
 `guide/rigol-ds1000z.md`, `guide/rigol-dho800.md`, `guide/siglent-sds800x-hd.md` or
 `guide/siglent-sds1000x-e.md`. An SDS1202X-E is added by its network port only.
+**A DS1000Z-S Plus, DHO914S or DHO924S has a generator that Beamfind doesn't switch off,** and
+`bench_safe` doesn't either: tell the user to switch it off at the scope.
 
 ## On a serial port: a meter, a load, or a Korad, OWON or E3631A supply
 

@@ -1,8 +1,8 @@
-# Scope sheet for the Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus
+# Scope sheet for the Rigol DS1000Z
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a DS1054Z, DS1104Z, DS1074Z Plus or DS1104Z Plus over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+**For:** a DS1054Z, DS1104Z, DS1074Z Plus, DS1104Z Plus, DS1074Z-S Plus or DS1104Z-S Plus over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, and gives the points of its screen with the right volts and times. Parts 3 and 4 answer what we'd most like to know: how the scope shows that a recording is new, and how good Beamfind's guess is.
 
@@ -12,7 +12,7 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## How to stop
 
-**Say "stop."** The scope drives only its test signal, and Trigger Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. Anybody can press RUN/STOP at the panel.
+**Say "stop."** The scope drives only its test signal, and Trigger Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. **An S model's generator is the exception:** no call here turns it on or off. Anybody can press RUN/STOP at the panel.
 
 ## Rules for Claude
 
@@ -23,7 +23,7 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Before the first call
 
-**At the scope, once:** a probe from CH1 to the scope's own test signal (the small terminals at the front), nothing on the other inputs or on Trigger Out. The keys work (they aren't locked), the time mode is YT and the zoom is off, and CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
+**At the scope, once:** the generator's outputs are off, on an S model. A probe from CH1 to the scope's own test signal (the small terminals at the front), nothing on the other inputs or on Trigger Out. The keys work (they aren't locked), the time mode is YT and the zoom is off, and CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
 
 ## Part 1: read it
 
@@ -85,12 +85,14 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 26. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then step 6 again. The top of the wave is now above the screen. **Write down** the highest volts and `clipped`: we don't know where the points of a real scope stop. Then `scale_per_div` 1 again.
 27. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
 
+28. **The generator, only on an S model.** `bench_safe()`. **Expect:** it names the generator under `cannot_switch`. <!-- untested: ds1000z-generator --> It turns off the other instruments on this bench too.
+
 ## Put it back
 
-28. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
+29. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
 
 ## One more, if you have a minute
 
 **Only after the report.** This may cost the connection, and a report with a lost answer in it can't confirm the driver.
 
-29. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->
+30. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->

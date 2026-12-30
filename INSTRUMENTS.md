@@ -221,7 +221,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes). <!-- untested: tds2000-usb-ids -->
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
 
-### Rigol DS1000Z (`rigol_ds1000z` driver)
+### Rigol DS1000Z (`rigol_ds1000z` and `rigol_ds1000z_s` drivers)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
@@ -229,25 +229,29 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 | `DS1104Z` | 4 | 100 MHz | The same | — |
 | `DS1074Z Plus` | 4 | 70 MHz | The same | — |
 | `DS1104Z Plus` | 4 | 100 MHz | The same | — |
+| `DS1074Z-S Plus` | 4 | 70 MHz | The same | — |
+| `DS1104Z-S Plus` | 4 | 100 MHz | The same | — |
 
 **Not tested yet.** [Its page](guide/rigol-ds1000z.md), and its [bench sheet](bench-sheets/scope-ds1000z.md). It connects over USB.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-ds1000z.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
+- **An S model's own generator** isn't read or switched off, by `bench_safe` either. [How to stop it](guide/rigol-ds1000z.md#the-s-models-own-generator). These two have the `rigol_ds1000z_s` driver. <!-- untested: ds1000z-generator -->
+- **Not supported:** the MSO1000Z and its digital channels, the network port, and the scope's whole memory. <!-- untested: ds1000z-screen-only -->
 
-### Rigol DHO800 and DHO900 (`rigol_dho800` driver)
+### Rigol DHO800 and DHO900 (`rigol_dho800` and `rigol_dho800_s` drivers)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
 | `DHO802`, `DHO804` | 2, 4 | 70 MHz | `1ab1:044d` | — |
 | `DHO812`, `DHO814` | 2, 4 | 100 MHz | The same | — |
-| `DHO914` | 4 | 125 MHz | The same | — |
-| `DHO924` | 4 | 250 MHz | The same | — |
+| `DHO914`, `DHO914S` | 4 | 125 MHz | The same | — |
+| `DHO924`, `DHO924S` | 4 | 250 MHz | The same | — |
 
 **Not tested yet.** [Its page](guide/rigol-dho800.md), and its [bench sheet](bench-sheets/scope-dho800.md). It connects over USB or its own network port.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
+- **An S model's own generator** isn't read or switched off, by `bench_safe` either. [How to stop it](guide/rigol-dho800.md#the-s-models-own-generator). These two have the `rigol_dho800_s` driver. <!-- untested: dho800-generator -->
+- **Not supported:** the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
 ### Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus (`siglent_sds` driver)
 

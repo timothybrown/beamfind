@@ -1,4 +1,5 @@
-"""Rigol's DHO800 and DHO900 oscilloscopes: the DHO802, 804, 812, 814, 914 and 924.
+"""Rigol's DHO800 and DHO900 oscilloscopes: the DHO802, 804, 812, 814, 914 and 924. The
+DHO914S and DHO924S have a generator too, and a driver of their own.
 
 Nobody on the project owns one. Every command is from Rigol's DHO800/DHO900 Programming
 Guide PGA39106-1110 (DHO PG), and what owners have published is marked as theirs.
@@ -9,7 +10,7 @@ one froze an owner's scope until it was switched off."""
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -20,10 +21,9 @@ from beamfind.instruments._rigol_scope import (
     SWEEPS,
     SWITCH,
     RigolScope,
-    RigolScopeRow,
 )
 from beamfind.instruments.base import IdentitySequence, ToolError
-from beamfind.scope.driver import ScopeCapabilities
+from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import TriggerSettings
 from beamfind.scope.uncounted import NOTHING_TO_SEND, ScopeDetails
 from beamfind.transports.open import Usbtmc, Vxi11
@@ -59,17 +59,17 @@ AUX_OUT = (
     "The AUX OUT connector on the rear. Beamfind doesn't switch it. It can pulse at each"
     " trigger, or if a pass/fail test was left running at the panel (DHO800 PG p. 267)."
 )
+# untested: dho800-generator
 GENERATOR = (
-    "it has a signal generator, which is an output that Beamfind wouldn't switch off,"
-    " so this driver doesn't take it"
+    "The scope's own generator, on the AFG OUT connector on the rear, also while it makes a"
+    " Bode plot. Beamfind doesn't read whether it's on, and doesn't switch it off: do that"
+    " at the scope's panel."
 )
 
 
-def _row(
-    model: str, channels: int, megahertz: int, refused: str | None = None
-) -> RigolScopeRow:
+def _row(model: str, channels: int, megahertz: int) -> ScopeModelRow:
     lengths = tuple(_DEPTHS)
-    return RigolScopeRow(
+    return ScopeModelRow(
         idn_maker="RIGOL TECHNOLOGIES",
         idn_model=model,
         # untested: dho800-dho900-usb-id
@@ -85,7 +85,6 @@ def _row(
             5e-9,
             500.0,
         ),  # the DHO800's data sheet. The DHO900's isn't here
-        refused=refused,
     )
 
 
@@ -97,9 +96,24 @@ _ROWS = (
     _row("DHO814", 4, 100),
     _row("DHO914", 4, 125),
     _row("DHO924", 4, 250),
-    _row("DHO914S", 4, 125, GENERATOR),
-    _row("DHO924S", 4, 250, GENERATOR),
 )
+_S_ROWS = (_row("DHO914S", 4, 125), _row("DHO924S", 4, 250))
+
+
+def _simulated(model: str) -> Callable[..., object]:
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> object:
+        from beamfind.sim.rigol_dho800 import SimRigolDHO800
+
+        return SimRigolDHO800(model, serial=unit.instrument_serial, clock=clock)
+
+    return simulator
 
 
 class RigolDHO800(RigolScope):
@@ -173,18 +187,8 @@ class RigolDHO800(RigolScope):
     counts_apart = True
     picture = MappingProxyType({"format": "PNG"})
 
-    @staticmethod
-    def simulator(
-        unit: UnitConfig,
-        state_file: object,
-        kill_after: str | None,
-        stall_after: str | None,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> object:
-        from beamfind.sim.rigol_dho800 import SimRigolDHO800
-
-        return SimRigolDHO800(serial=unit.instrument_serial, clock=clock)
+    simulator = _simulated("DHO804")
+    elsewhere = MappingProxyType({row.idn_model: "rigol_dho800_s" for row in _S_ROWS})
 
     @classmethod
     def unlisted(cls, maker: str, model: str, reply: str) -> str:
@@ -282,3 +286,20 @@ class RigolDHO800(RigolScope):
 
     def outputs_inventory(self) -> list[str]:
         return [PROBE_SIGNAL, AUX_OUT]
+
+
+class RigolDHO800S(RigolDHO800):
+    """The models with a generator, which is only named: none of its commands goes out."""
+
+    model = "rigol_dho800_s"
+    models = _S_ROWS
+    family_label = "Rigol DHO900S"
+    identity_sequence = IdentitySequence()
+    simulator = _simulated("DHO924S")
+    elsewhere = MappingProxyType({row.idn_model: "rigol_dho800" for row in _ROWS})
+
+    def outputs_inventory(self) -> list[str]:
+        return [GENERATOR, *super().outputs_inventory()]
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"Generator": GENERATOR}

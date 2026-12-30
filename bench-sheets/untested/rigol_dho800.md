@@ -88,9 +88,9 @@
 
 ## dho800-dho900-usb-id
 
-- **What we do:** Beamfind looks for a DHO914 and a DHO924 under the DHO800's USB ID. The page says what to do if it doesn't find one.
+- **What we do:** Beamfind looks for a DHO900 under the DHO800's USB ID. The page says what to do if it doesn't find one.
 - **What isn't known:** The DHO900's own ID. Rigol's guide has none. Ours was seen on a DHO804 and a DHO814, and one program for the DHO900 has `044c`, without saying that anybody saw it.
-- **What settles it:** The sheet, step 1, with a DHO914 or a DHO924 on USB.
+- **What settles it:** The sheet, step 1, with a DHO900 on USB.
 - **If it turns out fine:** Take the paragraph off the page. If it's another ID, give those rows their own `pid`, and correct INSTRUMENTS.md.
 
 ## dho800-network
@@ -99,3 +99,10 @@
 - **What isn't known:** Whether Beamfind works over it. Owners' own programs do, over the same protocol.
 - **What settles it:** No step yet: the sheet is for USB.
 - **If it turns out fine:** Take `untried=True` out of `reached_by`, and the sentence off the page.
+
+## dho800-generator
+
+- **What we do:** An S model has a driver of its own, `rigol_dho800_s`. Its status, and each `bench_safe`, name its generator as an output that Beamfind doesn't switch. It's never asked whether it's on. The page says that an open output may have twice the volts shown.
+- **What isn't known:** Whether the scope carries out an OFF for its generator at any time, also while it waits for a trigger, and whether that ends a Bode plot. Whether the volts shown are for an open output or for 50 Ω. `DHO924S` as a name comes from owners' programs, `DHO914S` from the guide alone.
+- **What settles it:** For the name, that setup could add an S model at all. For the volts and the OFF no step yet: they take a program of its own. The generator on CH1 at 1 MΩ shows the volts in a minute.
+- **If it turns out fine:** Read the output, and send the OFF with a stop. That's a task of its own.

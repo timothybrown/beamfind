@@ -34,7 +34,7 @@
 
 - **What we do:** The page and several messages say that the scope may have nothing to send if it waits, if its screen was cleared, or for a channel that was switched on after the stop.
 - **What isn't known:** What it sends then. One owner got no answer while it waited, and another's program counts on the recording from before. For a channel that was off, one got noise.
-- **What settles it:** The sheet, steps 12 and 29.
+- **What settles it:** The sheet, steps 12 and 30.
 - **If it turns out fine:** If something always comes, take the words out of `ABSENT_NEXT_STEP` here and off the page. The class's own words stay for the DHO800, which has them too.
 
 ## ds1000z-screen-only
@@ -50,3 +50,10 @@
 - **What isn't known:** Whether it does that. The guide doesn't say.
 - **What settles it:** No step yet: the sheet sets the length only on a running scope.
 - **If it turns out fine:** If a stopped scope takes it, take the sentence off the page. The refusal's words are for all three scopes and stay.
+
+## ds1000z-generator
+
+- **What we do:** An S model has a driver of its own, `rigol_ds1000z_s`. Its status, and each `bench_safe`, name its generator as an output that Beamfind doesn't switch. It's never asked whether it's on.
+- **What isn't known:** How an S model writes its name in `*IDN?`. We take the guide's, with spaces or hyphens. And whether the scope carries out an OFF for its generator at any time, also while it waits for a trigger.
+- **What settles it:** For the name, that setup could add an S model at all. For the OFF no step yet: it takes a program of its own.
+- **If it turns out fine:** Read the outputs, and send the OFF with a stop. That's a task of its own.

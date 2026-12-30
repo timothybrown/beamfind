@@ -1,4 +1,5 @@
-"""Rigol's DS1000Z oscilloscopes: the DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus.
+"""Rigol's DS1000Z oscilloscopes: the DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus. The
+DS1074Z-S Plus and DS1104Z-S Plus have a generator too, and a driver of their own.
 
 Nobody on the project owns one. Every command is from Rigol's DS1000Z Programming Guide
 of May 2019, PGA19110-1110 (DS1000Z PG)."""
@@ -6,11 +7,11 @@ of May 2019, PGA19110-1110 (DS1000Z PG)."""
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 from beamfind.config import UnitConfig
-from beamfind.instruments._rigol_scope import SOURCES, RigolScope, RigolScopeRow
+from beamfind.instruments._rigol_scope import SOURCES, RigolScope
 from beamfind.instruments.base import IdentitySequence
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.uncounted import NOTHING_TO_SEND
@@ -29,14 +30,15 @@ TRIGGER_OUT = (
     "The Trigger Out connector on the rear. Beamfind doesn't switch it. It can pulse if a"
     " pass/fail test was left running at the panel (DS1000Z PG p. 2-114)."
 )
+# untested: ds1000z-generator
 GENERATOR = (
-    "it has a signal generator, which is an output that Beamfind wouldn't switch off,"
-    " so this driver doesn't take it"
+    "The scope's own generator, with two outputs. Beamfind doesn't read whether they're"
+    " on, and doesn't switch them off: do that at the scope's panel."
 )
 
 
-def _row(model: str, megahertz: int, refused: str | None = None) -> RigolScopeRow:
-    return RigolScopeRow(
+def _row(model: str, megahertz: int) -> ScopeModelRow:
+    return ScopeModelRow(
         idn_maker="RIGOL TECHNOLOGIES",
         idn_model=model,
         pid="04ce",  # p. 1-4
@@ -49,7 +51,6 @@ def _row(model: str, megahertz: int, refused: str | None = None) -> RigolScopeRo
         # With one channel on, p. 2-5. Two take half of each, and more a quarter.
         record_lengths=(12_000, 120_000, 1_200_000, 12_000_000, 24_000_000),
         seconds_per_div=(5e-9, 50.0),  # p. 2-162
-        refused=refused,
     )
 
 
@@ -59,14 +60,29 @@ _ROWS = (
     _row("DS1104Z", 100),
     _row("DS1074Z Plus", 70),
     _row("DS1104Z Plus", 100),
-    _row("DS1074Z-S Plus", 70, GENERATOR),
-    _row("DS1104Z-S Plus", 100, GENERATOR),
 )
+_S_ROWS = (_row("DS1074Z-S Plus", 70), _row("DS1104Z-S Plus", 100))
 
 
 def _plain(model: str) -> str:
     """The guide doesn't say how *IDN? writes "Plus"."""
     return re.sub("[ -]+", " ", model).upper()
+
+
+def _simulated(model: str) -> Callable[..., object]:
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> object:
+        from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
+
+        return SimRigolDS1000Z(model, serial=unit.instrument_serial, clock=clock)
+
+    return simulator
 
 
 class RigolDS1000Z(RigolScope):
@@ -120,20 +136,14 @@ class RigolDS1000Z(RigolScope):
         record_divisions=12,
     )
 
-    @staticmethod
-    def simulator(
-        unit: UnitConfig,
-        state_file: object,
-        kill_after: str | None,
-        stall_after: str | None,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> object:
-        from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
-
-        return SimRigolDS1000Z("DS1054Z", serial=unit.instrument_serial, clock=clock)
+    simulator = _simulated("DS1054Z")
 
     # Who it is
+
+    elsewhere = MappingProxyType(
+        {_plain(row.idn_model): "rigol_ds1000z_s" for row in _S_ROWS}
+    )
+    name_of = staticmethod(_plain)
 
     @classmethod
     def row_for(cls, maker: str, model: str) -> ScopeModelRow | None:
@@ -156,3 +166,22 @@ class RigolDS1000Z(RigolScope):
 
     def outputs_inventory(self) -> list[str]:
         return [TRIGGER_OUT]
+
+
+class RigolDS1000ZS(RigolDS1000Z):
+    """The models with a generator, which is only named: none of its commands goes out."""
+
+    model = "rigol_ds1000z_s"
+    models = _S_ROWS
+    family_label = "Rigol DS1000Z-S Plus"
+    identity_sequence = IdentitySequence()
+    simulator = _simulated("DS1104Z-S Plus")
+    elsewhere = MappingProxyType(
+        {_plain(row.idn_model): "rigol_ds1000z" for row in _ROWS}
+    )
+
+    def outputs_inventory(self) -> list[str]:
+        return [GENERATOR, *super().outputs_inventory()]
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"Generator": GENERATOR}

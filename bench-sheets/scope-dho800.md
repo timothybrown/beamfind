@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a DHO802, DHO804, DHO812, DHO814, DHO914 or DHO924, over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+**For:** a DHO802, DHO804, DHO812, DHO814, DHO914, DHO924, DHO914S or DHO924S, over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, and gives the points of its screen with the right volts and times. Part 3 answers what we'd most like to know: how good Beamfind's guess is that a recording is new.
 
@@ -12,7 +12,7 @@ It takes about 50 minutes, and parts 1 and 2 alone about 15. No step has an appr
 
 ## How to stop
 
-**Say "stop."** The scope drives only its test signal, and AUX OUT on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. Anybody can press RUN/STOP at the panel.
+**Say "stop."** The scope drives only its test signal, and AUX OUT on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. **An S model's generator is the exception:** no call here turns it on or off. Anybody can press RUN/STOP at the panel.
 
 ## Rules for Claude
 
@@ -20,7 +20,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 ## Before the first call
 
-**At the scope, once:** a probe from CH1 to the scope's own test signal, nothing on the other inputs or on AUX OUT. XY, zoom, recording and playback are off. CH1 isn't inverted, is in volts, and its trace is where its offset puts it. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio. **Also at hand:** a 1.5 V battery.
+**At the scope, once:** on an S model, the generator's output and the Bode plot are off. A probe from CH1 to the scope's own test signal, nothing on the other inputs or on AUX OUT. XY, zoom, recording and playback are off. CH1 isn't inverted, is in volts, and its trace is where its offset puts it. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio. **Also at hand:** a 1.5 V battery.
 
 ## Part 1: read it
 
@@ -73,9 +73,11 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 21. **A slow screen while it runs.** `scope_configure(timebase={"seconds_per_div": 0.1}, trigger={"mode": "auto"}, run=true)`, and right after it `scope_capture(record="on_screen")`. **Write down** what comes. If it's refused, `scope_configure(run=false)`, and the same capture again. **Expect:** it works then. Then `seconds_per_div` 0.001 again.
 22. **SINGLE in auto.** `scope_configure(trigger={"level": 3.8, "mode": "auto"}, run=true)`, which the signal never reaches. **At the scope:** the person presses the key for a single recording and waits 10 seconds. **Write down** whether the scope still waits for its trigger then, or stopped by itself. <!-- untested: dho800-normal-mode --> Then `scope_configure(trigger={"level": 1, "mode": "auto"}, run=true)`.
 
+23. **The generator, only on an S model.** `bench_safe()`. **Expect:** it names the generator under `cannot_switch`. <!-- untested: dho800-generator --> It turns off the other instruments on this bench too.
+
 ## Put it back
 
-23. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start. If you go on with the two below, all this waits until after them. Then fill in the form in [result.md](result.md), and call `bench_report`.
+24. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start. If you go on with the two below, all this waits until after them. Then fill in the form in [result.md](result.md), and call `bench_report`.
 
 ## Two more, if you have a few minutes
 

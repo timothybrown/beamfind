@@ -10,12 +10,12 @@ import math
 import re
 from abc import ABCMeta
 from collections.abc import Mapping
-from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.instruments.base import ToolError
-from beamfind.scope.driver import PanelLock, ScopeModelRow, StopAfter, TimedScreenImage
+from beamfind.scope.driver import PanelLock, StopAfter, TimedScreenImage
 from beamfind.scope.types import (
     AUTO,
     AcquisitionChange,
@@ -79,17 +79,6 @@ def _fields(preamble: str) -> tuple[list[str], list[float]]:
     return fields, [float(f) if NUMBER.fullmatch(f) else math.nan for f in fields]
 
 
-@dataclass(frozen=True, kw_only=True)
-class RigolScopeRow(ScopeModelRow):
-    """``refused`` is why Beamfind only recognises the model."""
-
-    refused: str | None = None
-
-    @property
-    def supported(self) -> bool:
-        return self.refused is None
-
-
 class RigolScope(UncountedScope, metaclass=ABCMeta):
     """The base of a family. Its attributes, beside those of ``UncountedScope``:
 
@@ -103,16 +92,27 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
     - ``point_format``: the word for their format, and its number in the preamble.
       ``counts_apart`` says whether their count is a setting of its own.
     - ``picture``: the arguments that ask for a PNG.
+    - ``elsewhere``: the models of the family that another driver has, and its name.
 
     They have no annotations here, which ``check_kept`` would take for a change of the
     scope class's own."""
 
     line_source = None
     counts_apart = False
+    elsewhere = MappingProxyType({})
 
-    def row_problem(self, row: ScopeModelRow) -> str | None:
-        assert isinstance(row, RigolScopeRow)
-        return row.refused and f"model {row.idn_model}: {row.refused}"
+    @classmethod
+    def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        said = super().unlisted(maker, model, reply)
+        other = cls.elsewhere.get(cls.name_of(model))
+        if other is None or not maker.upper().startswith("RIGOL"):
+            return said
+        return f"{said}: its driver is {other}. Use that in the bench file"
+
+    @staticmethod
+    def name_of(model: str) -> str:
+        """How ``elsewhere`` writes a model that ``*IDN?`` gives."""
+        return model
 
     # Replies. One in none of the known forms is None: not read.
 

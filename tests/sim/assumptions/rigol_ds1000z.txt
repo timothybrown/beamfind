@@ -13,9 +13,9 @@ version, with commas between (DS1000Z PG p. 2-80). Guess: the model reads as in 
 guide's table, "DS1104Z Plus" for a Plus (p. II), and the version like the one that the
 guide was written for, 00.04.03.SP2 (p. I). Not yet settled on the bench.
 
-Other models: one with a generator (-S) or an MSO answers *IDN? and nothing else. That's
-the simulator's limit, so that a driver can be seen to refuse them. The guide covers
-them too (DS1000Z PG pp. II, 2-1). Not yet settled on the bench.
+Other models: an MSO answers *IDN? and nothing else. That's the simulator's limit, so that
+a driver can be seen to refuse it. One with a generator (-S) is as any other, without its
+generator. The guide covers them all (DS1000Z PG pp. II, 2-1). Not yet settled on the bench.
 
 Spelling: any case will do, and a shortened word needs all its capitals (DS1000Z PG p.
 1-6). A space comes before the first parameter and commas between them (p. 1-5). A

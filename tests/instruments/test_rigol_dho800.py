@@ -3,6 +3,7 @@ over its simulated scope, through the server. What it shares with the DS1000Z is
 there. ``scope_truth`` judges what a result says by what the simulator knows of it."""
 
 import re
+from functools import partial
 
 import pytest
 from scope.conformance import CHECKS, run_conformance
@@ -10,10 +11,14 @@ from scope_bench import scope_bench, scope_unit
 from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
+from beamfind.first_contact import known_from
+from beamfind.instruments import rigol_dho800, rigol_ds1000z
 from beamfind.instruments.base import ToolError, check_driver
+from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.rigol_dho800 import SET_TO_NORMAL, RigolDHO800
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.rigol_dho800 import Answers, SimRigolDHO800
+from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 
 pytestmark = pytest.mark.anyio
 STEP = Signal("step", 2.0, 0.0, at=1e9, noise=2)  # it never comes
@@ -59,7 +64,7 @@ async def test_conformance(check, tmp_path):
     [
         ("DHO802", None),
         ("DHO924", None),
-        ("DHO914S", "signal generator"),
+        ("DHO914S", "its driver is rigol_dho800_s"),
         ("DHO824", "doesn't name it"),
         ("NK DHO924S", "isn't Rigol's own"),
     ],
@@ -99,6 +104,48 @@ async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
                 said = await call(tool, fails=True, **args)
                 assert "CH4" in said and "internal" not in said
                 assert tap.received[mark:] == []
+
+
+@pytest.mark.parametrize(
+    "module,family,make_sim",
+    [
+        (rigol_ds1000z, rigol_ds1000z.RigolDS1000ZS, SimRigolDS1000Z),
+        (rigol_dho800, rigol_dho800.RigolDHO800S, SimRigolDHO800),
+    ],
+)
+async def test_a_scopes_own_generator_is_named_and_left_alone(
+    tmp_path, unit_config, monkeypatch, module, family, make_sim
+):
+    """A stop doesn't reach it, so whoever asks for one has to hear of it."""
+    unit, model = scope_unit(unit_config, family), family.models[0].idn_model
+    sims = partial(make_sim, model)
+    async with scope_bench(
+        tmp_path, unit, family, lambda clock: sims(clock=clock), monkeypatch
+    ) as (call, _, tap, _, _):
+        out = await call("bench_safe")  # before any call of the scope's own
+        assert out["units"]["scope"]["cannot_switch"] == [module.GENERATOR]
+        assert not out["all_off"]
+        assert module.GENERATOR in (await call("scope_status"))["outputs"]
+        await call("scope_configure", run=True, trigger={"mode": "auto"})
+        await call("scope_capture", record="on_screen")
+        theirs = re.compile(r"^:?(SOUR|OUTP|BOD)", re.IGNORECASE)
+        assert not [text for text in tap.received if theirs.match(text)]
+
+
+@pytest.mark.parametrize(
+    "usb,name,driver",
+    [
+        ("1ab1:04ce", "DS1104Z Plus", "rigol_ds1000z"),
+        ("1ab1:04ce", "DS1104Z-S Plus", "rigol_ds1000z_s"),
+        ("1ab1:044d", "DHO924", "rigol_dho800"),
+        ("1ab1:044d", "DHO924S", "rigol_dho800_s"),
+    ],
+)
+def test_setup_tells_a_scope_with_a_generator_from_one_without(usb, name, driver):
+    """They have one USB ID, so setup asks through both drivers at once."""
+    claim = [cls for cls in load_drivers(None).values() if usb in cls.usb_ids()]
+    found = known_from(claim, f"RIGOL TECHNOLOGIES,{name},1234567,00.01.05")
+    assert found is not None and found.driver.model == driver
 
 
 def judged(app, sim, out, began):
