@@ -7182,7 +7182,7 @@ def test_a_cancelled_configure_reaches_its_setting_under_a_low_limit(monkeypatch
         call, _ = find(
             draws,
             lambda d: d[0][1]["channels"].get("CH1", {}).get("volts") == 0.5,
-            settings=quick,
+            settings=settings(quick, max_examples=20_000),  # about 1 in 600 is one
         )
         mark = len(bench.sim.received)
         bench.cancelled_call((call, "VOLTAGE "))
@@ -7245,7 +7245,9 @@ def test_draws_inside_the_limits_keep_under_an_active_cap(monkeypatch):
                 settings=quick,
             )
         most = find(
-            _within(bench, "CH2"), lambda s: s.get("volts", 0.0) >= 5.0, settings=quick
+            _within(bench, "CH2"),
+            lambda s: s.get("volts", 0.0) >= 5.0,
+            settings=settings(quick, max_examples=5_000),
         )
         bench.panel_select("CH2")
         bench._end_step()
@@ -7330,7 +7332,11 @@ def test_a_cancelled_armed_set_live_inside_the_grant_reaches_its_timer(monkeypat
         draws = _in_the_grant(bench, "amps")
         with pytest.raises(NoSuchExample):
             find(draws, lambda a: max(a, quantized(a)) > 0.1236, settings=quick)
-        most = find(draws, lambda a: a >= 0.123, settings=quick)
+        most = find(
+            draws,
+            lambda a: a >= 0.123,
+            settings=settings(quick, max_examples=5_000),
+        )
         assert most == 0.123
         bench.armed_on_from_preview(600, None, None)
         bench._end_step()
@@ -7696,7 +7702,9 @@ def test_a_cancelled_configure_meets_its_hold(monkeypatch, hold):
     try:
         _live_ch1_held_in_remote(bench)
         drawn = find(
-            _cancelled_configure(bench), lambda d: d[1] == hold, settings=quick
+            _cancelled_configure(bench),
+            lambda d: d[1] == hold,
+            settings=settings(quick, max_examples=3_000),
         )
         mark = len(bench.sim.received)
         bench.cancelled_call(drawn)
