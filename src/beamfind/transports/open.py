@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from beamfind.config import (
@@ -33,9 +34,16 @@ from beamfind.config import (
 from beamfind.transports import ar488, discovery
 from beamfind.transports.ar488 import Ar488Transport
 from beamfind.transports.base import Transport, TransportError, checked_open
-from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
+from beamfind.transports.discovery import (
+    USBGPIB_IDS,
+    DeviceNode,
+    check_usbgpib,
+    open_usbtmc,
+    usbtmc_transport,
+)
 from beamfind.transports.serial import LineSettings, SerialTransport, open_serial_port
-from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.transports.usbgpib import UsbGpibTransport
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
 
 if TYPE_CHECKING:
@@ -269,11 +277,73 @@ class Ar488:
         return Ar488Transport(open_port, address, serial=unit.gateway_serial, **how)
 
 
+@dataclass(frozen=True)
+class UsbGpib:
+    """A UsbGpib, a GPIB adapter that's a USBTMC device, by its USB serial number, with one
+    instrument behind it. For one that says who it is and has no outputs."""
+
+    untried: bool = False
+    kind: ClassVar[Literal["usbgpib"]] = "usbgpib"
+
+    def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
+        assert unit.link is not None
+        vid, pid = USBGPIB_IDS
+        node = discovery.find_usbtmc(vid, (pid,), unit.usb_serial)
+        if node is None:
+            hint = ". It's only there while its instrument is on"
+            there = discovery.list_usbtmc(Path("/sys"))
+            if any((each.vid, each.pid) == USBGPIB_IDS for each in there):
+                hint += (
+                    ". Another UsbGpib is. If it's the same one, its instrument has another"
+                    " address now, or its AutoID is on"
+                )
+            gone = TransportError(
+                f"no UsbGpib with serial {unit.usb_serial!r} is plugged in{hint}"
+            )
+            gone.nobody = True
+            raise gone
+        return self.at(node, unit.link, None)
+
+    def at(
+        self,
+        node: DeviceNode,
+        link: str,
+        check: Callable[[], None] | None,
+        sysfs_root: Path = Path("/sys"),
+    ) -> Transport:
+        """The transport to the instrument at ``link`` behind the adapter at ``node``,
+        unopened (``Driver.transport_to``)."""
+
+        def still_it() -> None:
+            check_usbgpib(node, sysfs_root)
+            if check is not None:
+                check()
+
+        found = usbtmc_transport(node, StbMode.NONE, still_it)
+        return UsbGpibTransport(
+            found._open_port,
+            gpib_address(link),
+            usb_path=found.usb_path,
+            node=found.node,
+            device=node,
+        )
+
+    def over(
+        self,
+        cls: type[Driver],
+        unit: UnitConfig,
+        open_port: Callable[[], Any],
+        **how: Any,
+    ) -> Transport:
+        assert unit.link is not None
+        return UsbGpibTransport(open_port, gpib_address(unit.link), **how)
+
+
 def gpib_address(link: str) -> int:
     return int(link.partition(",")[2])
 
 
-Link = Usbtmc | Serial | Vxi11 | Ar488
+Link = Usbtmc | Serial | Vxi11 | Ar488 | UsbGpib
 
 
 def link_by(cls: type[Driver], kind: Kind) -> Link | None:
@@ -312,7 +382,8 @@ def kind_for(cls: type[Driver], given: Iterable[str]) -> Kind:
 def kind_of(unit: UnitConfig, cls: type[Driver]) -> Kind:
     """``kind_for`` the entry ``unit``."""
     own = {"usb_port", *SERIAL_FIELDS, *NETWORK_FIELDS}
-    return kind_for(cls, [name for name in own if getattr(unit, name) is not None])
+    given = [name for name in own if getattr(unit, name) is not None]
+    return kind_for(cls, given + ["usb_serial"] * bool(unit.usb_serial.strip()))
 
 
 def link_of(cls: type[Driver], unit: UnitConfig) -> Link:

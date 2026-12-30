@@ -30,13 +30,21 @@ or ``usb_authorize_device``). A replug or power cycle gives a new devnum.
 
 import errno
 import os
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from beamfind.transports.base import DeviceGone, NoAccess, checked_open
+from beamfind.config import USBGPIB_SERIAL
+from beamfind.transports.base import (
+    DeviceGone,
+    NoAccess,
+    TransportError,
+    checked_open,
+)
+from beamfind.transports.usbgpib import AUTOID_ON
 from beamfind.transports.usbtmc import (
     FdKernelPort,
     KernelPort,
@@ -242,6 +250,42 @@ def interface_caps(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> dict:
             if endpoint.is_dir()
         ),
     }
+
+
+# A UsbGpib's USB IDs are those of a demonstration that others start from too, so its names
+# and its own form of a serial number are looked at as well.
+USBGPIB_IDS = ("03eb", "2065")
+
+
+def check_usbgpib(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> None:
+    """Raise unless ``node`` is still the device found there, and a UsbGpib whose firmware
+    takes commands of its own and whose AutoID is off, as far as USB shows it. Sends nothing."""
+    entry = sysfs_root / "class" / "usbmisc" / node.path.name / "device"
+    interface = entry.resolve()
+    device = interface.parent
+    now = (
+        device.name,
+        _read_attribute(device / "idVendor"),
+        _read_attribute(device / "idProduct"),
+        _read_attribute(device / "serial") or "",
+    )
+    if now != (node.usb_path, node.vid, node.pid, node.usb_serial):
+        raise DeviceGone(f"{node.path} is no longer the device at {node.usb_path}")
+    names = [_read_attribute(device / name) for name in ("manufacturer", "product")]
+    if names != ["XyphroLabs", "GpibUsb"]:
+        raise TransportError(f"{node.path} isn't a UsbGpib: it calls itself {names}")
+    if re.fullmatch(r"GPIB_\d\d_[0-9A-F]{12}", node.usb_serial):
+        raise TransportError(
+            f"this UsbGpib gives a short USB serial number, {node.usb_serial}, which another"
+            " one can have too. Send it !string normal, as its manual says, and unplug it once"
+        )
+    if not USBGPIB_SERIAL.fullmatch(node.usb_serial):
+        raise TransportError(f"{AUTOID_ON}. It's {node.usb_serial!r} now")
+    # A capability that came with firmware V2.0, as its commands had before.
+    if not int(_read_attribute(interface / "device_capabilities") or 0) & 1:
+        raise TransportError(
+            "this UsbGpib's firmware is older than V2.0. Load a newer one, as its manual says"
+        )
 
 
 def open_usbtmc(

@@ -13,6 +13,7 @@ from beamfind import daemon
 from beamfind.config import ConfigError, load_bench
 from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.hp3488a import sim_adapter
+from beamfind.sim.usbgpib import SimUsbGpib
 from tests import test_adapter_asks as asks
 from tests.conftest import INTERNAL, FakeClock, sim_assumptions
 from tests.test_benchfile import write_bench
@@ -36,6 +37,13 @@ driver = "hp3488a"
 usb_vid = "1a86"
 usb_pid = "7523"
 usb_port = "1-2"
+link = "{LINK}"
+wiring_date = 2026-12-30
+"""
+USBGPIB = f"""
+[units.switch]
+driver = "hp3488a"
+usb_serial = "GPIB_03_0123456789ABCDEF0123"
 link = "{LINK}"
 wiring_date = 2026-12-30
 """
@@ -68,17 +76,20 @@ ASKED = ("VIEW", "ERROR", "CTYPE", "CPAIR", "REV", "ID?", "DISP", "DON")
 
 
 @asynccontextmanager
-async def bench(tmp_path, parts=PARTS, off=False, board=False):
+async def bench(tmp_path, parts=PARTS, off=False, board=""):
     """The service with the relay switch alone in its bench file, and a client. ``board``
-    puts it behind an AR488."""
+    puts it behind an AR488 or a UsbGpib."""
     clock = FakeClock()
     server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
     unit = server.devices[LINK]
     unit.off = off
-    if board:
+    if board == "AR488":
         server = SimAr488({3: unit})
+    elif board:
+        server = SimUsbGpib({3: unit}, clock=clock.monotonic)
+    entry = {"": ENTRY, "AR488": BOARD, "UsbGpib": USBGPIB}[board]
     app = daemon.build_app(
-        write_bench(tmp_path, (BOARD if board else ENTRY) + parts),
+        write_bench(tmp_path, entry + parts),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
         sims={"switch": server},
@@ -244,7 +255,7 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
         assert "CRESET 4" not in b.unit.received
 
 
-@pytest.mark.parametrize("board", [False, True])
+@pytest.mark.parametrize("board", ["", "AR488", "UsbGpib"])
 async def test_status_reads_every_position_again(tmp_path, board):
     async with bench(tmp_path, off=True, board=board) as b:
         assert (await b.call("status")).is_error
@@ -290,12 +301,16 @@ async def test_status_reads_every_position_again(tmp_path, board):
             return
         b.unit.says.clear()
         b.unit.received.clear()
-        b.server.unplugs = b"CLOSE 205"  # it closed, and the answer to that is lost
+        # It closed, and the answer to that is lost.
+        setattr(b.server, "unplugs" if board == "AR488" else "cuts", b"CLOSE 205")
         assert (await b.call("select", part="reset", position="closed")).is_error
         assert (await b.call("status")).is_error
-        b.server.gone = False
+        setattr(b.server, "gone" if board == "AR488" else "unplugged", False)
         at, _ = await positions()
         assert at["reset"] == "closed" and b.unit.received.count("CLOSE 205") == 1
+        asked = b.unit.received.count("ID?")
+        await positions()  # each call asks it who it is
+        assert b.unit.received.count("ID?") == asked + 1
 
 
 @pytest.mark.parametrize(
@@ -366,7 +381,7 @@ async def test_another_instrument_at_the_address_gets_the_question_alone(
         assert {*b.unit.received} == {"ID?"}
 
 
-@pytest.mark.parametrize("board", [False, True])
+@pytest.mark.parametrize("board", ["", "AR488"])
 async def test_a_message_can_carry_no_command(tmp_path, board):
     async with bench(tmp_path, board=board) as b:
         await b.call("message", text="H" * 120)
@@ -471,5 +486,5 @@ async def test_setup_adds_the_unit_and_then_names_its_parts(tmp_path, monkeypatc
 
 
 def test_the_assumptions_are_for_everybody():
-    for simulator in ("hp3488a", "ar488"):  # and of the adapter it can be behind
+    for simulator in ("hp3488a", "ar488", "usbgpib"):  # and of what it can be behind
         assert not [e for e in sim_assumptions(simulator) if INTERNAL.search(e)]

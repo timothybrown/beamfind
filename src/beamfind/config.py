@@ -61,7 +61,7 @@ class EntryKind:
     say it, ``may`` those that a driver of this kind can also take, and ``fixed`` those
     that are changed only by removing the instrument and adding it again."""
 
-    connects_by: Literal["USB", "serial cable", "network", "AR488"]
+    connects_by: Literal["USB", "serial cable", "network", "AR488", "UsbGpib"]
     how: str
     needs: tuple[str, ...]
     may: tuple[str, ...]
@@ -110,14 +110,24 @@ ENTRY_KINDS = {
         may=("usb_serial", "usb_port", "gateway_serial"),
         fixed=("usb_serial", "usb_vid", "usb_pid", "link", "gateway_serial"),
     ),
+    "usbgpib": EntryKind(
+        "UsbGpib",
+        "through a UsbGpib on USB",
+        needs=("usb_serial", "link"),
+        may=(),
+        fixed=("usb_serial", "link"),
+    ),
 }
 
-Kind = Literal["usbtmc", "serial", "network", "adapter", "ar488"]
+Kind = Literal["usbtmc", "serial", "network", "adapter", "ar488", "usbgpib"]
+# Those that lead to an instrument on a GPIB bus.
+BEHIND_ADAPTER = frozenset({"adapter", "ar488", "usbgpib"})
 # What a prompt says can fail between Beamfind and an instrument. Any other link is USB.
 CAN_FAIL = {
     "network": ("the network",),
     "adapter": ("the network", "the GPIB adapter"),
     "ar488": ("USB", "the GPIB adapter"),
+    "usbgpib": ("USB", "the GPIB adapter"),
 }
 
 
@@ -126,6 +136,8 @@ def entry_kind(given: Iterable[str]) -> Kind:
     names = set(given)
     if "link" in names and names & {"usb_vid", "usb_pid", "usb_port"}:
         return "ar488"
+    if {"link", "usb_serial"} <= names and not names & {"address", "gateway_serial"}:
+        return "usbgpib"
     if names & {"link", "gateway_serial"}:
         return "adapter"
     if "address" in names:
@@ -194,6 +206,9 @@ GpibLink = Annotated[StrictStr, AfterValidator(_gpib_link)]
 # What an AR488 can call: it has one bus, and address 0 itself.
 AR488_LINK = re.compile(r"gpib0,([1-9]|[12]\d|30)")
 AR488_LINK_IS = "behind an AR488, link is gpib0 and an address from 1 to 30"
+# A UsbGpib's USB serial number with its AutoID off: the instrument's address and all of the
+# chip's own number. Shortened, two chips of one lot could have the same.
+USBGPIB_SERIAL = re.compile(r"GPIB_(0[1-9]|[12]\d|30)_[0-9A-F]{20}")
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]
@@ -354,8 +369,9 @@ class UnitConfig(_Model):
     def known_as(self) -> str:
         """What a record on disk knows the instrument by: its serial number, or for one
         behind an adapter, which has none here, the adapter's and its address. An AR488 goes
-        by its board's USB IDs, and its USB serial number or port."""
-        adapter = self.gateway_serial
+        by its board's USB IDs, and its USB serial number or port, a UsbGpib by its own
+        USB serial number."""
+        adapter = self.gateway_serial or self.usb_serial.strip()
         if self.usb_vid is not None:
             cable = self.usb_serial.strip() or self.usb_port
             adapter = f"{self.usb_vid}:{self.usb_pid} {cable}"
@@ -421,13 +437,14 @@ class BenchConfig(_Model):
                 raise ValueError(f"two instruments have address {at}")
         boards: dict[tuple, UnitConfig] = {}
         for unit in self.units.values():
-            if unit.usb_vid is None:
+            if unit.usb_vid is None and (unit.address or not unit.link):
                 continue
             cable = unit.usb_vid, unit.usb_pid, unit.usb_serial.strip(), unit.usb_port
             other = boards.setdefault(cable, unit)
             if other is not unit and (other.link or unit.link):
                 raise ValueError(
-                    f"{other.name} and {unit.name} are on one AR488, which can have one"
+                    f"{other.name} and {unit.name} are on one"
+                    f" {'UsbGpib' if unit.usb_vid is None else 'AR488'}, which can have one"
                     " instrument for now"
                 )
         return self

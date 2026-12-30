@@ -62,6 +62,8 @@ SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
 WRITE = _ioc(_IOC_READ | _IOC_WRITE, 13, 12 + struct.calcsize("P"))
 READ = _ioc(_IOC_READ | _IOC_WRITE, 14, 12 + struct.calcsize("P"))
 MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
+PULSE = _ioc(_IOC_NONE, 1, 0)  # INDICATOR_PULSE
+ABORT_IN = _ioc(_IOC_NONE, 4, 0)  # INITIATE_ABORT_BULK_IN, and what follows it
 CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
 CLEAR_OUT_HALT = _ioc(_IOC_NONE, 6, 0)
 CLEAR_IN_HALT = _ioc(_IOC_NONE, 7, 0)
@@ -122,6 +124,14 @@ class KernelPort(Protocol):
 
     def clear(self) -> None:
         """USBTMC INITIATE_CLEAR (``CLEAR``)."""
+        ...
+
+    def abort(self) -> None:
+        """End the transfer under way (``ABORT_IN``). Only for a UsbGpib."""
+        ...
+
+    def pulse(self) -> None:
+        """USBTMC INDICATOR_PULSE (``PULSE``). Only for a UsbGpib."""
         ...
 
     def close(self) -> None: ...
@@ -242,6 +252,12 @@ class FdKernelPort(KernelPort):
 
     def clear(self) -> None:
         self._call(fcntl.ioctl, self._fd, CLEAR)
+
+    def abort(self) -> None:
+        self._call(fcntl.ioctl, self._fd, ABORT_IN)
+
+    def pulse(self) -> None:
+        self._call(fcntl.ioctl, self._fd, PULSE)
 
     def close(self) -> None:
         if self._fd >= 0:

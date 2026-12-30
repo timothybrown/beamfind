@@ -1,0 +1,26 @@
+# What the pretend UsbGpib in src/beamfind/sim/usbgpib.py assumes. Each paragraph after this one
+# is an entry, and says once whether the bench has settled it. A line break reads as a space. It
+# does what the source of firmware V2.6 says, and what Linux's usbtmc driver makes of that. That
+# source has also run on a computer with a pretend chip and instrument, which gave the same.
+
+It does one thing after the other, and tries for as long as it takes: a message that the
+instrument doesn't take waits, and so does a read (TMC_Task). Not yet settled on the bench.
+
+An abort ends that within 50 ms, throws away what it holds and what came meanwhile, and resets
+the bus. The instrument's own reply stays with the instrument. Linux reports an error for it all
+the same. Not yet settled on the bench.
+untested: usbgpib-abort
+
+A message that begins with an exclamation mark is for the adapter only as the first one after an
+indicator pulse, and else for the instrument (ProcessSentMessage). Not yet settled on the bench.
+untested: usbgpib-own-commands
+
+It's on USB only while its instrument is on. Not yet settled on the bench.
+untested: usbgpib-off
+
+An answer to an older read is thrown away, by the adapter or by Linux. Not yet settled on the
+bench.
+
+It polls an instrument that asks for service by itself, in the middle of a long reply too. The
+pretend one never does. Not yet settled on the bench.
+untested: usbgpib-service-request

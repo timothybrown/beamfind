@@ -21,6 +21,7 @@ import anyio
 import pytest
 
 from beamfind import cli, daemon, doctor, setup_tools
+from beamfind.instruments.hp3488a import HP3488A
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dg1000z import RigolDG1000Z
@@ -275,6 +276,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
     known = [(cls.vid, pid, cls) for cls in families for pid in cls.pids()]
     known += [("1ab1", pid, Keithley2230) for pid in Keithley2230.pids()]
     known += [("0483", "7540", SiglentSPD)]  # its second pair
+    known += [("03eb", "2065", HP3488A)]  # a UsbGpib
     for vid, pid, cls in known:
         ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'
         start = 'ACTION=="add|change", SUBSYSTEM=="usb'

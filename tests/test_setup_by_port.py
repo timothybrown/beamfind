@@ -101,6 +101,13 @@ link = "gpib0,9"
 wiring_date = 2026-12-30
 """
 ON_BOARD = BOARD.replace("units.meter", "units.spare")
+USBGPIB = """
+[units.meter]
+driver = "hp3488a"
+usb_serial = "GPIB_09_0123456789ABCDEF0123"
+link = "gpib0,9"
+wiring_date = 2026-12-30
+"""
 HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
 
 
@@ -124,6 +131,11 @@ HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
         (BOARD.replace("gpib0,9", "gpib0,0"), "an address from 1 to 30, not 'gpib0,0'"),
         (BOARD + ON_BOARD.replace("0,9", "0,8"), "are on one AR488"),
         (BOARD.replace('link = "gpib0,9"\n', ""), "link, such as gpib0,9"),
+        # A UsbGpib's own number has the address, and is the chip's only with AutoID off.
+        (USBGPIB.replace("gpib0,9", "gpib0,8"), "is at gpib0,9, and link says gpib0,8"),
+        (USBGPIB.replace("GPIB_09_0123456789ABCDEF0123", "HP3488A"), "its AutoID off"),
+        (USBGPIB.replace("CDEF0123", ""), "its AutoID off"),  # shortened
+        (USBGPIB + USBGPIB.replace("units.meter", "units.spare"), "are on one UsbGpib"),
     ],
 )
 def test_a_driver_that_takes_a_port_needs_one_identifier(tmp_path, lines, says):

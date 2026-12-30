@@ -48,11 +48,13 @@ from beamfind.setup_tools import (
     found_not_set_up,
 )
 from beamfind.transports.discovery import (
+    USBGPIB_IDS,
     ScannedNode,
     _scan_attributes,
     _usb_device_above,
     list_usbtmc,
 )
+from beamfind.transports.open import kinds_of
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -255,6 +257,8 @@ def _claims(drivers_dir: Path) -> dict[tuple[str, str], bool]:
             vid, _, pid = pair.partition(":")
             ids = (vid, pid)
             claims[ids] = claims.get(ids, False) or cls.reauthorize_on_quarantine
+        if "usbgpib" in kinds_of(cls):
+            claims.setdefault(USBGPIB_IDS, False)
     return claims
 
 

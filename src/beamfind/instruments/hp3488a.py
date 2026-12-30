@@ -43,6 +43,7 @@ from beamfind.config import Part, UnitConfig
 from beamfind.instruments.base import NOT_REPORTED, IdentitySequence, ToolError
 from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.hp3488a import Sim3488A, sim_adapter
+from beamfind.sim.usbgpib import SimUsbGpib
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.switch.driver import (
     CardOpened,
@@ -53,7 +54,7 @@ from beamfind.switch.driver import (
     SwitchDriver,
     SwitchModelRow,
 )
-from beamfind.transports.open import Ar488, Vxi11, gpib_address, kind_of
+from beamfind.transports.open import Ar488, UsbGpib, Vxi11, gpib_address, kind_of
 from beamfind.workers import SequenceContext
 
 MUX, RELAYS, VHF = "44470", "44471", "44472"
@@ -117,7 +118,11 @@ class HP3488A(SwitchDriver):
     )
     vid = None
     # untested: ar488-switch
-    reached_by = (Vxi11(behind_adapter=True), Ar488(untried=True))
+    reached_by = (
+        Vxi11(behind_adapter=True),
+        Ar488(untried=True),
+        UsbGpib(untried=True),  # untested: usbgpib-instruments
+    )
     identity_sequence = IdentitySequence(question="ID?")
     catalog_file = "hp3488a.json"
     family_label = "HP 3488A"
@@ -143,10 +148,12 @@ class HP3488A(SwitchDriver):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway | SimAr488:
+    ) -> SimGateway | SimAr488 | SimUsbGpib:
         assert unit.link is not None
-        if kind_of(unit, HP3488A) == "ar488":
+        if (kind := kind_of(unit, HP3488A)) != "adapter":
             there = {gpib_address(unit.link): Sim3488A(clock)}
+            if kind == "usbgpib":
+                return SimUsbGpib(there, clock=clock)
             return SimAr488(there, unit.gateway_serial)
         assert unit.gateway_serial is not None
         return sim_adapter(

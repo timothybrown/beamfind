@@ -67,6 +67,7 @@ from beamfind.config import (
     AR488_LINK,
     AR488_LINK_IS,
     BAUD_RATES,
+    BEHIND_ADAPTER,
     CAN_FAIL,
     ENTRY_KINDS,
     IDN_FIELD,
@@ -75,6 +76,7 @@ from beamfind.config import (
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
     UNIT_NAME,
+    USBGPIB_SERIAL,
     ChannelLimit,
     ConfigError,
     EntryKind,
@@ -98,6 +100,7 @@ from beamfind.transports.open import (
     Ar488,
     Link,
     Serial,
+    UsbGpib,
     Usbtmc,
     Vxi11,
     kind_of,
@@ -475,9 +478,9 @@ class IdentitySequence:
 def sequence_over(
     sequence: IdentitySequence | None, kind: Kind
 ) -> IdentitySequence | None:
-    """What goes out over this kind of link. Over a network or through an AR488 that's the
-    question, once, whatever ``sequence`` has for a driver's other links."""
-    if sequence is None or kind not in ("network", "adapter", "ar488"):
+    """What goes out over this kind of link. Over a network or through a GPIB adapter
+    that's the question, once, whatever ``sequence`` has for a driver's other links."""
+    if sequence is None or kind not in ("network", *BEHIND_ADAPTER):
         return sequence
     return IdentitySequence(question=sequence.question)
 
@@ -897,10 +900,10 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, ``Vxi11()``, or behind an AR488 ``Ar488()``. Each has the
-      family's own transport if its wire isn't the plain one. With several, the fields of
-      the entry in the bench file pick one. It opens the instrument for the worker, setup
-      and the simulator alike.
+      a network port of its own, ``Vxi11()``, or behind a GPIB adapter on USB ``Ar488()``
+      or ``UsbGpib()``. Each has the family's own transport if its wire isn't the plain
+      one. With several, the fields of the entry in the bench file pick one. It opens the
+      instrument for the worker, setup and the simulator alike.
       USBTMC finds it by the table's USB IDs and the instrument's ``usb_serial``. A
       serial link goes through a USB-serial cable named by its USB IDs and serial or
       port, at the configured line settings, and needs every cable and line field in
@@ -2140,7 +2143,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     if len(set(kinds)) != len(kinds):
         raise TypeError(f"{name}.reached_by has two links of one kind: {kinds}")
     for link in cls.reached_by:
-        if isinstance(link, Vxi11 | Ar488):
+        if isinstance(link, Vxi11 | Ar488 | UsbGpib):
             continue
         by_usb = isinstance(link, Usbtmc)
         if issubclass(link.transport, UsbtmcTransport) is not by_usb:
@@ -2158,7 +2161,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 f" can't keep class requests from {link.transport.__name__}"
             )
     by_usb = "usbtmc" in kinds  # too, so its USB IDs are its own
-    if {"network", "adapter", "ar488"} & {*kinds}:
+    if {"network", *BEHIND_ADAPTER} & {*kinds}:
         _check_network_links(cls, name, kinds)
         if not by_usb and "serial" not in kinds:
             return
@@ -2222,10 +2225,13 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     else:
         sequence = declared_sequence(cls)
         asked = sequence is not None and sequence == sequence_over(sequence, "network")
-    if "ar488" in kinds and (cls.output_bearing or cls.limits_model is not None):
+    if {"ar488", "usbgpib"} & {*kinds} and (
+        cls.output_bearing or cls.limits_model is not None
+    ):
         raise TypeError(
-            f"{name} has outputs, so for now it can't be behind an AR488: a stop would wait"
-            " until a read is over, and a message that broke off could spoil it"
+            f"{name} has outputs, so for now it can't be behind an AR488 or a UsbGpib: a"
+            " stop would wait until a read is over, and a message that broke off could"
+            " spoil it"
         )
     if not asked and kinds != ("adapter",):
         raise TypeError(
@@ -2296,11 +2302,11 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         )
     if sequence.remote is not None and not sequence.again_if_silent:
         problems.append("give remote only with again_if_silent")
-    behind = {*kinds_of(cls)} <= {"adapter", "ar488"}
+    behind = {*kinds_of(cls)} <= BEHIND_ADAPTER
     if sequence.question != IDENTITY and not behind and kinds_of(cls) != ("serial",):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
-            " network adapter or an AR488, or on a serial line, may have another question"
+            " GPIB adapter, or on a serial line, may have another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
@@ -2374,10 +2380,12 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         picked = kind_of(unit, cls)
     except ConfigError as error:
         raise ConfigError(f"{where}: {error}") from None
-    if picked in ("network", "adapter", "ar488"):
+    if picked in ("network", *BEHIND_ADAPTER):
         _check_network_unit(cls, unit, where, ENTRY_KINDS[picked])
         if picked == "ar488":
             _check_board(unit, where)
+        if picked == "usbgpib":
+            _check_usbgpib(unit, where)
     elif cls.allow_usb_port and picked == "serial":
         if unit.usb_port is None and not unit.usb_serial.strip():
             if "usb_serial" in unit.model_fields_set:
@@ -2472,6 +2480,21 @@ def _check_board(unit: UnitConfig, where: str) -> None:
         )
     if not AR488_LINK.fullmatch(unit.link or ""):
         raise ConfigError(f"{where}: {AR488_LINK_IS}, not {unit.link!r}")
+
+
+def _check_usbgpib(unit: UnitConfig, where: str) -> None:
+    """A UsbGpib's USB serial number, with its AutoID off, has the address that link has."""
+    found = USBGPIB_SERIAL.fullmatch(unit.usb_serial.strip())
+    if found is None:
+        raise ConfigError(
+            f"{where}: usb_serial isn't a UsbGpib's with its AutoID off, which is GPIB_, two"
+            f" digits, _ and 20 more characters, not {unit.usb_serial!r}"
+        )
+    if unit.link != (link := f"gpib0,{int(found[1])}"):
+        raise ConfigError(
+            f"{where}: usb_serial says that its instrument is at {link}, and link says"
+            f" {unit.link}"
+        )
 
 
 # The equipment classes (``equipment_class``), such as DigitalScope.
