@@ -1942,9 +1942,10 @@ def _identify_one(
         outcome="identified",
         maker=identity.row.idn_maker,
         model=identity.row.idn_model,
-        # A Korad's own name can stand in for the number it doesn't give.
+        # A Korad's own name can stand in for the number it doesn't give, and a 34401A's 0.
         serial=None
         if (driver.known_by_its_cable and "/" in identity.serial)
+        or known_by_cable(driver, identity.serial)
         or identity.serial == "none"
         else identity.serial,
         firmware=identity.firmware,

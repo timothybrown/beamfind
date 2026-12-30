@@ -781,6 +781,7 @@ async def test_behind_an_ar488_one_question_goes_out_and_the_entry_is_taken(
         by = {"usb_serial": "A1B2C3D4"} if ids is UNO else {"usb_port": "1-3"}
         cable = {"usb_vid": ids["vid"], "usb_pid": ids["pid"], **by}
         assert said["add"] == {"driver": driver, **cable, **NINE}
+        assert said["serial"] is None  # also where the instrument gives 0 for it
         after = {**said["add"], "wiring_date": "2026-12-30", **rest}
         refused = await edit(client, "gpib", after=after | SEVEN)
         assert "only once it has said" in text(refused)
