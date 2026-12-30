@@ -112,6 +112,7 @@ async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
     [
         ("1ab1:04ce", "DS1104Z Plus", "rigol_ds1000z"),
         ("1ab1:04ce", "DS1104Z-S Plus", "rigol_ds1000z_s"),
+        ("1ab1:0517", "DS1202Z-E", "rigol_ds1000z"),
         ("1ab1:044d", "DHO924", "rigol_dho800"),
         ("1ab1:044d", "DHO924S", "rigol_dho800_s"),
     ],

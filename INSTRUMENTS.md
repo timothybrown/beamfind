@@ -230,9 +230,9 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 | `DS1104Z` | 4 | 100 MHz | The same | — |
 | `DS1074Z Plus` | 4 | 70 MHz | The same | — |
 | `DS1104Z Plus` | 4 | 100 MHz | The same | — |
-| `DS1202Z-E` | 2 | 200 MHz | The same | — |
+| `DS1202Z-E` | 2 | 200 MHz | `1ab1:0517` | — |
 | `DS1102Z-E` | 2 | 100 MHz | The same | — |
-| `DS1074Z-S Plus` | 4 | 70 MHz | The same | — |
+| `DS1074Z-S Plus` | 4 | 70 MHz | `1ab1:04ce` | — |
 | `DS1104Z-S Plus` | 4 | 100 MHz | The same | — |
 
 **Not tested yet.** [Its page](guide/rigol-ds1000z.md), and its [bench sheet](bench-sheets/scope-ds1000z.md). It connects over USB or its own network port. <!-- untested: ds1000z-network -->

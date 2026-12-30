@@ -53,11 +53,12 @@ def _row(
     channels: int = 4,
     fastest_s: float = 5e-9,  # p. 2-162
     profile: str = "ds1000z",
+    pid: str = "04ce",  # p. 1-4
 ) -> ScopeModelRow:
     return ScopeModelRow(
         idn_maker="RIGOL TECHNOLOGIES",
         idn_model=model,
-        pid="04ce",  # p. 1-4 of both guides
+        pid=pid,
         name_seen=False,
         bench_checked=frozenset(),
         from_manual=True,
@@ -71,8 +72,10 @@ def _row(
 
 
 def _e_row(model: str, megahertz: int) -> ScopeModelRow:
-    """DS1000Z-E PG pp. II and 2-121."""
-    return _row(model, megahertz, 2, 2e-9, "ds1000ze")
+    """DS1000Z-E PG pp. II and 2-121. Its p. 1-4 has the DS1000Z's USB ID in an example.
+    Nine owners' programs have this one."""
+    # untested: ds1000z-e-usb-id
+    return _row(model, megahertz, 2, 2e-9, "ds1000ze", "0517")
 
 
 # P. II, and p. 1-4 for the DS1104Z.

@@ -58,6 +58,13 @@
 - **What settles it:** No step yet, since Beamfind can't send it there. It takes a program of its own: a record length that the scope doesn't have, then `:SYSTem:ERRor?`.
 - **If it turns out fine:** Take `read_errors` out of `rigol_ds1000z.py`, and the sentence off the page. The catalog needs that question's page for these two then (DS1000Z-E PG p. 2-116).
 
+## ds1000z-e-usb-id
+
+- **What we do:** Beamfind looks for a DS1202Z-E or DS1102Z-E under the USB ID `1ab1:0517`.
+- **What isn't known:** Whether every one has it. Rigol's guide shows the DS1000Z's `1ab1:04ce` in an example (p. 1-4), and the programs of nine owners have `0517`.
+- **What settles it:** What `bench_scan` shows of a real one.
+- **If it turns out fine:** Take the comment out of the driver, and this entry.
+
 ## ds1000z-network
 
 - **What we do:** The scope's own network port is marked as not tried, and the page says so. It also says to unplug the USB cable first.
