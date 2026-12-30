@@ -2,7 +2,6 @@
 and a pretend adapter in memory."""
 
 import asyncio
-import threading
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -16,6 +15,7 @@ from beamfind.config import ConfigError, load_bench
 from beamfind.sim.ar488 import SimAr488
 from beamfind.sim.hp3488a import sim_adapter
 from beamfind.sim.usbgpib import SimUsbGpib
+from beamfind.workers import _ItemState
 from tests import test_adapter_asks as asks
 from tests.conftest import INTERNAL, FakeClock, sim_assumptions
 from tests.test_benchfile import write_bench
@@ -375,17 +375,20 @@ async def test_a_cancelled_select_leaves_the_relays_as_they_were(tmp_path):
         await b.call("select", part="meter", position="+6 V")
         b.unit.received.clear()
         loop, scope = asyncio.get_running_loop(), anyio.CancelScope()
-        gone = threading.Event()
+        gone = []
 
         def cancel(command):  # while it still reads what is closed
-            if command == "VIEW 307" and not gone.is_set():
+            if command == "VIEW 307" and not gone:
+                gone.append(b.app.workers["switch"]._current)
                 loop.call_soon_threadsafe(scope.cancel)
-                gone.wait(5)
+                end = time.monotonic() + 5  # for the service to hear of it
+                while gone[0].state is not _ItemState.CANCELLED:
+                    assert time.monotonic() < end
+                    time.sleep(0.005)
 
         b.unit.before = cancel
         with scope:
             await b.call("select", part="meter", position="+18 V")
-        gone.set()
         await settle(b.app)
         assert not b.moves() and b.unit.contacts
 
