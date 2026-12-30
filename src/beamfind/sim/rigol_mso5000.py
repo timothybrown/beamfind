@@ -7,10 +7,9 @@ one byte, a BMP for a picture and a generator with two outputs. ``SIM_ASSUMPTION
 
 import re
 import struct
-from collections.abc import Mapping
 from dataclasses import dataclass
 from math import inf
-from typing import Any, ClassVar
+from typing import Any
 
 from beamfind.sim._scope_records import Acquisition, words
 from beamfind.sim.rigol_dho800 import _COMMANDS as _DHO800
@@ -68,6 +67,8 @@ class MSOChannel(Channel):
 
 @dataclass(frozen=True)
 class MSOSettings(Settings):
+    fastest = FASTEST
+    longest = LONGEST
     channels: tuple[Channel, ...] = (
         *(MSOChannel(on=True), MSOChannel(), MSOChannel(), MSOChannel()),
     )
@@ -81,15 +82,6 @@ class MSOSettings(Settings):
         """CH1 and CH2 share one half, and CH3 and CH4 the other (UG p. 4-8)."""
         pairs = {"CHAN1", "CHAN2"}, {"CHAN3", "CHAN4"}
         return 4 if any(pair <= {*self.names} for pair in pairs) else super().share
-
-    @property
-    def most(self) -> int:
-        return min(self.depth or inf, LONGEST[self.share])
-
-    @property
-    def points(self) -> int:
-        fastest = FASTEST / self.share * self.divisions * self.time_scale
-        return min(self.most, round(fastest))
 
 
 _NOT_HERE = (":TIMEBASE:XY:ENABLE", ":TIMEBASE:ROLL", ":TRIGGER:POSITION")
@@ -126,7 +118,6 @@ class SimRigolMSO5000(SimRigolDHO800):
     probes = tuple(float(f"{s}e{p}") for p in range(-4, 5) for s in (1, 2, 5))
     points_as = "BYTE"
     slowest_s = 1000
-    longest: ClassVar[Mapping[int, int]] = LONGEST
     generator_outputs = (1, 2)
     generator_command = re.compile(
         _header(":SOURce<n>:OUTPut[:STATe]").pattern.replace(r"\d*", "[12]")

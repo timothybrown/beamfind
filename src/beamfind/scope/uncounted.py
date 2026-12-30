@@ -133,6 +133,7 @@ RAN_ON = (
     "The scope ran on after Beamfind forced it, and was then stopped. This can be parts of"
     " two recordings, with a false step between them."
 )
+CAREFUL = "Careful:"  # begins a doubt that comes before everything else
 LEFT_STOPPED = (
     "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
     " run true."
@@ -540,6 +541,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     digits_read: ClassVar[int | None] = None
     # Whether it can say that the keys at its panel are locked.
     says_if_locked: ClassVar[bool] = True
+    # Whether Beamfind switches an input to 50 ohms, on one that has them.
+    sets_50_ohms: ClassVar[bool] = True
     # Whether its zoom changes the points that are read.
     zoom_matters: ClassVar[bool] = True
     # Whether a running one already says how many points its next recording will have.
@@ -720,6 +723,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     unit=self.unit.name,
                 )
             for ch, asked in args.channels.items():
+                if asked.impedance and not self.sets_50_ohms:
+                    raise ToolError(
+                        f"Beamfind doesn't switch {ch} between 1 megohm and 50 ohms on this"
+                        " scope",
+                        unit=self.unit.name,
+                        next_step="do it at the scope's panel",
+                    )
                 limit, limits = asked.bandwidth_limit, self.capabilities.bw_limits
                 if limit not in (None, *limits):
                     raise ToolError(
@@ -1423,7 +1433,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 first += [UNTRIED, points_are, *stopped]
             if new and not single[1]:
                 first.append(IN_AUTO if auto else BY_TRIGGER)
-            notes = [*first, *self._doubts, *left_out, *moments]
+            loud = [text for text in self._doubts if text.startswith(CAREFUL)]
+            doubts = [text for text in self._doubts if text not in loud]
+            notes = [*loud, *first, *doubts, *left_out, *moments]
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
             if before.acquisition.mode == "average":
@@ -1495,9 +1507,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         if self.sample_meaning(raw).inverted is None:
             channel["inverted"] = None  # a window says so, too
         kept = {"points": "own" if self.own_samples else "screen"} | channel
+        wave = self.to_waveform(raw)  # which can find something to doubt
         if self._doubts:  # so that whoever reads a part of it knows them, too
             kept["doubts"] = list(self._doubts)
-        return self.keep_channel(stage, raw, self.to_waveform(raw), kept), raw.codes
+        return self.keep_channel(stage, raw, wave, kept), raw.codes
 
     def _moments(
         self, before: ScreenStatus, after: ScreenStatus, channels: int

@@ -122,7 +122,8 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
 
     - ``sources``: each word for an edge trigger's source, and what it's called here.
       ``line_source`` is the word for the mains, if the family has it.
-    - ``trigger_types``: the types of a trigger that have no holdoff.
+    - ``trigger_types``: the types of a trigger that have no holdoff, and
+      ``holdoff_types`` those that have one.
     - ``acquisitions``: each acquisition mode's word, and what it's called here.
       ``sent_acquisitions`` has the long words of those that Beamfind sets.
     - ``screen_points``: how many a read of the screen gives. ``levels`` is how many of
@@ -141,6 +142,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
     scope class's own."""
 
     line_source = None
+    holdoff_types = _HOLDOFF_TYPES
     counts_apart = shows_first = False
     depths = MappingProxyType({})
     points_within_s = picture_within_s = None
@@ -211,7 +213,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
             now = self.trigger_get(ctx)
             channel = (now.source or "").startswith("CH")
             if entry == "trigger.holdoff":
-                if self._reply(ctx, "trigger.type") not in _HOLDOFF_TYPES:
+                if self._reply(ctx, "trigger.type") not in self.holdoff_types:
                     why = f"the trigger's type is {now.type or 'not read'}"
             elif now.type != "edge" or not (
                 channel
@@ -372,7 +374,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
 
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
         """Only what applies to the type: the scope may not answer the rest."""
-        types = _HOLDOFF_TYPES + self.trigger_types
+        types = self.holdoff_types + self.trigger_types
         kind = self._reply(ctx, "trigger.type")
         source = slope = level = None
         if kind == "EDGE":
@@ -381,7 +383,7 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
             if self._has_level(source):
                 level = self._real(ctx, "trigger.edge.level")
         holdoff = None
-        if kind in _HOLDOFF_TYPES:
+        if kind in self.holdoff_types:
             holdoff = self._above_0(ctx, "trigger.holdoff")
         return TriggerSettings(
             type=kind.lower() if kind in types else None,

@@ -149,6 +149,8 @@ class Channel(Input):
 
 @dataclass(frozen=True)
 class Settings(ScopeSettings):
+    fastest: ClassVar[float] = FASTEST
+    longest: ClassVar[Mapping[int, int]] = LONGEST
     inputs = CHANNELS
     divisions = DIVISIONS
     channels: tuple[Channel, ...] = (Channel(on=True), Channel(), Channel(), Channel())
@@ -177,11 +179,11 @@ class Settings(ScopeSettings):
 
     @property
     def most(self) -> int:
-        return min(self.depth or inf, LONGEST[self.share])
+        return min(self.depth or inf, self.longest[self.share])
 
     @property
     def points(self) -> int:
-        fastest = FASTEST / self.share * DIVISIONS * self.time_scale
+        fastest = self.fastest / self.share * DIVISIONS * self.time_scale
         return min(self.most, round(fastest))
 
     @property
@@ -302,7 +304,6 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
     probes = PROBES
     points_as = "WORD"
     fastest_s, slowest_s = 5e-9, 500
-    longest: ClassVar[Mapping[int, int]] = LONGEST
     generator_command, bode_command = DHO800_OUTPUT, DHO800_BODE
     factory = Settings
     acquisition = Record
@@ -369,7 +370,8 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
             probe = now.channel(channel).probe
             value = within(value, *now.channel(channel).scales)
             if not now.channel(channel).vernier:
-                value = nearest_step(value / probe, 5e-4, 10) * probe
+                ends = (end / probe for end in now.channel(channel).scales)
+                value = nearest_step(value / probe, *ends) * probe
         elif name == "offset":
             most = now.channel(channel).most_offset
             within(value, -most, most)
@@ -387,10 +389,10 @@ class SimRigolDHO800(GeneratorInside, RecordingScope):
             within(value, *self._levels(now))
         elif name == "holdoff":
             within(value, 8e-9, 10)
-        elif name == "depth" and (value or 0) > self.longest[now.share]:
+        elif name == "depth" and (value or 0) > now.longest[now.share]:
             if self.answers.deep_depth == "refused":
                 raise _Refused(-222)
-            value = self.longest[now.share]
+            value = now.longest[now.share]
         elif name == "source" and value not in (*self.channels, self.mains):
             raise _Refused(-224)
         self._set_at = self._t
