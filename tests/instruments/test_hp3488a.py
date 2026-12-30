@@ -267,6 +267,11 @@ async def test_status_reads_every_position_again(tmp_path, board):
         want = {"meter": "+6 V", "scope": "none", "load": "plus", "reset": "closed"}
         assert at == want and got["also_closed"] == ["113", "209"]
         assert got["firmware"] == "+02330" and got["cards"]["3"] == "44470 RELAY MUX"
+        b.unit.says["VIEW 209"] = b"LOSED 0\r\n"  # its first character got lost
+        at, got = await positions()
+        assert at == want and got["also_closed"] == ["113"]
+        assert "209, which no part has, isn't clear" in got["notes"][-1]
+        b.unit.says.clear()
         b.unit.off = True
         assert (await b.call("status")).is_error and b.unit.contacts
         b.unit.off = False
@@ -361,8 +366,11 @@ async def test_another_instrument_at_the_address_gets_the_question_alone(
         assert {*b.unit.received} == {"ID?"}
 
 
-async def test_a_message_can_carry_no_command(tmp_path):
-    async with bench(tmp_path) as b:
+@pytest.mark.parametrize("board", [False, True])
+async def test_a_message_can_carry_no_command(tmp_path, board):
+    async with bench(tmp_path, board=board) as b:
+        await b.call("message", text="H" * 120)
+        assert b.unit.display == "H" * 120
         await b.call("message", text="now -18 V (1/2), 0.5=x")
         assert b.unit.display == "NOW -18 V (1/2), 0.5=X" and not b.moves()
         await b.call("message", text="")
@@ -371,7 +379,7 @@ async def test_a_message_can_carry_no_command(tmp_path):
         for bad in ":;#\r\n\0\t\"'_%&*?!@\N{MINUS SIGN}é":
             result = await b.call("message", text=f"HI{bad}CLOSE 205")
             assert result.is_error and repr(bad) in text(result)
-        for bad in (" HI", "HI ", "H" * 126):
+        for bad in (" HI", "HI ", "H" * 121):
             assert (await b.call("message", text=bad)).is_error
         assert b.unit.received == []
 

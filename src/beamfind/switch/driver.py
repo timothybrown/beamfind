@@ -62,7 +62,7 @@ Opened = Literal[
 SETTLE_S, SETTLE_MAX_S = 0.05, 10.0
 CALL_S = 60.0
 NOTHING_CLOSED = "Nothing was closed"
-MESSAGE_MAX = 125
+MESSAGE_MAX = 120  # with the command, as long a line as an AR488 takes (``ar488.MOST``)
 
 
 @dataclass(frozen=True)
@@ -366,7 +366,12 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
                     continue
                 mine.update(seen.fits[name].relays)
                 states.append(_state(name, part, seen.fits[name], seen.contacts))
-            others = [r for r, c in seen.contacts.items() if r not in mine]
+            others = [r for r in seen.contacts if r not in mine]
+            if unclear := [r for r in others if seen.contacts[r] == "unknown"]:
+                ctx.note(
+                    f"What the switch says of {', '.join(unclear)}, which no part has, isn't"
+                    " clear. It may be closed."
+                )
             return SwitchStatus(
                 model=identity.row.idn_model if identity else None,
                 firmware=seen.firmware,
