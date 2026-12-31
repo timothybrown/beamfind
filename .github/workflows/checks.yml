@@ -55,8 +55,10 @@ jobs:
             select: tests/test_safety_property.py
           - part: scope machines
             select: tests/test_scope_property.py
-          - part: instruments and scope
-            select: tests/instruments tests/scope
+          - part: instruments
+            select: tests/instruments
+          - part: scope
+            select: tests/scope
           - part: everything else
             select: >-
               --ignore=tests/test_safety_property.py
