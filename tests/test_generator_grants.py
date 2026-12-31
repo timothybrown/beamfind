@@ -19,7 +19,7 @@ import time
 
 import anyio
 import pytest
-from conftest import FakeClock, make_unit_config
+from conftest import FakeClock, make_unit_config, timed
 from test_server import (
     WAIT_S,
     call_as,
@@ -769,7 +769,9 @@ async def test_a_range_grant_round_trips_through_result_status_cli_and_an_armed_
         "bench_armed_call",
         {
             "tool": "supply_output_on",
-            "arguments": {"channels": ["CH1"], "expect": setpoints, "timer_s": 60},
+            "arguments": timed(
+                {"channels": ["CH1"], "expect": setpoints, "timer_s": 60}
+            ),
         },
     )
     assert not on.is_error, text(on)

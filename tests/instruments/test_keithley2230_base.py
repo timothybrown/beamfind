@@ -33,6 +33,7 @@ from conftest import (
     FakeSysfs,
     power_on_notices,
     set_up,
+    timed,
 )
 from pydantic import ValidationError
 
@@ -647,11 +648,13 @@ def opt_in_cap_options(unit_config, layout, *, ch1_volts=12.0):
 
 
 def output_on_args(name, volts, amps):
-    return {
-        "channels": [name],
-        "expect": {name: {"volts": volts, "amps": amps}},
-        "timer_s": 60,
-    }
+    return timed(
+        {
+            "channels": [name],
+            "expect": {name: {"volts": volts, "amps": amps}},
+            "timer_s": 60,
+        }
+    )
 
 
 def cap_writes(rig, mark=0):
@@ -2116,7 +2119,7 @@ async def test_a_combined_2220_turns_on_through_ch1(make_rig, unit_config, mode)
     mark = len(rig.sim.received)
     result = await rig.call(
         "output_on",
-        {"channels": [pair], "expect": settings, "timer_s": 600},
+        timed({"channels": [pair], "expect": settings, "timer_s": 600}),
         authority=Authority(TOKEN, "session A", "prompt"),
     )
     assert skipped_move(mode) in result.notes

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+from conftest import timed
 
 from beamfind.transports.base import DeviceGone
 from beamfind.workers import Authority, Health
@@ -162,11 +163,13 @@ async def queue(b, tool, name=None, **arguments):
     return call
 
 
-ON = {
-    "channels": ["CH1"],
-    "expect": {"CH1": {"volts": 1.0, "amps": 0.1}},
-    "timer_s": 60,
-}
+ON = timed(
+    {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 1.0, "amps": 0.1}},
+        "timer_s": 60,
+    }
+)
 
 
 @pytest.mark.parametrize(

@@ -18,7 +18,14 @@ import anyio
 import anyio.to_thread
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config, set_up
+from conftest import (
+    LIMITS_2220,
+    WIRING_2220,
+    FakeClock,
+    make_unit_config,
+    set_up,
+    timed,
+)
 
 from beamfind import daemon
 from beamfind.app import App
@@ -194,11 +201,13 @@ async def test_outputs_stay_on_after_the_hand_back(bench, session):
         on = await ok(
             a,
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": plan["timer_s"],
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": plan["timer_s"],
+                }
+            ),
         )
         assert on["approved_via"] == "prompt"
         await srv.settle(app)
@@ -650,11 +659,13 @@ async def turn_on_armed(a) -> dict:
         "bench_armed_call",
         {
             "tool": "supply_output_on",
-            "arguments": {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": 600,
-            },
+            "arguments": timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": 600,
+                }
+            ),
         },
     )
 
@@ -699,21 +710,25 @@ async def test_the_users_stop_mid_body_ends_the_grant(bench, session):
             "bench_armed_call",
             {
                 "tool": "supply_output_on",
-                "arguments": {
-                    "channels": ["CH1"],
-                    "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
-                    "timer_s": 600,
-                },
+                "arguments": timed(
+                    {
+                        "channels": ["CH1"],
+                        "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
+                        "timer_s": 600,
+                    }
+                ),
             },
         )
         assert armed.is_error  # the takeover ended the grant
         prompted = await a.call_tool(
             "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
-                "timer_s": 600,
-            },
+            timed(
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
+                    "timer_s": 600,
+                }
+            ),
         )
         assert prompted.is_error
         assert srv.text(prompted).startswith(TAKEN_BACK)
@@ -770,11 +785,13 @@ async def test_menu_after_a_passing_takeover_check_refuses_an_armed_call(
             "bench_armed_call",
             {
                 "tool": "supply_output_on",
-                "arguments": {
-                    "channels": ["CH1"],
-                    "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
-                    "timer_s": 120,
-                },
+                "arguments": timed(
+                    {
+                        "channels": ["CH1"],
+                        "expect": {"CH1": {"volts": 1.0, "amps": 0.2}},
+                        "timer_s": 120,
+                    }
+                ),
             },
         )
         await srv.settle(app)

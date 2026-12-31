@@ -1,4 +1,5 @@
 import pytest
+from conftest import timed
 
 from tests.instruments import test_supply_combined as combined
 from tests.instruments import test_supply_limits_raise as raises
@@ -16,12 +17,14 @@ ACK = "CH1 (V1+V2, series): 45 V, above your 30 V high-voltage line"
 
 
 def turn_on(volts, **extra):
-    return {
-        "channels": ["V1+V2"],
-        "expect": {"V1+V2": {"volts": volts, "amps": 0.5}},
-        "timer_s": 60,
-        **extra,
-    }
+    return timed(
+        {
+            "channels": ["V1+V2"],
+            "expect": {"V1+V2": {"volts": volts, "amps": 0.5}},
+            "timer_s": 60,
+            **extra,
+        }
+    )
 
 
 def assert_no_writes(wire):
@@ -171,7 +174,7 @@ async def test_a_low_line_covers_a_single_channel(bench, tmp_path):
         points = {"CH1": {"volts": 6, "amps": 0.5}}
         changed = await client.call_tool("supply_configure", {"channels": points})
         assert not changed.is_error, text(changed)
-        args = {"channels": ["CH1"], "expect": points, "timer_s": 60}
+        args = timed({"channels": ["CH1"], "expect": points, "timer_s": 60})
         ack = "CH1: 6 V, above your 5 V high-voltage line"
         refused = await client.call_tool("supply_output_on", args)
         assert refused.is_error and ack in text(refused), text(refused)

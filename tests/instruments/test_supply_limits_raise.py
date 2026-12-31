@@ -21,7 +21,7 @@ from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Priority, SequenceContext
 from tests import test_server as server
-from tests.conftest import FakeClock, set_up
+from tests.conftest import FakeClock, set_up, timed
 from tests.output_audit import check_stop
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
@@ -664,11 +664,13 @@ async def test_last_approvals_per_tool(bench):
     async with bench() as (app, _sim, _path, client):
         on = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 1, "amps": 0.1}},
-                "timer_s": 10,
-            },
+            timed(
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 1, "amps": 0.1}},
+                    "timer_s": 10,
+                }
+            ),
         )
         assert not on.is_error, text(on)
         result = await raise_to(app, client, {"CH1": {"volts": 12.0}})

@@ -35,7 +35,7 @@ from pathlib import Path
 import anyio
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220
+from conftest import LIMITS_2220, WIRING_2220, timed
 from hello_fixture import bye_line, hello_line
 from mcp import Client
 from test_bench_tools import quarantine
@@ -78,11 +78,13 @@ if fd >= 0 and fd != 3:
 os.execv(sys.executable, [sys.executable, "-m", "beamfind.daemon", *sys.argv[2:]])
 """
 CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2, "enabled": True}}}
-ON = {
-    "channels": ["CH1"],
-    "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
-    "timer_s": 600,
-}
+ON = timed(
+    {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+        "timer_s": 600,
+    }
+)
 RESERVE = {
     "instruments": ["supply"],
     "minutes": 60,

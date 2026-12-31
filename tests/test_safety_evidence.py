@@ -6,6 +6,7 @@ import pytest
 import safety_oracle as o
 import test_safety_oracle as t
 import test_safety_property as p
+from conftest import timed
 
 from beamfind.workers import SequenceContext
 
@@ -3051,6 +3052,7 @@ def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, lost):
         g._begin(tool)
         pre = g._call("supply_preview_output_on", {"channels": ["CH1"]})
         args = {"channels": ["CH1"], "expect": pre.structured_content["expect"]}
+        args = timed(args | {"timer_s": 300})
         g.step.armed_on = True
     else:
         g.armed_on_from_preview(600, None, None)

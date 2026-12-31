@@ -9,7 +9,7 @@ import re
 
 import pytest
 import test_server as srv
-from conftest import WALL_START
+from conftest import WALL_START, timed
 from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MODE, disarmed, tool
 from scope.test_capture import STOP, WAVE
@@ -68,11 +68,13 @@ async def turn_on(r):
     on = await supply_call(
         r,
         "supply_output_on",
-        {
-            "channels": plan["will_go_live"],
-            "expect": plan["expect"],
-            "timer_s": plan["timer_s"],
-        },
+        timed(
+            {
+                "channels": plan["will_go_live"],
+                "expect": plan["expect"],
+                "timer_s": plan["timer_s"],
+            }
+        ),
     )
     after = r.clock.wall()
     assert on["approved_via"] == "prompt"

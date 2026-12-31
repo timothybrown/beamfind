@@ -271,6 +271,11 @@ def set_up(sim, *channels: str):
     return sim
 
 
+def timed(arguments: dict) -> dict:
+    """A Keithley turn-on's arguments."""
+    return arguments
+
+
 def power_on_notices(notices: Iterable[str]) -> list[str]:
     """The notices that speak of power-on output (``POWER_ON_NOTICE``)."""
     return [n for n in notices if POWER_ON_NOTICE.search(n)]

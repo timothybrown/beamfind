@@ -23,7 +23,7 @@ from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Authority, Health, Refused
 from tests import test_command_tools as commands
-from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock
+from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, timed
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT_TABLE
 from tests.test_benchfile import DROP_IN, anything
 from tests.test_benchfile import write_bench as write_test_bench
@@ -284,11 +284,13 @@ async def test_same_unit_limits_commit_waits_for_in_flight_item(
             monkeypatch.setattr(worker, "_commit", pause_after_commit)
             sim.panel_set("CH1", volts=0.0, amps=0.1)
             tool = "supply_output_on"
-            args = {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
-                "timer_s": 10,
-            }
+            args = timed(
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
+                    "timer_s": 10,
+                }
+            )
         else:
             driver = app.drivers["supply"]
             read_settings = driver._read_settings
@@ -371,11 +373,13 @@ async def test_frozen_refuses_all_but_turning_off(
     sim = app.sims["supply"]
     blocked = {
         "supply_configure": {"channels": {"CH1": {"volts": 1.0}}},
-        "supply_output_on": {
-            "channels": ["CH1"],
-            "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
-            "timer_s": 10,
-        },
+        "supply_output_on": timed(
+            {
+                "channels": ["CH1"],
+                "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
+                "timer_s": 10,
+            }
+        ),
         "supply_set_live": {
             "channel": "CH1",
             "volts": 1.0,
@@ -443,11 +447,13 @@ async def test_commit_check_refuses_when_freeze_follows_admission(
         monkeypatch.setattr(app.journal, "intent", record_intent)
         result = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
-                "timer_s": 10,
-            },
+            timed(
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
+                    "timer_s": 10,
+                }
+            ),
         )
         assert result.is_error and RESTART in text(result)
         assert not sim.master

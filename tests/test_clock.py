@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_safety_property as p
+from conftest import timed
 
 
 def test_replay(tmp_path, monkeypatch):
@@ -107,11 +108,13 @@ def test_reused_hold(tmp_path, monkeypatch, stale):
                 start = b.clock.now
                 args = {
                     "tool": "supply_output_on",
-                    "arguments": {
-                        "channels": ["CH1"],
-                        "expect": p.ACTUAL,
-                        "timer_s": 60,
-                    },
+                    "arguments": timed(
+                        {
+                            "channels": ["CH1"],
+                            "expect": p.ACTUAL,
+                            "timer_s": 60,
+                        }
+                    ),
                 }
                 b.armed_cancelled_call((("bench_armed_call", args), "OUTPUT:TIMER ON"))
                 b._end_step()

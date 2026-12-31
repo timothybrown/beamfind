@@ -28,6 +28,7 @@ from contextlib import asynccontextmanager, suppress
 import anyio
 import pytest
 import test_server as srv
+from conftest import timed
 from hello_fixture import bye_line, hello_line
 from mcp import Client
 from mcp.shared.message import SessionMessage
@@ -77,11 +78,13 @@ RESERVE = {
     "purpose": "a sweep",
     "label": "the bridge's sweep",
 }
-ON = {
-    "channels": ["CH1"],
-    "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
-    "timer_s": 600,
-}
+ON = timed(
+    {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+        "timer_s": 600,
+    }
+)
 PARSE_ERROR = {
     "jsonrpc": "2.0",
     "id": None,

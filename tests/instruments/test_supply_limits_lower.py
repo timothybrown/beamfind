@@ -18,7 +18,7 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Refused, SequenceContext, TurnOffFirst
 from tests import test_server as server
-from tests.conftest import FakeClock, set_up
+from tests.conftest import FakeClock, set_up, timed
 from tests.instruments.test_supply_limits_raise import (
     CAP_STOPS,
     STOPPED_AS,
@@ -384,11 +384,13 @@ async def test_lower_installs_a_managed_cap(bench, layout, live):
             assert refused.is_error and "3.0 V" in text(refused), text(refused)
             on = await client.call_tool(
                 "supply_output_on",
-                {
-                    "channels": [channel],
-                    "expect": {channel: {"volts": 1, "amps": 0.1}},
-                    "timer_s": 10,
-                },
+                timed(
+                    {
+                        "channels": [channel],
+                        "expect": {channel: {"volts": 1, "amps": 0.1}},
+                        "timer_s": 10,
+                    }
+                ),
             )
             assert not on.is_error, text(on)
         assert state.vlimit == 3 and state.vlimit_on
@@ -1397,11 +1399,13 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
         set_up(sim, *both)
         on = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": both,
-                "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
-                "timer_s": 10,
-            },
+            timed(
+                {
+                    "channels": both,
+                    "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
+                    "timer_s": 10,
+                }
+            ),
         )
         assert not on.is_error, text(on)
         state = sim.channels[channel]
@@ -1482,11 +1486,13 @@ async def supply_notices(client):
 
 
 TARGET = ". The target for CH1 is 3 V"
-ON = {
-    "channels": ["CH1"],
-    "expect": {"CH1": {"volts": 1, "amps": 0.1}},
-    "timer_s": 10,
-}
+ON = timed(
+    {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 1, "amps": 0.1}},
+        "timer_s": 10,
+    }
+)
 
 
 @pytest.mark.parametrize("startup", ["lost", "held"])
@@ -1807,11 +1813,13 @@ async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
         set_up(sim, *both)
         on = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": both,
-                "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
-                "timer_s": 10,
-            },
+            timed(
+                {
+                    "channels": both,
+                    "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
+                    "timer_s": 10,
+                }
+            ),
         )
         assert not on.is_error, text(on)
         assert (state.vlimit, state.vlimit_on) == (3, True)
