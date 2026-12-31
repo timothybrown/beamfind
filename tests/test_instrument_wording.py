@@ -85,6 +85,7 @@ async def test_instrument_wording(tmp_path):
         "keithley2000",
         "bk_8500",
         "itech_it8500",
+        "hp3457a",
         "hp3478a",
         "hp3488a",
     }

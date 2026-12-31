@@ -492,6 +492,18 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **This driver is written from HP's manual, and one real 3456A has confirmed it** (2026-12-28), through an adapter of our own: DC volts up to 9 V, ohms up to 10 kΩ with two and four wires, the front and the rear terminals, and the panel. Nobody has compared AC volts, more than 12 V or more than 12 kΩ yet. <!-- untested: hp3456a-ac-and-high --> [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) tries yours.
 
+### HP 3457A (`hp3457a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 3457A | A GPIB adapter | Volts, ohms, amps, frequency and period, from its manual | — |
+
+**Not tested yet.** [Its part of the guide](guide/meter.md#the-hp-3457a-behind-a-network-adapter), and its [bench sheet](bench-sheets/meter3457a.md).
+
+- **It can't say which function it's in.** So `dmm_measure` always sets one, and `dmm_read` gives numbers without a unit.
+- **Save its calibration before you connect it,** with a program made for that. Beamfind never touches it.
+- **Not supported:** the channels of a 44491A or 44492A card, math, the meter's own memory and programs, the external trigger, and the digit beyond 6½.
+
 ### HP 3478A (`hp3478a` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |

@@ -1,0 +1,15 @@
+{
+  "alphabetical": 103,
+  "group_tables": 103,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-31",
+  "notes": {
+    "method": "Read by eye from an image of the contents of chapter 4 of the HP 3457A's Operating Manual 03457-90003 (May 1986), its only full list of commands. The groups are ours, since the manual has none.",
+    "headers": "A command and its question count once, on the command's page: AZERO stands for AZERO? too. F10 to F58 are the 24 that the table on p. 4-54 has.",
+    "discrepancies": "The last command, a question mark alone (p. 4-165), which triggers once, isn't in the index: it isn't a name that a catalog can hold, so nothing can send it."
+  }
+}

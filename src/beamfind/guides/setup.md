@@ -577,7 +577,7 @@ needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A, 3456A or 3478A meter, a Fluke
+For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A, 3456A, 3457A or 3478A meter, a Fluke
 8845A or 8846A, a Tektronix DMM4040 or DMM4050, a Keithley 2000, 197,
 175, 195 or 195A meter, an HP 5335A counter, a Keysight 33210A or 33220A, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope, or an HP 3488A relay switch, on a GPIB adapter that speaks VXI-11. Beamfind never searches
@@ -603,6 +603,7 @@ the network or the bus, so ask the user for:
     pp. 66 to 68). For its RS-232 port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
+  - An HP 3457A shows it after the blue SHIFT key and ADRS: 22 from the factory.
   - An HP 3478A shows it after LOCAL, then the blue SHIFT key and then SRQ: 23 from the
     factory. LOCAL comes first, since SHIFT is locked in remote. The address is set
     with small switches at the back.
@@ -647,7 +648,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   check that its CAL ENABLE switch is off. Then ask what's wired to the Voltmeter Complete
   connector at its back: each measurement gives a pulse there, which can make a scanner
   switch. Only then do they press LOCAL and INT TRIG.
-- For an HP 34401A, an HP 3478A, a Keithley 2000 or a Fluke 8845A or its kin, `wiring` needs `volts`,
+- For an HP 34401A, an HP 3457A, an HP 3478A, a Keithley 2000 or a Fluke 8845A or its kin, `wiring` needs `volts`,
   `current` and `vm_comp`: see the end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. For an HP 3488A see "Relay switch". All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply, an E3631A and an AFG have them all: see "Supply" and "Generator".
@@ -702,7 +703,7 @@ be behind one.
 ## Meter
 
 A Keysight 34460A, 34461A, 34465A or 34470A and a Siglent SDM connect by USB or their own network port, an HP 34401A,
-a Fluke 8845A or 8846A with its Tektronix kin, and a Keithley 2000 through a network adapter or on a serial cable, and an HP 3478A and the
+a Fluke 8845A or 8846A with its Tektronix kin, and a Keithley 2000 through a network adapter or on a serial cable, and an HP 3457A or 3478A and the
 older Keithleys through a network adapter. Their points are at the end of this section. The others are for any other meter on
 a serial cable.
 
@@ -813,6 +814,19 @@ found it:
 - Over GPIB the question put the meter in remote, and only its LOCAL key gives the panel back.
   Over RS-232 the panel stays in use.
 - `guide/keithley-2000.md` has the rest. A 2010 or 2015 isn't supported yet: see the last section.
+
+For an HP 3457A (`hp3457a`), once "Behind a network adapter" has found it:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that.
+- **Ask whether they've saved its calibration.** It's in a memory that a battery keeps. If not,
+  suggest it before you go on, with a program made for that. It can't run beside Beamfind, since
+  both use the same adapter.
+- `wiring` needs `volts`, `current` and `vm_comp`, which is the Voltmeter Complete connector at
+  the back. There's no `current_jack`.
+- **It can't say which function it's in.** `<unit>_measure` sets one each time. What
+  `<unit>_read` gives has no unit.
+- `guide/meter.md`, "The HP 3457A, behind a network adapter", has the rest.
 
 For an HP 3478A (`hp3478a`), once "Behind a network adapter" has found it:
 

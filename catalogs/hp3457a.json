@@ -1,0 +1,1066 @@
+{
+ "model": "hp3457a",
+ "dialect": "scpi",
+ "queries_require_verification": true,
+ "guide": "03457-90003",
+ "notes": "Direct commands only ask. Each question throws away a reading that waits in the meter. Nothing tells the function that the meter is in. Use <unit>_measure, which always sets it, and <unit>_read for what it's set to.",
+ "entries": [
+  {
+   "id": "common.idn",
+   "header": "ID?",
+   "page": "4-65",
+   "group": "System",
+   "description": "Asks for the model, HP3457A. It has no serial number, and doesn't tell its firmware here.",
+   "pattern": "ID",
+   "query": {
+    "wire": "ID?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "internal": "only the driver sends it: use <unit>_status",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ID?": "03457-90003 p. 4-65"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.dc_volts",
+   "header": "DCV",
+   "page": "4-42",
+   "group": "Function",
+   "description": "Measures DC volts. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "DCV",
+   "set": {
+    "wire": "DCV",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 300,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "DCV": "03457-90003 p. 4-42"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ac_volts",
+   "header": "ACV",
+   "page": "4-19",
+   "group": "Function",
+   "description": "Measures AC volts. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "ACV",
+   "set": {
+    "wire": "ACV",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 300,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ACV": "03457-90003 p. 4-19"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ac_dc_volts",
+   "header": "ACDCV",
+   "page": "4-13",
+   "group": "Function",
+   "description": "Measures AC and DC volts together. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "ACDCV",
+   "set": {
+    "wire": "ACDCV",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 300,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ACDCV": "03457-90003 p. 4-13"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ohms_2w",
+   "header": "OHM",
+   "page": "4-101",
+   "group": "Function",
+   "description": "Measures ohms with two leads. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "OHM",
+   "set": {
+    "wire": "OHM",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 3000000000.0,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "OHM": "03457-90003 p. 4-101"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ohms_4w",
+   "header": "OHMF",
+   "page": "4-104",
+   "group": "Function",
+   "description": "Measures ohms with four leads. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "OHMF",
+   "set": {
+    "wire": "OHMF",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 3000000000.0,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "OHMF": "03457-90003 p. 4-104"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.dc_current",
+   "header": "DCI",
+   "page": "4-39",
+   "group": "Function",
+   "description": "Measures DC current. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "DCI",
+   "set": {
+    "wire": "DCI",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 1.5,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "DCI": "03457-90003 p. 4-39"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ac_current",
+   "header": "ACI",
+   "page": "4-16",
+   "group": "Function",
+   "description": "Measures AC current. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "ACI",
+   "set": {
+    "wire": "ACI",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ACI": "03457-90003 p. 4-16"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.ac_dc_current",
+   "header": "ACDCI",
+   "page": "4-10",
+   "group": "Function",
+   "description": "Measures AC and DC current together. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "ACDCI",
+   "set": {
+    "wire": "ACDCI",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ACDCI": "03457-90003 p. 4-10"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.frequency",
+   "header": "FREQ",
+   "page": "4-58",
+   "group": "Function",
+   "description": "Measures the frequency of what FSOURCE names. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "FREQ",
+   "set": {
+    "wire": "FREQ",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 300,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "FREQ": "03457-90003 p. 4-58"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.period",
+   "header": "PER",
+   "page": "4-112",
+   "group": "Function",
+   "description": "Measures the period of what FSOURCE names. The number is the most that the input will be, which chooses the range, or AUTO.",
+   "pattern": "PER",
+   "set": {
+    "wire": "PER",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "range",
+      "type": "number",
+      "min": 0,
+      "max": 300,
+      "words": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "PER": "03457-90003 p. 4-112"
+     }
+    }
+   }
+  },
+  {
+   "id": "function.source",
+   "header": "FSOURCE",
+   "page": "4-60",
+   "group": "Function",
+   "description": "Whether frequency and period are taken from a voltage or a current.",
+   "pattern": "FSOURCE",
+   "set": {
+    "wire": "FSOURCE",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "source",
+      "type": "enum",
+      "values": [
+       "ACV",
+       "ACDCV",
+       "ACI",
+       "ACDCI"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "FSOURCE": "03457-90003 p. 4-60"
+     }
+    }
+   }
+  },
+  {
+   "id": "range",
+   "header": "RANGE",
+   "page": "4-116",
+   "group": "Range and speed",
+   "description": "The range in use, also in autorange.",
+   "pattern": "RANGE",
+   "query": {
+    "wire": "RANGE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "RANGE?": "03457-90003 p. 4-119"
+     }
+    }
+   }
+  },
+  {
+   "id": "speed.plc",
+   "header": "NPLC",
+   "page": "4-88",
+   "group": "Range and speed",
+   "description": "How many periods of the mains each measurement takes. 0.0005, 0.005, 0.1, 1, 10 and 100 give 3½ to 6½ digits.",
+   "pattern": "NPLC",
+   "set": {
+    "wire": "NPLC",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "periods",
+      "type": "number",
+      "min": 0.0005,
+      "max": 100
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "NPLC": "03457-90003 p. 4-88"
+     }
+    }
+   },
+   "query": {
+    "wire": "NPLC?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "NPLC?": "03457-90003 p. 4-91"
+     }
+    }
+   }
+  },
+  {
+   "id": "autozero",
+   "header": "AZERO",
+   "page": "4-27",
+   "group": "Range and speed",
+   "description": "Whether the meter measures its own zero after each reading: 1 or 0. With it each reading takes twice as long.",
+   "pattern": "AZERO",
+   "set": {
+    "wire": "AZERO",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "ON",
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "AZERO": "03457-90003 p. 4-27"
+     }
+    }
+   },
+   "query": {
+    "wire": "AZERO?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "AZERO?": "03457-90003 p. 4-28"
+     }
+    }
+   }
+  },
+  {
+   "id": "ac_band",
+   "header": "ACBAND",
+   "page": "4-9",
+   "group": "Range and speed",
+   "description": "The lowest frequency that AC has. Below 400 Hz the meter takes more time.",
+   "pattern": "ACBAND",
+   "set": {
+    "wire": "ACBAND",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "hertz",
+      "type": "enum",
+      "values": [
+       "20",
+       "400"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ACBAND": "03457-90003 p. 4-9"
+     }
+    }
+   }
+  },
+  {
+   "id": "delay",
+   "header": "DELAY",
+   "page": "4-45",
+   "group": "Range and speed",
+   "description": "The wait before each measurement, in seconds. Without a number the meter chooses it.",
+   "pattern": "DELAY",
+   "set": {
+    "wire": "DELAY",
+    "effect": "CONFIGURE",
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "DELAY": "03457-90003 p. 4-45"
+     }
+    }
+   },
+   "query": {
+    "wire": "DELAY?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "DELAY?": "03457-90003 p. 4-46"
+     }
+    }
+   }
+  },
+  {
+   "id": "fixed_input",
+   "header": "FIXEDZ",
+   "page": "4-56",
+   "group": "Range and speed",
+   "description": "Whether 10 megohms are across the input on every DC voltage range: 1 or 0. In ohms they stay, and are measured too.",
+   "pattern": "FIXEDZ",
+   "set": {
+    "wire": "FIXEDZ",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "FIXEDZ": "03457-90003 p. 4-56"
+     }
+    }
+   },
+   "query": {
+    "wire": "FIXEDZ?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "FIXEDZ?": "03457-90003 p. 4-57"
+     }
+    }
+   }
+  },
+  {
+   "id": "offset_compensation",
+   "header": "OCOMP",
+   "page": "4-95",
+   "group": "Range and speed",
+   "description": "Whether ohms up to 3 kilohms are measured without the voltage that's there already: 1 or 0.",
+   "pattern": "OCOMP",
+   "query": {
+    "wire": "OCOMP?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "OCOMP?": "03457-90003 p. 4-96"
+     }
+    }
+   }
+  },
+  {
+   "id": "math",
+   "header": "MATH",
+   "page": "4-74",
+   "group": "Math",
+   "description": "The two math operations, by number, that change each reading. 0,0 is none.",
+   "pattern": "MATH",
+   "set": {
+    "wire": "MATH",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "operation",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "MATH": "03457-90003 p. 4-74"
+     }
+    }
+   },
+   "query": {
+    "wire": "MATH?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "MATH?": "03457-90003 p. 4-77"
+     }
+    }
+   }
+  },
+  {
+   "id": "memory.mode",
+   "header": "MEM",
+   "page": "4-79",
+   "group": "Memory",
+   "description": "Whether readings go to the meter's memory. OFF keeps those that are there.",
+   "pattern": "MEM",
+   "set": {
+    "wire": "MEM",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "mode",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "MEM": "03457-90003 p. 4-79"
+     }
+    }
+   }
+  },
+  {
+   "id": "memory.count",
+   "header": "MCOUNT?",
+   "page": "4-78",
+   "group": "Memory",
+   "description": "How many readings are in the meter's memory.",
+   "pattern": "MCOUNT",
+   "query": {
+    "wire": "MCOUNT?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "MCOUNT?": "03457-90003 p. 4-78"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.event",
+   "header": "TRIG",
+   "page": "4-161",
+   "group": "Trigger",
+   "description": "What starts a measurement: 1 for by itself, 2 for a pulse, 4 for hold, 5 for a request.",
+   "pattern": "TRIG",
+   "set": {
+    "wire": "TRIG",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "event",
+      "type": "enum",
+      "values": [
+       "AUTO",
+       "HOLD",
+       "SYN"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "TRIG": "03457-90003 p. 4-161"
+     }
+    }
+   },
+   "query": {
+    "wire": "TRIG?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "TRIG?": "03457-90003 p. 4-164"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.arm",
+   "header": "TARM",
+   "page": "4-149",
+   "group": "Trigger",
+   "description": "What arms the trigger, by the same numbers.",
+   "pattern": "TARM",
+   "set": {
+    "wire": "TARM",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "event",
+      "type": "enum",
+      "values": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "TARM": "03457-90003 p. 4-149"
+     }
+    }
+   },
+   "query": {
+    "wire": "TARM?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "TARM?": "03457-90003 p. 4-152"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.readings",
+   "header": "NRDGS",
+   "page": "4-92",
+   "group": "Trigger",
+   "description": "How many readings each trigger gives, and what starts each of them.",
+   "pattern": "NRDGS",
+   "set": {
+    "wire": "NRDGS",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "count",
+      "type": "int",
+      "min": 1,
+      "max": 1
+     },
+     {
+      "name": "event",
+      "type": "enum",
+      "values": [
+       "AUTO"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "NRDGS": "03457-90003 p. 4-92"
+     }
+    }
+   },
+   "query": {
+    "wire": "NRDGS?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "NRDGS?": "03457-90003 p. 4-94"
+     }
+    }
+   }
+  },
+  {
+   "id": "output.format",
+   "header": "OFORMAT",
+   "page": "4-97",
+   "group": "System",
+   "description": "How readings are sent: as text.",
+   "pattern": "OFORMAT",
+   "set": {
+    "wire": "OFORMAT",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "format",
+      "type": "enum",
+      "values": [
+       "ASCII"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "OFORMAT": "03457-90003 p. 4-97"
+     }
+    }
+   }
+  },
+  {
+   "id": "input.buffer",
+   "header": "INBUF",
+   "page": "4-66",
+   "group": "System",
+   "description": "Whether commands wait in a buffer, so that nobody knows when they're done.",
+   "pattern": "INBUF",
+   "set": {
+    "wire": "INBUF",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_measure",
+    "manual_by_profile": {
+     "hp3457a": {
+      "INBUF": "03457-90003 p. 4-66"
+     }
+    }
+   }
+  },
+  {
+   "id": "input.terminals",
+   "header": "TERM",
+   "page": "4-153",
+   "group": "Input",
+   "description": "Which terminals it measures: 0 for none, 1 for the front, 2 for the rear or a card.",
+   "pattern": "TERM",
+   "query": {
+    "wire": "TERM?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "TERM?": "03457-90003 p. 4-154"
+     }
+    }
+   }
+  },
+  {
+   "id": "input.card",
+   "header": "OPT?",
+   "page": "4-109",
+   "group": "Input",
+   "description": "What's in the rear slot: 44491, 44492, or 0 for terminals or nothing.",
+   "pattern": "OPT",
+   "query": {
+    "wire": "OPT?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "OPT?": "03457-90003 p. 4-109"
+     }
+    }
+   }
+  },
+  {
+   "id": "input.scan_list",
+   "header": "SLIST",
+   "page": "4-135",
+   "group": "Input",
+   "description": "How many channels its list of channels to scan has.",
+   "pattern": "SLIST",
+   "query": {
+    "wire": "SLIST?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "SLIST?": "03457-90003 p. 4-137"
+     }
+    }
+   }
+  },
+  {
+   "id": "system.error",
+   "header": "ERR?",
+   "page": "4-52",
+   "group": "System",
+   "description": "The meter's errors as a sum. Reading clears them.",
+   "pattern": "ERR",
+   "query": {
+    "wire": "ERR?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "internal": "only the driver sends it: use <unit>_status",
+    "manual_by_profile": {
+     "hp3457a": {
+      "ERR?": "03457-90003 p. 4-52"
+     }
+    }
+   }
+  },
+  {
+   "id": "system.line",
+   "header": "LINE?",
+   "page": "4-72",
+   "group": "Range and speed",
+   "description": "Measures the mains frequency, in hertz.",
+   "pattern": "LINE",
+   "query": {
+    "wire": "LINE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "LINE?": "03457-90003 p. 4-72"
+     }
+    }
+   }
+  },
+  {
+   "id": "calibration.count",
+   "header": "CALNUM?",
+   "page": "4-32",
+   "group": "Calibration",
+   "description": "How often the meter has been calibrated.",
+   "pattern": "CALNUM",
+   "query": {
+    "wire": "CALNUM?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 64,
+    "deadline_s": 10.0,
+    "manual_by_profile": {
+     "hp3457a": {
+      "CALNUM?": "03457-90003 p. 4-32"
+     }
+    }
+   }
+  },
+  {
+   "refused": "never sent because it writes the meter's calibration, or guards it",
+   "commands": [
+    "ACAL",
+    "CAL",
+    "SECURE"
+   ]
+  },
+  {
+   "refused": "never sent because it's for service, or needs the leads off",
+   "commands": [
+    "TEST",
+    "DIAGNOSTIC",
+    "REV?"
+   ]
+  },
+  {
+   "refused": "never sent because it switches many settings at once, or erases what's stored in the meter",
+   "commands": [
+    "RESET",
+    "PRESET",
+    "SCRATCH",
+    "MSIZE",
+    "MFORMAT",
+    "SSTATE",
+    "RSTATE"
+   ]
+  },
+  {
+   "refused": "never sent because it runs what somebody stored in the meter, or stores more",
+   "commands": [
+    "SUB",
+    "SUBEND",
+    "CALL",
+    "PAUSE"
+   ]
+  },
+  {
+   "refused": "never sent because it moves relays, on a card that Beamfind doesn't use",
+   "commands": [
+    "CHAN",
+    "CLOSE",
+    "OPEN",
+    "CRESET",
+    "SADV"
+   ]
+  },
+  {
+   "refused": "never sent because it can lock the panel, change the meter's address, or blank or rewrite its display",
+   "commands": [
+    "LOCK",
+    "ADDRESS",
+    "DISP",
+    "BEEP",
+    "TONE"
+   ]
+  },
+  {
+   "refused": "never sent because it changes how the meter reports to a program. Beamfind asks it instead",
+   "commands": [
+    "RQS",
+    "EMASK",
+    "CSB",
+    "SRQ",
+    "STB?",
+    "AUXERR?",
+    "END",
+    "ISCALE?"
+   ]
+  },
+  {
+   "refused": "never sent because <unit>_measure sets the same with a command that it checks",
+   "commands": [
+    "FUNC",
+    "R",
+    "T",
+    "ARANGE",
+    "NDIG",
+    "TBUFF",
+    "TIMER",
+    "LFREQ",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F40",
+    "F41",
+    "F42",
+    "F43",
+    "F44",
+    "F45",
+    "F46",
+    "F47",
+    "F48",
+    "F50",
+    "F51",
+    "F52",
+    "F53",
+    "F54",
+    "F55",
+    "F56",
+    "F57",
+    "F58"
+   ]
+  },
+  {
+   "refused": "never sent because it reads what the meter's math or memory holds, which a request for a reading could empty",
+   "commands": [
+    "RMATH",
+    "RMEM",
+    "SMATH"
+   ]
+  }
+ ]
+}

@@ -203,6 +203,36 @@ With `dvm_read` you set everything at the panel, which stays yours the whole tim
 - **The output has to be as it is from power-on:** in text, with the end signal (EOI) on (p. 3-25). If a program has changed that, no reading gets through. Switching the meter off and on puts it back, and clears its stored readings and program.
 - **Several readings per trigger** are refused. Store 1 in the register N RDGS/TRIG at the panel (p. 3-11).
 
+## The HP 3457A, behind a network adapter
+
+**We haven't tested this on a real 3457A yet.** It was written from the manual. The main question is whether each request starts a new measurement, as the manual says. <!-- untested: hp3457a-request-starts --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench sheet](../bench-sheets/meter3457a.md).
+
+Beamfind reaches this 6½ digit multimeter through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating Manual* (03457-90003).
+
+**Save its calibration first,** with a program made for that. It's in a memory that a battery keeps. **Such a program can't run beside Beamfind,** since both use the same adapter. Take the meter out of the bench file meanwhile, or stop the service. Beamfind never sends the commands that reach the calibration.
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `dmm_measure` | CONFIGURE | Sets the function, and the range, speed and autozero that Claude asks for, checks what the meter can tell of them, and takes new readings with their unit. |
+| `dmm_read` | PASSIVE | Takes new readings in whatever the meter is set to, without a unit. |
+| `dmm_status` | PASSIVE | Shows the range, speed, autozero, math, trigger, terminals and errors, and Beamfind's last reading. |
+
+**The meter can't say which function it's in.** So `dmm_measure` always sets one, and sends it again before each reading. What `dmm_read` gives is only a number: tell Claude what the display shows.
+
+- **Check the wiring and the voltage first.** At most 450 V peak between HI and LO, and from either to earth. **The ohms sense terminals take 350 V peak** (p. 3-1). These hold on every range.
+- **Ohms sends current through your circuit.** Beamfind doesn't ask you first. Switch the circuit off and discharge it.
+- **Current** goes through the I terminal and LO, in series with your circuit: at most 1.5 A, from a source of at most 250 V, behind a 1.5 A fuse (pp. 3-1, 3-18). It's an ordinary setting, so nobody asks you first. A change into or out of it may open your circuit. <!-- untested: hp3457a-current-path -->
+- **Functions:** `dc_volts`, `ac_volts`, `ac_dc_volts`, `ohms_2w`, `ohms_4w`, `dc_current`, `ac_current`, `ac_dc_current`, `frequency` and `period`. **Ranges** (p. 4-62): `"auto"`, or 0.03 to 300 V in decades, 30 Ω to 30 MΩ (`3e7`) in decades and 3 GΩ (`3e9`), 0.0003 to 0.3 A in decades and 1.5 A for DC, and 0.03, 0.3 and 1 A for AC. For frequency and period the range is the signal's size, and `signal` says whether it's a voltage or a current.
+- **Speed:** `line_periods` is how many periods of the mains each measurement takes, 0.0005 to 100. From 1 on it gives 6½ digits. The seventh and a half, which the meter keeps in a register, isn't read.
+- **AC below 400 Hz** needs the slow setting, which is what you get. With `lowest_hz` 400 it's faster (p. 4-9).
+- **Math and the fixed input:** `dmm_measure` switches math off, and in ohms the 10 MΩ of FIXEDZ, which would be measured too (p. 4-56). The notes say what was on. `MATH CONT` at the panel brings math back.
+- **Its own memory:** `dmm_measure` switches it off and leaves the stored readings there (p. 4-79). While it holds some, `dmm_read` reads nothing, since a request would take one out for good (p. 3-37). <!-- untested: hp3457a-memory-empty -->
+- **Front or rear:** each reading says which. Beamfind never switches them.
+- **A card in the rear slot** (44491A or 44492A): Beamfind doesn't use its channels. While it has a list of channels to scan, you get only the status, because each measurement could switch a relay (p. 4-131).
+- **"It isn't calibrated" or "it needs its autocal":** the readings are given, but compare them with another meter. Autocal is started at the panel, with every lead off. <!-- untested: hp3457a-calibration-bits -->
+
+**The panel:** leave it alone during a call. Beamfind can't notice a function that's chosen within one reading. After any call it's locked but for LOCAL. `dmm_measure` leaves the meter measuring by itself. If the connection breaks, its display may stand still: press LOCAL, and then TRIG AUTO, or call `dmm_measure` again.
+
 ## The HP 3478A, behind a network adapter
 
 **We haven't tested this on a real 3478A yet.** It was written from the manuals. We still have some questions, above all whether the meter tells its settings while it waits in hold, which `dmm_measure` relies on. If it doesn't, that ends with an error and gives no number. <!-- untested: hp3478a-b-in-hold --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench sheet](../bench-sheets/meter3478a.md), so that we can improve the driver.

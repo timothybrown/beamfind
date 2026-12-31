@@ -135,7 +135,7 @@ def test_every_multimeter_takes_and_gives_the_shared_words():
     meters = {
         d for d in loader.load_drivers(None).values() if issubclass(d, Multimeter)
     }
-    assert len(meters) == 10
+    assert len(meters) == 11
     for meter in meters:
         jack = {"current_jack": min(meter.current_jacks)} if meter.current_jacks else {}
         for spec in meter(meter_unit(meter, **jack)).tool_specs("meter"):

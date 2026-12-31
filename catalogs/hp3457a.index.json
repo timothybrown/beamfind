@@ -1,0 +1,517 @@
+[
+ {
+  "header": "ACAL",
+  "group": "Calibration",
+  "page": "4-7"
+ },
+ {
+  "header": "ACBAND",
+  "group": "Range and speed",
+  "page": "4-9"
+ },
+ {
+  "header": "ACDCI",
+  "group": "Function",
+  "page": "4-10"
+ },
+ {
+  "header": "ACDCV",
+  "group": "Function",
+  "page": "4-13"
+ },
+ {
+  "header": "ACI",
+  "group": "Function",
+  "page": "4-16"
+ },
+ {
+  "header": "ACV",
+  "group": "Function",
+  "page": "4-19"
+ },
+ {
+  "header": "ADDRESS",
+  "group": "System",
+  "page": "4-22"
+ },
+ {
+  "header": "ARANGE",
+  "group": "Range and speed",
+  "page": "4-24"
+ },
+ {
+  "header": "AUXERR?",
+  "group": "System",
+  "page": "4-25"
+ },
+ {
+  "header": "AZERO",
+  "group": "Range and speed",
+  "page": "4-27"
+ },
+ {
+  "header": "BEEP",
+  "group": "System",
+  "page": "4-29"
+ },
+ {
+  "header": "CAL",
+  "group": "Calibration",
+  "page": "4-30"
+ },
+ {
+  "header": "CALL",
+  "group": "Memory",
+  "page": "4-31"
+ },
+ {
+  "header": "CALNUM?",
+  "group": "Calibration",
+  "page": "4-32"
+ },
+ {
+  "header": "CHAN",
+  "group": "Input",
+  "page": "4-33"
+ },
+ {
+  "header": "CLOSE",
+  "group": "Input",
+  "page": "4-36"
+ },
+ {
+  "header": "CRESET",
+  "group": "Input",
+  "page": "4-37"
+ },
+ {
+  "header": "CSB",
+  "group": "System",
+  "page": "4-38"
+ },
+ {
+  "header": "DCI",
+  "group": "Function",
+  "page": "4-39"
+ },
+ {
+  "header": "DCV",
+  "group": "Function",
+  "page": "4-42"
+ },
+ {
+  "header": "DELAY",
+  "group": "Range and speed",
+  "page": "4-45"
+ },
+ {
+  "header": "DIAGNOSTIC",
+  "group": "Calibration",
+  "page": "4-47"
+ },
+ {
+  "header": "DISP",
+  "group": "System",
+  "page": "4-48"
+ },
+ {
+  "header": "EMASK",
+  "group": "System",
+  "page": "4-50"
+ },
+ {
+  "header": "END",
+  "group": "System",
+  "page": "4-51"
+ },
+ {
+  "header": "ERR?",
+  "group": "System",
+  "page": "4-52"
+ },
+ {
+  "header": "FIXEDZ",
+  "group": "Range and speed",
+  "page": "4-56"
+ },
+ {
+  "header": "FREQ",
+  "group": "Function",
+  "page": "4-58"
+ },
+ {
+  "header": "FSOURCE",
+  "group": "Function",
+  "page": "4-60"
+ },
+ {
+  "header": "FUNC",
+  "group": "Function",
+  "page": "4-61"
+ },
+ {
+  "header": "ID?",
+  "group": "System",
+  "page": "4-65"
+ },
+ {
+  "header": "INBUF",
+  "group": "System",
+  "page": "4-66"
+ },
+ {
+  "header": "ISCALE?",
+  "group": "System",
+  "page": "4-68"
+ },
+ {
+  "header": "LFREQ",
+  "group": "Range and speed",
+  "page": "4-70"
+ },
+ {
+  "header": "LINE?",
+  "group": "Range and speed",
+  "page": "4-72"
+ },
+ {
+  "header": "LOCK",
+  "group": "System",
+  "page": "4-73"
+ },
+ {
+  "header": "MATH",
+  "group": "Math",
+  "page": "4-74"
+ },
+ {
+  "header": "MCOUNT?",
+  "group": "Memory",
+  "page": "4-78"
+ },
+ {
+  "header": "MEM",
+  "group": "Memory",
+  "page": "4-79"
+ },
+ {
+  "header": "MFORMAT",
+  "group": "Memory",
+  "page": "4-81"
+ },
+ {
+  "header": "MSIZE",
+  "group": "Memory",
+  "page": "4-83"
+ },
+ {
+  "header": "NDIG",
+  "group": "Range and speed",
+  "page": "4-86"
+ },
+ {
+  "header": "NPLC",
+  "group": "Range and speed",
+  "page": "4-88"
+ },
+ {
+  "header": "NRDGS",
+  "group": "Trigger",
+  "page": "4-92"
+ },
+ {
+  "header": "OCOMP",
+  "group": "Range and speed",
+  "page": "4-95"
+ },
+ {
+  "header": "OFORMAT",
+  "group": "System",
+  "page": "4-97"
+ },
+ {
+  "header": "OHM",
+  "group": "Function",
+  "page": "4-101"
+ },
+ {
+  "header": "OHMF",
+  "group": "Function",
+  "page": "4-104"
+ },
+ {
+  "header": "OPEN",
+  "group": "Input",
+  "page": "4-107"
+ },
+ {
+  "header": "OPT?",
+  "group": "Input",
+  "page": "4-109"
+ },
+ {
+  "header": "PAUSE",
+  "group": "Memory",
+  "page": "4-110"
+ },
+ {
+  "header": "PER",
+  "group": "Function",
+  "page": "4-112"
+ },
+ {
+  "header": "PRESET",
+  "group": "System",
+  "page": "4-114"
+ },
+ {
+  "header": "R",
+  "group": "Range and speed",
+  "page": "4-115"
+ },
+ {
+  "header": "RANGE",
+  "group": "Range and speed",
+  "page": "4-116"
+ },
+ {
+  "header": "RESET",
+  "group": "System",
+  "page": "4-120"
+ },
+ {
+  "header": "REV?",
+  "group": "System",
+  "page": "4-122"
+ },
+ {
+  "header": "RMATH",
+  "group": "Math",
+  "page": "4-123"
+ },
+ {
+  "header": "RMEM",
+  "group": "Memory",
+  "page": "4-125"
+ },
+ {
+  "header": "RQS",
+  "group": "System",
+  "page": "4-127"
+ },
+ {
+  "header": "RSTATE",
+  "group": "Memory",
+  "page": "4-129"
+ },
+ {
+  "header": "SADV",
+  "group": "Input",
+  "page": "4-131"
+ },
+ {
+  "header": "SCRATCH",
+  "group": "Memory",
+  "page": "4-133"
+ },
+ {
+  "header": "SECURE",
+  "group": "Calibration",
+  "page": "4-134"
+ },
+ {
+  "header": "SLIST",
+  "group": "Input",
+  "page": "4-135"
+ },
+ {
+  "header": "SMATH",
+  "group": "Math",
+  "page": "4-138"
+ },
+ {
+  "header": "SRQ",
+  "group": "Trigger",
+  "page": "4-140"
+ },
+ {
+  "header": "SSTATE",
+  "group": "Memory",
+  "page": "4-141"
+ },
+ {
+  "header": "STB?",
+  "group": "System",
+  "page": "4-143"
+ },
+ {
+  "header": "SUB",
+  "group": "Memory",
+  "page": "4-145"
+ },
+ {
+  "header": "SUBEND",
+  "group": "Memory",
+  "page": "4-147"
+ },
+ {
+  "header": "T",
+  "group": "Trigger",
+  "page": "4-148"
+ },
+ {
+  "header": "TARM",
+  "group": "Trigger",
+  "page": "4-149"
+ },
+ {
+  "header": "TBUFF",
+  "group": "Trigger",
+  "page": "4-152A"
+ },
+ {
+  "header": "TERM",
+  "group": "Input",
+  "page": "4-153"
+ },
+ {
+  "header": "TEST",
+  "group": "Calibration",
+  "page": "4-155"
+ },
+ {
+  "header": "TIMER",
+  "group": "Trigger",
+  "page": "4-157"
+ },
+ {
+  "header": "TONE",
+  "group": "System",
+  "page": "4-160"
+ },
+ {
+  "header": "TRIG",
+  "group": "Trigger",
+  "page": "4-161"
+ },
+ {
+  "header": "F10",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F11",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F12",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F13",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F14",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F15",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F40",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F41",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F42",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F43",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F44",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F45",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F46",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F47",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F48",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F50",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F51",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F52",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F53",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F54",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F55",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F56",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F57",
+  "group": "Function",
+  "page": "4-54"
+ },
+ {
+  "header": "F58",
+  "group": "Function",
+  "page": "4-54"
+ }
+]
