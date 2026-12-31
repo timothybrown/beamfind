@@ -27,6 +27,7 @@ CLASSES = {
     "DigitalScope": ("Oscilloscope", "status, screenshots"),
     "CountingScope": ("Counts its records", "settings, captures, setups"),
     "UncountedScope": ("Doesn't count them", "settings, new ones by guess"),
+    "EventScope": ("Marks a trigger", "settings, new ones by marks"),
     "AnalogScope": ("Analog oscilloscope", "cursors, readings, setups"),
     "MeterDriver": ("Meter", "readings"),
     "Multimeter": ("Multimeter", "volts, ohms and amps"),

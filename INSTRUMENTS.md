@@ -333,6 +333,42 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **Its times aren't sure when the trigger isn't in the middle of the screen,** and each result says so.
 - **Not supported:** the SDS2000X-E, digital lines, and Siglent's generator module, which Beamfind and `bench_safe` don't switch off.
 
+### Keysight InfiniiVision 2000 X, 3000 X and 3000T (`keysight_infiniivision` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `DSO-X 2002A`, `MSO-X 2002A` | 2 | 70 MHz | See below | — |
+| `DSO-X 2004A`, `MSO-X 2004A` | 4 | 70 MHz | See below | — |
+| `DSO-X 2012A`, `MSO-X 2012A` | 2 | 100 MHz | See below | — |
+| `DSO-X 2014A`, `MSO-X 2014A` | 4 | 100 MHz | See below | — |
+| `DSO-X 2022A`, `MSO-X 2022A` | 2 | 200 MHz | See below | — |
+| `DSO-X 2024A`, `MSO-X 2024A` | 4 | 200 MHz | See below | — |
+| `DSO-X 3012A`, `MSO-X 3012A` | 2 | 100 MHz | See below | — |
+| `DSO-X 3014A`, `MSO-X 3014A` | 4 | 100 MHz | See below | — |
+| `DSO-X 3024A`, `MSO-X 3024A` | 4 | 200 MHz | See below | — |
+| `DSO-X 3032A`, `MSO-X 3032A` | 2 | 350 MHz | See below | — |
+| `DSO-X 3034A`, `MSO-X 3034A` | 4 | 350 MHz | See below | — |
+| `DSO-X 3052A`, `MSO-X 3052A` | 2 | 500 MHz | See below | — |
+| `DSO-X 3054A`, `MSO-X 3054A` | 4 | 500 MHz | See below | — |
+| `DSO-X 3102A`, `MSO-X 3102A` | 2 | 1 GHz | See below | — |
+| `DSO-X 3104A`, `MSO-X 3104A` | 4 | 1 GHz | See below | — |
+| `DSO-X 3012T`, `MSO-X 3012T` | 2 | 100 MHz | See below | — |
+| `DSO-X 3014T`, `MSO-X 3014T` | 4 | 100 MHz | See below | — |
+| `DSO-X 3022T`, `MSO-X 3022T` | 2 | 200 MHz | See below | — |
+| `DSO-X 3024T`, `MSO-X 3024T` | 4 | 200 MHz | See below | — |
+| `DSO-X 3032T`, `MSO-X 3032T` | 2 | 350 MHz | See below | — |
+| `DSO-X 3034T`, `MSO-X 3034T` | 4 | 350 MHz | See below | — |
+| `DSO-X 3052T`, `MSO-X 3052T` | 2 | 500 MHz | See below | — |
+| `DSO-X 3054T`, `MSO-X 3054T` | 4 | 500 MHz | See below | — |
+| `DSO-X 3102T`, `MSO-X 3102T` | 2 | 1 GHz | See below | — |
+| `DSO-X 3104T`, `MSO-X 3104T` | 4 | 1 GHz | See below | — |
+
+**Not tested yet.** [Its page](guide/keysight-infiniivision.md), and its [bench sheet](bench-sheets/scope-infiniivision.md). They connect over USB, or over the network with their LAN/VGA module. The USB IDs that we know are `0957:1796` (DSO-X 2024A), `0957:179a` (DSO-X 2004A), `0957:1797`, `0957:1799`, `0957:179b`, `0957:17a6`, `2a8d:1764` and `2a8d:1766`. <!-- untested: infiniivision-usb-ids -->
+
+- **It reads the settings, sets them, takes screenshots and saves the scope's own points,** up to 4 million a channel. The scope [can show that a recording is new](guide/keysight-infiniivision.md#is-a-recording-really-new), if a real one does what its guide says.
+- **50 Ω inputs** on the 3000 X and 3000T. Claude has to give the highest voltage at the input, and more than 5 V is refused.
+- **Not supported:** the digital lines of an MSO, and the built-in generator, which Beamfind and `bench_safe` don't switch off.
+
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 
 | Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |

@@ -25,6 +25,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [scope-dho800.md](scope-dho800.md) | Rigol DHO802, DHO804, DHO812, DHO814, DHO824, DHO914, DHO924, DHO914S and DHO924S scopes | 15 min | 50 min | A probe, a 1.5 V battery |
 | [scope-sds800xhd.md](scope-sds800xhd.md) | Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus scopes | 15 min | 40 min | A probe |
 | [scope-sds1000xe.md](scope-sds1000xe.md) | Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U scopes | 15 min | 40 min | A probe |
+| [scope-infiniivision.md](scope-infiniivision.md) | Keysight InfiniiVision 2000 X, 3000 X and 3000T scopes | 20 min | 35 min | A probe |
 | [scope-2465b.md](scope-2465b.md) | Tektronix 2445B, 2455B, 2465B and 2467B scopes with Option 10, behind a network adapter | 20 min | 40 min | A generator, a BNC cable |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
 | [meter34461a.md](meter34461a.md) | Keysight 34460A, 34461A, 34465A and 34470A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |

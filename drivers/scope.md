@@ -12,7 +12,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | | `tek_tds.py`, `tek_tds2000.py` | Behind a network adapter, and over USB. Both are on `TekTDSScope` (`_tek_tds.py`): records that say what they are, bitmaps as pictures and setups that go back setting by setting |
 | `UncountedScope` | `rigol_ds1000z.py`, `rigol_dho800.py`, `rigol_mho900.py`, `rigol_mso5000.py` | On `RigolScope` (`_rigol_scope.py`), which has most of all four. The MHO900 is built on the DHO800. Each file has a second driver, with `_s` at the end of its name, for the models with a generator. For the MSO5000 and MHO900, whose generator is an option, the user says which one it takes (`OptionPair`). It's a `GeneratorScope` too (`scope/with_generator.py`), which reads the generator and switches it off |
 | | `siglent_sds.py`, `siglent_sds1000xe.py` | They give the scope's own samples, not the points of the screen |
-| `EventScope` | None yet | An `UncountedScope` that marks a trigger, such as Keysight's InfiniiVision |
+| `EventScope` | `keysight_infiniivision.py` | An `UncountedScope` that marks a trigger. A running scope gives a condensed record, a stopped one its own samples |
 | `AnalogScope` | `tek_2400.py` | No recording |
 
 ## Scope families
