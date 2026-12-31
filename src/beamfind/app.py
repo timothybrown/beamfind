@@ -2199,19 +2199,22 @@ def _sim_usb(
     identity check refuses) and the bench file's USB serial. None for any other
     unit, or a driver that lists no USB IDs: its quarantine then stands, as the
     worker says."""
-    pids = [row.pid for row in cls.models if row.pid is not None]
+    pids = cls.usb_ids()
     if unit.address is not None:
         return None
     if cls.quarantine_exit != "reenumeration" or cls.vid is None or not pids:
         return None
     model = getattr(sim, "model", None)
     own = [
-        row.pid for row in cls.models if row.pid is not None and row.idn_model == model
+        f"{cls.vid}:{row.pid}"
+        for row in cls.models
+        if row.pid is not None and row.idn_model == model
     ]
+    vid, _, pid = (own or pids)[0].partition(":")
     return SimUsb(
         sim,
-        vid=cls.vid,
-        pid=(own or pids)[0],
+        vid=vid,
+        pid=pid,
         usb_serial=unit.usb_serial,
         clock=clock,
     )

@@ -172,7 +172,7 @@ def find_usbtmc(
     them is ambiguous too).
     """
     pids = _pid_tuple(pids)
-    wanted = {_with_vid(vid, pid) for pid in pids}
+    wanted = {with_vid(vid, pid) for pid in pids}
     matches = []
     for entry in _usbtmc_entries(sysfs_root):
         usb_device = (entry / "device").resolve().parent
@@ -180,7 +180,7 @@ def find_usbtmc(
         found_pid = _read_attribute(usb_device / "idProduct")
         if found_vid is None or found_pid is None:
             continue
-        if _with_vid(found_vid, found_pid) not in wanted:
+        if with_vid(found_vid, found_pid) not in wanted:
             continue
         found_serial = _read_attribute(usb_device / "serial")
         if usb_serial is not None and not serial_matches(found_serial, usb_serial):
@@ -212,7 +212,7 @@ def _pid_tuple(pids: Iterable[str]) -> tuple[str, ...]:
     return tuple(pids)
 
 
-def _with_vid(vid: str, pid: str) -> str:
+def with_vid(vid: str, pid: str) -> str:
     """Both IDs as ``f4ec:1430``. A ``pid`` like that already has its own."""
     ids = pid if ":" in pid else f"{vid.strip()}:{pid.strip()}"
     return ids.strip().lower()
@@ -404,7 +404,8 @@ def find_usb_device(
     usb_serial: str,
     sysfs_root: Path = Path("/sys"),
 ) -> UsbDevice | None:
-    """The one USB device with this VID, any of these PIDs, and this serial number,
+    """The one USB device with this VID, any of these PIDs (one like ``2a8d:1766`` has a
+    vendor ID of its own), and this serial number,
     wherever it is plugged in, whether or not its usbtmc node is there (it isn't
     while the device is deauthorized).
 
@@ -412,8 +413,7 @@ def find_usb_device(
     None if nothing matches; raises DiscoveryError if more does.
     """
     pids = _pid_tuple(pids)
-    wanted_vid = vid.strip().lower()
-    wanted_pids = {pid.strip().lower() for pid in pids}
+    wanted = {with_vid(vid, pid) for pid in pids}
     matches = []
     for entry in sorted((sysfs_root / "bus" / "usb" / "devices").glob("*")):
         if ":" in entry.name:  # an interface, not a device
@@ -421,8 +421,7 @@ def find_usb_device(
         device = _read_usb_device(entry)
         if (
             device is not None
-            and device.vid.lower() == wanted_vid
-            and device.pid.lower() in wanted_pids
+            and with_vid(device.vid, device.pid) in wanted
             and serial_matches(device.serial, usb_serial)
         ):
             matches.append(device)

@@ -2889,11 +2889,8 @@ def _check_models(cls: type[Driver], name: str) -> None:
             f"{name}.vid must be four hex digits, since rows have the product IDs"
             f" {', '.join(pids)}; it is None"
         )
-    if cls.other_ids and (cls.vid is None or cls.quarantine_exit != "safe"):
-        raise TypeError(
-            f"{name}.other_ids needs a vid, and a quarantine_exit of 'safe': the watch on"
-            " a USB link that was reset looks only for the vid"
-        )
+    if cls.other_ids and cls.vid is None:
+        raise TypeError(f"{name}.other_ids needs a vid")
     _check_checked_text(cls, name)
 
 

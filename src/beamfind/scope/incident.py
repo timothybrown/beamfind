@@ -31,6 +31,7 @@ from beamfind.transports.discovery import (
     DiscoveryError,
     UsbDevice,
     serial_matches,
+    with_vid,
 )
 from beamfind.workers import (
     PREPARE_S,
@@ -151,8 +152,8 @@ class HangRecovery:
         vid = self._vid()
         return (
             vid is not None
-            and device.vid.lower() == vid.lower()
-            and device.pid.lower() in worker._driver.pids()
+            and with_vid(device.vid, device.pid)
+            in {with_vid(vid, pid) for pid in self._pids()}
             and serial_matches(device.serial, worker.unit.usb_serial)
         )
 
@@ -160,6 +161,11 @@ class HangRecovery:
         """The driver's USB vendor ID: None when it lists no USB IDs, as a driver
         that opens its own transport may not, nor does a test's double."""
         return getattr(type(self._worker._driver), "vid", None)
+
+    def _pids(self) -> tuple[str, ...]:
+        """Its product IDs, and the others that bring their vendor's along."""
+        driver = self._worker._driver
+        return (*driver.pids(), *getattr(driver, "other_ids", ()))
 
     def _find_device(self) -> tuple[UsbDevice | None, str | None]:
         """The unit's USB device, wherever it is plugged in. (device, None) if found,
@@ -172,9 +178,7 @@ class HangRecovery:
         if vid is None:
             return None, "its driver lists no USB IDs"
         try:
-            device = worker._usb.find(
-                vid, worker._driver.pids(), worker.unit.usb_serial
-            )
+            device = worker._usb.find(vid, self._pids(), worker.unit.usb_serial)
         except Exception as e:  # noqa: BLE001 - a failed lookup, and why
             return None, _describe(e)
         return device, None
