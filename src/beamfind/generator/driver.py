@@ -324,14 +324,18 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                 unit=self.unit.name,
             )
 
-    def _notes(self, currents: Any, *terms: Any, change: bool = False) -> list[str]:
+    def _notes(
+        self, currents: Any, *terms: Any, change: Mapping[str, Setting] | None = None
+    ) -> list[str]:
         """``approval_notes`` of this generator, by the link that it has, and what
-        ``currents`` can't say."""
+        ``currents`` can't say. With a live ``change``, what holds once it's made."""
         link = listed(self.can_fail)
         shows = {ch: current.settings for ch, current in currents.items()}
-        how = {"change": change, "link": link, "settings": shows}
+        how = {"change": change is not None, "link": link, "settings": shows}
         lines = approval_notes(*terms, self.always_live(), **how)
-        lines += self._unseen(currents) + self._rests(currents)
+        lines += self._unseen(currents)
+        after = (self.rests(ch, shows[ch] | (change or {})) for ch in shows)
+        lines += filter(None, after)
         return [*lines, *([self.approval_caveat] if self.approval_caveat else [])]
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -464,6 +468,8 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         identity = ctx.unit.identity
         assert identity is not None
         change = self._proposed_change(after) if after is not None else None
+        # Behind an adapter only these tell of a power cycle, which ended what was approved.
+        errors = self.collect_errors(ctx) if self.unit.link is not None else []
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         for ch, current in channels.items():
             channels[ch] = self._shown_covered(ctx, ch, current, arming)
@@ -494,7 +500,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
             panel_locked=self.panel_locked(ctx),
             power_on=self.power_on(ctx),
             fixed_outputs=self.fixed_outputs(),
-            errors=self.collect_errors(ctx),
+            errors=errors + self.collect_errors(ctx),
         )
         ctx.skip_error_collection()
         return result
@@ -2258,7 +2264,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                     )
                 envelope = Levels(args.envelope.low, args.envelope.high)
                 terms = {channel: current}, row, {channel: envelope}, {channel: load}
-                notes = self._notes(*terms, args.timer_s, change=True)
+                notes = self._notes(*terms, args.timer_s, change=change)
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
                 self._require_shown(ctx, {channel: current}, "set_live")
                 grant = (
@@ -2450,7 +2456,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                     before=describe(row, current.settings, current.nominal_peaks, load),
                     envelope=LevelRange(high=envelope.high, low=envelope.low),
                     timer_s=timer_s,
-                    notes=self._notes(*terms, timer_s, change=True),
+                    notes=self._notes(*terms, timer_s, change=change),
                 )
         return PreviewSetLiveResult(
             arguments=arguments, blocked=blocked, peaks=new, notes=notes
