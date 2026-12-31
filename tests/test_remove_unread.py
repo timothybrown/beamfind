@@ -245,7 +245,8 @@ async def test_a_removed_one_holds_the_restart_only_while_it_reads_on(bench, unr
         await a_timer(b, "afg")
         if unread:
             await b.lose("afg")
-        edited(await remove(b, "afg", await words(b, "afg")))
+        done = edited(await remove(b, "afg", await words(b, "afg")))
+        assert ("A timer goes on if" in str(done["notes"])) is not unread
         b.sims["afg"].gone = False
         await read_on(b, "afg")
         for health in (Health.QUARANTINED, Health.OK):  # set aside since, or not

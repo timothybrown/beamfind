@@ -1875,8 +1875,10 @@ class Driver:
         whose state can't be read counts as not off; a read that fails raises. It
         only reads, as ``snapshot`` does. The base reads nothing: with no outputs it
         gives none, and for an output-bearing driver one line saying its outputs
-        can't be read off, so none ever counts as off. bench_file_edit refuses to
-        remove a unit whose output-bearing driver doesn't implement it."""
+        can't be read off, so none ever counts as off. **Store what was read as the
+        unit's snapshot,** as ``snapshot`` does: bench_file_edit goes by it to tell an
+        output that reads on, whose unit it never removes, from one that reads unknown,
+        whose unit goes if the user approves it."""
         if not self.output_bearing:
             return []
         return [f"{self.model}'s driver can't read its outputs off"]

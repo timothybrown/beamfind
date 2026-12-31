@@ -51,6 +51,8 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 
 For an instrument with outputs, implement `outputs_not_off(ctx)` so `bench_file_edit` can
 remove it. Read each switchable output afresh and report any that are on or unknown.
+**Store what you read as the unit's snapshot, as `snapshot` does.** The removal goes by it: an output
+that reads on there is never removed, and one that reads unknown can be, if the user approves it.
 See [how setup checks removals](../DEVELOPMENT.md#bench-file-edits).
 
 If someone can turn an output on at the panel between calls, implement `idle_read()`. It returns

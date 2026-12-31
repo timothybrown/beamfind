@@ -3157,11 +3157,23 @@ def _unread(app: App, unit: str) -> bool:
     return state.health is Health.OK and "unknown" in reads and "on" not in reads
 
 
+def _still_timed(app: App, unit: str) -> list[str]:
+    """What becomes of the timers and stops that a removed ``unit`` still has, or nothing."""
+    if (book := app.timer_book(unit)) is None:
+        return []
+    names, going = outputs_of(app, unit), book.stopping()
+    timed = [name for name in names if book.turns_off(name) or name in going]
+    if not timed:
+        return []
+    goes_on = " restart. A timer goes on if the same entry is added again."
+    still = f"Beamfind still means to turn {listed(timed)} off, and stops trying at the"
+    return [still + goes_on]
+
+
 def _unread_words(app: App, unit: str) -> str:
     """What the user approves to remove ``unit`` unread: what's known of each output, from
     memory alone, and what Beamfind can't do any more."""
-    state, book = app.workers[unit].state, app.timer_book(unit)
-    said, timed = [], []
+    state, said = app.workers[unit].state, []
     for name in outputs_of(app, unit):
         if name in state.maybe_on:
             known = (
@@ -3173,15 +3185,9 @@ def _unread_words(app: App, unit: str) -> str:
         else:
             known = "hasn't read off since Beamfind started"
         said.append(f"{name} {known}.")
-        if book is not None and (book.turns_off(name) or name in book.stopping()):
-            timed.append(name)
     if never := [*app.drivers[unit].fixed_outputs()]:
         said.append(f"{listed(never)} can't be read at all.")
-    if timed:
-        said.append(
-            f"Beamfind still means to turn {listed(timed)} off, and stops trying at the"
-            " restart. A timer goes on if the same entry is added again."
-        )
+    said += _still_timed(app, unit)
     return (
         f"Beamfind can't read {unit} now, so its outputs may be on. {' '.join(said)}"
         " After the restart Beamfind can't turn anything off on it."
@@ -3487,6 +3493,8 @@ def _write(
         except JournalError as e:
             log.error("couldn't journal the outcome of %s: %s", op_id, e)
             notes.append(f"Beamfind couldn't record the result of change {op_id}. {e}")
+    if plan.action == "remove" and plan.unread is None and unit in app.workers:
+        notes += _still_timed(app, unit)  # else the user has approved it
     return EditResult(
         action=plan.action,
         unit=unit,
