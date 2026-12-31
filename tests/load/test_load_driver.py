@@ -162,10 +162,7 @@ def test_tools_and_effects_are_declared_once(load_unit):
         "limits_raise": (
             Effect.ENERGIZE,
             False,
-            (
-                "Raise the bench limits for the load. Existing shutoff settings stay"
-                " unchanged."
-            ),
+            'Raise the bench limits for the load, or remove them with "none".',
         ),
     }
     effects = {name: effect for name, (effect, _, _) in expected.items()}

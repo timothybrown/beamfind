@@ -264,6 +264,40 @@ async def a_turn_on_sets_only_the_limits_that_were_asked_for(
 
 
 @cases(
+    lowered={"to": 1, "then": 1},
+    raised={"to": 3, "then": 3},
+    removed={"to": "none", "then": None},  # to its rating
+    removed_during_a_run={"to": "none", "then": None, "live": True},
+    set_by_hand={"to": 3, "then": 1.2, "panel": 1.2},
+    beside_an_old_record={"to": 1, "then": 1, "record": (30, 0.5)},
+)
+async def the_loads_own_shutoff_follows_a_bench_limit(
+    r, to, then, *, live=False, panel=None, record=None
+):
+    """Which it is while the limit has a number. One set at the panel since stays."""
+    await r.input_on(max_volts=30, max_amps=2, max_watts=60)
+    await r.tool("load_input_off")
+    if live:
+        await r.input_on(max_volts=30, max_amps=1.5, max_watts=60)
+    if panel is not None:
+        await r.tool("bench_release", instruments=["load"])
+        r.sim.panel_set_level("CURR", panel)
+        if r.driver.with_amps:
+            r.sim.panel_shutoff(True, panel, 1)
+    if record is not None:  # which a restart of the service finds in the journal
+        r.driver.changed.begin({"amps": record})
+    if to == 1:
+        changed = await r.tool("load_limits_lower", limits={"INPUT": {"amps": to}})
+    else:
+        changed = await r.raise_limits(amps=to)
+    assert not changed.is_error, text(changed)
+    assert "the load's own shutoffs" in text(changed)
+    await r.tool("load_input_off")
+    now = r.log.own_by_quantity()
+    assert (now["volts"], now["amps"]) == (30, then or r.driver.row.amps)
+
+
+@cases(
     cc={"asked": {"mode": "cc", "setpoint": 0.1}, "less": 0.05, "more": 0.101},
     cp={"asked": {"mode": "cp", "setpoint": 0.3}, "less": 0.2, "more": 0.31},
     cr={"asked": {"mode": "cr", "setpoint": 100}, "less": 200, "more": 99},
@@ -1478,6 +1512,7 @@ for _check in (
     the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled,
     its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end,
     a_turn_on_sets_only_the_limits_that_were_asked_for,
+    the_loads_own_shutoff_follows_a_bench_limit,
     a_live_change_draws_no_more_than_was_approved,
     an_armed_turn_on_needs_the_grants_bounds_and_a_timer,
     status_shows_the_timer_and_only_the_callers_cover,

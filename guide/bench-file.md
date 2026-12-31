@@ -503,7 +503,7 @@ If you change the load and tighten either endpoint, split this mixed change into
 
 **Supply.** Start with the channel's `limits` in `bench_status` or `supply_status`. The tools keep file comments and save the previous file in `bench-history/` in the state directory. Split changes that tighten one field and loosen another into two calls.
 
-**Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with each shutoff setting already inside its new limit, where that has a number. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. Neither tool changes the load: its shutoff settings change at the next `load_input_on`.
+**Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with each shutoff setting already inside its new limit, where that has a number. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. A limit with a number is the load's own shutoff too. So once the input reads off, a shutoff that's above a new limit goes down to it, and one that stands at the old limit goes up with it, with `"none"` to the model's rating. What you set at the panel to something else stays.
 
 The rest of this section is about the Keithley. For a Rigol, see [its page](rigol-dp800.md#limits).
 

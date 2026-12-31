@@ -65,7 +65,8 @@ The rules:
   level goes out only after such an intent, or in the worker's own put-back. There
   ``INP?`` has answered ``OFF`` in that item and every trip flag read clear, the level
   still is what the last turn-on sent, and it goes to what the load held before that
-  turn-on, or to the limit in force if that's a lower number.
+  turn-on, or to the limit in force if that's a lower number. After a change of the
+  limits it also goes down to a lower one, or up to the new one from a former one.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps or watts at
   most the far end that was asked for, in volts or ohms at least that, and without one the
@@ -287,6 +288,7 @@ class _Checker:
         # Each of the load's own limits: what was there before the last turn-on, and what
         # that one left.
         self.ours: dict[str, tuple[Decimal | None, Decimal]] = {}
+        self.former: dict[str, set[Decimal]] = {field: set() for field in LEVELS}
         self.left_on = False  # whether it hasn't read off since an INP 1
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
@@ -332,6 +334,8 @@ class _Checker:
 
     def on_limits(self, detail: dict) -> None:
         old, new = self.limits, detail["limits"]
+        for field in LEVELS if old is not None else ():
+            self.former[field].add(self._limit(field))
         self.limits = new
         if old is None:
             return
@@ -806,6 +810,13 @@ class _Checker:
         held, field, scale = own[header]
         if value == held:  # it changes nothing
             return None
+        if field is not None and value == self._limit(field) * scale:
+            former = {limit * scale for limit in self.former[field]}
+            stood = {held}
+            if before is not None and was_set == held:  # a limit had taken its place
+                stood |= {min(before, limit) for limit in former}
+            if stood & former or value < held:
+                return None
         # A shutoff's delay and switch are the user's with a level that they changed.
         whole = next((n for n in own if field is None and n == "X80"), header)
         if was_set != held or self.ours.get(whole, (None, None))[1] != own[whole][0]:

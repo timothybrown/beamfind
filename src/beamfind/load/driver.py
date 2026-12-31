@@ -247,6 +247,8 @@ class LoadDriver(LoadHooks, Driver):
     # The shutoffs that turn-ons from before 0.7 set, which nobody has put back. Their intents
     # don't say what was there before.
     _older: Sequence[Mapping[str, float]] = ()
+    # The bench limits before each change since the load's own shutoffs were last read.
+    _former: Sequence[ChannelPolicy] = ()
     # The connection identified last (``identify``).
     _link: Transport | None = None
     # Whether a turn-on went out and the input hasn't read off since.
@@ -1102,6 +1104,8 @@ class LoadDriver(LoadHooks, Driver):
     def _own_before(self, held: Mapping[str, float | None]) -> dict[str, float | None]:
         """What the load held before our own turn-ons, by what it holds now. Where that's just
         what an older one set, it's the bench limit, once."""
+        if self._former and None not in held.values():
+            self._follow_limits(held)
         if self._older and None not in held.values():
             older, self._older = self._older, ()
             policy, row = self.policy(INPUT), self._rated()
@@ -1115,6 +1119,25 @@ class LoadDriver(LoadHooks, Driver):
                         }
                     )
         return {**held, **self._ours(held)}
+
+    def _follow_limits(self, held: Mapping[str, float]) -> None:
+        """After a change of the bench limits. A limit with a number is the load's own shutoff
+        too, so one that stands at a former limit goes up with it, and one above a lower limit
+        goes down to it."""
+        former, self._former = self._former, ()
+        policy, row, ours = self.policy(INPUT), self._rated(), self._ours(held)
+        due = {name: c for name, c in self.changed.due.items() if name in ours}
+        for name, level in held.items():
+            if (quantity := self.limited_by(name)) is None:
+                continue
+            step, change = step_of(row, quantity), due.get(name, Change(level, level))
+            most = round_down(bound(policy, quantity, row), step)
+            were = [round_down(bound(old, quantity, row), step) for old in former]
+            if change.before in were and most > change.before:
+                due[name] = Change(most, change.set)
+            elif most < min(change.before, *were):  # ``_back`` holds it to the limit
+                due[name] = change
+        self.changed.begin(due)
 
     def _ours(self, held: Mapping[str, float | None]) -> dict[str, float | None]:
         """What was there before, for each setting that nobody has changed since."""
@@ -1148,7 +1171,7 @@ class LoadDriver(LoadHooks, Driver):
         live = state.snapshot.get("channels", {}).get(INPUT, {}).get("live")
         tripped = tuple(self._reported(flag) for flag in WARNINGS)
         return (
-            bool(self.changed.due or self._older)
+            bool(self.changed.due or self._older or self._former)
             and live == "off"
             and not any(notice.startswith(tripped) for notice in state.notices)
         )
@@ -2684,8 +2707,16 @@ class LoadDriver(LoadHooks, Driver):
             self._check_lower(ctx, after[INPUT])
             return before, after, change
 
-        failed = partial(self._note_limits, ctx)
-        return lower_limits(ctx, call, read, result=LoadLimitsResult, failed=failed)
+        former, failed = self.policy(INPUT), partial(self._note_limits, ctx)
+        done = lower_limits(ctx, call, read, result=LoadLimitsResult, failed=failed)
+        self._limits_changed(ctx, former, "is above a new limit, it goes down to it")
+        return done
+
+    def _limits_changed(
+        self, ctx: SequenceContext, former: ChannelPolicy, how: str
+    ) -> None:
+        self._former = (*self._former, former)
+        ctx.note(f"If one of the load's own shutoffs {how} once the input reads off.")
 
     @tool(name="limits_lower", title="Lower the load's limits", effect=Effect.CONFIGURE)
     async def limits_lower(
@@ -2693,7 +2724,8 @@ class LoadDriver(LoadHooks, Driver):
     ) -> LoadLimitsResult:
         """Lower the bench limits for the load and end grants covering it.
         This updates the bench file, and Beamfind uses the new limits at once. For
-        INPUT give only the volts, amps or watts to lower. A number can replace "none".
+        INPUT give only the volts, amps or watts to lower. A number can replace "none". It's
+        for a limit that's to last, and becomes the load's own shutoff too.
         The input must read off, or read on with all its shutoff settings within the
         new limits. Reading takes remote control, which can interrupt someone at the
         panel."""
@@ -2761,7 +2793,8 @@ class LoadDriver(LoadHooks, Driver):
             return CheckedRaise(change, recheck)
 
         self._check_limits_access(ctx)
-        return raise_limits(
+        former = self.policy(INPUT)
+        done = raise_limits(
             self,
             ctx,
             call,
@@ -2771,6 +2804,9 @@ class LoadDriver(LoadHooks, Driver):
             result=LoadLimitsResult,
             failed=partial(self._note_limits, ctx),
         )
+        if not isinstance(done, FailedRaise):
+            self._limits_changed(ctx, former, "is at the old limit, it goes up with it")
+        return done
 
     @tool(
         name="limits_raise",
@@ -2781,7 +2817,9 @@ class LoadDriver(LoadHooks, Driver):
     async def limits_raise(
         self, call: CallContext, args: RaiseArgs
     ) -> LoadLimitsResult:
-        """Raise the bench limits for the load. Existing shutoff settings stay unchanged.
+        """Raise the bench limits for the load, or remove them with "none".
+        A shutoff of the load's own that stands at the old limit goes up with it once the
+        input reads off.
         Each raise needs prompt approval. It updates the bench file, and Beamfind uses
         the new limits at once. Give volts, amps and watts for INPUT in before and
         after. Use "none" for the model's rating. Copy change exactly from status with

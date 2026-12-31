@@ -1685,7 +1685,8 @@ async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     with patch.object(store, "revoke_unit", wraps=store.revoke_unit) as revoke:
         result = await r.tool("load_limits_lower", limits={"INPUT": changes})
     assert not result.is_error, text(result)
-    assert r.sent == [a.remote, a.input, a.local] and not r.sim.input_on
+    # Then the load's own shutoff follows.
+    assert r.sent[:3] == [a.remote, a.input, a.local] and not r.sim.input_on
     revoke.assert_called_once_with("load", reason="limits lowered")
     assert store.active(r.session.token) is None
     assert path.read_bytes() == original.replace(b'watts = "none"', b"watts = 30.0")
@@ -1805,7 +1806,7 @@ async def protection_notices_follow_the_limits_in_force(r):
     lowered = await r.tool("load_limits_lower", limits=limits)
     assert not lowered.is_error, text(lowered)
     notices = (await r.status())["notices"]
-    assert r.sent == [a.remote, a.input, a.local]
+    assert r.sent[:3] == [a.remote, a.input, a.local]
     assert any("1 V" in n and "above the 0.5 V bench limit" in n for n in notices)
 
     args = await _raise_args(r, volts=1)
@@ -1813,7 +1814,7 @@ async def protection_notices_follow_the_limits_in_force(r):
     raised = await r.tool("load_limits_raise", **args)
     assert not raised.is_error, text(raised)
     notices = (await r.status())["notices"]
-    assert r.sent == [a.identify]
+    assert r.sent[0] == a.identify
     assert not any("voltage shutoff" in n for n in notices)
     assert any("may be disabled" in n for n in notices)
 
