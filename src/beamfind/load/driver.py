@@ -75,6 +75,7 @@ from beamfind.load.limits import (
     LOAD_LIMITS,
     LoadModelRow,
     _exact,
+    above_rating,
     bound,
     checked_setpoint,
     held_to,
@@ -323,6 +324,14 @@ class LoadDriver(LoadHooks, Driver):
         if problems:
             return "limits are out of range. " + " ".join(problems)
         return None
+
+    def limits_misfit(self, row: LoadModelRow) -> str | None:
+        return " ".join(rating_problems(self.policy(INPUT), row)).removesuffix(".")
+
+    def _refuse_above_rating(self) -> None:
+        unit = self.unit.name
+        if above := above_rating(self.policy(INPUT), self._rated(), unit):
+            raise ToolError(above[0], unit=unit, next_step=above[1])
 
     def _rated(self) -> LoadModelRow:
         """The row a "none" takes its number from."""
@@ -1842,6 +1851,7 @@ class LoadDriver(LoadHooks, Driver):
         self._refuse_not_off(self._checked)
         if problem := self._timer_problem():
             raise ToolError(problem, unit=unit)
+        self._refuse_above_rating()
         levels = self._levels(args.max_volts, args.max_amps)
         setpoint, step = self._approved_setpoint(args.mode, args.setpoint, levels)
         if problem := self._panel_problem(ctx):
@@ -2217,6 +2227,7 @@ class LoadDriver(LoadHooks, Driver):
     ) -> InputOnArgs:
         """The call to make for these readings, each value at the load's step. Raise
         for one that ``input_on`` would refuse."""
+        self._refuse_above_rating()
         grant, timer_s = self._preview_terms(call, args, notes, blocked)
         if sample.volts is None:
             raise ToolError(NO_VOLTAGE)

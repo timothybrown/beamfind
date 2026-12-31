@@ -301,7 +301,7 @@ ADAPTER = Adapter(
     gives={"volts": 5.0, "amps": 0.5, "watts": 2.5},
     yes="YES",
     an_error='-113,"Undefined header"',
-    over_rating="above CH3's rating, 5 V, so 5 V holds",
+    over_rating="above CH3's rating, 5 V, so CH3 can't be turned on",
     asked=ASKED,
     rounded={1.2349: "1.234", 4.0009: "4.000"},
     prompts=PROMPTS,
@@ -453,7 +453,8 @@ def test_options_are_known_from_a_list_of_any_length_and_not_from_another_reply(
 
 async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
     """Tracking and the sync reach CH1 and CH2, and never CH3."""
-    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+    fits = replace(ADAPTER, bench=BENCH.replace("volts = 9", "volts = 5"))
+    async with supply_rig(fits, tmp_path, monkeypatch) as r:
         for name in ADAPTER.pair_only:
             r.sim.panel_set("CH3", amps="1")
             switch, _ = MOVERS[name]

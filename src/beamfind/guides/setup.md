@@ -870,7 +870,8 @@ with what's said here about the source, the limits, their preview and the timer.
 - `INPUT` needs three limits. They bound what Beamfind allows and the shutoffs it sets.
   **Current and power can go over them briefly.** Suggest `volts` a little above the
   source's highest, at least 1 mV, `amps` no more than the source and wiring can safely
-  give, and a safe `watts`. Each is above 0, or `"none"` for the model's own rating.
+  give, and a safe `watts`. Each is above 0 and at most the model's rating, or `"none"` for
+  that rating.
   Shutoffs round down to 1 mV, 1 mA and 1 mW, and must be at least that.
 - Preview them as for a generator:
 

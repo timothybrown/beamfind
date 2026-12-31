@@ -487,7 +487,7 @@ async def connecting_reads_no_more_than_it_needs(r):
     assert [b.split(", but")[0] for b in busy] == [
         f"psu {o} last read off" for o in OUTPUTS
     ]
-    assert a.over_rating in str(second.data["notices"])
+    assert a.over_rating in " ".join(second.data["notices"])
     r.on("CH1")
     # Setup asks this before it takes the supply out of the bench file.
     authority = Authority(r.people[0][0].token, "test", "none")
@@ -1109,6 +1109,29 @@ async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
         assert [*given][-1] == "notes" and "null" not in json.dumps(given), found.text
         expect = {o: {"volts": h[0], "amps": h[1]} for o, h in held.items()}
         assert given["expect"] == expect
+
+
+@check(limits=CAPPED | {"CH1": "volts = 900, amps = 90"})
+async def nothing_goes_on_with_a_limit_above_its_rating(r):
+    """The refusal has the call that puts it right. Whatever else there is still works."""
+    r.set_up()
+    assert not (await r.turn_on("CH2")).error
+    await r.stop()
+    given = await r.propose("CH2")
+    given |= {"channels": ["CH1"], "expect": {"CH1": given["expect"]["CH2"]}}
+    for tool, asked in (
+        ("psu_preview_output_on", {"channels": ["CH2", "CH1"]}),
+        ("psu_output_on", given),
+        ("psu_status", {}),
+    ):
+        found = await r.call(tool, **asked)
+        assert "900 V is above CH1's rating" in found.text, found.text
+        assert not found.data.get("arguments") and not any(r.live().values())
+    assert not (await r.call("psu_configure", channel="CH1", volts=4)).error
+    way = found.text.replace('\\"', '"').partition("psu_limits_lower with ")[2]
+    lower, _ = json.JSONDecoder().raw_decode(way)
+    assert not (await r.call("psu_limits_lower", **lower)).error
+    assert not (await r.turn_on("CH1")).error
 
 
 @check(limits=CAPPED)

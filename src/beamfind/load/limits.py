@@ -17,6 +17,7 @@ from beamfind.limits import (
     FieldKind,
     LimitField,
     LimitsModel,
+    lower_to_rating,
 )
 
 INPUT: Final = "INPUT"
@@ -208,8 +209,8 @@ def rating_problems(
     *,
     before: ChannelPolicy | None = None,
 ) -> list[str]:
-    """Excessive limits may already be in the file, where the rating holds. A new one must
-    fit."""
+    """Excessive limits may already be in the file, and then the input isn't turned on. A
+    new one must fit."""
     problems = []
     for field, symbol in _FIELDS:
         allowed = getattr(row, field)
@@ -222,6 +223,17 @@ def rating_problems(
                 f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
             )
     return problems
+
+
+def above_rating(
+    policy: ChannelPolicy, row: LoadModelRow, name: str
+) -> tuple[str, str] | None:
+    """Why the input can't be turned on with these limits, and what to do about it."""
+    rating = {field: getattr(row, field) for field, _ in _FIELDS}
+    if way := lower_to_rating(name, INPUT, policy, rating):
+        problems = " ".join(rating_problems(policy, row))
+        return f"{problems} So the input can't be turned on.", way
+    return None
 
 
 def step_problems(
@@ -280,8 +292,8 @@ def limit_warnings(
     """Judge the last readings against the same limits the caller is showing."""
     warnings = [limit_line(policy, row)] if NONE in policy.values() else []
     if row is not None:
-        for problem in rating_problems(policy, row):
-            warnings.append(f"{problem[:-1]}, which applies instead.")
+        if above := above_rating(policy, row, name):
+            warnings.append(" ".join(above))
         for problem in step_problems(policy, row):
             warnings.append(
                 f"{problem} Use {name}_limits_raise before turning the input on."

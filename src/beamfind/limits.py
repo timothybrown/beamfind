@@ -1,5 +1,6 @@
 """Declare channel limits and compare changes to their configured values."""
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -249,6 +250,26 @@ def _validate_policy_value(path: str, field: LimitField, value: object) -> Polic
         return value if kind is FieldKind.FIXED else NONE
     expected = "a number" + "".join(f' or "{word}"' for word in words)
     raise LimitsError(f"{path}: expected {expected}")
+
+
+def lower_to_rating(
+    unit: str, channel: str, policy: ChannelPolicy, rating: Mapping[str, float]
+) -> str | None:
+    """What to do about each limit of ``policy`` that's above ``rating``, or None if all
+    fit. Until then nothing of that channel is turned on: such a limit is a mistake, and
+    what was meant can be far below the rating."""
+    above = {
+        name: int(rated) if rated == int(rated) else rated
+        for name, rated in rating.items()
+        if policy[name] != NONE and policy[name] > rated
+    }
+    if not above:
+        return None
+    call = json.dumps({"limits": {channel: above}})
+    return (
+        f"Ask the user which limit they want. For the rating, call {unit}_limits_lower"
+        f" with {call}."
+    )
 
 
 def classify(

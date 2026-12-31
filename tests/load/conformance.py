@@ -6,11 +6,12 @@ few faults. The load starts in local with its input off, and the bench file limi
 to 30 V and 2 A with "none" for watts.
 """
 
+import json
 import os
 import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from types import SimpleNamespace
@@ -1621,6 +1622,24 @@ async def limits_lower_while_the_user_has_the_panel_names_bench_reclaim(
     assert not r.app.journal.operations()
 
 
+async def nothing_goes_on_with_a_limit_above_its_rating(r):
+    """The refusal has the call that puts it right. Whatever else there is still works."""
+    asked = {"mode": "cc", "setpoint": 0.1}
+    call = asked | {"max_volts": 5.5, "max_amps": 0.11, "timer_s": 60, "notes": ["-"]}
+    refused = text(await r.tool("load_input_on", **call))
+    [blocked] = (await r.preview(**asked))["blocked"]
+    assert (
+        "limit of 5000 A is above" in refused and "limit of 5000 A is above" in blocked
+    )
+    assert not r.sim.input_on
+    for tool, given in (("load_configure", asked), ("load_input_off", {})):
+        assert not (await r.tool(tool, **given)).is_error
+    way = blocked.partition("load_limits_lower with ")[2]
+    lower, _ = json.JSONDecoder().raw_decode(way)
+    assert not (await r.tool("load_limits_lower", **lower)).is_error
+    await r.input_on()
+
+
 async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     a = r.adapter
     path = r.app.bench_file.path
@@ -2011,6 +2030,7 @@ CHECKS = {
     check.__name__: check
     for check in (
         limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
+        nothing_goes_on_with_a_limit_above_its_rating,
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
         protection_notices_follow_the_limits_in_force,
@@ -2077,9 +2097,12 @@ SWITCHED_OFF_AT_START = {
 
 async def run_conformance(adapter, *, tmp_path, only):
     check = CHECKS[only]
+    above = adapter.bench.replace("amps = 2\n", "amps = 5000\n")
+    if check is nothing_goes_on_with_a_limit_above_its_rating:
+        adapter = replace(adapter, bench=above)
     async with load_rig(
         adapter, tmp_path, switched_off=check in SWITCHED_OFF_AT_START
     ) as rig:
-        if only in turn_on_checks.CHECKS:
+        if only in turn_on_checks.CHECKS or adapter.bench == above:
             adapter.set_source(rig.sim, 5, 0.2)
         await check(rig)

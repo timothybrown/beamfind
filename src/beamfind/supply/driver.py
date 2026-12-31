@@ -45,7 +45,7 @@ from beamfind.limit_changes import (
     raise_limits,
     settled,
 )
-from beamfind.limits import NONE, ChannelPolicy, LimitsError, classify
+from beamfind.limits import NONE, ChannelPolicy, LimitsError, classify, lower_to_rating
 from beamfind.output import readings as output_readings
 from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import (
@@ -243,7 +243,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         """Only an identified supply's ratings are known. So what doesn't fit them may be in
-        force already, where the rating holds. A new value must fit."""
+        the file already, and that output isn't turned on. A new value must fit."""
         if problem := self._no_level_problem(channel, policy):
             return problem
         if self.row is None:
@@ -347,14 +347,25 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         volts, amps = min(limit.volts, rated.volts), min(limit.amps, rated.amps)
         return ChannelLimit(volts=volts, amps=amps)
 
+    def _above_rating(self, output: str) -> tuple[str, str] | None:
+        """Why ``output`` can't be turned on with the limit that the file has, and what to
+        do about it."""
+        policy, rated = self.policy(output), self.rated(output)
+        rating = {"volts": rated.volts, "amps": rated.amps}
+        if way := lower_to_rating(self.unit.name, output, policy, rating):
+            line = above_rating(output, policy, rated)
+            which = "no output can" if self.one_switch else f"{output} can't"
+            return f"{line}, so {which} be turned on.", way
+        return None
+
     def limit_notices(self) -> list[str]:
         found = self._standing_lines()
         for output in self.unit.limits if self.row else ():
             policy, rated = self.policy(output), self.rated(output)
             if line := unlimited(output, policy, rated):
                 found.append(line)
-            if line := above_rating(output, policy, rated):  # it ends with the rating
-                found.append(f"{line}, so {line.rpartition(', ')[2]} holds")
+            if above := self._above_rating(output):
+                found.append(" ".join(above))
         return found
 
     # The connection and the panel
@@ -880,6 +891,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def _ready(self, ctx: SequenceContext, output: str) -> Ready:
         """An output as a turn-on needs it: off, and set to what may go on."""
+        if above := self._above_rating(output):
+            raise ToolError(above[0], unit=self.unit.name, next_step=above[1])
         live, unit = self._read_now(ctx, output), self.unit.name
         # untested: hp66xx-trip-state
         if live == "on" and self.trip_reads_on:

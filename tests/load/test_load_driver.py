@@ -296,8 +296,12 @@ def test_limits_are_shown_on_one_line(load_unit):
         "INPUT up to 150 V (the L1's rating), 2 A and 300 W"
     ]
     [warning] = driver.limit_notices_for({"INPUT": policy})
-    assert "150.001 V is above" in warning and "150 V, which applies" in warning
+    assert "150.001 V is above" in warning and "can't be turned on" in warning
     assert not driver.limit_notices_for({"INPUT": policy | {"volts": 150}})
+
+    setup = ExampleFamily(load_unit(limits={"INPUT": policy}))
+    assert "is above the L1's rating of 150 V" in setup.limits_misfit(ROW)
+    assert not driver.limits_misfit(ROW)
 
     # What the file has already stays, also beside a change. A new one has to fit.
     driver.replace_unit(load_unit(limits={"INPUT": policy | {"amps": 21}}))
@@ -307,8 +311,8 @@ def test_limits_are_shown_on_one_line(load_unit):
     assert after == {"INPUT": {"volts": 150, "amps": 21, "watts": 300}}
 
 
-def test_a_limit_above_the_rating_allows_what_none_does(load_unit):
-    """Setup saves limits before anybody knows the model."""
+def test_a_limit_above_the_rating_is_held_to_it(load_unit):
+    """In whatever still goes with one in the file, such as a setting with the input off."""
     found = []
     for limit in ("none", 1000):
         policy = dict.fromkeys(LIMITS, limit)

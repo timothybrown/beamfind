@@ -176,13 +176,13 @@ INPUT = "supply CH1"
 
 **[The rear port](load.md#its-rear-port).** With a USB-RS232 cable there, `usb_vid` and `usb_pid` are the cable's, such as `"0403"` and `"6001"`. If the cable has a USB serial number, give that as `usb_serial` in place of `usb_port`. The rest stays the same.
 
-**The limits.** All three are required. Each is a number above 0, or `"none"` for the model's own rating.
+**The limits.** All three are required. Each is a number above 0 and at most the model's rating, or `"none"` for that rating.
 
 - `volts` is the most the source may show at the load's input.
 - `amps` is the highest current you can approve, and the highest the load's current shutoff is set to. **It isn't a ceiling on the current itself:** more can flow before the load shuts off, so limit the source too.
 - `watts` is the same for power.
 
-Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, the rating applies instead, and the status says so.
+Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. A number above the model's rating is taken for a mistake: Beamfind won't turn the input on until you've said which limit you want, and turning it off always works.
 
 ## A BK 8500 or ITECH IT8500+
 
@@ -239,7 +239,7 @@ CH2 = "nothing"
 CH3 = "nothing"
 ```
 
-- **`volts` and `amps`** are the most Claude can set and turn on. `"none"` allows the output's rating. There are no rows for combined outputs. If you've wired two together, choose limits whose sum is safe. On a DP832 Rigol allows only CH1 with CH2 or with CH3 (UGH04109-1110, p. 2-8).
+- **`volts` and `amps`** are the most Claude can set and turn on. `"none"` allows the output's rating. An output with a limit above its rating isn't turned on until you've lowered it. There are no rows for combined outputs. If you've wired two together, choose limits whose sum is safe. On a DP832 Rigol allows only CH1 with CH2 or with CH3 (UGH04109-1110, p. 2-8).
 - **`supply_volts_cap` and `supply_amps_cap`** ask for the supply's own shutoffs, which the panel calls OVP and OCP. Each needs a number as its limit. Beamfind sets them to your limits as it turns an output on, and never loosens a tighter one.
   - **They can act early or late,** by up to 0.5% and 0.5 V or 0.5 A. So leave about 1 V of room above the voltage you use. [The Rigol page](rigol-dp800.md#the-supplys-own-shutoffs) has the rest.
   - **They aren't the Keithley's cap,** which bounds the voltage that can be set. These turn the output off.
