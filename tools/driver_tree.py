@@ -52,8 +52,8 @@ THEMES = {
 }  # fmt: skip
 SANS = "system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
 MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-COLUMNS = ((20, 178), (238, 212), (490, 204), (734, 266))  # (x, width), root to family
-WIDTH, HIGH, GAP, INDENT = 1020, 72, 12, 26
+COLUMNS = ((20, 178), (238, 212), (490, 204), (734, 322))  # (x, width), root to family
+WIDTH, HIGH, GAP, INDENT = 1076, 72, 12, 26
 
 
 @dataclass
@@ -71,6 +71,11 @@ class Node:
     @property
     def middle(self) -> float:
         return self.y + HIGH / 2
+
+    @property
+    def last_column(self) -> bool:
+        """What's below it goes under it, moved in: a family, or a class that deep."""
+        return self.x >= COLUMNS[3][0]
 
 
 def family(cls: type[Driver]) -> Node:
@@ -129,7 +134,7 @@ def place(node: Node, depth: int, top: float) -> float:
     """Give it and all below it their places from ``top`` down. Returns where it ends."""
     column = 3 if node.state else depth
     node.x, node.width = COLUMNS[column]
-    if node.state:  # a family that builds on another one goes under it, moved in
+    if node.last_column:
         node.y, end = top, top + HIGH + GAP
         for child in node.children:
             end = place(child, 3, end)
@@ -146,7 +151,7 @@ def draw(node: Node, theme: dict[str, str]) -> list[str]:
     parts, line = [], f'fill="none" stroke="{theme["line"]}" stroke-width="2"'
     for child in node.children:
         dashes = ' stroke-dasharray="5 5"' if child.state == "plan" else ""
-        if node.state:
+        if node.last_column:
             x, turn = node.x + INDENT / 2, child.middle - 8
             way = (
                 f"M{x} {node.y + HIGH}V{turn}Q{x} {child.middle} {x + 8} {child.middle}"
