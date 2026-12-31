@@ -60,6 +60,7 @@ INDEXED = [
     "owon_spe",
     "tek_2400",
     "hp34401a",
+    "fluke8846a",
     "hp66xx",
     "siglent_sdg",
     "siglent_sdm",

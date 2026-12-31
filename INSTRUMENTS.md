@@ -418,6 +418,19 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and add it with [its own driver](#keysight-34461a-keysight34461a-driver).
 - **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
+### Fluke 8845A and 8846A, Tektronix DMM4040 and DMM4050 (`fluke8846a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| Fluke 8845A and 8846A, Tektronix DMM4040 and DMM4050 | A USB-serial cable with a null modem, or a GPIB adapter | Volts, amps, ohms, frequency, continuity and diodes, from their manuals. Capacitance and temperature are read if you chose them at the panel | — |
+
+**Not tested yet.** <!-- untested: fluke8846-links --> [Their page](guide/fluke-8846a.md) has the input's limits, too. [Bench sheet](bench-sheets/meter8846a.md).
+
+- **Two amps jacks:** the range chooses which one is measured, so current always needs a range. The 10 A jack is at the front only.
+- **Their network port doesn't work with Beamfind yet.** It's a plain socket.
+- **Their command set has to be their own,** not the Fluke 45's or the 8842A's. It's set at the panel.
+- **While mx+b is on, Beamfind measures nothing,** since it turns each reading into another number.
+
 ### Keithley 2000 (`keithley2000` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |

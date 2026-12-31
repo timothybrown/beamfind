@@ -1,0 +1,38 @@
+# What the simulator in src/beamfind/sim/fluke8846a.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the bench
+# has settled it. A line break reads as a space. It's a Fluke 8846A by its Programmers Manual
+# (Rev. 3, 3/11), with the pages as printed. Those with a U are of Tektronix's Users Manual for
+# the DMM4040 and DMM4050 (077-0361-00). What isn't here is the 34401A's, in hp34401a.txt, and
+# as unsettled for these meters as for that one.
+
+Identity: *IDN? gives FLUKE, 8846A, a serial number, and a date and a time (p. 18), as an
+owner's did over its network port. The date is that owner's. Not yet settled on the bench.
+
+Commands: the 34401A's, which these meters took over (p. 17), and the manual's own for mx+b and
+the unit of temperature (pp. 50 and 55). Not yet settled on the bench.
+
+Ranges: 10 ohm to 1 Gohm, 1000 V AC, and current from 100 microamps to 10 A (U pp. 1-18 to 1-23).
+A number between two ranges chooses the higher one (p. 44). Not yet settled on the bench.
+untested: fluke8846-ranges
+
+Amps jacks: guess: a range up to 0.4 A measures the 400 mA jack and a higher one the 10 A jack
+(U p. 1-20 calls 1 and 3 A part of the 10 A range), and one with no lead in it reads 0. An
+automatic range goes on from one jack to the other. Not yet settled on the bench.
+untested: fluke8846-auto-current
+
+Function memory: a change of function leaves null, dB and the rest on where the new function
+takes math, and switches it off in continuity and the diode test (p. 51). Not yet settled on
+the bench.
+untested: fluke8846-null-stays
+
+mx+b: it works on what null or dB give, and applies in every function (guess). Not yet settled
+on the bench.
+
+Second display: guess: while it's on, no change of function goes through, and error 223 says
+so (p. 98). Not yet settled on the bench.
+untested: fluke8846-second-display
+
+Names: guess: FUNC? gives TEMP:RTD or TEMP:FRTD for temperature, and the other names in the
+short form, as an owner's test program expects them. SYSTem:VERSion? gives 1991.0 (guess). Not
+yet settled on the bench.
+untested: fluke8846-replies

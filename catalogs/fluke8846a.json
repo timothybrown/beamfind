@@ -1,0 +1,1872 @@
+{
+  "model": "fluke8846a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "8845A/8846A guide",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. A change into, within or out of current can open the circuit in an amps jack. No setting goes out while the function can't be read. Use <unit>_measure for the function, range, speed and trigger, and <unit>_read for readings.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "61",
+      "group": "System-Related",
+      "description": "Reads the maker, the model, the serial number, and a date and time that stand for its firmware (p. 18). The user can have given it another text (p. 60).",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "*IDN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "61",
+      "group": "Status Reporting",
+      "description": "Reads the oldest of up to 16 errors and takes it out of the list.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "internal": "the driver reads the error list before and after each call and reports what it finds",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SYSTem:ERRor?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "remote",
+      "header": "SYSTem:REMote",
+      "page": "66",
+      "group": "RS-232/Ethernet Interface",
+      "description": "Puts the meter in remote over RS-232, where every key but LOCAL is off.",
+      "pattern": "SYSTem:REMote",
+      "set": {
+        "wire": "SYSTem:REMote",
+        "effect": "CONFIGURE",
+        "internal": "the driver sends it as each call over RS-232 begins",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SYSTem:REMote"
+          ]
+        }
+      }
+    },
+    {
+      "id": "local",
+      "header": "SYSTem:LOCal",
+      "page": "65",
+      "group": "RS-232/Ethernet Interface",
+      "description": "Gives the panel back over RS-232.",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": "SYSTem:LOCal",
+        "effect": "CONFIGURE",
+        "internal": "the driver sends it as each call over RS-232 ends, except while a session holds the meter",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SYSTem:LOCal"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "60",
+      "group": "System-Related",
+      "description": "Reads the SCPI version that the meter keeps to.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SYSTem:VERSion?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SENSe:]FUNCtion",
+      "page": "43",
+      "group": "Measurement Configuration",
+      "description": "Reads the measuring function.",
+      "pattern": "[SENSe:]FUNCtion",
+      "set": {
+        "wire": "FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "string",
+            "max_len": 8
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FUNCtion"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FUNCtion?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "terminals",
+      "header": "ROUTe:TERMinals?",
+      "page": "51",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the front or the rear terminals are in use. Only the switch at the panel changes that. The 10 A jack is at the front alone.",
+      "pattern": "ROUTe:TERMinals",
+      "query": {
+        "wire": "ROUTe:TERMinals?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "ROUTe:TERMinals?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.range",
+      "header": "[SENSe:]VOLTage:DC:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the DC volts range.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe",
+      "set": {
+        "wire": "VOLTage:DC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.range.auto",
+      "header": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the DC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:DC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.range",
+      "header": "[SENSe:]VOLTage:AC:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the AC volts range.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe",
+      "set": {
+        "wire": "VOLTage:AC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:AC:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:AC:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.range.auto",
+      "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the AC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:AC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:AC:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:AC:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "resistance.range",
+      "header": "[SENSe:]RESistance:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the 2-wire ohms range.",
+      "pattern": "[SENSe:]RESistance:RANGe",
+      "set": {
+        "wire": "RESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 10,
+            "max": 1000000000.0,
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "RESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "resistance.range.auto",
+      "header": "[SENSe:]RESistance:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the 2-wire ohms range is automatic.",
+      "pattern": "[SENSe:]RESistance:RANGe:AUTO",
+      "set": {
+        "wire": "RESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "RESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fresistance.range",
+      "header": "[SENSe:]FRESistance:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the 4-wire ohms range.",
+      "pattern": "[SENSe:]FRESistance:RANGe",
+      "set": {
+        "wire": "FRESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 10,
+            "max": 1000000000.0,
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FRESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fresistance.range.auto",
+      "header": "[SENSe:]FRESistance:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the 4-wire ohms range is automatic.",
+      "pattern": "[SENSe:]FRESistance:RANGe:AUTO",
+      "set": {
+        "wire": "FRESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FRESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "capacitance.range",
+      "header": "[SENSe:]CAPacitance:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the range for capacitance, on an 8846A or DMM4050. It's chosen at the panel.",
+      "pattern": "CAPacitance:RANGe",
+      "query": {
+        "wire": "CAPacitance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CAPacitance:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "capacitance.range.auto",
+      "header": "[SENSe:]CAPacitance:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the range for capacitance is automatic.",
+      "pattern": "CAPacitance:RANGe:AUTO",
+      "query": {
+        "wire": "CAPacitance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CAPacitance:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "frequency.range",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Controls the input's voltage range for frequency.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:VOLTage:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:VOLTage:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "frequency.range.auto",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the input's voltage range for frequency is automatic.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:VOLTage:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:VOLTage:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "period.range",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Controls the input's voltage range for period.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:VOLTage:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:VOLTage:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "period.range.auto",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the input's voltage range for period is automatic.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:VOLTage:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:VOLTage:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "current.dc.range",
+      "header": "[SENSe:]CURRent:DC:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the DC current range. Up to 0.4 A it's on the 400 mA jack, and 1, 3 and 10 A are on the 10 A jack.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe",
+      "set": {
+        "wire": "CURRent:DC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.0001,
+            "max": 10,
+            "unit": "A"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "current.dc.range.auto",
+      "header": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the DC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:DC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "current.ac.range",
+      "header": "[SENSe:]CURRent:AC:RANGe",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads the AC current range. Up to 0.4 A it's on the 400 mA jack, and 1, 3 and 10 A are on the 10 A jack.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe",
+      "set": {
+        "wire": "CURRent:AC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.0001,
+            "max": 10,
+            "unit": "A"
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:AC:RANGe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:AC:RANGe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "current.ac.range.auto",
+      "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "page": "44",
+      "group": "Measurement Configuration",
+      "description": "Reads whether the AC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:AC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:AC:RANGe:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:AC:RANGe:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "current.dc.nplc",
+      "header": "[SENSe:]CURRent:DC:NPLCycles",
+      "page": "45",
+      "group": "Measurement Configuration",
+      "description": "Reads the integration time of DC current, in power line cycles.",
+      "pattern": "[SENSe:]CURRent:DC:NPLCycles",
+      "set": {
+        "wire": "CURRent:DC:NPLCycles",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:NPLCycles"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CURRent:DC:NPLCycles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CURRent:DC:NPLCycles?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.nplc",
+      "header": "[SENSe:]VOLTage:DC:NPLCycles",
+      "page": "45",
+      "group": "Measurement Configuration",
+      "description": "Reads the integration time of DC volts and ratio, in power line cycles.",
+      "pattern": "[SENSe:]VOLTage:DC:NPLCycles",
+      "set": {
+        "wire": "VOLTage:DC:NPLCycles",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:NPLCycles"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:NPLCycles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "VOLTage:DC:NPLCycles?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "resistance.nplc",
+      "header": "[SENSe:]RESistance:NPLCycles",
+      "page": "45",
+      "group": "Measurement Configuration",
+      "description": "Reads the integration time of 2-wire ohms, in power line cycles.",
+      "pattern": "[SENSe:]RESistance:NPLCycles",
+      "set": {
+        "wire": "RESistance:NPLCycles",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:NPLCycles"
+          ]
+        }
+      },
+      "query": {
+        "wire": "RESistance:NPLCycles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "RESistance:NPLCycles?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fresistance.nplc",
+      "header": "[SENSe:]FRESistance:NPLCycles",
+      "page": "45",
+      "group": "Measurement Configuration",
+      "description": "Reads the integration time of 4-wire ohms, in power line cycles.",
+      "pattern": "[SENSe:]FRESistance:NPLCycles",
+      "set": {
+        "wire": "FRESistance:NPLCycles",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:NPLCycles"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FRESistance:NPLCycles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FRESistance:NPLCycles?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "frequency.gate",
+      "header": "[SENSe:]FREQuency:APERture",
+      "page": "46",
+      "group": "Measurement Configuration",
+      "description": "Controls the gate time of frequency in seconds: 0.01, 0.1 or 1.",
+      "pattern": "[SENSe:]FREQuency:APERture",
+      "set": {
+        "wire": "FREQuency:APERture",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.01,
+            "max": 1,
+            "unit": "s"
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:APERture"
+          ]
+        }
+      },
+      "query": {
+        "wire": "FREQuency:APERture?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "FREQuency:APERture?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "period.gate",
+      "header": "[SENSe:]PERiod:APERture",
+      "page": "46",
+      "group": "Measurement Configuration",
+      "description": "Controls the gate time of period in seconds: 0.01, 0.1 or 1.",
+      "pattern": "[SENSe:]PERiod:APERture",
+      "set": {
+        "wire": "PERiod:APERture",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.01,
+            "max": 1,
+            "unit": "s"
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:APERture"
+          ]
+        }
+      },
+      "query": {
+        "wire": "PERiod:APERture?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "PERiod:APERture?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "filter",
+      "header": "[SENSe:]DETector:BANDwidth",
+      "page": "47",
+      "group": "Measurement Configuration",
+      "description": "Controls the filter for AC by the lowest frequency expected, in Hz: 3 is the slow one, 20 the usual one and 200 the fast one.",
+      "pattern": "[SENSe:]DETector:BANDwidth",
+      "set": {
+        "wire": "DETector:BANDwidth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "3",
+              "20",
+              "200"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "DETector:BANDwidth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DETector:BANDwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "DETector:BANDwidth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "impedance.auto",
+      "header": "INPut:IMPedance:AUTO",
+      "page": "51",
+      "group": "Measurement Configuration",
+      "description": "Controls the input resistance for DC volts: OFF is 10 megohms always, ON more than 10 gigohms on the ranges up to 10 V.",
+      "pattern": "INPut:IMPedance:AUTO",
+      "set": {
+        "wire": "INPut:IMPedance:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF",
+              "ON"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "INPut:IMPedance:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "INPut:IMPedance:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "INPut:IMPedance:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "autozero",
+      "header": "[SENSe:]ZERO:AUTO",
+      "page": "50",
+      "group": "Measurement Configuration",
+      "description": "Controls whether the meter takes a zero of its own for its readings. ONCE takes one now.",
+      "pattern": "[SENSe:]ZERO:AUTO",
+      "set": {
+        "wire": "ZERO:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF",
+              "ONCE",
+              "ON"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "ZERO:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ZERO:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "ZERO:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "temperature.unit",
+      "header": "[SENSe:]UNIT:TEMPerature",
+      "page": "50",
+      "group": "Measurement Configuration",
+      "description": "Reads the unit of temperature: C, F or K.",
+      "pattern": "UNIT:TEMPerature",
+      "query": {
+        "wire": "UNIT:TEMPerature?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "UNIT:TEMPerature?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math",
+      "header": "CALCulate:STATe",
+      "page": "52",
+      "group": "Math Operations",
+      "description": "Reads whether the math operation is on: null, dB, dBm, min-max or limits. It can only be switched off here, and dB and dBm readings are in volts again. mx+b is another one, CALCulate:KMATh:STATe.",
+      "pattern": "CALCulate:STATe",
+      "set": {
+        "wire": "CALCulate:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:STATe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CALCulate:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:STATe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.function",
+      "header": "CALCulate:FUNCtion",
+      "page": "52",
+      "group": "Math Operations",
+      "description": "Reads the math operation that is chosen: null, dB, dBm, AVER for min-max, or limits.",
+      "pattern": "CALCulate:FUNCtion",
+      "query": {
+        "wire": "CALCulate:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:FUNCtion?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.null",
+      "header": "CALCulate:NULL:OFFSet",
+      "page": "53",
+      "group": "Math Operations",
+      "description": "Reads the null value, in the unit of the function.",
+      "pattern": "CALCulate:NULL:OFFSet",
+      "query": {
+        "wire": "CALCulate:NULL:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:NULL:OFFSet?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.db",
+      "header": "CALCulate:DB:REFerence",
+      "page": "53",
+      "group": "Math Operations",
+      "description": "Reads the value in dBm that dB takes off.",
+      "pattern": "CALCulate:DB:REFerence",
+      "query": {
+        "wire": "CALCulate:DB:REFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:DB:REFerence?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.dbm",
+      "header": "CALCulate:DBM:REFerence",
+      "page": "53",
+      "group": "Math Operations",
+      "description": "Reads the resistance that dBm is worked out for.",
+      "pattern": "CALCulate:DBM:REFerence",
+      "query": {
+        "wire": "CALCulate:DBM:REFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:DBM:REFerence?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.average.minimum",
+      "header": "CALCulate:AVERage:MINimum?",
+      "page": "52",
+      "group": "Math Operations",
+      "description": "Reads the lowest reading since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:MINimum",
+      "query": {
+        "wire": "CALCulate:AVERage:MINimum?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:AVERage:MINimum?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.average.maximum",
+      "header": "CALCulate:AVERage:MAXimum?",
+      "page": "52",
+      "group": "Math Operations",
+      "description": "Reads the highest reading since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:MAXimum",
+      "query": {
+        "wire": "CALCulate:AVERage:MAXimum?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:AVERage:MAXimum?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.average.average",
+      "header": "CALCulate:AVERage:AVERage?",
+      "page": "52",
+      "group": "Math Operations",
+      "description": "Reads the mean of all readings since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:AVERage",
+      "query": {
+        "wire": "CALCulate:AVERage:AVERage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:AVERage:AVERage?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.average.count",
+      "header": "CALCulate:AVERage:COUNt?",
+      "page": "53",
+      "group": "Math Operations",
+      "description": "Reads how many readings min-max has counted.",
+      "pattern": "CALCulate:AVERage:COUNt",
+      "query": {
+        "wire": "CALCulate:AVERage:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:AVERage:COUNt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.limit.lower",
+      "header": "CALCulate:LIMit:LOWer",
+      "page": "54",
+      "group": "Math Operations",
+      "description": "Reads the lower limit of the limit test.",
+      "pattern": "CALCulate:LIMit:LOWer",
+      "query": {
+        "wire": "CALCulate:LIMit:LOWer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:LIMit:LOWer?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.limit.upper",
+      "header": "CALCulate:LIMit:UPPer",
+      "page": "54",
+      "group": "Math Operations",
+      "description": "Reads the upper limit of the limit test.",
+      "pattern": "CALCulate:LIMit:UPPer",
+      "query": {
+        "wire": "CALCulate:LIMit:UPPer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:LIMit:UPPer?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.linear",
+      "header": "CALCulate:KMATh:STATe",
+      "page": "55",
+      "group": "Math Operations",
+      "description": "Reads whether mx+b is on, which turns each reading into another number, beside the math of CALCulate:STATe. Off can be set.",
+      "pattern": "CALCulate:KMATh:STATe",
+      "query": {
+        "wire": "CALCulate:KMATh:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:KMATh:STATe?"
+          ]
+        }
+      },
+      "set": {
+        "wire": "CALCulate:KMATh:STATe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:KMATh:STATe"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.linear.m",
+      "header": "CALCulate:KMATh:MMFactor",
+      "page": "55",
+      "group": "Math Operations",
+      "description": "Reads the m of mx+b.",
+      "pattern": "CALCulate:KMATh:MMFactor",
+      "query": {
+        "wire": "CALCulate:KMATh:MMFactor?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:KMATh:MMFactor?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "math.linear.b",
+      "header": "CALCulate:KMATh:MBFactor",
+      "page": "55",
+      "group": "Math Operations",
+      "description": "Reads the b of mx+b.",
+      "pattern": "CALCulate:KMATh:MBFactor",
+      "query": {
+        "wire": "CALCulate:KMATh:MBFactor?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CALCulate:KMATh:MBFactor?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:SOURce",
+      "page": "57",
+      "group": "Triggering",
+      "description": "Reads what starts a measurement: IMM, EXT or BUS.",
+      "pattern": "TRIGger:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "IMMediate"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:SOURce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:SOURce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.count",
+      "header": "TRIGger:COUNt",
+      "page": "58",
+      "group": "Triggering",
+      "description": "Reads how many triggers a measurement takes. 9.9E37 means without end.",
+      "pattern": "TRIGger:COUNt",
+      "set": {
+        "wire": "TRIGger:COUNt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 1,
+            "max": 1
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:COUNt"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:COUNt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.delay",
+      "header": "TRIGger:DELay",
+      "page": "57",
+      "group": "Triggering",
+      "description": "Reads the wait in seconds before each reading. While it's automatic, that's probably the one in use.",
+      "pattern": "TRIGger:DELay",
+      "query": {
+        "wire": "TRIGger:DELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:DELay?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.delay.auto",
+      "header": "TRIGger:DELay:AUTO",
+      "page": "57",
+      "group": "Triggering",
+      "description": "Reads whether the meter chooses that delay itself.",
+      "pattern": "TRIGger:DELay:AUTO",
+      "set": {
+        "wire": "TRIGger:DELay:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:DELay:AUTO"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:DELay:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "TRIGger:DELay:AUTO?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "sample.count",
+      "header": "SAMPle:COUNt",
+      "page": "57",
+      "group": "Triggering",
+      "description": "Reads how many readings each trigger gives.",
+      "pattern": "SAMPle:COUNt",
+      "set": {
+        "wire": "SAMPle:COUNt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 1,
+            "max": 1
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SAMPle:COUNt"
+          ]
+        }
+      },
+      "query": {
+        "wire": "SAMPle:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "SAMPle:COUNt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "read",
+      "header": "READ?",
+      "page": "56",
+      "group": "Triggering",
+      "description": "Starts a measurement and gives its readings.",
+      "pattern": "READ",
+      "query": {
+        "wire": "READ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 20.0,
+        "internal": "only the driver sends it, after it has read the meter's function and checked that the reading can't wait for ever: use <unit>_read",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "READ?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.points",
+      "header": "DATA:POINts?",
+      "page": "60",
+      "group": "System-Related",
+      "description": "Reads how many readings are stored in the meter.",
+      "pattern": "DATA:POINts",
+      "query": {
+        "wire": "DATA:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 10.0,
+        "manual_by_profile": {
+          "fluke8846a": [
+            "DATA:POINts?"
+          ]
+        }
+      }
+    },
+    {
+      "refused": "never sent because <unit>_status gives the function and the range",
+      "commands": [
+        "CONFigure?"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function, current too, and sets the filter, the trigger and more to their defaults, with math off (p. 41): use <unit>_measure",
+      "commands": [
+        "CONFigure:VOLTage:DC",
+        "CONFigure:VOLTage:DC:RATio",
+        "CONFigure:VOLTage:AC",
+        "CONFigure:CURRent:DC",
+        "CONFigure:CURRent:AC",
+        "CONFigure:RESistance",
+        "CONFigure:FRESistance",
+        "CONFigure:FREQuency",
+        "CONFigure:PERiod",
+        "CONFigure:CAPacitance",
+        "CONFigure:TEMPerature:RTD",
+        "CONFigure:TEMPerature:FRTD",
+        "CONFigure:CONTinuity",
+        "CONFigure:DIODe"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function, current too, sets the filter, the trigger and more to their defaults, with math off (p. 41), and starts a measurement: use <unit>_measure",
+      "commands": [
+        "MEASure:VOLTage:DC?",
+        "MEASure:VOLTage:DC:RATio?",
+        "MEASure:VOLTage:AC?",
+        "MEASure:CURRent:DC?",
+        "MEASure:CURRent:AC?",
+        "MEASure:RESistance?",
+        "MEASure:FRESistance?",
+        "MEASure:FREQuency?",
+        "MEASure:PERiod?",
+        "MEASure:CAPacitance?",
+        "MEASure:TEMPerature:RTD?",
+        "MEASure:TEMPerature:FRTD?",
+        "MEASure:CONTinuity?",
+        "MEASure:DIODe?"
+      ]
+    },
+    {
+      "refused": "never sent because the speed sets the resolution of DC volts, DC current and ohms, and AC's only changes the display (p. 41): use nplc of <unit>_measure",
+      "commands": [
+        "[SENSe:]VOLTage:DC:RESolution",
+        "[SENSe:]VOLTage:AC:RESolution",
+        "[SENSe:]CURRent:DC:RESolution",
+        "[SENSe:]CURRent:AC:RESolution",
+        "[SENSe:]RESistance:RESolution",
+        "[SENSe:]FRESistance:RESolution"
+      ]
+    },
+    {
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read",
+      "commands": [
+        "INITiate",
+        "FETCh?",
+        "FETCh<x>?",
+        "*TRG"
+      ]
+    },
+    {
+      "refused": "never sent because the meter may give no answer while the second display is off (p. 97), and Beamfind reads the first one alone. It's chosen at the panel",
+      "commands": [
+        "[SENSe:]FUNCtion<x>"
+      ]
+    },
+    {
+      "refused": "never sent because it changes whether the meter stores readings, which Beamfind doesn't use",
+      "commands": [
+        "DATA:FEED"
+      ]
+    },
+    {
+      "refused": "never sent because it gives the meter another name, and Beamfind knows it by its own (p. 60)",
+      "commands": [
+        "IDN"
+      ]
+    },
+    {
+      "refused": "never sent because it turns each reading into another number (p. 55). The user can set it at the panel",
+      "commands": [
+        "CALCulate:KMATh:MUNits"
+      ]
+    },
+    {
+      "refused": "never sent because it puts the meter back to its power-on settings, DC volts and no math among them: use <unit>_measure for what you need",
+      "commands": [
+        "*RST"
+      ]
+    },
+    {
+      "refused": "never sent because a self-test is for the user to start at the panel, with the leads off",
+      "commands": [
+        "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because it empties the error list and the event registers (p. 62), which another program may count on",
+      "commands": [
+        "*CLS"
+      ]
+    },
+    {
+      "refused": "never sent because reading it clears it (p. 25), and another program may count on it",
+      "commands": [
+        "*ESR?",
+        "STATus:QUEStionable:EVENt?"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't calibrate instruments",
+      "commands": [
+        "CALibration?",
+        "CALibration:COUNt?",
+        "CALibration:RECord",
+        "CALibration:SECure:CODE",
+        "CALibration:SECure:STATe",
+        "CALibration:STRing",
+        "CALibration:DATE",
+        "CALibration:VALue",
+        "CALibration:STEP"
+      ]
+    },
+    {
+      "refused": "never sent because the display is the user's. A dark one, or one with a message on it, would hide what the meter does",
+      "commands": [
+        "DISPlay",
+        "DISPlay:TEXT",
+        "DISPlay:TEXT:CLEar"
+      ]
+    },
+    {
+      "refused": "never sent because it locks the panel, the LOCAL key too (p. 66)",
+      "commands": [
+        "SYSTem:RWLock"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses the command language, and in another one the meter wouldn't know Beamfind's commands (p. 67)",
+      "commands": [
+        "L1",
+        "L2",
+        "L3"
+      ]
+    }
+  ]
+}

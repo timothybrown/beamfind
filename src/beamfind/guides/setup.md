@@ -539,6 +539,15 @@ Guide*, 34401-90004). Before the call:
 - Give `baud` as in BAUD: 4800 from the factory (p. 4-6). `data_bits` is always 8, `parity`
   `none` and `stop_bits` 1. Beamfind doesn't take 300 or 600 baud: have the user set 9600.
 
+**A Fluke 8845A or 8846A, or a Tektronix DMM4040 or DMM4050, can be on one too** (`fluke8846a`;
+pages of Fluke's *8845A/8846A Programmers Manual*, Rev. 3). Before the call:
+
+- The cable to it is a null modem (p. 12). In the menu for its port (PORT IF) the user chooses
+  RS232 as the port (p. 4), and for it COMPUTER, not TERMINAL (p. 8), no flow control, and an end
+  of line of LF or CR LF (p. 7). The command set has to be the 8845A/8846A's, or a Tektronix's own (p. 17).
+- Give `baud`, `parity`, `data_bits` and `stop_bits` as in that menu. From the factory they're
+  9600, `none`, 8 and 1 (p. 6).
+
 ## On a network port of its own
 
 An instrument can be on one if its driver has a row in `supported` whose `connects_by` is
@@ -561,7 +570,8 @@ needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A, 3456A or 3478A meter, a Keithley 2000, 197,
+For now that's an HP or Agilent 66xx supply, an HP E3631A supply, an HP 34401A, 3456A or 3478A meter, a Fluke
+8845A or 8846A, a Tektronix DMM4040 or DMM4050, a Keithley 2000, 197,
 175, 195 or 195A meter, an HP 5335A counter, a Keysight 33210A or 33220A, an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
 2455B, 2465B or 2467B scope, or an HP 3488A relay switch, on a GPIB adapter that speaks VXI-11. Beamfind never searches
 the network or the bus, so ask the user for:
@@ -575,6 +585,8 @@ the network or the bus, so ask the user for:
     MENU, 1: HP-IB ADDR. There, 2: INTERFACE has to say HP-IB / 488 and 5: LANGUAGE has to
     say SCPI (*34401A User's Guide*, 34401-90004, pp. 91, 161, 162 and 165). For its RS-232
     port see "On a serial port".
+  - A Fluke 8845A or 8846A, or a Tektronix DMM4040 or DMM4050, has 1 from the factory. In the
+    menu for its port, IEEE488 has to be the port, and the address is there too (pp. 4 and 17).
   - An HP E3631A shows it as it's switched on: 5 from the factory. Under I/O Config it has to say
     HPIB / 488, and there the address can be looked up and changed (*User's Guide*, E3631-90002,
     pp. 66 to 68). For its RS-232 port see "On a serial port".
@@ -624,8 +636,8 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   check that its CAL ENABLE switch is off. Then ask what's wired to the Voltmeter Complete
   connector at its back: each measurement gives a pulse there, which can make a scanner
   switch. Only then do they press LOCAL and INT TRIG.
-- For an HP 34401A, an HP 3478A or a Keithley 2000, `wiring` needs `volts`, `current` and
-  `vm_comp`: see the end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
+- For an HP 34401A, an HP 3478A, a Keithley 2000 or a Fluke 8845A or its kin, `wiring` needs `volts`,
+  `current` and `vm_comp`: see the end of "Meter". For an HP 3456A or an older Keithley it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. For an HP 3488A see "Relay switch". All of these have no limits, timer or off tool, and `bench_safe` skips
   them. A 66xx supply, an E3631A and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
@@ -678,8 +690,8 @@ be behind one.
 
 ## Meter
 
-A Keysight 34460A, 34461A, 34465A or 34470A and a Siglent SDM connect by USB or their own network port, an HP 34401A
-and a Keithley 2000 through a network adapter or on a serial cable, and an HP 3478A and the
+A Keysight 34460A, 34461A, 34465A or 34470A and a Siglent SDM connect by USB or their own network port, an HP 34401A,
+a Fluke 8845A or 8846A with its Tektronix kin, and a Keithley 2000 through a network adapter or on a serial cable, and an HP 3478A and the
 older Keithleys through a network adapter. Their points are at the end of this section. The others are for any other meter on
 a serial cable.
 
@@ -756,6 +768,20 @@ AR488" or "Behind a UsbGpib" has found it:
   call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
   comes back after each call, but not while a session holds the meter. Tell the
   user, and call `bench_release` before they use the panel.
+
+For a Fluke 8845A or 8846A, or a Tektronix DMM4040 or DMM4050 (`fluke8846a`), once "On a serial
+port" or "Behind a network adapter" has found it:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that. Their own network port can't be used yet.
+- **It has two amps jacks,** 400 mA at the front and the rear, and 10 A at the front. Have the user look
+  at all three. `current_jack` is the one with the lead, `400mA` or `10A`, or `none`, and `current`
+  says what's there. They probably conduct to LO in every function, so a lead left there may
+  short what it touches.
+- **Have the user switch the second display off** (2ND MEAS), and null and mx+b too.
+- `vm_comp` is the rear TRIG I/O connector, which gives a pulse after each measurement: ask
+  what's connected to it.
+- `guide/fluke-8846a.md` has the rest.
 
 For a Keithley 2000 (`keithley2000`), once "On a serial port" or "Behind a network adapter" has
 found it:

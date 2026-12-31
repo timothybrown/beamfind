@@ -1,0 +1,16 @@
+{
+  "alphabetical": 155,
+  "group_tables": 155,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Fluke 8845A/8846A Programmers Manual, September 2006, Rev. 3, 3/11. The headers were listed by hand from the pages that describe them (pp. 38 to 67), and from its tables 9 and 10 (p. 29) for the ones that have no description of their own. A script checked that each one's last word is on its page.",
+    "choices": "A setting and its query are one header, without the question mark. *OPC and *OPC? do different things, so each has its own. <function>:RANGe and the like are listed once for each function that has them. FUNCtion<x> is the second display's FUNCtion2, and FETCh<x>? stands for FETCh1? to FETCh3?. A word that can be left out, such as DC, is written out, as in the 34401A's index.",
+    "other_editions": "Tektronix's DMM4040 and DMM4050 Programmer Manual (077-0363-00) has the same commands. The first edition of Fluke's (September 2006) lacks FETCh3?, the ratio of DC volts and the digital filter, so older meters may too.",
+    "queries": "Every query that is sent is cited from its page and none has a bench record."
+  }
+}

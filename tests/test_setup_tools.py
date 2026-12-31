@@ -1066,10 +1066,10 @@ async def test_bench_scan_with_only_a_cable_with_no_serial(tmp_path, monkeypatch
     assert (port["usb_path"], port["usb_serial"]) == ("1-6.6", None)
     notes = " ".join(port["notes"])
     assert (
-        "`usb_port` with `bk_8500`, `hp34401a`, `hp_e3631a`, `itech_it8500`, `keithley2000`,"
-        " `korad_ka`, `owon_oel`, `owon_spe`"
+        "`usb_port` with `bk_8500`, `fluke8846a`, `hp34401a`, `hp_e3631a`, `itech_it8500`,"
+        " `keithley2000`, `korad_ka`, `owon_oel`, `owon_spe`"
         in notes
-        and "fluke" not in notes
+        and "fluke45" not in notes
     )
     assert "usually" not in notes  # an FTDI cable could go to anything
     assert "can't tell who may open it" in notes  # the port has no node here

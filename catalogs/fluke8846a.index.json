@@ -1,0 +1,777 @@
+[
+  {
+    "header": "MEASure:VOLTage:DC?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:VOLTage:DC:RATio?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:VOLTage:AC?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:CURRent:DC?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:CURRent:AC?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:RESistance?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:FRESistance?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:FREQuency?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:PERiod?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:CAPacitance?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:TEMPerature:RTD?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:TEMPerature:FRTD?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:CONTinuity?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "MEASure:DIODe?",
+    "group": "MEASure and CONFigure",
+    "page": "38"
+  },
+  {
+    "header": "CONFigure:VOLTage:DC",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:VOLTage:DC:RATio",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:VOLTage:AC",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:CURRent:DC",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:CURRent:AC",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:RESistance",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:FRESistance",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:FREQuency",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:PERiod",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:CAPacitance",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:TEMPerature:RTD",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:TEMPerature:FRTD",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:CONTinuity",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure:DIODe",
+    "group": "MEASure and CONFigure",
+    "page": "40"
+  },
+  {
+    "header": "CONFigure?",
+    "group": "MEASure and CONFigure",
+    "page": "29"
+  },
+  {
+    "header": "[SENSe:]FUNCtion",
+    "group": "Measurement Configuration",
+    "page": "43"
+  },
+  {
+    "header": "[SENSe:]FUNCtion<x>",
+    "group": "Measurement Configuration",
+    "page": "43"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]RESistance:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]FRESistance:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CAPacitance:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]FREQuency:VOLTage:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]PERiod:VOLTage:RANGe",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]RESistance:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]FRESistance:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]CAPacitance:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+    "group": "Measurement Configuration",
+    "page": "44"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]RESistance:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]FRESistance:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]CAPacitance:RESolution",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]RESistance:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]FRESistance:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:RTD:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:FRTD:NPLCycles",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:RTD:R0",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:FRTD:R0",
+    "group": "Measurement Configuration",
+    "page": "45"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:RTD:TYPe",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:FRTD:TYPe",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:RTD:ALPHa",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]TEMPerature:FRTD:ALPHa",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]FREQuency:APERture",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]PERiod:APERture",
+    "group": "Measurement Configuration",
+    "page": "46"
+  },
+  {
+    "header": "[SENSe:]CURRent:AC:BANDwidth",
+    "group": "Measurement Configuration",
+    "page": "47"
+  },
+  {
+    "header": "[SENSe:]VOLTage:AC:BANDwidth",
+    "group": "Measurement Configuration",
+    "page": "47"
+  },
+  {
+    "header": "[SENSe:]DETector:BANDwidth",
+    "group": "Measurement Configuration",
+    "page": "47"
+  },
+  {
+    "header": "[SENSe:]FILTer:DC:STATe",
+    "group": "Measurement Configuration",
+    "page": "47"
+  },
+  {
+    "header": "[SENSe:]FILTer:DC:DIGital:STATe",
+    "group": "Measurement Configuration",
+    "page": "48"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:FILTer:STATe",
+    "group": "Measurement Configuration",
+    "page": "48"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:FILTer:DIGital:STATe",
+    "group": "Measurement Configuration",
+    "page": "48"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:FILTer:STATe",
+    "group": "Measurement Configuration",
+    "page": "48"
+  },
+  {
+    "header": "[SENSe:]CURRent:DC:FILTer:DIGital:STATe",
+    "group": "Measurement Configuration",
+    "page": "49"
+  },
+  {
+    "header": "[SENSe:]RESistance:FILTer:STATe",
+    "group": "Measurement Configuration",
+    "page": "49"
+  },
+  {
+    "header": "[SENSe:]RESistance:FILTer:DIGital:STATe",
+    "group": "Measurement Configuration",
+    "page": "49"
+  },
+  {
+    "header": "[SENSe:]FRESistance:FILTer:STATe",
+    "group": "Measurement Configuration",
+    "page": "49"
+  },
+  {
+    "header": "[SENSe:]FRESistance:FILTer:DIGital:STATe",
+    "group": "Measurement Configuration",
+    "page": "50"
+  },
+  {
+    "header": "[SENSe:]UNIT:TEMPerature",
+    "group": "Measurement Configuration",
+    "page": "50"
+  },
+  {
+    "header": "[SENSe:]ZERO:AUTO",
+    "group": "Measurement Configuration",
+    "page": "50"
+  },
+  {
+    "header": "[SENSe:]VOLTage:DC:IMPedance:AUTO",
+    "group": "Measurement Configuration",
+    "page": "50"
+  },
+  {
+    "header": "INPut:IMPedance:AUTO",
+    "group": "Measurement Configuration",
+    "page": "51"
+  },
+  {
+    "header": "ROUTe:TERMinals?",
+    "group": "Measurement Configuration",
+    "page": "51"
+  },
+  {
+    "header": "CALCulate:FUNCtion",
+    "group": "Math Operations",
+    "page": "52"
+  },
+  {
+    "header": "CALCulate:STATe",
+    "group": "Math Operations",
+    "page": "52"
+  },
+  {
+    "header": "CALCulate:AVERage:MINimum?",
+    "group": "Math Operations",
+    "page": "52"
+  },
+  {
+    "header": "CALCulate:AVERage:MAXimum?",
+    "group": "Math Operations",
+    "page": "52"
+  },
+  {
+    "header": "CALCulate:AVERage:AVERage?",
+    "group": "Math Operations",
+    "page": "52"
+  },
+  {
+    "header": "CALCulate:AVERage:COUNt?",
+    "group": "Math Operations",
+    "page": "53"
+  },
+  {
+    "header": "CALCulate:NULL:OFFSet",
+    "group": "Math Operations",
+    "page": "53"
+  },
+  {
+    "header": "CALCulate:DB:REFerence",
+    "group": "Math Operations",
+    "page": "53"
+  },
+  {
+    "header": "CALCulate:DBM:REFerence",
+    "group": "Math Operations",
+    "page": "53"
+  },
+  {
+    "header": "CALCulate:LIMit:LOWer",
+    "group": "Math Operations",
+    "page": "54"
+  },
+  {
+    "header": "CALCulate:LIMit:UPPer",
+    "group": "Math Operations",
+    "page": "54"
+  },
+  {
+    "header": "DATA:FEED",
+    "group": "Math Operations",
+    "page": "54"
+  },
+  {
+    "header": "CALCulate:KMATh:MMFactor",
+    "group": "Math Operations",
+    "page": "55"
+  },
+  {
+    "header": "CALCulate:KMATh:MBFactor",
+    "group": "Math Operations",
+    "page": "55"
+  },
+  {
+    "header": "CALCulate:KMATh:MUNits",
+    "group": "Math Operations",
+    "page": "55"
+  },
+  {
+    "header": "CALCulate:KMATh:STATe",
+    "group": "Math Operations",
+    "page": "55"
+  },
+  {
+    "header": "INITiate",
+    "group": "Triggering",
+    "page": "56"
+  },
+  {
+    "header": "READ?",
+    "group": "Triggering",
+    "page": "56"
+  },
+  {
+    "header": "TRIGger:SOURce",
+    "group": "Triggering",
+    "page": "57"
+  },
+  {
+    "header": "TRIGger:DELay",
+    "group": "Triggering",
+    "page": "57"
+  },
+  {
+    "header": "TRIGger:DELay:AUTO",
+    "group": "Triggering",
+    "page": "57"
+  },
+  {
+    "header": "SAMPle:COUNt",
+    "group": "Triggering",
+    "page": "57"
+  },
+  {
+    "header": "TRIGger:COUNt",
+    "group": "Triggering",
+    "page": "58"
+  },
+  {
+    "header": "*TRG",
+    "group": "Triggering",
+    "page": "29"
+  },
+  {
+    "header": "FETCh?",
+    "group": "System-Related",
+    "page": "58"
+  },
+  {
+    "header": "FETCh<x>?",
+    "group": "System-Related",
+    "page": "58"
+  },
+  {
+    "header": "DISPlay",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "DISPlay:TEXT",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "DISPlay:TEXT:CLEar",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "SYSTem:BEEPer",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "SYSTem:BEEPer:STATe",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "SYSTem:DATE",
+    "group": "System-Related",
+    "page": "59"
+  },
+  {
+    "header": "SYSTem:TIME",
+    "group": "System-Related",
+    "page": "60"
+  },
+  {
+    "header": "SYSTem:VERSion?",
+    "group": "System-Related",
+    "page": "60"
+  },
+  {
+    "header": "DATA:POINts?",
+    "group": "System-Related",
+    "page": "60"
+  },
+  {
+    "header": "*RST",
+    "group": "System-Related",
+    "page": "60"
+  },
+  {
+    "header": "IDN",
+    "group": "System-Related",
+    "page": "60"
+  },
+  {
+    "header": "*IDN?",
+    "group": "System-Related",
+    "page": "61"
+  },
+  {
+    "header": "*TST?",
+    "group": "System-Related",
+    "page": "29"
+  },
+  {
+    "header": "L1",
+    "group": "System-Related",
+    "page": "67"
+  },
+  {
+    "header": "L2",
+    "group": "System-Related",
+    "page": "67"
+  },
+  {
+    "header": "L3",
+    "group": "System-Related",
+    "page": "67"
+  },
+  {
+    "header": "SYSTem:ERRor?",
+    "group": "Status Reporting",
+    "page": "61"
+  },
+  {
+    "header": "SYSTem:ERRor:BEEPer",
+    "group": "Status Reporting",
+    "page": "61"
+  },
+  {
+    "header": "STATus:QUEStionable:ENABle",
+    "group": "Status Reporting",
+    "page": "61"
+  },
+  {
+    "header": "STATus:QUEStionable:EVENt?",
+    "group": "Status Reporting",
+    "page": "61"
+  },
+  {
+    "header": "STATus:PRESet",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*CLS",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*OPC",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*OPC?",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*PSC",
+    "group": "Status Reporting",
+    "page": "62"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status Reporting",
+    "page": "63"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status Reporting",
+    "page": "63"
+  },
+  {
+    "header": "CALibration?",
+    "group": "Calibration",
+    "page": "63"
+  },
+  {
+    "header": "CALibration:COUNt?",
+    "group": "Calibration",
+    "page": "64"
+  },
+  {
+    "header": "CALibration:RECord",
+    "group": "Calibration",
+    "page": "64"
+  },
+  {
+    "header": "CALibration:SECure:CODE",
+    "group": "Calibration",
+    "page": "64"
+  },
+  {
+    "header": "CALibration:SECure:STATe",
+    "group": "Calibration",
+    "page": "64"
+  },
+  {
+    "header": "CALibration:STRing",
+    "group": "Calibration",
+    "page": "65"
+  },
+  {
+    "header": "CALibration:DATE",
+    "group": "Calibration",
+    "page": "65"
+  },
+  {
+    "header": "CALibration:VALue",
+    "group": "Calibration",
+    "page": "65"
+  },
+  {
+    "header": "CALibration:STEP",
+    "group": "Calibration",
+    "page": "65"
+  },
+  {
+    "header": "SYSTem:LOCal",
+    "group": "RS-232/Ethernet Interface",
+    "page": "65"
+  },
+  {
+    "header": "SYSTem:REMote",
+    "group": "RS-232/Ethernet Interface",
+    "page": "66"
+  },
+  {
+    "header": "SYSTem:RWLock",
+    "group": "RS-232/Ethernet Interface",
+    "page": "66"
+  }
+]
