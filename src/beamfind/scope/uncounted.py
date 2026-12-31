@@ -64,7 +64,7 @@ from beamfind.scope.driver import (
     StatusArgs,
     check_record_hooks,
 )
-from beamfind.scope.summary import channel_summary
+from beamfind.scope.summary import channel_summary, empty_codes
 from beamfind.scope.types import (
     AcquisitionChange,
     Channel,
@@ -1468,7 +1468,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 else self._judge(single[0], points, before, after)
             )
             new = single is not None and why is None
-            by: Literal["triggered", "forced", "reused"] = "reused"
+            by: Literal["triggered", "forced", "new", "reused"]
+            by = "new" if new else "reused"
             # No Single ends in auto, so somebody ran the scope since, or it took no other.
             auto = "auto" in (before.trigger.mode, after.trigger.mode)
             if single is not None and new and (single[1] or not auto):
@@ -1503,6 +1504,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " points have, or with nothing recorded"
                 for ch, n in numbers.items()
                 if n.clipped
+            ]
+            warnings += [
+                f"{ch} has {empty} points with nothing recorded"
+                for ch, wf in waves.items()
+                if (empty := int(empty_codes(wf).sum()))
             ]
             settings = {
                 "timebase": before.timebase.model_dump(exclude={"sample_rate_hz"}),
@@ -1599,6 +1605,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 _BY = {
     "triggered": "trigger or Force key",
     "forced": "forced by Beamfind",
+    "new": "not known",
     "reused": "not known",
 }
 

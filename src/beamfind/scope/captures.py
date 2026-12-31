@@ -119,7 +119,7 @@ class CaptureRecord:
     firmware: str
     taken_wall: float
     session_public_id: str
-    label: Literal["triggered", "forced", "reused"]
+    label: Literal["triggered", "forced", "new", "reused"]  # new: by what isn't known
     bracket: tuple[float, float] | None
     stimulus: tuple[str, float, str] | None
     numacq: int | None

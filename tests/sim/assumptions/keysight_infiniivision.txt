@@ -44,6 +44,11 @@ none. A code of 0 is a point that's missing, and 1 and 255 are cut off (2X p. 73
 settled on the bench.
 untested: infiniivision-condensed
 
+Peak: each bit of time gives two values, the lowest and then the highest, one step of the
+preamble apart (2X pp. 731, 732). Guess: the pair counts as one point (pairs_as_points). Not
+yet settled on the bench.
+untested: infiniivision-peak-pairs
+
 All points: :WAVeform:POINts MAXimum asks for them. An owner's scope then had MAXimum as its
 points mode as well (mode_by_points). Not yet settled on the bench.
 

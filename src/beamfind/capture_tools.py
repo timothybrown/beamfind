@@ -32,6 +32,7 @@ from beamfind.scope.summary import (
     channel_summary,
     clipped_codes,
     digital_summary,
+    empty_codes,
     preview,
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
@@ -452,6 +453,9 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             " The signal may go further than these numbers."
         )
         edge = {"clipped": clipped, "notes": [note]}
+    if empty := int(empty_codes(wf)[start:stop].sum()):
+        notes = edge.setdefault("notes", [])
+        notes.append(f"The scope has nothing recorded for {empty} of these points.")
 
     time_places = _SAMPLE_TOLERANCE_DIGITS - math.floor(math.log10(wf.dt))
 

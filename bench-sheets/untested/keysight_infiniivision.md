@@ -46,10 +46,10 @@
 
 ## infiniivision-peak-pairs
 
-- **What we do:** In peak mode a note says that the points come in pairs.
-- **What isn't known:** Whether they do in the condensed record too (2X p. 731), and with the right times. Another program had them wrong by two.
+- **What we do:** In peak mode a note says that the points come in pairs, and an answer with twice as many values as points is taken, too.
+- **What isn't known:** Whether they do in the condensed record too, whether a pair counts as one point or two (2X p. 731), and whether the times are right. Another program had them wrong by two.
 - **What settles it:** The sheet, step 12.
-- **If it turns out fine:** Keep the note: it's how the points are.
+- **If it turns out fine:** Keep the note: it's how the points are. Take only the number of values that a real scope sends.
 
 ## infiniivision-high-resolution
 

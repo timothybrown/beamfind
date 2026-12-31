@@ -117,6 +117,7 @@ async def test_a_new_recording_and_what_triggered_it(
         out = await call("scope_capture", timeout_s=3, if_no_trigger="force")
         assert true_of(app, sim, out, began).by == by and out["trigger"] == says
         assert out["recording"] == "new", out["notes"]
+        assert app.capture_store.get(out["capture_id"]).label != "reused"
         assert out["channels"]["CH1"]["points"] == 200_000
         assert tap.received[mark:].count(":SINGle") == 1
         notes = " ".join(out["notes"])
@@ -151,7 +152,30 @@ async def test_a_part_of_a_recording_is_never_called_new(bench, act, why):
         out = await call("scope_capture")
         assert done and out["recording"] == "not known" and why in out["notes"][0]
         assert not true_of(app, sim, out).whole
-        assert any("nothing recorded" in text for text in out["warnings"])
+        numbers = out["channels"]["CH1"]
+        empty = (
+            f"CH1 has {np.sum(sim.reads[-1].codes == 0)} points with nothing recorded"
+        )
+        assert out["warnings"] == [empty] and numbers["clipped"] == 0
+        last = {"start_s": 2.4, "stop_s": 2.5}
+        said = await call(
+            "capture_window", capture_id=out["capture_id"], channel="CH1", **last
+        )
+        assert "clipped" not in said and "nothing recorded" in str(said["notes"])
+
+
+async def test_an_arm_sees_a_trigger_that_comes_while_it_looks(bench):
+    async with bench() as (call, sim, tap, _, clock):
+        await ready(call, sim, clock, NEVER, sweep="NORM", time_scale=0.5)
+
+        def before(message):
+            run = sim._run
+            waits = run and run.triggered is None and clock.now >= run.ready
+            if message == ":AER?" and waits:
+                sim.panel_force()
+
+        sim.answers.forced_mark, tap.before = True, before
+        assert "it triggered at once" in await call("scope_arm", fails=True)
 
 
 # What's set at the panel, whether the scope runs, and what comes of a read of the screen:
@@ -245,6 +269,9 @@ async def test_a_setting_is_taken_or_the_error_says_what_the_scope_took(bench, m
         assert (now.level, now.slope, now.sweep) == (1.25, "RFAL", "NORM")
         assert now.time_offset == pytest.approx(2.5e-4)
         true_of(app, sim, await call("scope_capture"))
+        sim.panel_set(source="EXT")
+        await call("scope_configure", trigger={"level": 0.75})
+        assert sim.settings.level == 0.75
         far = await call("scope_configure", True, channels={"CH1": {"offset": 900}})
         assert "900 V was asked for, and the scope took 50 V" in far
         small, newest = model[6] == "2", model.endswith("T")
@@ -330,14 +357,22 @@ async def test_the_generator_goes_off_and_a_test_that_uses_it_is_named(bench, mo
         assert "left out samples in between" in str(out["notes"])
 
 
-@pytest.mark.parametrize("has,listed", [(True, True), (False, False), (True, False)])
-async def test_the_wrong_driver_for_the_option_is_named(bench, has, listed):
+@pytest.mark.parametrize(
+    "has,listed,options",
+    [
+        (True, True, None),
+        (False, False, None),
+        (True, False, b"0,0,0,0\n"),
+        (True, True, b"0,0,WAVEGEN,D2000BDLA\n"),
+    ],
+)
+async def test_the_wrong_driver_for_the_option_is_named(bench, has, listed, options):
     for family in (KeysightInfiniiVision, KeysightInfiniiVisionS):
         with_it = family is KeysightInfiniiVisionS
         async with bench(family=family, generator=has) as (call, _, tap, _, _):
-            if not listed:
+            if options:
                 tap.rewrite = lambda text: (
-                    (lambda _: b"0,0,0,0\n") if text == "*OPT?" else None
+                    (lambda _: options) if text == "*OPT?" else None
                 )
             said = await call("scope_status", fails=with_it and not has)
             if with_it and not has:  # it never answers about an output that it lacks

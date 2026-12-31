@@ -15,7 +15,7 @@ one doesn't.
   Stop at the panel while a Single waits leave no other trace, since the scope never went from
   stopped to running. A key before that look can't have been that Stop, so it doesn't count,
   whatever it was. Which key it was, no mark says.
-- It hasn't started or triggered again until its points were read.
+- It hasn't started again, or triggered a second time, until its points were read.
 - Its settings are the same as before the Single.
 - Its points fill the screen, with none missing. A Stop after the trigger leaves a part.
 """
@@ -100,6 +100,8 @@ class _Seen:
 
     def add(self, marks: Marks, now: float) -> None:
         self.again |= marks.started and self.started
+        # A Single pressed while this one fills shows in nothing else.
+        self.again |= marks.triggered and self.triggered_at is not None
         self.started |= marks.started
         self.armed |= marks.armed
         self.key |= marks.key
@@ -133,8 +135,10 @@ class EventScope(UncountedScope):
     @abstractmethod
     def read_marks(self, ctx: SequenceContext, marks: Marks) -> None:
         """Read every mark, which clears it on the scope, and set each in ``marks`` as soon
-        as it's read: a turn-off that waits can end this between two of them. An answer in
-        no known form is ``ctx.poison``. Nothing else may read them."""
+        as it's read: a turn-off that waits can end this between two of them. ``armed``
+        comes before ``triggered``, or a trigger between the two would look like a scope
+        that still waits. An answer in no known form is ``ctx.poison``. Nothing else may
+        read them."""
 
     def _add_marks(self, ctx: SequenceContext, seen: _Seen) -> Marks:
         marks = Marks()
@@ -274,8 +278,8 @@ class EventScope(UncountedScope):
         for holds, why in (
             (seen.started, "the scope never showed that it had started."),
             (not seen.halted, "it didn't stop by itself, so Beamfind stopped it."),
-            (not seen.again, "the scope was started again before it was read."),
             (not seen.key, PRESSED),
+            (not seen.again, "the scope was started again before it was read."),
             (
                 seen.forced or seen.triggered_at is not None,
                 "it stopped, and nothing shows that a trigger came.",

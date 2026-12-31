@@ -53,6 +53,8 @@ class Answers:
     - ``stale_s``: how long the condition still reads stopped after a start.
     - ``short_preamble``: how many of the next preambles are only +0.
     - ``mode_by_points``: asking for all points sets the points' mode to MAXimum.
+    - ``pairs_as_points``: in peak mode a pair counts as one point, and both of its values
+      come.
     - ``without_a_record``: a read of points that aren't there gets no answer (``silent``)
       or an ``empty`` block.
     - ``recovers_by``: what ends a wedge and drops an unread reply, a USBTMC ``clear``, a
@@ -65,6 +67,7 @@ class Answers:
     stale_s: float = 1.4
     short_preamble: int = 1
     mode_by_points: bool = True
+    pairs_as_points: bool = True
     without_a_record: Literal["silent", "empty"] = "silent"
     recovers_by: Literal["clear", "reopen", "nothing"] = "clear"
     # No questions here, and as on the DS1000Z.
@@ -518,9 +521,13 @@ class SimInfiniiVision(GeneratorInside, RecordingScope):
             points = points[:: -(-len(points) // wave.most)]
         return record, points
 
+    def _counted(self) -> int:
+        pairs = self.settings.type == "PEAK" and self.answers.pairs_as_points
+        return len(self._there()[1]) // (2 if pairs else 1)
+
     def _q_points(self, args: list[str]) -> str:
         self._none(args)
-        return f"+{len(self._there()[1])}"
+        return f"+{self._counted()}"
 
     def _q_preamble(self, args: list[str]) -> str:
         self._none(args)
@@ -534,7 +541,7 @@ class SimInfiniiVision(GeneratorInside, RecordingScope):
         return ",".join((
             f"+{('BYTE', 'WORD', '', '', 'ASC').index(wave.format)}",
             f"+{('NORM', 'PEAK', 'AVER', 'HRES').index(now.type)}",
-            f"+{len(points)}",
+            f"+{self._counted()}",
             f"+{now.averages if now.type == 'AVER' else 1}",
             f"{between:+.8E}",
             f"{now.start_s:+.8E}",

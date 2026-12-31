@@ -166,6 +166,7 @@ def run_and_stop(sim, clock):
         (SQUARE, 1.0, 9, lambda sim, _: sim.program_stop(), "a part of its points"),
         (SQUARE, 1e-3, DATA, lambda sim, clock: (sim._panel_key("Single", sim._single),
             clock.sleep(1)), "started again"),
+        (SQUARE, 0.2, 1.6, lambda sim, _: sim.panel_single(), "started again"),
         (SQUARE, 1e-3, DATA, lambda sim, _: sim.panel_menu(), "trigger"),
         (SQUARE, 1e-3, DATA, lambda sim, _: setattr(sim, "triggered", True),
             "started again"),

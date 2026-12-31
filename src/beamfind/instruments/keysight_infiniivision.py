@@ -388,11 +388,14 @@ class KeysightInfiniiVision(EventScope):
         self.probe_ratios = (self._series(ctx).lowest_ratio, 10000.0)
         for error in self.read_errors(ctx):
             ctx.note(f"The scope had this error from before: {error}")
+        if self.output_bearing and ctx.turn_off_waiting:
+            return
         # An owner's program takes these two endings off (p. 150).
         reply = self._reply(ctx, "common.options")
         options = {re.sub(r"(\(D\))?\*?$", "", o.strip()) for o in reply.split(",")}
         fitted = "WAVEGEN" in options
-        if "," not in reply or options & {"ALL", "D2000BDLA", "D3000BDLA"}:
+        many = options & {"ALL", "D2000BDLA", "D3000BDLA"}
+        if "," not in reply or (many and not fitted):
             return  # not read, or one word for many
         if fitted is not self.output_bearing:
             has, such = ("has", "with it") if fitted else ("doesn't have", "without it")
@@ -529,7 +532,7 @@ class KeysightInfiniiVision(EventScope):
         if kind == "edge":
             source = self._word(ctx, "trigger.edge.source", _SOURCES)
             slope = self._word(ctx, "trigger.edge.slope", _SLOPES)
-            if source is not None and source.startswith("CH"):
+            if source not in (None, "line", "wavegen"):  # p. 679
                 level = self._real(ctx, "trigger.edge.level")
         return TriggerSettings(
             type=kind if _TYPE.fullmatch(kind.upper()) and kind != "none" else None,
@@ -606,8 +609,8 @@ class KeysightInfiniiVision(EventScope):
     def read_marks(self, ctx: SequenceContext, marks: Marks) -> None:
         """Pp. 145, 170, 187 and 200."""
         # untested: infiniivision-marks
-        marks.triggered = self._bits(ctx, "event.trigger") != 0
         marks.armed = self._bits(ctx, "event.armed") != 0
+        marks.triggered = self._bits(ctx, "event.trigger") != 0
         marks.started = bool(self._bits(ctx, "event.start") & RUNS)
         marks.key = bool(self._bits(ctx, "common.esr") & KEY)
 
@@ -699,7 +702,9 @@ class KeysightInfiniiVision(EventScope):
         with nullcontext() if self.output_bearing else ctx.busy(70, reading):
             self._check_on(ctx, ch)
             codes = ctx.query_bytes("waveform.data", deadline_s=self.points_within_s)
-        if len(codes) != before.points or before.points != points:
+        # By p. 731 a point can also stand for both values of a pair.
+        pairs = mode == "peak" and len(codes) == 2 * before.points
+        if not (pairs or len(codes) == before.points) or before.points != points:
             raise Turned(
                 f"it came as {len(codes)} points, with {before.points} announced"
             )

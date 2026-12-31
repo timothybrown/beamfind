@@ -220,6 +220,7 @@ async def test_old_errors_are_left_if_a_stop_waits(bench):
         assert GAVE_WAY in await call("scope_status", fails=True)
         assert set((await stopped())["outputs"].values()) == {"off"}
         assert clock.now - began[0] < 2 and sim.errors
+        assert "*OPT?" not in tap.received  # which waits for an answer, too
 
 
 async def test_a_direct_question_gives_way_to_a_stop(bench):

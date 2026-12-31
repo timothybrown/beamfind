@@ -120,10 +120,18 @@ class Preview:
     max_index: list[int | None]
 
 
+def empty_codes(wf: Waveform):
+    """The points where the scope says that it has nothing."""
+    import numpy as np
+
+    settings = wf.provenance.get("settings", wf.provenance)
+    return np.isin(wf.codes, list(settings.get("sentinel_codes", ())))
+
+
 def clipped_codes(wf: Waveform):
     """Use the record's inclusive clipping thresholds, including saved rails."""
     low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
-    return (wf.codes <= low) | (wf.codes >= high)
+    return ((wf.codes <= low) | (wf.codes >= high)) & ~empty_codes(wf)
 
 
 def channel_summary(wf: Waveform) -> ChannelSummary:

@@ -165,7 +165,8 @@ async def test_window_raw_or_buckets_by_max_points(bench, code, clipped):
         "1 point was at the edge of the scope's range."
         " The signal may go further than these numbers."
     )
-    notes = [note] * clipped
+    empty = "The scope has nothing recorded for 1 of these points."
+    notes = [note if clipped else empty]
     args = {"capture_id": record.id, "channel": "CH1", "start_s": -0.25, "stop_s": 1.0}
     raw = await client.call_tool("capture_window", args | {"max_points": 6})
     assert not raw.is_error, raw.content
