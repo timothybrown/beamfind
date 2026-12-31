@@ -9,6 +9,7 @@ import pytest
 
 from beamfind import daemon
 from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.sim.keysight_infiniivision import SimInfiniiVision
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 from beamfind.sim.rigol_mso5000 import SimRigolMSO5000
@@ -234,6 +235,7 @@ METER = "keysight34461a", Sim34461A, LEADS, YES, {}
 SCOPE = "tek_mso2000", SimMSO2000, {"wiring": {"CH1": "nothing"}}, {}, YES
 SIGLENT = "siglent_sds", SimSiglentSDS, {"wiring": {"CH1": "nothing"}}, YES, {}
 OLDER = "siglent_sds1000xe", SimSiglentSDS1000XE, *SIGLENT[2:]
+KEYSIGHT = "keysight_infiniivision", SimInfiniiVision, *SIGLENT[2:]
 RIGOL = "rigol_ds1000z", SimRigolDS1000Z, *SIGLENT[2:]
 MSO = "rigol_mso5000", SimRigolMSO5000, *SIGLENT[2:]
 
@@ -245,6 +247,7 @@ MSO = "rigol_mso5000", SimRigolMSO5000, *SIGLENT[2:]
         (SCOPE, "", None),
         (SIGLENT, "", None),
         (OLDER, "", None),
+        (KEYSIGHT, "", None),
         (RIGOL, "", None),
         (MSO, "", None),
         (METER, BY_USB, "remove that entry and add it again"),
@@ -259,6 +262,7 @@ MSO = "rigol_mso5000", SimRigolMSO5000, *SIGLENT[2:]
         "a scope",
         "a Siglent scope",
         "an older one",
+        "a Keysight scope",
         "a Rigol scope",
         "one that may have a generator",
         "there by USB",

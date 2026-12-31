@@ -745,17 +745,19 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
 
         before_tb = await rig.call("timebase_get")
         assert isinstance(before_tb, Timebase)
+        # One that chooses its record length itself takes none, and the class refuses it.
+        length = rig.row.record_lengths[0]
+        if getattr(family, "chooses_its_length", False):
+            length = None
         result_tb, writes = await rig.writes(
             "timebase_set",
-            TimebaseChange(
-                seconds_per_div=1e-3, record_length_nominal=rig.row.record_lengths[0]
-            ),
+            TimebaseChange(seconds_per_div=1e-3, record_length_nominal=length),
         )
-        _one_write_a_field(writes, 2)
+        _one_write_a_field(writes, 1 if length is None else 2)
         after_tb = await rig.call("timebase_get")
         assert result_tb == after_tb
         assert math.isclose(after_tb.seconds_per_div, 1e-3, rel_tol=1e-6)
-        assert after_tb.record_length_nominal == rig.row.record_lengths[0]
+        assert after_tb.record_length_nominal == length
         assert after_tb.record_length_actual is not None
         assert (after_tb.delay_s, after_tb.delay_on) == (
             before_tb.delay_s,

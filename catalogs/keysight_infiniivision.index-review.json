@@ -1,0 +1,15 @@
+{
+  "alphabetical": 528,
+  "group_tables": 528,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-30",
+  "notes": {
+    "method": "Keysight InfiniiVision 2000 X-Series Oscilloscopes Programmer's Guide, version 02.66.0000, February 1, 2024. The headers and their pages were read from its contents (pp. 7 to 24) by a script, and each was then found on its page. The group is the running head of its chapter.",
+    "headers": "As the contents print them, without the square brackets around words that can be left out. The guide's only alphabetical list is its index, which has other words too, so both counts are of the contents.",
+    "discrepancies": "Every command in the catalog was found in the guides of the 3000 X-Series and the 3000T too, with its own page in each. What only those two have isn't in this index."
+  }
+}

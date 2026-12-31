@@ -1,0 +1,82 @@
+# What the simulator in src/beamfind/sim/keysight_infiniivision.py assumes. Its comments call
+# this list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. The pages are those of Keysight's
+# InfiniiVision 2000 X-Series Oscilloscopes Programmer's Guide, 02.66 (2X). 3X is the 3000
+# X-Series', 3T the 3000T's, and UG the 2000 X-Series User's Guide. What no guide says is
+# marked as a guess. It's the one that's harder for a driver, except where the entry says
+# otherwise. What an owner has published is marked, too, and settles nothing. A name in
+# brackets, such as (stale_s), is the field of Answers that plays the other side. What isn't
+# here is as on the simulated DS1000Z, whose list is beside this one.
+
+Identity: *IDN? gives the maker, the model, the serial number and the firmware (2X p. 147, 3X
+p. 183, 3T p. 174). The maker is AGILENT TECHNOLOGIES on a 2000 X and 3000 X and KEYSIGHT
+TECHNOLOGIES on a 3000T. Not yet settled on the bench.
+untested: infiniivision-names
+
+Marks: :TER? is 1 after a trigger, :AER? after the scope became ready for one, bit 3 of
+:OPERegister:EVENt? after it went from stopped to running, for a single too, and bit 6 of
+*ESR? after a key was pressed. Reading each clears it (2X pp. 145, 170, 187, 200). Not yet
+settled on the bench.
+untested: infiniivision-marks
+
+A forced trigger: no guide says whether it sets the trigger's mark. Guess: it doesn't
+(forced_mark). Not yet settled on the bench.
+
+State: bit 3 of :OPERegister:CONDition? is set while the scope isn't stopped, and bit 5 while
+it's ready for a trigger (2X p. 185). Guess: for a while after a start it still reads
+stopped (stale_s), as on other makers' scopes. Not yet settled on the bench.
+
+Single: the scope goes to its normal trigger mode for it and back afterwards, and clears the
+display (UG p. 178). Guess: the memory is empty then, too (single_clears), and
+:TRIGger:SWEep? reads the mode from before all the time. It could also end by itself in AUTO
+(single_in_auto). Not yet settled on the bench.
+untested: infiniivision-single-in-auto
+
+Memory: up to 1,000,000 points a channel on a 2000 X and 4,000,000 on the others (2X p. 742,
+3X p. 1008, 3T p. 1104). A run has half of that (UG p. 178). Guess: with two or more channels
+on, the sample rate is halved, and the memory of each isn't. :ACQuire:POINts? gives the
+points of the next recording. Not yet settled on the bench.
+
+Points: RAW needs a stopped scope, the main time base and normal or high resolution, on a
+3000T average too, and NORMal gives a condensed record of 62,500 points at most (2X p. 742,
+3T p. 1104). Guess: that one is every so many of the recording's points. Otherwise there are
+none. A code of 0 is a point that's missing, and 1 and 255 are cut off (2X p. 737). Not yet
+settled on the bench.
+untested: infiniivision-condensed
+
+All points: :WAVeform:POINts MAXimum asks for them. An owner's scope then had MAXimum as its
+points mode as well (mode_by_points). Not yet settled on the bench.
+
+No recording: guess: :WAVeform:POINts? reads 0, and a read of the points gets no answer
+(without_a_record). Not yet settled on the bench.
+untested: infiniivision-no-recording
+
+Preamble: ten numbers (2X p. 744). An owner's DSO-X 2022A now and then gave only +0, and the
+right one when it was asked again (short_preamble). Guess: the numbers are those of the
+recording, whatever is set after it. Not yet settled on the bench.
+untested: infiniivision-other-settings
+
+Numbers: guess: three digits, where the guide's examples have one to six (2X pp. 239, 642,
+654). Not yet settled on the bench.
+untested: infiniivision-read-back
+
+A value that's out of range: an offset becomes the nearest that fits (2X p. 247). Guess: a
+level does too, and any other value is refused with an error and changes nothing. Not yet
+settled on the bench.
+
+Time: the position is the time of the reference point, which is in the middle or a division
+from the left or right edge (2X pp. 644, 646). Guess: a new scale or reference keeps the
+position. Not yet settled on the bench.
+untested: infiniivision-times
+
+Errors: the list holds 30, and each question takes the oldest off (2X p. 624). Guess: an
+unknown command puts -113 there and gets no reply, and a question that doesn't apply -221 or
+-230 and none either. Not yet settled on the bench.
+
+A lost reply: guess: it wedges the link until a clear, a replug or a power cycle
+(recovers_by), as on the DS1000Z. Not yet settled on the bench.
+
+Left out, so unknown here: every command that the catalog refuses, digital lines, the
+generator, math, measurements and the settings of every trigger but the edge. Zoom, XY, roll,
+segments and the acquisition types can be set at the panel and read, and the recordings stay
+as they are. Not yet settled on the bench.

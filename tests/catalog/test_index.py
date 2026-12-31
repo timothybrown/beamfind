@@ -54,6 +54,7 @@ INDEXED = [
     "rigol_ds1000z",
     "siglent_sds",
     "siglent_sds1000xe",
+    "keysight_infiniivision",
     "tek_tds",
     "tek_tds2000",
     "korad_ka",

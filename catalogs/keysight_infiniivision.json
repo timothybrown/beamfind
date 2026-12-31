@@ -1,0 +1,2218 @@
+{
+ "model": "keysight_infiniivision",
+ "dialect": "scpi",
+ "queries_require_verification": true,
+ "guide": "2000X PG",
+ "notes": "Direct commands only read. To change something, use <unit>_configure, and to read a recording <unit>_capture. The commands are from Keysight's guides, and none has been tried here. The index and its pages are the 2000 X-Series'. What only a 3000 X or 3000T has isn't in it.",
+ "entries": [
+  {
+   "id": "common.idn",
+   "header": "*IDN",
+   "page": "147",
+   "group": "Common (*) Commands",
+   "description": "Reads four fields: the maker, the model, the serial number and the firmware.",
+   "pattern": "*IDN",
+   "query": {
+    "wire": "*IDN?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      "*IDN?"
+     ],
+     "dsox3000x": {
+      "*IDN?": "3000X PG p. 183"
+     },
+     "dsox3000t": {
+      "*IDN?": "3000T PG p. 174"
+     }
+    }
+   }
+  },
+  {
+   "id": "common.esr",
+   "header": "*ESR",
+   "page": "145",
+   "group": "Common (*) Commands",
+   "description": "The standard event register, which reading clears. Bit 6 (64) says that a key on the panel was pressed.",
+   "pattern": "*ESR",
+   "query": {
+    "wire": "*ESR?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "reading clears it, and Beamfind tells by it whether a recording is new: use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      "*ESR?"
+     ],
+     "dsox3000x": {
+      "*ESR?": "3000X PG p. 181"
+     },
+     "dsox3000t": {
+      "*ESR?": "3000T PG p. 172"
+     }
+    }
+   }
+  },
+  {
+   "id": "event.trigger",
+   "header": ":TER",
+   "page": "200",
+   "group": "Root (:) Commands",
+   "description": "1 if a trigger has come since this was last read, else 0. Reading clears it.",
+   "pattern": "TER",
+   "query": {
+    "wire": ":TER?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "reading clears it, and Beamfind tells by it whether a recording is new: use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TER?"
+     ],
+     "dsox3000x": {
+      ":TER?": "3000X PG p. 239"
+     },
+     "dsox3000t": {
+      ":TER?": "3000T PG p. 229"
+     }
+    }
+   }
+  },
+  {
+   "id": "event.armed",
+   "header": ":AER",
+   "page": "170",
+   "group": "Root (:) Commands",
+   "description": "1 if the scope has become ready for a trigger since this was last read, else 0. Reading clears it.",
+   "pattern": "AER",
+   "query": {
+    "wire": ":AER?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "reading clears it, and Beamfind tells by it whether a recording is new: use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":AER?"
+     ],
+     "dsox3000x": {
+      ":AER?": "3000X PG p. 206"
+     },
+     "dsox3000t": {
+      ":AER?": "3000T PG p. 196"
+     }
+    }
+   }
+  },
+  {
+   "id": "event.start",
+   "header": ":OPERegister:EVENt",
+   "page": "187",
+   "group": "Root (:) Commands",
+   "description": "What happened since this was last read, which clears it. Bit 3 (8) says that the scope went from stopped to running, for a single too.",
+   "pattern": "OPERegister:EVENt",
+   "query": {
+    "wire": ":OPERegister:EVENt?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "reading clears it, and Beamfind tells by it whether a recording is new: use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":OPERegister:EVENt?"
+     ],
+     "dsox3000x": {
+      ":OPERegister:EVENt?": "3000X PG p. 223"
+     },
+     "dsox3000t": {
+      ":OPERegister:EVENt?": "3000T PG p. 217"
+     }
+    }
+   }
+  },
+  {
+   "id": "state.condition",
+   "header": ":OPERegister:CONDition",
+   "page": "185",
+   "group": "Root (:) Commands",
+   "description": "What the scope is doing now, as a sum of bits: 8 while it isn't stopped, 32 while it's ready for a trigger.",
+   "pattern": "OPERegister:CONDition",
+   "query": {
+    "wire": ":OPERegister:CONDition?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":OPERegister:CONDition?"
+     ],
+     "dsox3000x": {
+      ":OPERegister:CONDition?": "3000X PG p. 221"
+     },
+     "dsox3000t": {
+      ":OPERegister:CONDition?": "3000T PG p. 215"
+     }
+    }
+   }
+  },
+  {
+   "id": "run.run",
+   "header": ":RUN",
+   "page": "195",
+   "group": "Root (:) Commands",
+   "description": "Records again and again, as the Run key does.",
+   "pattern": "RUN",
+   "set": {
+    "wire": ":RUN",
+    "effect": "CONFIGURE",
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":RUN"
+     ],
+     "dsox3000x": {
+      ":RUN": "3000X PG p. 234"
+     },
+     "dsox3000t": {
+      ":RUN": "3000T PG p. 224"
+     }
+    }
+   }
+  },
+  {
+   "id": "run.stop",
+   "header": ":STOP",
+   "page": "199",
+   "group": "Root (:) Commands",
+   "description": "Stops recording, as the Stop key does.",
+   "pattern": "STOP",
+   "set": {
+    "wire": ":STOP",
+    "effect": "CONFIGURE",
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":STOP"
+     ],
+     "dsox3000x": {
+      ":STOP": "3000X PG p. 238"
+     },
+     "dsox3000t": {
+      ":STOP": "3000T PG p. 228"
+     }
+    }
+   }
+  },
+  {
+   "id": "run.single",
+   "header": ":SINGle",
+   "page": "197",
+   "group": "Root (:) Commands",
+   "description": "Waits for one trigger and stops, as the Single key does. It doesn't average (p. 890).",
+   "pattern": "SINGle",
+   "set": {
+    "wire": ":SINGle",
+    "effect": "CONFIGURE",
+    "internal": "use <unit>_capture or <unit>_arm",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":SINGle"
+     ],
+     "dsox3000x": {
+      ":SINGle": "3000X PG p. 236"
+     },
+     "dsox3000t": {
+      ":SINGle": "3000T PG p. 226"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.force",
+   "header": ":TRIGger:FORCe",
+   "page": "656",
+   "group": ":TRIGger Commands",
+   "description": "Records without the trigger's condition, as the Force Trigger key does.",
+   "pattern": "TRIGger:FORCe",
+   "set": {
+    "wire": ":TRIGger:FORCe",
+    "effect": "CONFIGURE",
+    "internal": "use <unit>_capture with if_no_trigger=\"force\"",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:FORCe"
+     ],
+     "dsox3000x": {
+      ":TRIGger:FORCe": "3000X PG p. 916"
+     },
+     "dsox3000t": {
+      ":TRIGger:FORCe": "3000T PG p. 1010"
+     }
+    }
+   }
+  },
+  {
+   "id": "system.error",
+   "header": ":SYSTem:ERRor",
+   "page": "624",
+   "group": ":SYSTem Commands",
+   "description": "Reads the oldest of up to 30 errors, as a number and a text, and takes it off the list. 0 is none.",
+   "pattern": "SYSTem:ERRor",
+   "query": {
+    "wire": ":SYSTem:ERRor?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "reading takes errors off the list, so only Beamfind reads them: use <unit>_status",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":SYSTem:ERRor?"
+     ],
+     "dsox3000x": {
+      ":SYSTem:ERRor?": "3000X PG p. 884"
+     },
+     "dsox3000t": {
+      ":SYSTem:ERRor?": "3000T PG p. 983"
+     }
+    }
+   }
+  },
+  {
+   "id": "system.lock",
+   "header": ":SYSTem:LOCK",
+   "page": "625",
+   "group": ":SYSTem Commands",
+   "description": "Whether the keys at the panel are locked (1) or not (0).",
+   "pattern": "SYSTem:LOCK",
+   "set": {
+    "wire": ":SYSTem:LOCK",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "Beamfind sends this only to release the lock",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":SYSTem:LOCK"
+     ],
+     "dsox3000x": {
+      ":SYSTem:LOCK": "3000X PG p. 885"
+     },
+     "dsox3000t": {
+      ":SYSTem:LOCK": "3000T PG p. 984"
+     }
+    }
+   },
+   "query": {
+    "wire": ":SYSTem:LOCK?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":SYSTem:LOCK?"
+     ],
+     "dsox3000x": {
+      ":SYSTem:LOCK?": "3000X PG p. 885"
+     },
+     "dsox3000t": {
+      ":SYSTem:LOCK?": "3000T PG p. 984"
+     }
+    }
+   }
+  },
+  {
+   "id": "screen.image",
+   "header": ":DISPlay:DATA",
+   "page": "280",
+   "group": ":DISPlay Commands",
+   "description": "The screen as an image, in a block. Beamfind asks for a PNG in colour. While the ink saver is on, it's inverted.",
+   "pattern": "DISPlay:DATA",
+   "query": {
+    "wire": ":DISPlay:DATA?",
+    "effect": "PASSIVE",
+    "reply": "block",
+    "deadline_s": 30.0,
+    "args": [
+     {
+      "name": "format",
+      "type": "enum",
+      "values": [
+       "PNG"
+      ]
+     },
+     {
+      "name": "palette",
+      "type": "enum",
+      "values": [
+       "COLOR"
+      ]
+     }
+    ],
+    "max_bytes": 4000000,
+    "internal": "use <unit>_screenshot",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":DISPlay:DATA? PNG,COLOR"
+     ],
+     "dsox3000x": {
+      ":DISPlay:DATA? PNG,COLOR": "3000X PG p. 320"
+     },
+     "dsox3000t": {
+      ":DISPlay:DATA? PNG,COLOR": "3000T PG p. 325"
+     }
+    }
+   }
+  },
+  {
+   "id": "screen.ink",
+   "header": ":HARDcopy:INKSaver",
+   "page": "341",
+   "group": ":HARDcopy Commands",
+   "description": "Whether images have the screen's colours inverted (1), as they do from the factory, or not (0).",
+   "pattern": "HARDcopy:INKSaver",
+   "query": {
+    "wire": ":HARDcopy:INKSaver?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":HARDcopy:INKSaver?"
+     ],
+     "dsox3000x": {
+      ":HARDcopy:INKSaver?": "3000X PG p. 383"
+     },
+     "dsox3000t": {
+      ":HARDcopy:INKSaver?": "3000T PG p. 409"
+     }
+    }
+   }
+  },
+  {
+   "id": "acquire.type",
+   "header": ":ACQuire:TYPE",
+   "page": "215",
+   "group": ":ACQuire Commands",
+   "description": "How samples are taken: NORM, AVER, HRES for high resolution or PEAK. Beamfind sets no average, which a single can't make (p. 890).",
+   "pattern": "ACQuire:TYPE",
+   "set": {
+    "wire": ":ACQuire:TYPE",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "type",
+      "type": "enum",
+      "values": [
+       "NORMal",
+       "PEAK",
+       "HRESolution"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:TYPE"
+     ],
+     "dsox3000x": {
+      ":ACQuire:TYPE": "3000X PG p. 253"
+     },
+     "dsox3000t": {
+      ":ACQuire:TYPE": "3000T PG p. 243"
+     }
+    }
+   },
+   "query": {
+    "wire": ":ACQuire:TYPE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:TYPE?"
+     ],
+     "dsox3000x": {
+      ":ACQuire:TYPE?": "3000X PG p. 253"
+     },
+     "dsox3000t": {
+      ":ACQuire:TYPE?": "3000T PG p. 243"
+     }
+    }
+   }
+  },
+  {
+   "id": "acquire.mode",
+   "header": ":ACQuire:MODE",
+   "page": "207",
+   "group": ":ACQuire Commands",
+   "description": "RTIM for ordinary recordings, or SEGM if the memory is split into segments.",
+   "pattern": "ACQuire:MODE",
+   "query": {
+    "wire": ":ACQuire:MODE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:MODE?"
+     ],
+     "dsox3000x": {
+      ":ACQuire:MODE?": "3000X PG p. 245"
+     },
+     "dsox3000t": {
+      ":ACQuire:MODE?": "3000T PG p. 235"
+     }
+    }
+   }
+  },
+  {
+   "id": "acquire.count",
+   "header": ":ACQuire:COUNt",
+   "page": "206",
+   "group": ":ACQuire Commands",
+   "description": "How many recordings an average is made of, 2 to 65536.",
+   "pattern": "ACQuire:COUNt",
+   "query": {
+    "wire": ":ACQuire:COUNt?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:COUNt?"
+     ],
+     "dsox3000x": {
+      ":ACQuire:COUNt?": "3000X PG p. 244"
+     },
+     "dsox3000t": {
+      ":ACQuire:COUNt?": "3000T PG p. 234"
+     }
+    }
+   }
+  },
+  {
+   "id": "acquire.points",
+   "header": ":ACQuire:POINts",
+   "page": "208",
+   "group": ":ACQuire Commands",
+   "description": "How many points the scope takes of a channel. It chooses that itself.",
+   "pattern": "ACQuire:POINts",
+   "query": {
+    "wire": ":ACQuire:POINts?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:POINts?"
+     ],
+     "dsox3000x": {
+      ":ACQuire:POINts?": "3000X PG p. 246"
+     },
+     "dsox3000t": {
+      ":ACQuire:POINts?": "3000T PG p. 236"
+     }
+    }
+   }
+  },
+  {
+   "id": "acquire.rate",
+   "header": ":ACQuire:SRATe",
+   "page": "214",
+   "group": ":ACQuire Commands",
+   "description": "The sample rate in samples a second. The scope chooses that itself.",
+   "pattern": "ACQuire:SRATe",
+   "query": {
+    "wire": ":ACQuire:SRATe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":ACQuire:SRATe?"
+     ],
+     "dsox3000x": {
+      ":ACQuire:SRATe?": "3000X PG p. 252"
+     },
+     "dsox3000t": {
+      ":ACQuire:SRATe?": "3000T PG p. 242"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.display",
+   "header": ":CHANnel<n>:DISPlay",
+   "page": "243",
+   "group": ":CHANnel<n> Commands",
+   "description": "Whether channel <n> is on: 1 or 0.",
+   "pattern": "CHANnel<n>:DISPlay",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:DISPlay",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:DISPlay",
+      ":CHANnel2:DISPlay",
+      ":CHANnel3:DISPlay",
+      ":CHANnel4:DISPlay"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:DISPlay": "3000X PG p. 281",
+      ":CHANnel2:DISPlay": "3000X PG p. 281",
+      ":CHANnel3:DISPlay": "3000X PG p. 281",
+      ":CHANnel4:DISPlay": "3000X PG p. 281"
+     },
+     "dsox3000t": {
+      ":CHANnel1:DISPlay": "3000T PG p. 270",
+      ":CHANnel2:DISPlay": "3000T PG p. 270",
+      ":CHANnel3:DISPlay": "3000T PG p. 270",
+      ":CHANnel4:DISPlay": "3000T PG p. 270"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:DISPlay?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:DISPlay?",
+      ":CHANnel2:DISPlay?",
+      ":CHANnel3:DISPlay?",
+      ":CHANnel4:DISPlay?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:DISPlay?": "3000X PG p. 281",
+      ":CHANnel2:DISPlay?": "3000X PG p. 281",
+      ":CHANnel3:DISPlay?": "3000X PG p. 281",
+      ":CHANnel4:DISPlay?": "3000X PG p. 281"
+     },
+     "dsox3000t": {
+      ":CHANnel1:DISPlay?": "3000T PG p. 270",
+      ":CHANnel2:DISPlay?": "3000T PG p. 270",
+      ":CHANnel3:DISPlay?": "3000T PG p. 270",
+      ":CHANnel4:DISPlay?": "3000T PG p. 270"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.scale",
+   "header": ":CHANnel<n>:SCALe",
+   "page": "255",
+   "group": ":CHANnel<n> Commands",
+   "description": "Channel <n>'s volts per division, or amps, with its probe counted in.",
+   "pattern": "CHANnel<n>:SCALe",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:SCALe",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "volts_per_div",
+      "type": "number",
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:SCALe",
+      ":CHANnel2:SCALe",
+      ":CHANnel3:SCALe",
+      ":CHANnel4:SCALe"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:SCALe": "3000X PG p. 294",
+      ":CHANnel2:SCALe": "3000X PG p. 294",
+      ":CHANnel3:SCALe": "3000X PG p. 294",
+      ":CHANnel4:SCALe": "3000X PG p. 294"
+     },
+     "dsox3000t": {
+      ":CHANnel1:SCALe": "3000T PG p. 283",
+      ":CHANnel2:SCALe": "3000T PG p. 283",
+      ":CHANnel3:SCALe": "3000T PG p. 283",
+      ":CHANnel4:SCALe": "3000T PG p. 283"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:SCALe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:SCALe?",
+      ":CHANnel2:SCALe?",
+      ":CHANnel3:SCALe?",
+      ":CHANnel4:SCALe?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:SCALe?": "3000X PG p. 294",
+      ":CHANnel2:SCALe?": "3000X PG p. 294",
+      ":CHANnel3:SCALe?": "3000X PG p. 294",
+      ":CHANnel4:SCALe?": "3000X PG p. 294"
+     },
+     "dsox3000t": {
+      ":CHANnel1:SCALe?": "3000T PG p. 283",
+      ":CHANnel2:SCALe?": "3000T PG p. 283",
+      ":CHANnel3:SCALe?": "3000T PG p. 283",
+      ":CHANnel4:SCALe?": "3000T PG p. 283"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.offset",
+   "header": ":CHANnel<n>:OFFSet",
+   "page": "247",
+   "group": ":CHANnel<n> Commands",
+   "description": "The volts, or amps, at the middle of the screen. One that's out of range becomes the nearest that fits.",
+   "pattern": "CHANnel<n>:OFFSet",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:OFFSet",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:OFFSet",
+      ":CHANnel2:OFFSet",
+      ":CHANnel3:OFFSet",
+      ":CHANnel4:OFFSet"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:OFFSet": "3000X PG p. 285",
+      ":CHANnel2:OFFSet": "3000X PG p. 285",
+      ":CHANnel3:OFFSet": "3000X PG p. 285",
+      ":CHANnel4:OFFSet": "3000X PG p. 285"
+     },
+     "dsox3000t": {
+      ":CHANnel1:OFFSet": "3000T PG p. 274",
+      ":CHANnel2:OFFSet": "3000T PG p. 274",
+      ":CHANnel3:OFFSet": "3000T PG p. 274",
+      ":CHANnel4:OFFSet": "3000T PG p. 274"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:OFFSet?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:OFFSet?",
+      ":CHANnel2:OFFSet?",
+      ":CHANnel3:OFFSet?",
+      ":CHANnel4:OFFSet?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:OFFSet?": "3000X PG p. 285",
+      ":CHANnel2:OFFSet?": "3000X PG p. 285",
+      ":CHANnel3:OFFSet?": "3000X PG p. 285",
+      ":CHANnel4:OFFSet?": "3000X PG p. 285"
+     },
+     "dsox3000t": {
+      ":CHANnel1:OFFSet?": "3000T PG p. 274",
+      ":CHANnel2:OFFSet?": "3000T PG p. 274",
+      ":CHANnel3:OFFSet?": "3000T PG p. 274",
+      ":CHANnel4:OFFSet?": "3000T PG p. 274"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.coupling",
+   "header": ":CHANnel<n>:COUPling",
+   "page": "242",
+   "group": ":CHANnel<n> Commands",
+   "description": "AC or DC.",
+   "pattern": "CHANnel<n>:COUPling",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:COUPling",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "coupling",
+      "type": "enum",
+      "values": [
+       "AC",
+       "DC"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:COUPling",
+      ":CHANnel2:COUPling",
+      ":CHANnel3:COUPling",
+      ":CHANnel4:COUPling"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:COUPling": "3000X PG p. 280",
+      ":CHANnel2:COUPling": "3000X PG p. 280",
+      ":CHANnel3:COUPling": "3000X PG p. 280",
+      ":CHANnel4:COUPling": "3000X PG p. 280"
+     },
+     "dsox3000t": {
+      ":CHANnel1:COUPling": "3000T PG p. 269",
+      ":CHANnel2:COUPling": "3000T PG p. 269",
+      ":CHANnel3:COUPling": "3000T PG p. 269",
+      ":CHANnel4:COUPling": "3000T PG p. 269"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:COUPling?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:COUPling?",
+      ":CHANnel2:COUPling?",
+      ":CHANnel3:COUPling?",
+      ":CHANnel4:COUPling?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:COUPling?": "3000X PG p. 280",
+      ":CHANnel2:COUPling?": "3000X PG p. 280",
+      ":CHANnel3:COUPling?": "3000X PG p. 280",
+      ":CHANnel4:COUPling?": "3000X PG p. 280"
+     },
+     "dsox3000t": {
+      ":CHANnel1:COUPling?": "3000T PG p. 269",
+      ":CHANnel2:COUPling?": "3000T PG p. 269",
+      ":CHANnel3:COUPling?": "3000T PG p. 269",
+      ":CHANnel4:COUPling?": "3000T PG p. 269"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.probe",
+   "header": ":CHANnel<n>:PROBe",
+   "page": "248",
+   "group": ":CHANnel<n> Commands",
+   "description": "The probe's ratio, 10 for a 10X one. From 0.001, and from 0.1 on a 3000T. A new one moves the scale, the offset and the trigger's level.",
+   "pattern": "CHANnel<n>:PROBe",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:PROBe",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "ratio",
+      "type": "number",
+      "min": 0.001,
+      "max": 10000,
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:PROBe",
+      ":CHANnel2:PROBe",
+      ":CHANnel3:PROBe",
+      ":CHANnel4:PROBe"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:PROBe": "3000X PG p. 286",
+      ":CHANnel2:PROBe": "3000X PG p. 286",
+      ":CHANnel3:PROBe": "3000X PG p. 286",
+      ":CHANnel4:PROBe": "3000X PG p. 286"
+     },
+     "dsox3000t": {
+      ":CHANnel1:PROBe": "3000T PG p. 275",
+      ":CHANnel2:PROBe": "3000T PG p. 275",
+      ":CHANnel3:PROBe": "3000T PG p. 275",
+      ":CHANnel4:PROBe": "3000T PG p. 275"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:PROBe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:PROBe?",
+      ":CHANnel2:PROBe?",
+      ":CHANnel3:PROBe?",
+      ":CHANnel4:PROBe?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:PROBe?": "3000X PG p. 286",
+      ":CHANnel2:PROBe?": "3000X PG p. 286",
+      ":CHANnel3:PROBe?": "3000X PG p. 286",
+      ":CHANnel4:PROBe?": "3000X PG p. 286"
+     },
+     "dsox3000t": {
+      ":CHANnel1:PROBe?": "3000T PG p. 275",
+      ":CHANnel2:PROBe?": "3000T PG p. 275",
+      ":CHANnel3:PROBe?": "3000T PG p. 275",
+      ":CHANnel4:PROBe?": "3000T PG p. 275"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.limit",
+   "header": ":CHANnel<n>:BWLimit",
+   "page": "241",
+   "group": ":CHANnel<n> Commands",
+   "description": "Whether the bandwidth is limited to about 25 MHz: 1 or 0.",
+   "pattern": "CHANnel<n>:BWLimit",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:BWLimit",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:BWLimit",
+      ":CHANnel2:BWLimit",
+      ":CHANnel3:BWLimit",
+      ":CHANnel4:BWLimit"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:BWLimit": "3000X PG p. 279",
+      ":CHANnel2:BWLimit": "3000X PG p. 279",
+      ":CHANnel3:BWLimit": "3000X PG p. 279",
+      ":CHANnel4:BWLimit": "3000X PG p. 279"
+     },
+     "dsox3000t": {
+      ":CHANnel1:BWLimit": "3000T PG p. 268",
+      ":CHANnel2:BWLimit": "3000T PG p. 268",
+      ":CHANnel3:BWLimit": "3000T PG p. 268",
+      ":CHANnel4:BWLimit": "3000T PG p. 268"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:BWLimit?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:BWLimit?",
+      ":CHANnel2:BWLimit?",
+      ":CHANnel3:BWLimit?",
+      ":CHANnel4:BWLimit?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:BWLimit?": "3000X PG p. 279",
+      ":CHANnel2:BWLimit?": "3000X PG p. 279",
+      ":CHANnel3:BWLimit?": "3000X PG p. 279",
+      ":CHANnel4:BWLimit?": "3000X PG p. 279"
+     },
+     "dsox3000t": {
+      ":CHANnel1:BWLimit?": "3000T PG p. 268",
+      ":CHANnel2:BWLimit?": "3000T PG p. 268",
+      ":CHANnel3:BWLimit?": "3000T PG p. 268",
+      ":CHANnel4:BWLimit?": "3000T PG p. 268"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.invert",
+   "header": ":CHANnel<n>:INVert",
+   "page": "245",
+   "group": ":CHANnel<n> Commands",
+   "description": "Whether channel <n> is inverted: 1 or 0.",
+   "pattern": "CHANnel<n>:INVert",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "query": {
+    "wire": ":CHANnel{n}:INVert?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:INVert?",
+      ":CHANnel2:INVert?",
+      ":CHANnel3:INVert?",
+      ":CHANnel4:INVert?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:INVert?": "3000X PG p. 283",
+      ":CHANnel2:INVert?": "3000X PG p. 283",
+      ":CHANnel3:INVert?": "3000X PG p. 283",
+      ":CHANnel4:INVert?": "3000X PG p. 283"
+     },
+     "dsox3000t": {
+      ":CHANnel1:INVert?": "3000T PG p. 272",
+      ":CHANnel2:INVert?": "3000T PG p. 272",
+      ":CHANnel3:INVert?": "3000T PG p. 272",
+      ":CHANnel4:INVert?": "3000T PG p. 272"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.units",
+   "header": ":CHANnel<n>:UNITs",
+   "page": "256",
+   "group": ":CHANnel<n> Commands",
+   "description": "What channel <n> is in: VOLT or AMP.",
+   "pattern": "CHANnel<n>:UNITs",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "query": {
+    "wire": ":CHANnel{n}:UNITs?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:UNITs?",
+      ":CHANnel2:UNITs?",
+      ":CHANnel3:UNITs?",
+      ":CHANnel4:UNITs?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:UNITs?": "3000X PG p. 295",
+      ":CHANnel2:UNITs?": "3000X PG p. 295",
+      ":CHANnel3:UNITs?": "3000X PG p. 295",
+      ":CHANnel4:UNITs?": "3000X PG p. 295"
+     },
+     "dsox3000t": {
+      ":CHANnel1:UNITs?": "3000T PG p. 284",
+      ":CHANnel2:UNITs?": "3000T PG p. 284",
+      ":CHANnel3:UNITs?": "3000T PG p. 284",
+      ":CHANnel4:UNITs?": "3000T PG p. 284"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.fine",
+   "header": ":CHANnel<n>:VERNier",
+   "page": "257",
+   "group": ":CHANnel<n> Commands",
+   "description": "Whether the scale goes in fine steps: 1 or 0.",
+   "pattern": "CHANnel<n>:VERNier",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "query": {
+    "wire": ":CHANnel{n}:VERNier?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:VERNier?",
+      ":CHANnel2:VERNier?",
+      ":CHANnel3:VERNier?",
+      ":CHANnel4:VERNier?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:VERNier?": "3000X PG p. 296",
+      ":CHANnel2:VERNier?": "3000X PG p. 296",
+      ":CHANnel3:VERNier?": "3000X PG p. 296",
+      ":CHANnel4:VERNier?": "3000X PG p. 296"
+     },
+     "dsox3000t": {
+      ":CHANnel1:VERNier?": "3000T PG p. 285",
+      ":CHANnel2:VERNier?": "3000T PG p. 285",
+      ":CHANnel3:VERNier?": "3000T PG p. 285",
+      ":CHANnel4:VERNier?": "3000T PG p. 285"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.impedance",
+   "header": ":CHANnel<n>:IMPedance",
+   "page": "244",
+   "group": ":CHANnel<n> Commands",
+   "description": "The input's resistance: ONEM, or FIFT for 50 ohms. A 2000 X has 1 megohm alone. 50 ohms take 5 V rms at most.",
+   "pattern": "CHANnel<n>:IMPedance",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "set": {
+    "wire": ":CHANnel{n}:IMPedance",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "ohms",
+      "type": "enum",
+      "values": [
+       "ONEMeg",
+       "FIFTy"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure, which asks for the highest voltage",
+    "manual_by_profile": {
+     "dsox3000x": {
+      ":CHANnel1:IMPedance": "3000X PG p. 282",
+      ":CHANnel2:IMPedance": "3000X PG p. 282",
+      ":CHANnel3:IMPedance": "3000X PG p. 282",
+      ":CHANnel4:IMPedance": "3000X PG p. 282"
+     },
+     "dsox3000t": {
+      ":CHANnel1:IMPedance": "3000T PG p. 271",
+      ":CHANnel2:IMPedance": "3000T PG p. 271",
+      ":CHANnel3:IMPedance": "3000T PG p. 271",
+      ":CHANnel4:IMPedance": "3000T PG p. 271"
+     }
+    }
+   },
+   "query": {
+    "wire": ":CHANnel{n}:IMPedance?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:IMPedance?",
+      ":CHANnel2:IMPedance?",
+      ":CHANnel3:IMPedance?",
+      ":CHANnel4:IMPedance?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:IMPedance?": "3000X PG p. 282",
+      ":CHANnel2:IMPedance?": "3000X PG p. 282",
+      ":CHANnel3:IMPedance?": "3000X PG p. 282",
+      ":CHANnel4:IMPedance?": "3000X PG p. 282"
+     },
+     "dsox3000t": {
+      ":CHANnel1:IMPedance?": "3000T PG p. 271",
+      ":CHANnel2:IMPedance?": "3000T PG p. 271",
+      ":CHANnel3:IMPedance?": "3000T PG p. 271",
+      ":CHANnel4:IMPedance?": "3000T PG p. 271"
+     }
+    }
+   }
+  },
+  {
+   "id": "channel.protection",
+   "header": ":CHANnel<n>:PROTection",
+   "page": "253",
+   "group": ":CHANnel<n> Commands",
+   "description": "TRIP if too much voltage switched a 50 ohm input to 1 megohm, else NORM.",
+   "pattern": "CHANnel<n>:PROTection",
+   "infixes": {
+    "n": [
+     1,
+     4
+    ]
+   },
+   "query": {
+    "wire": ":CHANnel{n}:PROTection?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":CHANnel1:PROTection?",
+      ":CHANnel2:PROTection?",
+      ":CHANnel3:PROTection?",
+      ":CHANnel4:PROTection?"
+     ],
+     "dsox3000x": {
+      ":CHANnel1:PROTection?": "3000X PG p. 292",
+      ":CHANnel2:PROTection?": "3000X PG p. 292",
+      ":CHANnel3:PROTection?": "3000X PG p. 292",
+      ":CHANnel4:PROTection?": "3000X PG p. 292"
+     },
+     "dsox3000t": {
+      ":CHANnel1:PROTection?": "3000T PG p. 281",
+      ":CHANnel2:PROTection?": "3000T PG p. 281",
+      ":CHANnel3:PROTection?": "3000T PG p. 281",
+      ":CHANnel4:PROTection?": "3000T PG p. 281"
+     }
+    }
+   }
+  },
+  {
+   "id": "timebase.mode",
+   "header": ":TIMebase:MODE",
+   "page": "643",
+   "group": ":TIMebase Commands",
+   "description": "MAIN, WIND while the zoom is on, XY or ROLL.",
+   "pattern": "TIMebase:MODE",
+   "query": {
+    "wire": ":TIMebase:MODE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:MODE?"
+     ],
+     "dsox3000x": {
+      ":TIMebase:MODE?": "3000X PG p. 903"
+     },
+     "dsox3000t": {
+      ":TIMebase:MODE?": "3000T PG p. 997"
+     }
+    }
+   }
+  },
+  {
+   "id": "timebase.scale",
+   "header": ":TIMebase:SCALe",
+   "page": "647",
+   "group": ":TIMebase Commands",
+   "description": "Seconds per division.",
+   "pattern": "TIMebase:SCALe",
+   "set": {
+    "wire": ":TIMebase:SCALe",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "seconds_per_div",
+      "type": "number",
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:SCALe"
+     ],
+     "dsox3000x": {
+      ":TIMebase:SCALe": "3000X PG p. 907"
+     },
+     "dsox3000t": {
+      ":TIMebase:SCALe": "3000T PG p. 1001"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TIMebase:SCALe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:SCALe?"
+     ],
+     "dsox3000x": {
+      ":TIMebase:SCALe?": "3000X PG p. 907"
+     },
+     "dsox3000t": {
+      ":TIMebase:SCALe?": "3000T PG p. 1001"
+     }
+    }
+   }
+  },
+  {
+   "id": "timebase.position",
+   "header": ":TIMebase:POSition",
+   "page": "644",
+   "group": ":TIMebase Commands",
+   "description": "The time from the trigger to the reference point of the screen. Above 0 that's later.",
+   "pattern": "TIMebase:POSition",
+   "set": {
+    "wire": ":TIMebase:POSition",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "seconds",
+      "type": "number",
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:POSition"
+     ],
+     "dsox3000x": {
+      ":TIMebase:POSition": "3000X PG p. 904"
+     },
+     "dsox3000t": {
+      ":TIMebase:POSition": "3000T PG p. 998"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TIMebase:POSition?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:POSition?"
+     ],
+     "dsox3000x": {
+      ":TIMebase:POSition?": "3000X PG p. 904"
+     },
+     "dsox3000t": {
+      ":TIMebase:POSition?": "3000T PG p. 998"
+     }
+    }
+   }
+  },
+  {
+   "id": "timebase.reference",
+   "header": ":TIMebase:REFerence",
+   "page": "646",
+   "group": ":TIMebase Commands",
+   "description": "Where the reference point is: CENT, or a division from the edge at LEFT or RIGH.",
+   "pattern": "TIMebase:REFerence",
+   "query": {
+    "wire": ":TIMebase:REFerence?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TIMebase:REFerence?"
+     ],
+     "dsox3000x": {
+      ":TIMebase:REFerence?": "3000X PG p. 906"
+     },
+     "dsox3000t": {
+      ":TIMebase:REFerence?": "3000T PG p. 1000"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.type",
+   "header": ":TRIGger:MODE",
+   "page": "662",
+   "group": ":TRIGger Commands",
+   "description": "The trigger's type, such as EDGE. NONE in roll and XY.",
+   "pattern": "TRIGger:MODE",
+   "set": {
+    "wire": ":TRIGger:MODE",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "type",
+      "type": "enum",
+      "values": [
+       "EDGE"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:MODE"
+     ],
+     "dsox3000x": {
+      ":TRIGger:MODE": "3000X PG p. 922"
+     },
+     "dsox3000t": {
+      ":TRIGger:MODE": "3000T PG p. 1016"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:MODE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:MODE?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:MODE?": "3000X PG p. 922"
+     },
+     "dsox3000t": {
+      ":TRIGger:MODE?": "3000T PG p. 1016"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.sweep",
+   "header": ":TRIGger:SWEep",
+   "page": "664",
+   "group": ":TRIGger Commands",
+   "description": "AUTO, which records without a trigger too, or NORM.",
+   "pattern": "TRIGger:SWEep",
+   "set": {
+    "wire": ":TRIGger:SWEep",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "sweep",
+      "type": "enum",
+      "values": [
+       "AUTO",
+       "NORMal"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:SWEep"
+     ],
+     "dsox3000x": {
+      ":TRIGger:SWEep": "3000X PG p. 924"
+     },
+     "dsox3000t": {
+      ":TRIGger:SWEep": "3000T PG p. 1018"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:SWEep?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:SWEep?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:SWEep?": "3000X PG p. 924"
+     },
+     "dsox3000t": {
+      ":TRIGger:SWEep?": "3000T PG p. 1018"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.holdoff",
+   "header": ":TRIGger:HOLDoff",
+   "page": "658",
+   "group": ":TRIGger Commands",
+   "description": "How long after a trigger none is taken, in seconds.",
+   "pattern": "TRIGger:HOLDoff",
+   "set": {
+    "wire": ":TRIGger:HOLDoff",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "seconds",
+      "type": "number",
+      "unit": "s",
+      "min": 4e-08,
+      "max": 10,
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:HOLDoff"
+     ],
+     "dsox3000x": {
+      ":TRIGger:HOLDoff": "3000X PG p. 918"
+     },
+     "dsox3000t": {
+      ":TRIGger:HOLDoff": "3000T PG p. 1012"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:HOLDoff?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:HOLDoff?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:HOLDoff?": "3000X PG p. 918"
+     },
+     "dsox3000t": {
+      ":TRIGger:HOLDoff?": "3000T PG p. 1012"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.noise_reject",
+   "header": ":TRIGger:NREJect",
+   "page": "663",
+   "group": ":TRIGger Commands",
+   "description": "Whether the trigger is less sensitive to noise: 1 or 0.",
+   "pattern": "TRIGger:NREJect",
+   "query": {
+    "wire": ":TRIGger:NREJect?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:NREJect?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:NREJect?": "3000X PG p. 923"
+     },
+     "dsox3000t": {
+      ":TRIGger:NREJect?": "3000T PG p. 1017"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.edge.source",
+   "header": ":TRIGger:EDGE:SOURce",
+   "page": "682",
+   "group": ":TRIGger Commands",
+   "description": "What an edge trigger goes by: a channel, a digital line, EXT, LINE or WGEN. NONE if all channels are off.",
+   "pattern": "TRIGger:EDGE:SOURce",
+   "set": {
+    "wire": ":TRIGger:EDGE:SOURce",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "source",
+      "type": "enum",
+      "values": [
+       "CHANnel1",
+       "CHANnel2",
+       "CHANnel3",
+       "CHANnel4",
+       "LINE"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:SOURce"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:SOURce": "3000X PG p. 942"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:SOURce": "3000T PG p. 1036"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:EDGE:SOURce?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:SOURce?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:SOURce?": "3000X PG p. 942"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:SOURce?": "3000T PG p. 1036"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.edge.slope",
+   "header": ":TRIGger:EDGE:SLOPe",
+   "page": "681",
+   "group": ":TRIGger Commands",
+   "description": "POS, NEG, EITH for either, or ALT for one after the other.",
+   "pattern": "TRIGger:EDGE:SLOPe",
+   "set": {
+    "wire": ":TRIGger:EDGE:SLOPe",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "slope",
+      "type": "enum",
+      "values": [
+       "POSitive",
+       "NEGative",
+       "EITHer"
+      ]
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:SLOPe"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:SLOPe": "3000X PG p. 941"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:SLOPe": "3000T PG p. 1035"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:EDGE:SLOPe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:SLOPe?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:SLOPe?": "3000X PG p. 941"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:SLOPe?": "3000T PG p. 1035"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.edge.level",
+   "header": ":TRIGger:EDGE:LEVel",
+   "page": "679",
+   "group": ":TRIGger Commands",
+   "description": "The level of the edge trigger's source, in its own unit.",
+   "pattern": "TRIGger:EDGE:LEVel",
+   "set": {
+    "wire": ":TRIGger:EDGE:LEVel",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "nr3": true
+     }
+    ],
+    "internal": "use <unit>_configure",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:LEVel"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:LEVel": "3000X PG p. 939"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:LEVel": "3000T PG p. 1033"
+     }
+    }
+   },
+   "query": {
+    "wire": ":TRIGger:EDGE:LEVel?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:LEVel?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:LEVel?": "3000X PG p. 939"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:LEVel?": "3000T PG p. 1033"
+     }
+    }
+   }
+  },
+  {
+   "id": "trigger.edge.coupling",
+   "header": ":TRIGger:EDGE:COUPling",
+   "page": "678",
+   "group": ":TRIGger Commands",
+   "description": "AC, DC or LFR, which rejects low frequencies.",
+   "pattern": "TRIGger:EDGE:COUPling",
+   "query": {
+    "wire": ":TRIGger:EDGE:COUPling?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":TRIGger:EDGE:COUPling?"
+     ],
+     "dsox3000x": {
+      ":TRIGger:EDGE:COUPling?": "3000X PG p. 938"
+     },
+     "dsox3000t": {
+      ":TRIGger:EDGE:COUPling?": "3000T PG p. 1032"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.source",
+   "header": ":WAVeform:SOURce",
+   "page": "749",
+   "group": ":WAVeform Commands",
+   "description": "Which channel the next points are of.",
+   "pattern": "WAVeform:SOURce",
+   "set": {
+    "wire": ":WAVeform:SOURce",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "source",
+      "type": "enum",
+      "values": [
+       "CHANnel1",
+       "CHANnel2",
+       "CHANnel3",
+       "CHANnel4"
+      ]
+     }
+    ],
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:SOURce"
+     ],
+     "dsox3000x": {
+      ":WAVeform:SOURce": "3000X PG p. 1015"
+     },
+     "dsox3000t": {
+      ":WAVeform:SOURce": "3000T PG p. 1111"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WAVeform:SOURce?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:SOURce?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:SOURce?": "3000X PG p. 1015"
+     },
+     "dsox3000t": {
+      ":WAVeform:SOURce?": "3000T PG p. 1111"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.mode",
+   "header": ":WAVeform:POINts:MODE",
+   "page": "742",
+   "group": ":WAVeform Commands",
+   "description": "RAW for the recording's own points, which needs a stopped scope, or NORM for a condensed one of 62,500 at most.",
+   "pattern": "WAVeform:POINts:MODE",
+   "set": {
+    "wire": ":WAVeform:POINts:MODE",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "mode",
+      "type": "enum",
+      "values": [
+       "RAW",
+       "NORMal"
+      ]
+     }
+    ],
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:POINts:MODE"
+     ],
+     "dsox3000x": {
+      ":WAVeform:POINts:MODE": "3000X PG p. 1008"
+     },
+     "dsox3000t": {
+      ":WAVeform:POINts:MODE": "3000T PG p. 1104"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WAVeform:POINts:MODE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:POINts:MODE?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:POINts:MODE?": "3000X PG p. 1008"
+     },
+     "dsox3000t": {
+      ":WAVeform:POINts:MODE?": "3000T PG p. 1104"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.points",
+   "header": ":WAVeform:POINts",
+   "page": "740",
+   "group": ":WAVeform Commands",
+   "description": "How many points come. MAXimum asks for all.",
+   "pattern": "WAVeform:POINts",
+   "set": {
+    "wire": ":WAVeform:POINts",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "points",
+      "type": "enum",
+      "values": [
+       "MAXimum"
+      ]
+     }
+    ],
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:POINts"
+     ],
+     "dsox3000x": {
+      ":WAVeform:POINts": "3000X PG p. 1006"
+     },
+     "dsox3000t": {
+      ":WAVeform:POINts": "3000T PG p. 1102"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WAVeform:POINts?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:POINts?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:POINts?": "3000X PG p. 1006"
+     },
+     "dsox3000t": {
+      ":WAVeform:POINts?": "3000T PG p. 1102"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.format",
+   "header": ":WAVeform:FORMat",
+   "page": "739",
+   "group": ":WAVeform Commands",
+   "description": "BYTE for one byte a point, WORD for two, or ASC for text.",
+   "pattern": "WAVeform:FORMat",
+   "set": {
+    "wire": ":WAVeform:FORMat",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "format",
+      "type": "enum",
+      "values": [
+       "BYTE"
+      ]
+     }
+    ],
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:FORMat"
+     ],
+     "dsox3000x": {
+      ":WAVeform:FORMat": "3000X PG p. 1005"
+     },
+     "dsox3000t": {
+      ":WAVeform:FORMat": "3000T PG p. 1101"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WAVeform:FORMat?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:FORMat?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:FORMat?": "3000X PG p. 1005"
+     },
+     "dsox3000t": {
+      ":WAVeform:FORMat?": "3000T PG p. 1101"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.unsigned",
+   "header": ":WAVeform:UNSigned",
+   "page": "755",
+   "group": ":WAVeform Commands",
+   "description": "Whether the points are unsigned: 1 or 0.",
+   "pattern": "WAVeform:UNSigned",
+   "set": {
+    "wire": ":WAVeform:UNSigned",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "ON"
+      ]
+     }
+    ],
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:UNSigned"
+     ],
+     "dsox3000x": {
+      ":WAVeform:UNSigned": "3000X PG p. 1021"
+     },
+     "dsox3000t": {
+      ":WAVeform:UNSigned": "3000T PG p. 1117"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WAVeform:UNSigned?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:UNSigned?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:UNSigned?": "3000X PG p. 1021"
+     },
+     "dsox3000t": {
+      ":WAVeform:UNSigned?": "3000T PG p. 1117"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.preamble",
+   "header": ":WAVeform:PREamble",
+   "page": "744",
+   "group": ":WAVeform Commands",
+   "description": "Ten numbers: the form, the type, the points, the count, then step, origin and reference of the time and of the volts.",
+   "pattern": "WAVeform:PREamble",
+   "query": {
+    "wire": ":WAVeform:PREamble?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:PREamble?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:PREamble?": "3000X PG p. 1010"
+     },
+     "dsox3000t": {
+      ":WAVeform:PREamble?": "3000T PG p. 1106"
+     }
+    }
+   }
+  },
+  {
+   "id": "waveform.data",
+   "header": ":WAVeform:DATA",
+   "page": "737",
+   "group": ":WAVeform Commands",
+   "description": "The points in a block. As bytes, 0 is a point that's missing, 1 one below the screen and 255 one above it. There is room for 8,000,000.",
+   "pattern": "WAVeform:DATA",
+   "query": {
+    "wire": ":WAVeform:DATA?",
+    "effect": "PASSIVE",
+    "reply": "block",
+    "deadline_s": 60.0,
+    "internal": "to read a recording, use <unit>_capture",
+    "max_bytes": 8000012,
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WAVeform:DATA?"
+     ],
+     "dsox3000x": {
+      ":WAVeform:DATA?": "3000X PG p. 1003"
+     },
+     "dsox3000t": {
+      ":WAVeform:DATA?": "3000T PG p. 1099"
+     }
+    }
+   }
+  },
+  {
+   "refused": "never sent because it blocks the scope until a recording is done, and only a device clear would end that. Use <unit>_capture",
+   "commands": [
+    ":DIGitize",
+    "*TRG"
+   ]
+  },
+  {
+   "refused": "never sent because it waits for a recording, and nothing else is answered until then",
+   "commands": [
+    "*OPC",
+    "*WAI"
+   ]
+  },
+  {
+   "refused": "never sent because it empties the marks by which Beamfind tells that a recording is new",
+   "commands": [
+    "*CLS"
+   ]
+  },
+  {
+   "refused": "never sent because it changes many settings at once. Use <unit>_configure",
+   "commands": [
+    "*RST",
+    "*RCL",
+    ":AUToscale",
+    ":AUToscale:AMODE",
+    ":AUToscale:CHANnels",
+    ":AUToscale:FDEBug",
+    ":SYSTem:PRESet",
+    ":SYSTem:SETup",
+    "*LRN",
+    ":RECall:FILename",
+    ":RECall:MASK:STARt",
+    ":RECall:PWD",
+    ":RECall:SETup:STARt",
+    ":RECall:WMEMory<r>:STARt"
+   ]
+  },
+  {
+   "refused": "never sent because it belongs to the scope's own generator, which lets power out. Use the scope's panel",
+   "commands": [
+    ":WGEN:FREQuency",
+    ":WGEN:FUNCtion",
+    ":WGEN:FUNCtion:PULSe:WIDTh",
+    ":WGEN:FUNCtion:RAMP:SYMMetry",
+    ":WGEN:FUNCtion:SQUare:DCYCle",
+    ":WGEN:MODulation:AM:DEPTh",
+    ":WGEN:MODulation:AM:FREQuency",
+    ":WGEN:MODulation:FM:DEViation",
+    ":WGEN:MODulation:FM:FREQuency",
+    ":WGEN:MODulation:FSKey:FREQuency",
+    ":WGEN:MODulation:FSKey:RATE",
+    ":WGEN:MODulation:FUNCtion",
+    ":WGEN:MODulation:FUNCtion:RAMP:SYMMetry",
+    ":WGEN:MODulation:NOISe",
+    ":WGEN:MODulation:STATe",
+    ":WGEN:MODulation:TYPE",
+    ":WGEN:OUTPut",
+    ":WGEN:OUTPut:LOAD",
+    ":WGEN:PERiod",
+    ":WGEN:RST",
+    ":WGEN:VOLTage",
+    ":WGEN:VOLTage:HIGH",
+    ":WGEN:VOLTage:LOW",
+    ":WGEN:VOLTage:OFFSet"
+   ]
+  },
+  {
+   "refused": "never sent because it switches signals on at the demo terminals, or changes TRIG OUT. Use the scope's panel",
+   "commands": [
+    ":DEMO:FUNCtion",
+    ":DEMO:FUNCtion:PHASe:PHASe",
+    ":DEMO:OUTPut",
+    ":CALibrate:OUTPut"
+   ]
+  },
+  {
+   "refused": "never sent because it's part of the scope's calibration",
+   "commands": [
+    ":CALibrate:DATE",
+    ":CALibrate:LABel",
+    ":CALibrate:PROTected",
+    ":CALibrate:STARt",
+    ":CALibrate:STATus",
+    ":CALibrate:TEMPerature",
+    ":CALibrate:TIME"
+   ]
+  },
+  {
+   "refused": "never sent because it writes files or overwrites what somebody saved",
+   "commands": [
+    "*SAV",
+    ":SAVE:FILename",
+    ":SAVE:IMAGe:STARt",
+    ":SAVE:IMAGe:FACTors",
+    ":SAVE:IMAGe:FORMat",
+    ":SAVE:IMAGe:INKSaver",
+    ":SAVE:IMAGe:PALette",
+    ":SAVE:LISTer:STARt",
+    ":SAVE:MASK:STARt",
+    ":SAVE:MULTi:STARt",
+    ":SAVE:PWD",
+    ":SAVE:SETup:STARt",
+    ":SAVE:WAVeform:STARt",
+    ":SAVE:WAVeform:FORMat",
+    ":SAVE:WAVeform:LENGth",
+    ":SAVE:WAVeform:LENGth:MAX",
+    ":SAVE:WAVeform:SEGMented",
+    ":SAVE:WMEMory:SOURce",
+    ":SAVE:WMEMory:STARt",
+    ":WMEMory<r>:CLEar",
+    ":WMEMory<r>:DISPlay",
+    ":WMEMory<r>:LABel",
+    ":WMEMory<r>:SAVE",
+    ":WMEMory<r>:SKEW",
+    ":WMEMory<r>:YOFFset",
+    ":WMEMory<r>:YRANge",
+    ":WMEMory<r>:YSCale",
+    ":SAVE:IMAGe:AREA"
+   ]
+  },
+  {
+   "refused": "never sent because it erases what somebody is looking at",
+   "commands": [
+    ":DISPlay:CLEar",
+    ":DISPlay:PERSistence:CLEar",
+    ":ERASe"
+   ]
+  },
+  {
+   "refused": "never asked because a measurement gets no answer while no trigger comes. <unit>_capture gives the numbers",
+   "commands": [
+    ":MEASure:ALL",
+    ":MEASure:BRATe",
+    ":MEASure:CLEar",
+    ":MEASure:DEFine",
+    ":MEASure:DELay",
+    ":MEASure:DUTYcycle",
+    ":MEASure:FALLtime",
+    ":MEASure:FREQuency",
+    ":MEASure:NDUTy",
+    ":MEASure:NEDGes",
+    ":MEASure:NPULses",
+    ":MEASure:NWIDth",
+    ":MEASure:OVERshoot",
+    ":MEASure:PEDGes",
+    ":MEASure:PERiod",
+    ":MEASure:PHASe",
+    ":MEASure:PPULses",
+    ":MEASure:PREShoot",
+    ":MEASure:PWIDth",
+    ":MEASure:RESults",
+    ":MEASure:RISetime",
+    ":MEASure:SHOW",
+    ":MEASure:SOURce",
+    ":MEASure:TEDGe",
+    ":MEASure:TVALue",
+    ":MEASure:VAMPlitude",
+    ":MEASure:VAVerage",
+    ":MEASure:VBASe",
+    ":MEASure:VMAX",
+    ":MEASure:VMIN",
+    ":MEASure:VPP",
+    ":MEASure:VRMS",
+    ":MEASure:VTIMe",
+    ":MEASure:VTOP",
+    ":MEASure:WINDow",
+    ":MEASure:XMAX",
+    ":MEASure:XMIN",
+    ":MEASure:LOWer",
+    ":MEASure:SCRatch",
+    ":MEASure:TDELta",
+    ":MEASure:THResholds",
+    ":MEASure:TMAX",
+    ":MEASure:TMIN",
+    ":MEASure:TSTArt",
+    ":MEASure:TSTOp",
+    ":MEASure:TVOLt",
+    ":MEASure:UPPer",
+    ":MEASure:VDELta",
+    ":MEASure:VSTArt",
+    ":MEASure:VSTOp"
+   ]
+  }
+ ]
+}
