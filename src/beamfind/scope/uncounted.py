@@ -70,6 +70,7 @@ from beamfind.scope.types import (
     Channel,
     ChannelChange,
     ChannelSettings,
+    RawWaveform,
     TimebaseChange,
     TriggerChange,
     TriggerSettings,
@@ -202,9 +203,9 @@ class ChannelIn(ImpedanceIn):
     scale_per_div: Number | None = Field(None, gt=0)
     offset: Number | None = None
     coupling: Literal["ac", "dc", "gnd"] | None = None
-    bandwidth_limit: Literal["20mhz", "100mhz", "200mhz", "250mhz", "full"] | None = (
-        None
-    )
+    bandwidth_limit: (
+        Literal["20mhz", "25mhz", "100mhz", "200mhz", "250mhz", "full"] | None
+    ) = None
 
 
 class TimebaseIn(ToolInput):
@@ -523,6 +524,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         "Each channel is the points of the screen, not the scope's own samples."
     )
     own_samples: ClassVar[bool] = False
+    # What a result says instead of ``points_are`` if ``own_points`` is False for one of its
+    # channels, on a scope that sends its own samples only sometimes.
+    others_are: ClassVar[str | None] = None
+    # What a result says of a new recording, and of how far that has been tried.
+    new_says: ClassVar[str] = NEW
+    untried_says: ClassVar[str] = UNTRIED
     bytes_a_point: ClassVar[int] = 1
     most_points: ClassVar[int | None] = None
     # Whether it goes into roll by itself at a long time per division, and out at a shorter.
@@ -537,6 +544,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     # Whether a model's row has every record length that it takes. Then another is refused
     # before anything is set.
     lengths_listed: ClassVar[bool] = False
+    # Whether it chooses its record length itself, and takes none.
+    chooses_its_length: ClassVar[bool] = False
     # How many digits its answers have, if that's too few to read a setting back exactly.
     digits_read: ClassVar[int | None] = None
     # Whether it can say that the keys at its panel are locked.
@@ -562,11 +571,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         check_kept(
             cls,
             equipment_type(cls),
-            set(own_methods(UncountedScope)) - UncountedScope.__abstractmethods__,
+            {*own_methods(UncountedScope)}
+            - UncountedScope.__abstractmethods__
+            - {"own_points"},
             "the scope class's own policy, which a family doesn't change",
         )
         check_record_hooks(cls)
-        check_hooks(cls, UncountedScope, UncountedScope.__abstractmethods__)
+        hooks = {*UncountedScope.__abstractmethods__, "own_points"}
+        check_hooks(cls, UncountedScope, hooks)
 
     # Hooks, beside those of DigitalScope. A channel's volts there are its own unit here.
 
@@ -595,6 +607,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     @abstractmethod
     def force(self, ctx: SequenceContext) -> None:
         """Trigger a scope that waits."""
+
+    def own_points(self, raw: RawWaveform) -> bool:
+        """Whether these points are the scope's own samples. No I/O."""
+        return self.own_samples
 
     # The class's own methods
 
@@ -715,6 +731,13 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             source = {args.trigger.source} - {None, "line"}
             check_models(self, row, channels=(*args.channels, *source))
             length = args.timebase.record_length
+            if length is not None and self.chooses_its_length:
+                raise ToolError(
+                    "this scope chooses its record length itself, by the time per division"
+                    " and the channels that are on",
+                    unit=self.unit.name,
+                    next_step="leave out record_length",
+                )
             lengths = row.record_lengths if row and self.lengths_listed else (length,)
             if length is not None and length not in lengths:
                 raise ToolError(
@@ -1033,13 +1056,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         def wait(ctx: SequenceContext) -> ArmOut:
             reference = self._reference(ctx, args.channels, call.session.token)
             self.single(ctx)
-            end = ctx.clock() + FOLLOWS_S + 1
-            while not (waits := self.poll_running(ctx)) and ctx.clock() < end:
-                self.sleep(0.1)
-            if waits:  # one that triggers as soon as it can is over by then
-                self.sleep(reference.before_s + reference.after_s + FOLLOWS_S)
-                waits = self.poll_running(ctx)
-            if not waits:
+            if not self._waits(ctx, reference):
                 raise ToolError(
                     "the scope doesn't wait: it triggered at once, or didn't start",
                     unit=self.unit.name,
@@ -1129,12 +1146,20 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     # A new recording
 
-    def _reference(
+    def _waits(self, ctx: SequenceContext, reference: _Reference) -> bool:
+        """Whether the scope waits for its trigger, after a Single."""
+        end = ctx.clock() + FOLLOWS_S + 1
+        while not (waits := self.poll_running(ctx)) and ctx.clock() < end:
+            self.sleep(0.1)
+        if waits:  # one that triggers as soon as it can is over by then
+            self.sleep(reference.before_s + reference.after_s + FOLLOWS_S)
+            waits = self.poll_running(ctx)
+        return waits
+
+    def _asked_for(
         self, ctx: SequenceContext, asked: list[Channel] | None, session: str
     ) -> _Reference:
-        """Force one recording with the settings of now, and read it twice. What's on the
-        screen without that may lack a channel, or there may be nothing at all, and asking
-        for it would cost the connection."""
+        """What a new recording is to be, with no points yet, or a refusal."""
         now = self._status(ctx)
         wanted = self._wanted(now, asked)
         time = now.timebase
@@ -1167,11 +1192,22 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             )
         if self.says_its_next_points and now.running:  # then nothing is lost
             self._check_size(now._held, wanted, now)
+        owner = session, ctx.unit.generation
+        return _Reference(wanted, {}, False, now, before_s, after_s, owner)
+
+    def _reference(
+        self, ctx: SequenceContext, asked: list[Channel] | None, session: str
+    ) -> _Reference:
+        """Force one recording with the settings of now, and read it twice. What's on the
+        screen without that may lack a channel, or there may be nothing at all, and asking
+        for it would cost the connection."""
+        new = self._asked_for(ctx, asked, session)
+        wanted, now = new.channels, new.status
         self._armed = None
         self.single(ctx)
-        self.sleep(before_s + 0.5)
+        self.sleep(new.before_s + 0.5)
         self.force(ctx)
-        self.sleep(after_s + 0.5)
+        self.sleep(new.after_s + 0.5)
         self._halt(ctx)
         if self.most_points is not None:
             # Only now does the scope say it: the depth is a limit, and its rate hangs on
@@ -1184,8 +1220,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         # untested: ds1000z-read-twice
         # untested: sds800-read-twice
         steady = points == self._points(ctx, wanted)
-        owner = session, ctx.unit.generation
-        return _Reference(wanted, points, steady, now, before_s, after_s, owner)
+        return dataclasses.replace(new, points=points, steady=steady)
 
     def _halt(self, ctx: SequenceContext) -> None:
         self.stop(ctx)
@@ -1272,6 +1307,21 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     ) -> str | None:
         """Why Beamfind can't tell that these points are new, or None if they are.
         ``at_first`` is from just before they were read."""
+        both = reference.points.keys() & points.keys()
+        if why := self._disturbed(reference, at_first, after):
+            return why
+        if not reference.steady:
+            return "this scope gives different points for one recording."
+        if not both:
+            return "there was nothing on the screen to compare it with."
+        if all(reference.points[ch] == points[ch] for ch in both):
+            return "its points are the same as before."
+        return None
+
+    def _disturbed(
+        self, reference: _Reference, at_first: ScreenStatus, after: ScreenStatus
+    ) -> str | None:
+        """Whether somebody changed the scope since, or it ran while it was read."""
         before = reference.status
         was, now = before.flat(), after.flat()
         # A Single changes these two itself.
@@ -1282,18 +1332,16 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             for name, value in now.items()
             if value != was[name] and name not in ours
         ]
-        both = reference.points.keys() & points.keys()
         if turned:
             return f"the scope was changed meanwhile ({', '.join(turned)})."
         if at_first.running is not False or after.running is not False:
             return "the scope ran again before it was read."
-        if not reference.steady:
-            return "this scope gives different points for one recording."
-        if not both:
-            return "there was nothing on the screen to compare it with."
-        if all(reference.points[ch] == points[ch] for ch in both):
-            return "its points are the same as before."
         return None
+
+    def _points_read(
+        self, ctx: SequenceContext, reference: _Reference, waves: dict[str, Waveform]
+    ) -> None:
+        """Right after a new recording's points: what a type still asks for ``_judge``."""
 
     def _wanted(self, now: ScreenStatus, asked: list[Channel] | None) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
@@ -1405,6 +1453,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                     waves[ch], points[ch] = self._screen_channel(ctx, ch, before, stage)
                 except Turned as why:
                     left_out.append(f"{ch} is left out: {why.what}.")
+            if single is not None:
+                self._points_read(ctx, single[0], waves)
             after = self._status(ctx)
             if not waves:
                 raise ToolError(
@@ -1425,12 +1475,16 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 by = "forced" if single[1] else "triggered"
             still = new and before.running is False and after.running is False
             moments = self._moments(before, after, 1 if still else len(wanted))
-            points_are = f"{CUT_OFF} {self.points_are}"
+            own = [
+                wf.provenance["settings"]["points"] == "own" for wf in waves.values()
+            ]
+            others = None if all(own) else self.others_are
+            points_are = f"{CUT_OFF} {others or self.points_are}"
             first = [f"{AGE} {points_are}"]
             if single is not None:
-                first = [NEW if new else f"{CANT_TELL}{why}"]
+                first = [self.new_says if new else f"{CANT_TELL}{why}"]
                 stopped = [self.left_stopped] if after.running is False else []
-                first += [UNTRIED, points_are, *stopped]
+                first += [self.untried_says, points_are, *stopped]
             if new and not single[1]:
                 first.append(IN_AUTO if auto else BY_TRIGGER)
             loud = [text for text in self._doubts if text.startswith(CAREFUL)]
@@ -1456,7 +1510,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 "acquisition": before.acquisition.model_dump(),
             }
             doubts = {}
-            if self.own_samples and not new:  # for whoever reads a part of it
+            if any(own) and not new:  # for whoever reads a part of it
                 doubts["doubts"] = (
                     first[:1] if single is None else [first[0], points_are]
                 )
@@ -1506,7 +1560,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             channel["offset_v"] = channel.pop("offset")
         if self.sample_meaning(raw).inverted is None:
             channel["inverted"] = None  # a window says so, too
-        kept = {"points": "own" if self.own_samples else "screen"} | channel
+        kept = {"points": "own" if self.own_points(raw) else "screen"} | channel
         wave = self.to_waveform(raw)  # which can find something to doubt
         if self._doubts:  # so that whoever reads a part of it knows them, too
             kept["doubts"] = list(self._doubts)

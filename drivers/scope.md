@@ -12,6 +12,7 @@ The families in `src/beamfind/instruments/`, by class. Each one's `model` is its
 | | `tek_tds.py`, `tek_tds2000.py` | Behind a network adapter, and over USB. Both are on `TekTDSScope` (`_tek_tds.py`): records that say what they are, bitmaps as pictures and setups that go back setting by setting |
 | `UncountedScope` | `rigol_ds1000z.py`, `rigol_dho800.py`, `rigol_mho900.py`, `rigol_mso5000.py` | On `RigolScope` (`_rigol_scope.py`), which has most of all four. The MHO900 is built on the DHO800. Each file has a second driver, with `_s` at the end of its name, for the models with a generator. For the MSO5000 and MHO900, whose generator is an option, the user says which one it takes (`OptionPair`). It's a `GeneratorScope` too (`scope/with_generator.py`), which reads the generator and switches it off |
 | | `siglent_sds.py`, `siglent_sds1000xe.py` | They give the scope's own samples, not the points of the screen |
+| `EventScope` | None yet | An `UncountedScope` that marks a trigger, such as Keysight's InfiniiVision |
 | `AnalogScope` | `tek_2400.py` | No recording |
 
 ## Scope families
@@ -35,10 +36,16 @@ class, and each type's its own. Pick what to subclass:
   the family only gives the ratios that a probe can have (`probe_ratios`, or with `any_ratio` the lowest and the
   highest). Its own hooks are `status_word`, `says_stopped`, `channel_details`, `scope_details`, `single` and
   `force`. Set `codes_per_div`, and for a scope that gives its own samples `points_are`, `bytes_a_point` and
-  `most_points`. `rolls_by_itself`, `stopped_keeps_its_time` and `auto_reads_as_a_number` are for scopes that do
+  `most_points`. One that sends its own samples only sometimes has `own_points` and `others_are` too, and one that
+  takes no record length `chooses_its_length`. `rolls_by_itself`, `stopped_keeps_its_time` and `auto_reads_as_a_number` are for scopes that do
   so. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
   were read. **Never make up a count:** one that isn't the
   scope's own satisfies every check, and an old recording passes as a new one.
+- **`EventScope`** (`src/beamfind/scope/events.py`), a type of `UncountedScope`, if it has no counter but registers
+  that say what happened since they were last read: a trigger came, the scope was started, it's armed, a key was
+  pressed. It forces and compares nothing. The family gives `read_marks`, which reads all four, and nothing else may
+  read them, a direct command neither. **All four have to be the scope's own.** The samples that a stopped recording
+  lacks go into the waveform's `sentinel_codes`: that's how a part of one is told from a whole.
 - **`AnalogScope`** (`src/beamfind/scope/analog.py`) if it gives no recording. It isn't a `DigitalScope`, and has
   the status, read, measure, cursors, configure and setup tools. Its hooks are its abstract methods and the
   `setup_text` of `SetupScope` (`src/beamfind/scope/kept.py`), which keeps every scope's setups.
