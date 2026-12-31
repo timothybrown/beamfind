@@ -3830,8 +3830,10 @@ class InstrumentWorker:
         shares = not getattr(self._transport, "alone", False)
         if not (shares and getattr(self._transport, "asks_behind", False)):
             return
-        from beamfind.instruments.base import ToolError, fields_in
+        from beamfind.instruments.base import NotAName, ToolError, fields_in
 
+        if _find(error, NotAName):  # a reading in its place says nothing of another one
+            return
         reply = self._refused_reply
         driver = type(self._driver)
         if self.state.ever_identified and (
