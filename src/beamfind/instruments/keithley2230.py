@@ -1500,7 +1500,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         self.changed = PutBack()
         # And each as its last commit found it: ours too, until a write is read back.
         self._at_commit: dict[str, list[Any]] = {}
-        self._last_run: str | None = None  # the last intent in the book
 
     # The unit
 
@@ -5857,7 +5856,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     def _begin_run(
         self, op_id: str, changes: dict[str, Change], snap: Mapping[str, Any]
     ) -> None:
-        self._last_run = op_id
+        self.changed.run = op_id
         self._at_commit = {
             name: [snap["channels"][name][field] for field in ("timer_on", "timer_s")]
             for name in changes
@@ -5903,7 +5902,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     # If it died before its write, each still is as the one before left it.
                     held = {name: own[1] for name, own in due.items()}
                     due = detail["changes"]
-                self._last_run = op["op_id"]
+                self.changed.run = op["op_id"]
                 if op["op_id"] == last["op_id"]:
                     due, held = last["due"], {}
             self.changed.begin(due)
@@ -5929,7 +5928,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         except (ToolError, Refused, TurnOffFirst) as why:
             log.info("%s: its timers don't go back yet: %s", self.unit.name, why)
         if self.changed.due != were_due:
-            ctx.record_put_back(self._last_run, self.changed.due)
+            ctx.record_put_back(self.changed.run, self.changed.due)
         if not self.changed.due:
             self._clear(ctx, "timers")
         elif ctx.remote_hold() == "taken_back":

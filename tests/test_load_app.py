@@ -351,6 +351,11 @@ async def test_a_loads_own_shutoffs_go_back_with_no_further_call(bench, clock, b
             pass
     back = {"older": [30, 2, 300], "another load": [*run.values()]}
     assert shutoffs(r.sim) == back.get(by, [30, 2, 320])
+    # It's done. What somebody sets from here on is theirs, whatever it is, after a restart too.
+    r.sim.settings |= dict(zip(SHUTOFFS, run.values(), strict=True))
+    async with serving(bench(r.sim)):
+        pass
+    assert shutoffs(r.sim) == [*run.values()]
 
 
 async def test_a_due_timer_turns_off_a_leased_quarantined_load(bench, clock):

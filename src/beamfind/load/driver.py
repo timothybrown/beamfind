@@ -1082,13 +1082,18 @@ class LoadDriver(LoadHooks, Driver):
 
     def read_journal(self, journal: Journal) -> None:
         try:
-            turn_ons = [
-                op["detail"]
+            ops = [
+                op
                 for op in journal.operations(unit=self.unit.name)
                 if "levels" in op["detail"]
                 and op["detail"].get("serial") == self.unit.known_as
             ]
-            if turn_ons and "changes" in turn_ons[-1]:
+            self.changed.run = ops[-1]["op_id"] if ops else None
+            last = journal.put_back_last(self.unit.name)
+            turn_ons = [op["detail"] for op in ops]
+            if ops and last and last["op_id"] == self.changed.run:
+                self.changed.begin(last["due"])
+            elif turn_ons and "changes" in turn_ons[-1]:
                 self.changed.begin(turn_ons[-1]["changes"])
             else:
                 self._older = [detail["levels"] for detail in turn_ons]
@@ -1179,12 +1184,15 @@ class LoadDriver(LoadHooks, Driver):
     # untested: owon-put-back
     # untested: bk-put-back
     def put_changes_back(self, ctx: SequenceContext) -> None:
+        were = self.changed.due, self._older
         try:
             # A write's sequence begins with the input read off.
             with self._sequence(ctx, "write"), ctx.optional_io([]):
                 self._put_back(ctx)
         except (ToolError, Refused, TurnOffFirst) as why:
             log.info("%s: its shutoffs don't go back yet: %s", self.unit.name, why)
+        if (self.changed.due, self._older) != were:
+            ctx.record_put_back(self.changed.run, self.changed.due)
 
     def _put_back(self, ctx: SequenceContext) -> None:
         sample = self.read_measurements(ctx)
@@ -1617,6 +1625,7 @@ class LoadDriver(LoadHooks, Driver):
     def _send_run(self, ctx: SequenceContext, run: Run) -> None:
         """Send what this turn-on changes of the load's own limits, with the input off."""
         self.changed.begin({**self.changed.due, **run.changes})
+        self.changed.run = ctx.op_id
         with self._energizing(ctx, "levels"):
             for name, value in run.sends.items():
                 self.put_setting(ctx, name, value)
