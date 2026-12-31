@@ -34,7 +34,8 @@ from beamfind.sim.rigol_dp800 import _header, _Refused
 
 CHANNELS = ("CHAN1", "CHAN2", "CHAN3", "CHAN4")
 DIVISIONS = 10  # across the screen, p. 645
-LEVELS, MIDDLE = 32, 128  # codes a division, and the screen's middle, p. 744
+# Codes a division, where p. 744 has 32, and the screen's middle.
+LEVELS, MIDDLE = 25, 128
 CONDENSED = 62_500  # points of the measurement record at most, p. 742
 FASTEST = 2e9  # samples a second with one channel on
 SCREEN = (800, 480)
@@ -210,7 +211,7 @@ _COMMANDS = tuple(
                 (":ACQuire:TYPE", "type", words("NORMal AVERage HRESolution PEAK")),
                 (":ACQuire:MODE", "memory", words("RTIMe SEGMented")),
                 (":ACQuire:COUNt", "averages", {}),
-                (":TRIGger:MODE", "trigger_type", words("EDGE GLITch PATTern")),
+                (":TRIGger:MODE", "trigger_type", words("EDGE GLITch PATTern TV")),
                 (":TRIGger:HOLDoff", "holdoff", None),
                 (":TRIGger:NREJect", "noise_reject", _BOOL),
                 (":TRIGger:EDGE:SOURce", "source", _SOURCES),
@@ -434,10 +435,14 @@ class SimInfiniiVision(GeneratorInside, RecordingScope):
     def _q_setting(self, args: list[str], name: str, channel=None) -> str:
         self._none(args)
         source = self.settings if channel is None else self.settings.channel(channel)
-        value = getattr(source, name)
+        value, now = getattr(source, name), self.settings
+        if name == "noise_reject" and now.trigger_type == "TV":  # p. 663
+            raise _Refused(-221)
+        if name in ("time_scale", "reference") and now.time_mode == "XY":  # p. 643
+            raise _Refused(-221)
         if isinstance(value, bool):
             return str(int(value))
-        if name == "trigger_type" and self.settings.time_mode in ("ROLL", "XY"):
+        if name == "trigger_type" and now.time_mode in ("ROLL", "XY"):
             return "NONE"  # p. 662
         if isinstance(value, float):
             return self._number(value)
@@ -452,6 +457,8 @@ class SimInfiniiVision(GeneratorInside, RecordingScope):
 
     def _q_position(self, args: list[str]) -> str:
         self._none(args)
+        if self.settings.time_mode == "XY":
+            raise _Refused(-221)
         return self._number(self._position())
 
     def _s_sweep(self, args: list[str]) -> None:

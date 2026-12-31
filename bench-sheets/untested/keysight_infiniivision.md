@@ -65,6 +65,20 @@
 - **What settles it:** The sheet, step 4.
 - **If it turns out fine:** Nothing to take out.
 
+## infiniivision-codes
+
+- **What we do:** Volts go by the scope's own preamble alone. Only a step that's more than 30 % off the scale's gets a note, and a setting may read back 1/25 of a division off.
+- **What isn't known:** Whether a division has 32 codes, as the guide has it (2X p. 744), or 25, as people remember from real ones.
+- **What settles it:** The sheet, step 4.
+- **If it turns out fine:** Put the right number into `LEVELS`, take `FEWEST_LEVELS` out and make the bound 2 %.
+
+## infiniivision-not-valid
+
+- **What we do:** In XY nothing is asked about the time settings, and with a TV trigger nothing about the noise reject.
+- **What isn't known:** Whether the scope answers there. The guide says that they aren't available or valid (2X pp. 643, 663).
+- **What settles it:** The sheet, step 16.
+- **If it turns out fine:** Nothing to take out: they mean nothing there.
+
 ## infiniivision-read-back
 
 - **What we do:** A setting counts as taken if it differs only in what three digits hide.
@@ -111,14 +125,14 @@
 
 - **What we do:** Off is what the output's switch reads. The status and each stop say that nobody has checked it on a real scope.
 - **What isn't known:** Whether a real scope takes the command and gives the answer (2X p. 785, 3T p. 1156), also while it records.
-- **What settles it:** The sheet, steps 16 to 18.
+- **What settles it:** The sheet, steps 17 to 19.
 - **If it turns out fine:** Nothing to take out for this scope alone: `UNCHECKED` in `scope/with_generator.py` is every such scope's.
 
 ## infiniivision-options
 
 - **What we do:** The user says whether the scope has the generator, by the driver's name. The scope's own list of options is read once a connection, and a driver that doesn't fit is named.
 - **What isn't known:** How the list looks with a trial or a bundle, and whether a scope without the option answers a question about the output at all (2X p. 855).
-- **What settles it:** The sheet, step 19, on scopes with and without it.
+- **What settles it:** The sheet, step 20, on scopes with and without it.
 - **If it turns out fine:** If a scope without the option answers, one driver could do for both.
 
 ## infiniivision-rejection-test

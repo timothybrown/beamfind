@@ -1959,7 +1959,8 @@ def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
         perhaps = {
             cls.unlisted_ids: None  # once each, in the drivers' order
             for cls in app.driver_classes.values()
-            if cls.unlisted_ids and cls.vid and cls.vid.lower() == device.vid.lower()
+            if cls.unlisted_ids
+            and device.vid.lower() in {ids.partition(":")[0] for ids in cls.usb_ids()}
         }
         why = (
             f"Beamfind has no driver for it (USB IDs {device.vid}:{device.pid}), so it is"

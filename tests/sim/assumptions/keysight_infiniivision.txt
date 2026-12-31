@@ -69,6 +69,15 @@ from the left or right edge (2X pp. 644, 646). Guess: a new scale or reference k
 position. Not yet settled on the bench.
 untested: infiniivision-times
 
+What doesn't apply: in XY the time per division, the position and the reference aren't
+available (2X p. 643), and with a TV trigger the noise reject isn't valid (p. 663). Guess: a
+question about them gets no answer. Not yet settled on the bench.
+untested: infiniivision-not-valid
+
+Codes: a division has 32 by the guide (2X p. 744). Guess: it's 25, as people remember from
+real ones. Not yet settled on the bench.
+untested: infiniivision-codes
+
 Errors: the list holds 30, and each question takes the oldest off (2X p. 624). Guess: an
 unknown command puts -113 there and gets no reply, and a question that doesn't apply -221 or
 -230 and none either. Not yet settled on the bench.

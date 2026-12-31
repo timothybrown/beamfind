@@ -55,7 +55,7 @@ This page is for the DSO-X and MSO-X models 2002A to 2024A, 3012A to 3104A and 3
 - **`offset` is the volts at the middle of the screen** (p. 247). For a signal between 0 and 3 V that's 1.5. On a Rigol or Siglent it's the other way round.
 - **Compare the first numbers with the scope's screen,** its scales and the probe's ratio above all.
 - **An offset or a level that's out of range** becomes the nearest that fits. Beamfind reads each setting back and tells you.
-- **50 Ω, on a 3000 X or 3000T:** Claude has to give the highest voltage at the input, and more than 5 V is refused. After too much voltage the scope goes back to 1 MΩ by itself, and the status says so. <!-- untested: infiniivision-50-ohms -->
+- **50 Ω, on a 3000 X or 3000T:** Claude has to give the highest voltage at the input, and more than 5 V is refused. After too much voltage the scope goes back to 1 MΩ by itself, and the status says so. **The input can be damaged all the same,** and that protection only works while the scope is on (3000T user's guide, p. 32). <!-- untested: infiniivision-50-ohms -->
 - **Pictures have inverted colours** unless the scope's option Invert Graticule Colors is off. <!-- untested: infiniivision-picture -->
 - **Beamfind doesn't switch these outputs:** the Demo 1 and Demo 2 terminals, and TRIG OUT on the back, which can pulse.
 

@@ -37,7 +37,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
        run=true)
    ```
 
-   On a scope with four channels, switch CH3 and CH4 off, too. **Expect:** each setting is taken as asked. If a number reads back a little off, write it down. <!-- untested: infiniivision-read-back --> **Ask:** "Is the trigger's mark left or right of the middle?" **We expect:** left, by two divisions. Then `scope_capture()`, and `capture_window(capture_id="<that one>", channel="CH1", start_s=-0.00025, stop_s=0.00025)`. **We expect:** a rising edge at 0 s, and the lowest and highest volts that the screen shows. <!-- untested: infiniivision-times -->
+   On a scope with four channels, switch CH3 and CH4 off, too. **Expect:** each setting is taken as asked. If a number reads back a little off, write it down. <!-- untested: infiniivision-read-back --> **Ask:** "Is the trigger's mark left or right of the middle?" **We expect:** left, by two divisions. Then `scope_capture()`, and `capture_window(capture_id="<that one>", channel="CH1", start_s=-0.00025, stop_s=0.00025)`. **We expect:** a rising edge at 0 s, and the lowest and highest volts that the screen shows. **If the notes say that the volts or times don't fit the settings, write that down,** and the `YMULT` that `capture_info` gives. <!-- untested: infiniivision-times --> <!-- untested: infiniivision-codes -->
 
 ## Part 2: is a recording new?
 
@@ -59,16 +59,17 @@ The panel stays alone, but where a step says otherwise.
 13. **A long recording.** `scope_configure(timebase={"seconds_per_div": 0.005, "offset_s": 0})`, then `scope_capture()`. **Write down** how many points came and how long it took. Then `scope_status()`. **Expect:** the scope still answers. <!-- untested: infiniivision-speed --> <!-- untested: infiniivision-short-preamble -->
 14. **A knob after the stop.** `scope_capture()`, then **at the scope** the person turns CH1's scale one step. `scope_capture(record="on_screen")`. **Write down** whether the volts are still those of the capture before, and all its notes. The same with the time. <!-- untested: infiniivision-other-settings -->
 15. **50 Ω,** only on a 3000 X or 3000T, and **only with nothing on CH2:** `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then back with `"1Mohm"`. **Expect:** both are taken, and the scope shows them. <!-- untested: infiniivision-50-ohms -->
+16. **XY and a TV trigger.** **At the scope,** the person sets the time mode to XY. `scope_status()`. **Expect:** it answers, with no time per division. Then Normal again, and the trigger type Video, if the scope has it. `scope_status()`. **Expect:** it answers. Then Edge again. <!-- untested: infiniivision-not-valid -->
 
 ## Part 4: the generator, only with its option
 
 **Nothing is connected to Gen Out.**
 
-16. `scope_status()`. **Expect:** GEN1 is off. **At the scope,** the person presses **Wave Gen** once, so that it's lit. `scope_status()`. **Expect:** GEN1 is on. **If it says anything else, press Wave Gen again until it's dark, and end this part.** <!-- untested: infiniivision-generator -->
-17. `scope_gen_output_off()`. **Expect:** GEN1 is off, and the key is dark. **Write down** if only one of the two is so. Then the same once more with `bench_safe()`.
-18. **A stop during a recording.** The person presses **Wave Gen** again. `scope_configure(trigger={"level": 3.8, "mode": "normal"})`, `scope_arm()`, and then `scope_gen_output_off()`. **Expect:** GEN1 is off within a second or two. <!-- untested: infiniivision-generator -->
-19. **The options.** `command_query(instrument="scope", command="*OPT?")`. **Write down** the answer, and whether the generator's licence is a trial. <!-- untested: infiniivision-options -->
+17. `scope_status()`. **Expect:** GEN1 is off. **At the scope,** the person presses **Wave Gen** once, so that it's lit. `scope_status()`. **Expect:** GEN1 is on. **If it says anything else, press Wave Gen again until it's dark, and end this part.** <!-- untested: infiniivision-generator -->
+18. `scope_gen_output_off()`. **Expect:** GEN1 is off, and the key is dark. **Write down** if only one of the two is so. Then the same once more with `bench_safe()`.
+19. **A stop during a recording.** The person presses **Wave Gen** again. `scope_configure(trigger={"level": 3.8, "mode": "normal"})`, `scope_arm()`, and then `scope_gen_output_off()`. **Expect:** GEN1 is off within a second or two. <!-- untested: infiniivision-generator -->
+20. **The options.** `command_query(instrument="scope", command="*OPT?")`. **Write down** the answer, and whether the generator's licence is a trial. <!-- untested: infiniivision-options -->
 
 ## Put it back
 
-20. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.
+21. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.

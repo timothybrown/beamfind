@@ -49,6 +49,7 @@ from beamfind.transports.discovery import (
     DiscoveryError,
     UsbDevice,
     serial_matches,
+    with_vid,
 )
 
 SIM_USB_PATH = "1-1"  # where the simulated device sits
@@ -111,16 +112,14 @@ class SimUsb:
             return self._current()
 
     def find(self, vid: str, pids: Iterable[str], usb_serial: str) -> UsbDevice | None:
-        """The device, if it has this vendor ID, one of these product IDs and this
-        serial (compared as ``find_usb_device`` compares them); otherwise None."""
+        """The device, if it has this vendor ID, one of these product IDs (which can bring
+        a vendor's of their own) and this serial (compared as ``find_usb_device`` compares them); otherwise None."""
         device = self.current
         if device is None:
             return None
-        wanted = {pid.strip().lower() for pid in pids}
-        if (
-            device.vid.lower() == vid.strip().lower()
-            and device.pid.lower() in wanted
-            and serial_matches(device.serial, usb_serial)
+        wanted = {with_vid(vid, pid) for pid in pids}
+        if with_vid(device.vid, device.pid) in wanted and serial_matches(
+            device.serial, usb_serial
         ):
             return device
         return None

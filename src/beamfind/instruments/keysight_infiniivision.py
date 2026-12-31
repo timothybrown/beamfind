@@ -81,6 +81,7 @@ _SEND = {
     },
     "impedance": {"1Mohm": "ONEMeg", "50ohm": "FIFTy"},
 }  # fmt: skip
+_NOT_IN_XY = ("timebase.scale", "timebase.position", "timebase.reference")
 _TYPE = re.compile("[A-Z][A-Z0-9]*")  # p. 662
 _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?")
@@ -91,7 +92,10 @@ RUNS, WAITS = (
     32,
 )  # of the condition register, p. 185. The event register has the same
 KEY = 64  # of the standard event register, p. 145
-LEVELS = 32  # codes a division: 256 for the 8 of the screen, p. 744
+# Codes a division. By p. 744 it's 32, 256 for the 8 of the screen. An owner's program has
+# about that, and others remember 25 on real ones. The points go by the preamble alone.
+# untested: infiniivision-codes
+LEVELS, FEWEST_LEVELS = 32, 25
 MIDDLE = 128  # taken off each code, since a recording is kept in signed ones
 MISSING, LOWEST, HIGHEST = 0 - MIDDLE, 1 - MIDDLE, 255 - MIDDLE  # p. 737
 MOST_POINTS = 8_000_000  # 4 million of two channels, or 2 million of four (3X p. 1008)
@@ -265,7 +269,7 @@ class KeysightInfiniiVision(EventScope):
     identity_sequence = IdentitySequence()
     any_ratio = True
     probe_ratios = (0.001, 10000.0)
-    codes_per_div = LEVELS
+    codes_per_div = FEWEST_LEVELS
     # Its answers after a reset have as few as one place behind the point (pp. 239, 642).
     # untested: infiniivision-read-back
     digits_read = 3
@@ -361,11 +365,17 @@ class KeysightInfiniiVision(EventScope):
         the connection."""
         if "n" in parsed.args:
             self._n(ctx, f"CH{parsed.args['n']}")
-        edge = parsed.entry.id.startswith("trigger.edge.")
-        if edge and self.trigger_get(ctx).type != "edge":
+        # untested: infiniivision-not-valid
+        entry, why = parsed.entry.id, None
+        if entry.startswith("trigger.edge.") and self.trigger_get(ctx).type != "edge":
+            why = "without an edge trigger"
+        elif entry == "trigger.noise_reject" and self.trigger_get(ctx).type == "tv":
+            why = "with a TV trigger"  # p. 663
+        elif entry in _NOT_IN_XY and self._reply(ctx, "timebase.mode") == "XY":
+            why = "in XY"  # p. 643
+        if why is not None:
             raise ToolError(
-                f"the scope may not answer {parsed.form.wire} without an edge trigger;"
-                " it wasn't sent",
+                f"the scope may not answer {parsed.form.wire} {why}; it wasn't sent",
                 unit=self.unit.name,
                 next_step=f"{self.unit.name}_status has every setting that applies",
             )
@@ -479,18 +489,24 @@ class KeysightInfiniiVision(EventScope):
         return None if None in (place, scale_s) else -place * scale_s
 
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
-        """The position is the reference point's time, and later is above 0 (p. 644)."""
+        """The position is the reference point's time, and later is above 0 (p. 644). In XY
+        the scope may not answer about these (p. 643)."""
         # untested: infiniivision-times
+        mode, points = (
+            self._reply(ctx, "timebase.mode"),
+            self._above_0(ctx, "acquire.points"),
+        )
+        held = None if points is None else round(points)
+        if mode == "XY":
+            return Timebase(record_length_actual=held)
         position = self._real(ctx, "timebase.position")
         beside = self._beside(ctx)
         known = None not in (position, beside)
-        rolls = self._reply(ctx, "timebase.mode") == "ROLL"
-        points = self._above_0(ctx, "acquire.points")
         return Timebase(
             seconds_per_div=self._above_0(ctx, "timebase.scale"),
-            delay_s=position + beside if known and not rolls else None,
+            delay_s=position + beside if known and mode != "ROLL" else None,
             record_length_nominal=None,
-            record_length_actual=None if points is None else round(points),
+            record_length_actual=held,
         )
 
     def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
@@ -549,7 +565,9 @@ class KeysightInfiniiVision(EventScope):
     ) -> ScopeDetails:
         """``zoom`` stays unread if the memory's mode does, so that nothing is taken for a
         plain recording that may not be one."""
-        coupling = None
+        coupling = noise = None
+        if trigger.type != "tv":  # p. 663
+            noise = self._word(ctx, "trigger.noise_reject", _SWITCH)
         if trigger.type == "edge":
             coupling = self._word(ctx, "trigger.edge.coupling", _TRIGGER_COUPLINGS)
         shown, memory = (
@@ -563,7 +581,7 @@ class KeysightInfiniiVision(EventScope):
             time_mode=_TIME_MODES.get(shown),
             zoom=shown == "WIND" if known else None,
             trigger_coupling=coupling,
-            noise_reject=self._word(ctx, "trigger.noise_reject", _SWITCH),
+            noise_reject=noise,
             points=None if points is None else round(points),
             other_mode="its memory is split into segments"
             if memory == "SEGM"
@@ -690,7 +708,8 @@ class KeysightInfiniiVision(EventScope):
         if None in (channel.volts_per_div, channel.offset_v, details.unit):
             raise ToolError(f"couldn't read {ch}'s settings", unit=self.unit.name)
         volts = channel.volts_per_div
-        fits = math.isclose(before.volts * LEVELS, volts, rel_tol=0.02)
+        # So wide that both numbers of codes fit, and the next scale doesn't.
+        fits = math.isclose(before.volts * LEVELS, volts, rel_tol=0.3)
         fits &= abs(before.middle_v - channel.offset_v) <= volts / 10
         if scale_s is not None and middle_s is not None:
             first_s = middle_s - 5 * scale_s

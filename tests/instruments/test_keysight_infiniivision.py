@@ -2,6 +2,7 @@
 server. The simulator numbers its recordings, so what a result calls new is checked against
 the one that the points came from. How the marks are weighed is in ``test_events.py``."""
 
+import dataclasses
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,8 +16,10 @@ from beamfind.instruments.keysight_infiniivision import (
     KeysightInfiniiVisionS,
 )
 from beamfind.scope.incident import HangRecovery
+from beamfind.setup_tools import NothingSent, _may_be_asked
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.keysight_infiniivision import Answers, SimInfiniiVision
+from beamfind.sim.usb import SimUsb
 from beamfind.transports.discovery import find_usb_device
 
 pytestmark = pytest.mark.anyio
@@ -190,6 +193,27 @@ async def test_the_screen_is_read_in_the_way_that_the_scope_answers(
             assert out["recording"] == "not known"
 
 
+async def test_nothing_is_asked_that_doesnt_apply(bench):
+    never = {
+        ":TIMebase:SCALe?": {"time_mode": "XY"},
+        ":TRIGger:NREJect?": {"trigger_type": "TV"},
+        ":TRIGger:EDGE:SLOPe?": {"trigger_type": "PATT"},
+    }
+    async with bench() as (call, sim, tap, _, _):
+        for text, panel in never.items():
+            was = {name: getattr(sim.settings, name) for name in panel}
+            sim.panel_set(**panel)
+            await call("scope_status")
+            await call("scope_configure", run=True)
+            mark = len(tap.received)
+            ask = {"instrument": "scope", "command": text}
+            assert "wasn't sent" in await call("command_query", fails=True, **ask)
+            assert text not in tap.received[mark:]
+            sim.panel_set(**was)
+            await call("command_query", **ask)
+        assert tap.received.count("*IDN?") == 1  # no connection was lost
+
+
 async def test_nothing_is_asked_of_a_recording_that_isnt_there(bench):
     async with bench() as (call, sim, tap, _, clock):
         await ready(call, sim, clock, NEVER, sweep="NORM")
@@ -250,8 +274,11 @@ async def test_the_scopes_own_errors_and_troubles_are_told(bench):
         assert "inverts the colours" in str(await call("scope_screenshot"))
 
 
-async def test_one_with_the_newer_vendor_id_comes_back_after_a_reset(tmp_path):
+async def test_one_with_the_newer_vendor_id_comes_back_after_a_reset(
+    tmp_path, monkeypatch
+):
     """Its driver lists the IDs of both names that the maker had."""
+    monkeypatch.setattr("beamfind.setup_tools._not_held", lambda *_: None)
     for ids in ("0957:179a", "2a8d:1766"):
         device = tmp_path / ids.replace(":", "-") / "bus/usb/devices/1-1"
         device.mkdir(parents=True)
@@ -271,6 +298,12 @@ async def test_one_with_the_newer_vendor_id_comes_back_after_a_reset(tmp_path):
         incident = object.__new__(HangRecovery)
         incident._worker = worker
         assert incident._is_mine(found)
+        link = SimUsb(SimInfiniiVision(), vid=vid, pid=pid, usb_serial="1234567")
+        assert link.find("0957", KeysightInfiniiVision.other_ids, "1234567")
+        # One of these vendors' that no driver lists gets the hint.
+        app = Mock(driver_classes={"scope": KeysightInfiniiVision})
+        with pytest.raises(NothingSent, match="InfiniiVision oscilloscope, whose USB"):
+            _may_be_asked(app, dataclasses.replace(found, pid="ffff"))
 
 
 @pytest.mark.parametrize("model", ["DSO-X 2024A", "DSO-X 3034A", "MSO-X 3034T"])
