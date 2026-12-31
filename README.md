@@ -61,6 +61,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [HP 3478A](guide/meter.md#the-hp-3478a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3478a.md) |
 | | [Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A](guide/siglent-sdm.md) | Its network port or USB. The last two by their network port only, so far | [Not yet](bench-sheets/meter-sdm.md) |
 | | [Keithley 2000](guide/keithley-2000.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
+| | [Fluke 8845A and 8846A, Tektronix DMM4040 and DMM4050](guide/fluke-8846a.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter8846a.md) |
 | | [Keithley 197, 197A, 175 and 175A with their IEEE-488 interface, and 195 and 195A](guide/keithley-197-195.md) | GPIB | 197A |
 | **Counter** | [HP 5335A](guide/counter.md) with Option 040 | GPIB | HP 5335A |
 | **Generator** | [Tektronix AFG2021 and AFG3021B](guide/generator.md) | USB, [its network port or GPIB](guide/generator.md#over-your-network-or-gpib) | AFG2021, over USB |
