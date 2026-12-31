@@ -65,7 +65,10 @@ class DeviceNode:
 class DiscoveryError(Exception):
     """A device couldn't be identified unambiguously in sysfs, or a
     USB device couldn't be re-authorized, or authorized again. ``deauthorized``
-    says the device may be left deauthorized: a write of 1 to it failed."""
+    says the device may be left deauthorized: a write of 1 to it failed. ``nobody``
+    is as a ``TransportError``'s: nothing at all is plugged in there."""
+
+    nobody = False
 
     def __init__(self, message: str, *, deauthorized: bool = False) -> None:
         super().__init__(message)
@@ -745,7 +748,9 @@ def _serial_at_port(
             bus = sysfs_root / "bus" / "usb" / "devices"
             device = next((d for d in bus.glob("*") if d.name == port), None)
             if device is None:
-                raise DiscoveryError(f"{absent} No USB device was found there.")
+                gone = DiscoveryError(f"{absent} No USB device was found there.")
+                gone.nobody = True
+                raise gone
         found_vid = _read_attribute(device / "idVendor") or "unknown"
         found_pid = _read_attribute(device / "idProduct") or "unknown"
         if (

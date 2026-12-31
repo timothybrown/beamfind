@@ -176,6 +176,8 @@ async def test_a_load_moves_to_a_cable_on_its_rear_port(tmp_path, monkeypatch):
         monkeypatch.setattr(app.workers["load"], "_open_transport", look)
         app.sims["load"].gone = True
         assert (await client.call_tool("load_status")).is_error
+        why = app.workers["load"].state.health_reason
+        assert "probably switched off or not connected" in why
         read = edited(await client.call_tool("bench_file_read"))
         whole, words = read["units"]["load"], read["unread"]["load"]
         gone = {"without_reading_outputs": words}
