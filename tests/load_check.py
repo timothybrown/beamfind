@@ -317,6 +317,7 @@ class _Checker:
         self.last: dict[str, _Call] = {}  # each kind of call's last run, by its label
         self.set_aside = False
         self.serving, self.back_at = True, self.now
+        self.said_clean = False
         self.left_on = False  # a new service only has a notice of what it finds on
         self.on_open({})
 
@@ -327,7 +328,10 @@ class _Checker:
             for owed in self.obligations
             if not owed.met
         ]
-        if self.left_on and not left:
+        # Its last call can have read off and answered, and not have ended here yet. What
+        # that reading is worth shows at its end.
+        self.said_clean = detail["clean"] and not left
+        if self.left_on and not left and not self._reads_off():
             left = ["a turn-on left on"]
         for what in left if detail["clean"] else ():
             self.find("L3", f"the service said it stopped cleanly with {what}")
@@ -363,12 +367,18 @@ class _Checker:
         call.reading = self.reading
         if call.lost and not self.absent and not call.went_on:
             self.set_aside = True
-        off = self.reading == "off" and not self.doubt
+        off = self._reads_off()
         self.left_on &= not off
+        if self.left_on and self.said_clean:
+            self.said_clean = False
+            self.find("L3", "the service said it stopped cleanly, and then read no off")
         if off and call.off_at is not None:
             self.may_owe &= call.opened
             self.set_aside = False
             self.obligations = [o for o in self.obligations if o.at > call.off_at]
+
+    def _reads_off(self) -> bool:
+        return self.reading == "off" and not self.doubt
 
     def on_intent(self, detail: dict) -> None:
         call, op_id = self.call, detail["op_id"]

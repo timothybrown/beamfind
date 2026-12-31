@@ -63,6 +63,8 @@ class Story:
             sleep(0.25)
         elif step == "lost":
             self.sim.lose_next_reply()
+        elif step == "stopped clean":
+            self.see("stop", clean=True)
         elif step in ("safe", "stopped"):
             self.see(step)
         elif step == "unlocked":
@@ -334,6 +336,7 @@ def test_l2_a_live_change_that_the_cover_does_not_allow(found, steps, case):
 LATE = "op-1's input hadn't read off "
 STOPPED = "the service said it stopped cleanly with op-1's timer still owed"
 SERVICE_TIMER = ("service timer", *TURN_OFF)
+CLEAN_STOP = ("service stop", *TURN_OFF)
 
 
 @pytest.mark.parametrize(
@@ -360,6 +363,18 @@ SERVICE_TIMER = ("service timer", *TURN_OFF)
             "the service said it stopped cleanly with a turn-on left on",
             "none",
             {"stop": True},
+        ),
+        # The service has its answer a moment before the call that read off ends here.
+        (None, "none", {"call": (*CLEAN_STOP, "stopped clean")}),
+        (
+            "the service said it stopped cleanly with a turn-on left on",
+            "none",
+            {"call": ("service stop", "INP 0", "stopped clean", "INP?")},
+        ),
+        (
+            "the service said it stopped cleanly, and then read no off",
+            "none",
+            {"call": (*CLEAN_STOP, "stopped clean", "on at the panel", "INP?")},
         ),
         (
             "the service turned off an input with no timer",
