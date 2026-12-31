@@ -134,6 +134,7 @@ from beamfind.words import UNTIL_SESSION_ENDS, clock_or_date, listed
 from beamfind.workers import (
     APPROVED_WAIT_S,
     NO_GRANT,
+    PUT_BACK,
     Authority,
     Cancelled,
     Health,
@@ -1028,8 +1029,10 @@ def held_since_read(
 def _panel_outputs(unit: UnitStatus, *, locked: bool, takeover_known: bool) -> None:
     """Label what was read before the panel could be used, even when the driver stored
     its snapshot just after returning to local. ``locked``: Beamfind's remote mode
-    keeps the user from this panel."""
-    usable = not locked or (takeover_known and unit.remote == "local")
+    keeps the user from this panel. A put-back takes it for a moment right behind a stop."""
+    putting_back = unit.remote == "unknown" and unit.busy == PUT_BACK.label
+    returned = unit.remote == "local" or putting_back
+    usable = not locked or (takeover_known and returned)
     if usable and unit.observed_at is not None:
         unit.panel_handed_back_since_read = True
         for name, live in unit.outputs.items():

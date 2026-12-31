@@ -421,20 +421,27 @@ async def test_bench_status_shows_every_output_unknown_during_takeover(panel):
     assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
 
 
-async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
-    _, client, sim = panel
+@pytest.mark.parametrize("remote", ["local", "unknown"], ids=["", "in a put-back"])
+async def test_bench_status_dates_the_last_reading_after_hand_back(panel, remote):
+    app, client, sim = panel
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
     status = await ok(client, "supply_status")
     sim.panel_enable("CH2", True)
     assert "CH2" in sim.live()
     mark = len(sim.received)
+    if remote == "unknown":
+        await srv.settle(app)
+        state = app.workers["supply"].state
+        state.busy, state.remote = "put-back", remote
     result = await client.call_tool("bench_status", {})
+    if remote == "unknown":
+        state.busy, state.remote = None, "local"
     assert not result.is_error, srv.text(result)
     assert sim.received[mark:] == []
     for report in (result.structured_content, json.loads(srv.text(result))):
         [unit] = report["units"]
-        assert unit["remote"] == "local"
+        assert unit["remote"] == remote
         assert unit["observed_at"] == status["observed_at"]
         assert unit["panel_handed_back_since_read"] is True
         old = dict.fromkeys(sim.channels, "last_read_off")
