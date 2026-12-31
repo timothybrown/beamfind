@@ -190,10 +190,12 @@ class Serial:
 class Vxi11:
     """A network, by the address in the entry: the instrument's own port or, with
     ``behind_adapter``, an adapter which says who it is, with the instrument behind it.
-    ``late_s`` is how much later than asked it may give a read up (``Vxi11Transport``)."""
+    ``late_s`` is how much later than asked it may give a read up, and ``ends_at_lf`` for an
+    instrument that marks no message's end but by a line feed (``Vxi11Transport``)."""
 
     behind_adapter: bool = False
     late_s: float = 0.0
+    ends_at_lf: bool = False
     untried: bool = False
 
     @property
@@ -212,6 +214,7 @@ class Vxi11:
             adapter=ADAPTER,
             answers=answers,
             late_s=self.late_s,
+            ends_at_lf=self.ends_at_lf,
             **how,
         )
 

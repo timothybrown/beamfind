@@ -317,7 +317,8 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                     raise AnswerRefused(ToolError(said), asked.reply, error_left=False)
             else:
                 how = {"answers": cls.first_listen is None}
-                how |= {"late_s": link_by(cls, "adapter").late_s}
+                by = link_by(cls, "adapter")
+                how |= {"late_s": by.late_s, "ends_at_lf": by.ends_at_lf}
                 port = Vxi11Transport(*key, adapter=ADAPTER, **how)
                 own = {"audit": audit, "before_each": still_wanted, "clock": CLOCK}
                 adapter_contact(cls, port, found, **own)

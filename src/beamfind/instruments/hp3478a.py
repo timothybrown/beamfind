@@ -310,7 +310,7 @@ class StatusResult(adapter.StatusResult):
         return self._summary(f"{text} {super().summary()}")
 
 
-class HP3478A(Multimeter):
+class HP3478A(adapter.Refusals, Multimeter):
     model = "hp3478a"
     models = (
         MeterModelRow(
@@ -371,10 +371,6 @@ class HP3478A(Multimeter):
         )
 
     # The status and readings
-
-    def _error(self, ctx: SequenceContext, what: str, step: str) -> ToolError:
-        nothing = "" if ctx.wrote else " No setting was sent."
-        return ToolError(f"{what}{nothing}", unit=self.unit.name, next_step=step)
 
     def _ask(self, ctx: SequenceContext) -> _Said:
         """The meter's status, with what the user has to know of it as notes."""
@@ -497,15 +493,6 @@ class HP3478A(Multimeter):
             terminals=terminals,
         )
         return [reading]
-
-    def _throw_away(
-        self, ctx: SequenceContext, index: int, what: str, step: str
-    ) -> None:
-        if index > 1:  # those before it stand
-            raise ConfigurationChanged(
-                f"{what} So that reading isn't given. Next, {step}."
-            )
-        raise self._error(ctx, f"{what} So no reading is given.", step)
 
     def _take(
         self,

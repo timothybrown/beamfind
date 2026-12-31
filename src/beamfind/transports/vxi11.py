@@ -77,6 +77,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from typing import Literal, Protocol
 from weakref import WeakSet
 
@@ -330,7 +331,10 @@ class Vxi11Transport(Transport):
     ``late_s`` is for an instrument that can hold its bus: when a read's time is over, the
     adapter can only say so once the instrument lets go. So a read's answer is waited for
     that much longer than its time. A connection cut off before would leave the bus as it
-    is, and the next call would run into it."""
+    is, and the next call would run into it.
+
+    ``ends_at_lf`` is for an instrument that gives no END: each of its messages ends at a
+    line feed too, as a single one does with ``ReplyContract.until_lf``."""
 
     networked = True
 
@@ -342,6 +346,7 @@ class Vxi11Transport(Transport):
         adapter: str | None = None,
         answers: bool = False,
         late_s: float = 0.0,
+        ends_at_lf: bool = False,
         connect: Callable[[str, int, float], Stream] = tcp_connect,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -355,7 +360,7 @@ class Vxi11Transport(Transport):
         self._door = adapter or link  # the link that opens with the connection
         self.own_port = adapter is None  # so there's no bus that others use
         self._asked = link if answers else self._door  # the one that *IDN? goes to
-        self._late_s = late_s
+        self._late_s, self._ends_at_lf = late_s, ends_at_lf
         # Whether the adapter is the right one, on this connection.
         self.adapter_proved = False
         self._owes = self._asked  # the link of the last message, which owes any reply
@@ -651,6 +656,8 @@ class Vxi11Transport(Transport):
         """``until`` is how long to go on reading if nothing comes by ``end``, 0 for not."""
         if contract.kind not in (ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY):
             raise ValueError(f"no VXI-11 reply to read for a {contract.kind} contract")
+        until_lf = contract.until_lf or (self._ends_at_lf and link == self.link)
+        contract = replace(contract, until_lf=until_lf)
         data = bytearray()
         while True:
             got = len(data)

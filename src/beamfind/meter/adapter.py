@@ -5,7 +5,9 @@ from typing import Literal
 
 from pydantic import Field
 
+from beamfind.instruments.base import ToolError
 from beamfind.meter.driver import MeterDriver
+from beamfind.meter.readings import ConfigurationChanged
 from beamfind.meter.types import MeterResult, Reading, _last_reading
 from beamfind.workers import IDN_ENTRY, SequenceContext
 
@@ -30,6 +32,24 @@ class StatusResult(MeterResult):
         if self.notice and self.notice not in self.notes:
             parts.append(self.notice)
         return self._summary(" ".join(parts))
+
+
+class Refusals:
+    """How a meter that can be asked for its settings refuses, beside ``Multimeter``."""
+
+    def _error(self, ctx: SequenceContext, what: str, step: str) -> ToolError:
+        nothing = "" if ctx.wrote else " No setting was sent."
+        return ToolError(f"{what}{nothing}", unit=self.unit.name, next_step=step)
+
+    def _throw_away(
+        self, ctx: SequenceContext, index: int, what: str, step: str
+    ) -> None:
+        """Give no reading ``index`` of a call, and none at all if it's the first."""
+        if index > 1:  # those before it stand
+            raise ConfigurationChanged(
+                f"{what} So that reading isn't given. Next, {step}."
+            )
+        raise self._error(ctx, f"{what} So no reading is given.", step)
 
 
 def adapter_status(
