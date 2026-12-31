@@ -67,6 +67,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Siglent SDG2042X, SDG2082X, SDG2122X, SDG1032X and SDG1062X](guide/siglent-sdg.md) | Its network port or USB | [Not yet](bench-sheets/siglent-sdg.md) |
 | | [Rigol DG1022Z, DG1032Z and DG1062Z](guide/rigol-dg1000z.md) | Its network port or USB | [Not yet](bench-sheets/rigol-dg1000z.md) |
 | | [Rigol DG811, DG812, DG821, DG822, DG831, DG832, DG952, DG972 and DG992](guide/rigol-dg800.md) | USB, or a USB network adapter | [Not yet](bench-sheets/rigol-dg800.md) |
+| | [Keysight 33210A and 33220A](guide/keysight33220a.md) | USB, its network port or GPIB | [Not yet](bench-sheets/keysight33220a.md) |
 | **Load** | [OWON OEL15, OEL30 and OEL60](guide/load.md) | USB or RS-232 | OEL1520, up to 60 V and 1.5 A |
 | | [BK Precision 8500 to 8526 and ITECH IT8511+ to IT8516C+](guide/bk-8500.md) | The makers' USB adapter. **Never an ordinary RS-232 cable,** which can damage them | [Not yet](bench-sheets/bk-8500.md) |
 | **Relay switch** | [HP 3488A](guide/hp3488a.md) with its cards 44470A, 44471A and 44472A. **Closing a relay never asks you,** whatever is wired to it | GPIB | HP 3488A, with all three |
@@ -170,7 +171,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 **To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). A supply with Output Recall on turns its outputs back on when its power returns. For a load, disconnecting its source is surest. What can catch you out:
 
 - **A meter or a relay switch:** `bench_safe` skips both. A meter's power switch may not open a current path, and a relay stays as it is, so isolate the circuit from its sources.
-- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too.
+- **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too. So can the Sync socket at the front of a Keysight 33210A or 33220A, which is on from the factory.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
 - **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
 - **The generator in a Rigol DS1000Z-S Plus, DHO914S, DHO924S, MSO5000, MHO900 or MHO98** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too. An MSO5000's or MHO900's is only switched off if you told setup that it's there.
