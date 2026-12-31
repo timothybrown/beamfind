@@ -345,25 +345,35 @@ async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_change_names_old_and_new(tmp_path):
+@pytest.mark.parametrize(
+    "timer_s, shown, line",
+    [(600, "600", b"timer_default_s = 600\n"), (None, "(absent)", b"")],
+)
+async def test_change_names_old_and_new(tmp_path, timer_s, shown, line):
     path = example_path(tmp_path)
     original = path.read_bytes()
-    async with served(path) as (_app, client):
-        result = edited(
-            await edit(
-                client,
-                "supply",
-                before={"timer_default_s": 3600, "wiring": {"CH1": OLD_CH1}},
-                after={"timer_default_s": 600, "wiring": {"CH1": "nothing"}},
-            )
-        )
+    old = {"timer_default_s": 3600, "wiring": {"CH1": OLD_CH1}}
+    wiring = {"wiring": {"CH1": "nothing"}}
+    async with served(path) as (app, client):
+        # One that's left out isn't a null, and a null on both sides changes nothing.
+        none = {"timer_default_s": None}
+        for before, after, says in (
+            (old, wiring, "must name the same fields"),
+            (none, none, "nothing to change"),
+        ):
+            refused = await edit(client, "supply", before=before, after=after)
+            assert refused.is_error and says in text(refused), text(refused)
+        new = {"timer_default_s": timer_s, **wiring}
+        result = edited(await edit(client, "supply", before=old, after=new))
+        [op] = bench_edits(app)
+        assert op["detail"]["after"] == new
     assert result["action"] == "change"
     assert sorted(result["changes"]) == [
-        "timer_default_s: 3600 → 600",
+        f"timer_default_s: 3600 → {shown}",
         f'wiring.CH1: "{OLD_CH1}" → "nothing"',
     ]
     assert path.read_bytes() == original.replace(
-        b"timer_default_s = 3600", b"timer_default_s = 600"
+        b"timer_default_s = 3600\n", line, 1
     ).replace(f'CH1 = "{OLD_CH1}"'.encode(), b'CH1 = "nothing"')
 
 

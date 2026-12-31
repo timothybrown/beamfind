@@ -994,8 +994,8 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   Tighten and loosen in separate calls.
 - **Wiring, a relay switch's `parts`, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
-  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter
-  is silent, first check its power, cable and menu.
+  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. To take a
+  `timer_default_s` out, give null in `after`. If a meter is silent, first check its power, cable and menu.
 - **To remove one,** turn its outputs off first and verify it. Copy all its settings into
   `before`, and leave out `after`. To change a USB serial number, cable or driver, remove
   it, then add it again. On another cable or port one restart at the end is enough. The

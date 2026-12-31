@@ -2471,7 +2471,7 @@ class UnitFields(ToolInput):
     timer_default_s: StrictInt | None = Field(
         None,
         description="The timer a turn-on's preview proposes, in seconds. Use null in"
-        " before if the entry has none.",
+        " before if the entry has none. null in after takes it out.",
     )
     wiring_date: Annotated[date, BeforeValidator(_iso_date)] | None = Field(
         None, description="When the wiring was declared, as YYYY-MM-DD"
@@ -2761,6 +2761,11 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(LINK_REFUSAL)
     if "timer_default_s" in after:  # an entry may have none
         before.setdefault("timer_default_s", None)
+    elif (
+        "timer_default_s" in before and "timer_default_s" in args.after.model_fields_set
+    ):
+        # It's to go. Only a null that was given says so, and not a field left out.
+        after["timer_default_s"] = tables[1]["timer_default_s"] = None
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -3404,9 +3409,9 @@ def _write(
                 elif name == "parts":
                     for part, values in value.items():
                         set_part(doc, unit, part, values)
-                elif value is False:
+                elif value is False or value is None:
                     # An older release refuses a file with a key it doesn't know, so
-                    # `unconfirmed` is there only while it's true.
+                    # `unconfirmed` is there only while it's true. A timer can go too.
                     drop_unit_field(doc, unit, name)
                 else:
                     set_unit_field(doc, unit, name, value)
