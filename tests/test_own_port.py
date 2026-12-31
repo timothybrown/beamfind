@@ -22,7 +22,7 @@ from tests.test_adapter_asks import OnTheBus, reachable
 from tests.test_app_swap import write_bench
 from tests.test_behind_adapter import pass_time
 from tests.test_server import connected, new_session, running, settle
-from tests.test_setup_tools import edit, edited, served, text
+from tests.test_setup_tools import edit, edited, served, text, ways
 
 pytestmark = pytest.mark.anyio
 
@@ -289,9 +289,9 @@ async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
     path.write_text(path.read_text() + in_the_file)
     async with served(path) as (app, client):
         reachable(monkeypatch, b, app)
-        rows = edited(await client.call_tool("bench_scan"))["supported"]
-        ways = {r["connects_by"]: r for r in rows if r["driver"] == driver}
-        call = {name: ways["network"][name] for name in ("sends", "note")}
+        found = ways(edited(await client.call_tool("bench_scan")))
+        rows = {r["connects_by"]: r for r in found if r["driver"] == driver}
+        call = {name: rows["network"][name] for name in ("sends", "note")}
         # The scope has no key for that: its panel stays the user's.
         key = "in remote, which its Local key ends." in call["note"]
         assert key is ("remote" in call["note"]) is (driver == METER[0])

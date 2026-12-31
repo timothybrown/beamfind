@@ -33,7 +33,7 @@ from tests.test_server import (
     text,
     wait_for,
 )
-from tests.test_setup_tools import edit, edited, served
+from tests.test_setup_tools import edit, edited, served, ways
 
 pytestmark = pytest.mark.anyio
 
@@ -611,11 +611,12 @@ async def test_setup_asks_it_once_and_adds_it_only_with_a_yes(
             [asked] = await identify(client, "2-1")
         else:
             reachable(monkeypatch, behind, app)
-            rows = edited(await client.call_tool("bench_scan"))["supported"]
-            way = next(  # one behind an adapter comes after it
+            rows = ways(edited(await client.call_tool("bench_scan")))
+            way = next(
                 row
                 for row in rows
-                if row["driver"] == driver and row["connects_by"] == "network"
+                if (row["driver"], row["connects_by"]) == (driver, "network")
+                and "adapter" not in row["sends"]
             )
             call = {"address": ADDRESS, "driver": driver}
             call |= {name: way[name] for name in ("sends", "note")}

@@ -28,9 +28,9 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 - A `support_request`, or a model not in `supported`: see the last section.
 - An instrument on the network never shows here. If the user has one, see "On a network
   port of its own" or "Behind a network adapter".
-- A model in a `from_manual` list: say now that its commands come from the manual. If it
-  doesn't say confirmed there, say too that nobody has tried one, and that step 5 asks
-  whether they accept that.
+- A model that `tried` doesn't list: say now that its commands come from the manual, that
+  nobody has tried one, and that step 5 asks whether they accept that. If `tried` names a
+  firmware, that holds for one on that firmware only.
 
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 

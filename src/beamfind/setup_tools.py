@@ -84,7 +84,7 @@ import os
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import cached_property, partial
@@ -174,6 +174,7 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     Identity,
+    ModelRow,
     ToolError,
     ToolInput,
     ToolResult,
@@ -404,34 +405,40 @@ BENCH_TEST_OFFER = (
 )
 
 
-class SupportedModels(BaseModel):
-    """What one loaded driver can use, and for a serial one that setup can ask through,
-    the words that bench_identify_port's prompt must show."""
+def _absent(value: object) -> bool:
+    return value is None
 
-    driver: str
+
+# By driver and maker, "8500, 8502".
+Models = dict[str, dict[str, str]]
+
+
+class SupportedModels(BaseModel):
+    """The models that one kind of link reaches with the same words in setup's prompts.
+    Drivers share a row, since the whole answer has to fit into what Claude sees of it."""
+
     connects_by: str = Field(
         description="USB, serial cable or network. For one with link, sends names it"
     )
-    models: list[str]
-    from_manual: list[str] | None = Field(
-        None,
-        exclude_if=lambda models: models is None,
-        description="Those whose commands come from their manual, with the firmware that"
-        " somebody has confirmed them on, if any. Nobody has tried one that doesn't say"
-        " confirmed",
-    )
+    models: Models = Field(description="By driver, and there by maker")
     sends: str | None = Field(
         None,
+        exclude_if=_absent,
         description="Copy it into sends in bench_identify_port, or for one on the network"
         " in bench_identify_network",
     )
-    note: str | None = Field(None, description="Copy it into note in the same call")
-    speeds: list[int] | None = Field(
+    note: str | None = Field(
+        None, exclude_if=_absent, description="Copy it into note in the same call"
+    )
+    speeds: tuple[int, ...] | None = Field(
         None,
+        exclude_if=_absent,
         description="The baud rates in its menu, the factory's first",
     )
     sends_with_other_speeds: str | None = Field(
-        None, description="What sends is in bench_identify_port with other_speeds"
+        None,
+        exclude_if=_absent,
+        description="What sends is in bench_identify_port with other_speeds",
     )
 
 
@@ -439,7 +446,13 @@ class ScanResult(ToolResult):
     devices: list[ScannedDevice]
     serial_ports: list[ScannedSerialPort] = Field(default_factory=list)
     supported: list[SupportedModels] = Field(
-        default_factory=list, description="The models Beamfind can use, by driver"
+        default_factory=list, description="The models Beamfind can use, by link"
+    )
+    tried: Models = Field(
+        default_factory=dict,
+        description="The models whose commands were tried on a real one of their family,"
+        " with the firmware if that's all that is confirmed. Any other's come from its"
+        " manual, and nobody has tried one",
     )
     bench_file: str = Field("", description="What state the bench file is in")
 
@@ -642,48 +655,41 @@ def found_not_set_up(app: App) -> str | None:
     return " ".join(parts) or None
 
 
-def _supported(app: App) -> list[SupportedModels]:
-    """The models by the driver's name that an entry of theirs takes: a family can have
-    several."""
-    rows = []
+def _by_maker(rows: Iterable[ModelRow], *, tried: bool = False) -> dict[str, str]:
+    makers: dict[str, list[str]] = {}
+    for row in rows:
+        on = ", ".join(sorted(row.bench_checked - {NOT_REPORTED}))
+        said = f" (on {on})" if tried and row.from_manual and on else ""
+        makers.setdefault(row.idn_maker, []).append(row.idn_model + said)
+    return {maker: ", ".join(models) for maker, models in makers.items()}
+
+
+def _supported(app: App) -> tuple[list[SupportedModels], Models]:
+    """The models by link and by the driver's name that an entry of theirs takes, since a
+    family can have several, and those that were tried."""
+    ways: dict[tuple, SupportedModels] = {}
+    tried: Models = {}
     for cls in dict.fromkeys(app.driver_classes.values()):
-        not_by_usb = {
-            f"{row.idn_maker} {row.idn_model}" for row in cls.models if row.not_by_usb
-        }
-
-        def by(
-            kind: Kind, models: list[str], barred: set[str] = not_by_usb
-        ) -> list[str]:
-            """Those that this link reaches. A firmware can stand behind a name."""
-            usb = kind == "usbtmc"
-            return [m for m in models if not usb or m.split(" (")[0] not in barred]
-
-        named: dict[str, list[str]] = {cls.model: []}
-        manual: dict[str, list[str]] = {}
+        named: dict[str, list[ModelRow]] = {cls.model: []}
         for row in cls.models:
             if row.supported:
-                name = _driver_name(cls, row.idn_model)
-                model = f"{row.idn_maker} {row.idn_model}"
-                named.setdefault(name, []).append(model)
-                if row.from_manual:
-                    on = ", ".join(sorted(row.bench_checked - {NOT_REPORTED}))
-                    said = (
-                        f" (confirmed{on and f' on {on}'})" if row.bench_checked else ""
-                    )
-                    manual.setdefault(name, []).append(model + said)
-        rows += [
-            SupportedModels(
-                driver=name,
-                connects_by=ENTRY_KINDS[kind].connects_by,
-                models=by(kind, models),
-                from_manual=by(kind, manual.get(name, [])) or None,
-                speeds=cls.menu_speeds.get(name) if kind == "serial" else None,
-                **(_words_for(cls, name, kind) or {}),
-            )
-            for kind in kinds_of(cls)
-            for name, models in named.items()
-        ]
-    return rows
+                named.setdefault(_driver_name(cls, row.idn_model), []).append(row)
+        for name, rows in named.items():
+            real = [row for row in rows if row.bench_checked or not row.from_manual]
+            if real:
+                tried[name] = _by_maker(real, tried=True)
+        for kind in kinds_of(cls):
+            for name, rows in named.items():
+                way = SupportedModels(
+                    connects_by=ENTRY_KINDS[kind].connects_by,
+                    models={},
+                    speeds=cls.menu_speeds.get(name) if kind == "serial" else None,
+                    **(_words_for(cls, name, kind) or {}),
+                )
+                words = tuple(way.model_dump(exclude={"models"}).items())
+                usable = [r for r in rows if kind != "usbtmc" or not r.not_by_usb]
+                ways.setdefault(words, way).models[name] = _by_maker(usable)
+    return list(ways.values()), tried
 
 
 def _bench_file_state(app: App) -> str:
@@ -941,8 +947,12 @@ def _no_access(node: Path, group: str | None) -> str:
 
 
 def _scan(app: App) -> ScanResult:
+    supported, tried = _supported(app)
     result = partial(
-        ScanResult, supported=_supported(app), bench_file=_bench_file_state(app)
+        ScanResult,
+        supported=supported,
+        tried=tried,
+        bench_file=_bench_file_state(app),
     )
     if app.scan_root is None:
         return result(

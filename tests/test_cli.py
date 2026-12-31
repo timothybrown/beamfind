@@ -944,6 +944,7 @@ def test_restart_switches_only_after_drain(laptop, fake, capsys, busy):
         # L577, L630: the promoted release is current; pending no longer names it.
         assert laptop.target("pending") is None
         assert "removed pending" in text
+        assert "every Claude Code session that was open" in text
 
 
 def test_busy_without_a_reason_is_still_busy(laptop, fake, capsys, monkeypatch):

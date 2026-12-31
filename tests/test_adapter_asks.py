@@ -18,7 +18,7 @@ from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
 from tests.test_app_swap import write_bench
 from tests.test_server import connected, new_session, running, settle
-from tests.test_setup_tools import edit, edited, served, text
+from tests.test_setup_tools import edit, edited, served, text, ways
 
 pytestmark = pytest.mark.anyio
 
@@ -219,9 +219,9 @@ def reachable(monkeypatch, b, app, driver="answers"):
     monkeypatch.setattr(app, "scan_root", app.config.state_dir / "sys")
 
     async def arguments(call_tool):
-        supported = edited(await call_tool("bench_scan"))["supported"]
-        ways = {r["connects_by"]: r for r in supported if r["driver"] == driver}
-        row = ways["network"]
+        found = ways(edited(await call_tool("bench_scan")))
+        rows = {r["connects_by"]: r for r in found if r["driver"] == driver}
+        row = rows["network"]
         call = {"address": ADDRESS, "link": LINK, "driver": driver}
         return call | {name: row[name] for name in ("sends", "note")}
 

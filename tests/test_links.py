@@ -28,7 +28,7 @@ from tests.test_adapter_asks import LINK, Answers, behind_one, reachable
 from tests.test_adapter_asks import installed as by_adapter
 from tests.test_app_swap import write_bench
 from tests.test_identify_port import FTDI, ask, cables  # noqa: F401
-from tests.test_setup_tools import edit, edited, served, text
+from tests.test_setup_tools import edit, edited, served, text, ways
 
 pytestmark = pytest.mark.anyio
 
@@ -148,13 +148,13 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
         daemon.check_bench(bench_with(tmp_path, **more), drivers_dir=folder)
     # Setup shows both ways, and says the same of what's missing or doesn't fit.
     async with served(installed(write_bench(tmp_path))) as (_, client):
-        supported = edited(await client.call_tool("bench_scan"))["supported"]
-        ways = {
-            row["connects_by"]: row["sends"] is not None
+        supported = ways(edited(await client.call_tool("bench_scan")))
+        found = {
+            row["connects_by"]: "sends" in row
             for row in supported
             if row["driver"] == "twoways"
         }
-        assert ways == {"USB": False, "serial cable": True}
+        assert found == {"USB": False, "serial cable": True}
         after = {"driver": "twoways", **more}
         refused = text(await edit(client, "psu2", after=after))
         expected = {"address": says, "usb_vid": "baud, data_bits"}
@@ -235,21 +235,21 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     path = by_adapter(write_bench(tmp_path), cls, "tests.test_links")
     async with served(path) as (app, client):
         call = await reachable(monkeypatch, b, app)(client.call_tool) | {"link": link}
-        ways = {
-            (row["connects_by"], "the adapter" in str(row["sends"])): {
-                name: row[name] for name in ("sends", "note")
+        rows = {
+            (row["connects_by"], "the adapter" in str(row.get("sends"))): {
+                name: row.get(name) for name in ("sends", "note")
             }
-            for row in edited(await client.call_tool("bench_scan"))["supported"]
+            for row in ways(edited(await client.call_tool("bench_scan")))
             if row["driver"] == "answers"
         }
-        call |= ways["network", link is not None]
-        other = ways.get(("network", link is None), {"note": "nothing"})
+        call |= rows["network", link is not None]
+        other = rows.get(("network", link is None), {"note": "nothing"})
         for words, ends, heard in ((other, "not_asked", 0), ({}, outcome, 1)):
             asked = await client.call_tool("bench_identify_network", call | words)
             assert edited(asked)["outcome"] == ends, text(asked)
             assert there.heard == [b"*IDN?\n"] * heard
         app.scan_root = cables.root
-        lines = [words for way, words in ways.items() if way[0] == "serial cable"]
+        lines = [words for way, words in rows.items() if way[0] == "serial cable"]
         for words in lines:
             asked = await ask(client, "1-3", "answers", **words)
             assert asked["outcome"] == "no_answer", asked

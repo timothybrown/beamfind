@@ -63,11 +63,13 @@ async def test_only_the_models_that_it_knows(bench, unit_config):
             len(driver.check_identity(said.format(name)).row.channel_names()) == count
         )
     async with bench("SDS1202X-E") as (call, _, tap, app, _):
-        ways = {w.connects_by: w for w in _supported(app) if w.driver == driver.model}
-        assert "Siglent Technologies SDS1202X-E" in ways["network"].models
-        for told in ("models", "from_manual"):
-            usb, network = (getattr(ways[how], told) for how in ("USB", "network"))
-            assert len(usb) == len(network) - 1
+        usb, network = (
+            way.models[driver.model]["Siglent Technologies"].split(", ")
+            for how in ("USB", "network")
+            for way in _supported(app)[0]
+            if way.connects_by == how and driver.model in way.models
+        )
+        assert {*network} - {*usb} == {"SDS1202X-E"}
         assert [*(await call("scope_status"))["channels"]] == ["CH1", "CH2"]
         # What it may not answer isn't asked, since that would cost the connection.
         for command, why in {

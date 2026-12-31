@@ -29,7 +29,7 @@ from tests.conftest import FakeClock
 from tests.instruments.hp_e3631a_rig import BENCH, LINED
 from tests.test_app_swap import write_bench
 from tests.test_server import text
-from tests.test_setup_tools import edit, edited, served, table
+from tests.test_setup_tools import edit, edited, served, table, ways
 
 pytestmark = pytest.mark.anyio
 
@@ -59,7 +59,7 @@ async def bench(tmp_path, monkeypatch, *tables):
         app.scan_root = tmp_path / "sys"
 
         async def words() -> dict:
-            supported = edited(await client.call_tool("bench_scan"))["supported"]
+            supported = ways(edited(await client.call_tool("bench_scan")))
             [row] = [row for row in supported if row["driver"] == "hp3456a"]
             assert row["connects_by"] == "network"
             return {name: row[name] for name in ("sends", "note")}
@@ -293,7 +293,7 @@ async def test_a_counter_is_heard_that_ends_its_reading_with_a_line_feed_alone(
 ):
     async with bench(tmp_path, monkeypatch) as b:
         b.server.devices[LINK] = counter = Sim5335A(clock=b.clock.monotonic)
-        supported = edited(await b.client.call_tool("bench_scan"))["supported"]
+        supported = ways(edited(await b.client.call_tool("bench_scan")))
         [row] = [row for row in supported if row["driver"] == "hp5335a"]
         asked = await b.ask(driver="hp5335a", sends=row["sends"], note=row["note"])
         assert (asked["heard"], asked["suggested_name"]) == ("1000 Hz", "counter")
@@ -354,7 +354,7 @@ async def test_a_meter_that_is_set_to_anothers_commands_says_what_to_do(
     monkeypatch.setitem(globals(), "sim_adapter", adapter)
     async with bench(tmp_path, monkeypatch) as b:
         b.meter.identity = said
-        drivers = edited(await b.client.call_tool("bench_scan"))["supported"]
+        drivers = ways(edited(await b.client.call_tool("bench_scan")))
         [row] = [
             each
             for each in drivers

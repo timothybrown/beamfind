@@ -1296,6 +1296,13 @@ def _write_file(path: Path, data: bytes) -> None:
     os.replace(new, path)
 
 
+RECONNECT = (
+    "now reconnect every Claude Code session that was open: type /mcp there, pick beamfind"
+    " and choose Reconnect. Until then Beamfind's tools can give it errors in place of"
+    " results"
+)
+
+
 class _Promotion:
     """restart's steps 2 to 5 (module docstring), under the deploy lock."""
 
@@ -1356,6 +1363,8 @@ class _Promotion:
             raise
         if code != EXIT_OK:
             self._undrain()
+        elif promote:
+            _note(RECONNECT)
         return code
 
     def _drop_pending(self) -> None:

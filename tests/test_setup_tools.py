@@ -5,9 +5,11 @@ import builtins
 import copy
 import grp
 import io
+import json
 import os
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -122,6 +124,20 @@ def cancel_from_inside(scope) -> None:
 def edited(result) -> dict:
     assert not result.is_error, text(result)
     return result.structured_content
+
+
+def ways(scan: dict) -> list[dict]:
+    """Each driver's own row of what bench_scan supports, which it gives by link."""
+    return [
+        row | {"driver": driver, "models": [*models_in(makers)]}
+        for row in scan["supported"]
+        for driver, makers in row["models"].items()
+    ]
+
+
+def models_in(makers: dict[str, str]) -> Iterator[str]:
+    for maker, models in makers.items():
+        yield from (f"{maker} {model}" for model in models.split(", "))
 
 
 def bench_edits(app) -> list[dict]:
@@ -1031,16 +1047,29 @@ async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
     assert cable["unit"] == "meter"
     assert 'use driver = "fluke8808a"' in cable["notes"][0]
     assert (cable["manufacturer"], cable["product"]) == ("", "FT232R USB UART")
-    supported = {row["driver"]: row for row in result["supported"]}
+    supported = {row["driver"]: row for row in ways(result)}
     assert "old2230" in supported  # a drop-in counts
     assert supported["fluke45"]["connects_by"] == "serial cable"
     assert supported["fluke45"]["models"] == ["FLUKE 45"]
     assert supported["dmm4020"]["models"] == ["TEKTRONIX DMM4020"]  # as entries name it
     assert "Ctrl-C" in supported["dmm4020"]["sends"]
     assert "OWON OEL1520" in supported["owon_oel"]["models"]
-    said = supported["keithley197"]["from_manual"]
-    assert any(one.endswith(" 197 (confirmed)") for one in said), said
+    said = result["tried"]
+    assert (said["keithley197"], said["tek_tds"]) == (
+        {"Keithley": "197"},
+        {"TEKTRONIX": "TDS 784C (on v5.0e)"},
+    )
+    assert "MSO2024B" in said["tek_mso2000"]["TEKTRONIX"] and "hp3457a" not in said
     assert not any("OEL85" in model for model in supported["owon_oel"]["models"])
+
+
+@pytest.mark.anyio
+async def test_the_whole_scan_fits_into_what_claude_sees_of_it(tmp_path):
+    """Claude Code cuts an answer off after 50,000 characters, and with it the words that
+    bench_identify_port and bench_identify_network need. The instruments come on top."""
+    sysfs = FakeSysfs(tmp_path / "sys")
+    result = await scan(write_bench(tmp_path, "[units]\n"), sysfs)
+    assert len(json.dumps(result)) < 40_000
 
 
 @pytest.mark.anyio

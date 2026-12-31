@@ -45,6 +45,7 @@ from tests.test_setup_tools import (
     edited,
     served,
     table,
+    ways,
 )
 from tests.transports.test_discovery import FakeTtys
 
@@ -212,12 +213,14 @@ async def approved(client, usb_path, driver, **changes) -> dict:
     }.get(driver)
     rows = [
         row
-        for row in scan["supported"]
+        for row in ways(scan)
         if model in row["models"] and row["connects_by"] == "serial cable"
     ]
-    words = {name: rows[0][name] or "" if rows else "" for name in ("sends", "note")}
+    words = {
+        name: rows[0].get(name) or "" if rows else "" for name in ("sends", "note")
+    }
     if rows and "other_speeds" in changes:
-        words["sends"] = rows[0]["sends_with_other_speeds"] or ""
+        words["sends"] = rows[0].get("sends_with_other_speeds") or ""
     line = {**LINE, "baud": BAUD.get(driver, 9600)}
     call = {**words, **line, "driver": driver}
     return {**call, "cable": port["cable"], "port": port["node"], **changes}
@@ -754,8 +757,8 @@ async def test_behind_an_ar488_one_question_goes_out_and_the_entry_is_taken(
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = cables.root
         scan = edited(await client.call_tool("bench_scan"))
-        ways = {(r["driver"], r["connects_by"]): r for r in scan["supported"]}
-        row, [port] = ways[driver, "AR488"], scan["serial_ports"]
+        rows = {(r["driver"], r["connects_by"]): r for r in ways(scan)}
+        row, [port] = rows[driver, "AR488"], scan["serial_ports"]
         call = {name: row[name] for name in ("driver", "sends", "note")}
         call |= {**LINE, "baud": 115200, "cable": port["cable"], "port": port["node"]}
 
