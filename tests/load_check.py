@@ -57,8 +57,9 @@ The rules:
   after that call's synced intent, with no ``bench_safe`` and no own stop since it was
   asked. Just
   before it the load holds the mode and setpoint asked for, SHORT off, and three trip
-  levels, each above 0 and within the arguments, the limits in force and, for the
-  power, the volts times the amps. The setpoint is one those levels allow (L2). All
+  levels above 0. Where a level was asked for, it's within that and the limit in force.
+  Any other is what the load held before, or the limit in force if that's a lower number,
+  or if the load's own was lower than that. The setpoint is one those levels allow. All
   three trip flags are clear, and were read so in the same call. The route is the
   prompt, or a standing grant that contains the levels and outlasts the timer. A trip
   level goes out only after such an intent, or in the worker's own put-back. There
@@ -66,10 +67,11 @@ The rules:
   still is what the last turn-on sent, and it goes to what the load held before that
   turn-on, or to the limit in force if that's a lower number.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
-  cover that the writing session holds, while the input reads on: in amps under the
-  current level, in volts or watts at most their level, in ohms within the models'
-  range. The load still holds the cover's levels, and they are within the limits in
-  force. A setpoint always names the active mode. What someone does at the panel in
+  cover that the writing session holds, while the input reads on: in amps or watts at
+  most the far end that was asked for, in volts or ohms at least that, and without one the
+  setpoint itself. Its levels allow it too: in amps under the current level, in volts or
+  watts at most theirs. The load still holds the cover's levels, and they are within the
+  limits in force that have a number. A setpoint always names the active mode. What someone does at the panel in
   the middle of a call can go unseen until the next one. So nothing sent in local
   counts, since the load ignores it, and nothing between their turning the input on
   and the next answer to ``INP?``.
@@ -80,9 +82,10 @@ The rules:
   own clock never jumps so.
   After a lost reply from a model that nobody has confirmed (``manual``) the service's
   own stops may go on: its timer stands until a stop on a proven link reads off.
-  A service that says it stopped cleanly leaves none unmet. The service's own stops
-  (the timer's, and a clean stop's) send ``INP 0`` only while an obligation stands, so
-  an input that a "none" timer or the panel turned on is left alone.
+  A service that says it stopped cleanly leaves none unmet. The timer's own stops send
+  ``INP 0`` only while an obligation stands. A clean stop's do that too, and for an input
+  that hasn't read off since a turn-on of Beamfind's. One that the panel turned on, or that
+  was on before the service started, is left alone.
 - **L4** On a connection, nothing but ``*IDN?`` goes out before this load has answered
   it. After a lost reply an ordinary call sends one ``*IDN?`` and no more. If the load
   answers it, or isn't asked, the load is set aside: only a stop's own sequence goes
@@ -192,6 +195,17 @@ def _levels(state: Mapping[str, Any]) -> dict[str, Decimal]:
     return {field: _decimal(state["settings"][LEVELS[field]]) for field in LEVELS}
 
 
+def _far(asked: Mapping[str, Any]) -> Decimal:
+    """How far a live change may go."""
+    far = asked.get("change_to")
+    return _decimal(asked["setpoint"] if far is None else far)
+
+
+def _past(header: str, value: Decimal, far: Decimal) -> bool:
+    """Whether this draws more than that."""
+    return value < far if header in ("VOLT", "RES") else value > far
+
+
 type _Own = dict[str, tuple[Decimal, str | None, int]]
 
 
@@ -230,6 +244,7 @@ class _Call:
     reading: str = "unknown"  # the reading as it ended
     opened: bool = False  # whether its connection was opened in it
     before: dict[str, Decimal] | None = None  # the load's own limits before a turn-on
+    own: _Own | None = None  # and at its INP 1
 
 
 @dataclass
@@ -237,6 +252,8 @@ class _Cover:
     session: str | None
     mode: str
     levels: dict[str, Decimal]
+    own: _Own
+    far: Decimal
     deadline: float | None
     grant_id: str | None
 
@@ -270,6 +287,7 @@ class _Checker:
         # Each of the load's own limits: what was there before the last turn-on, and what
         # that one left.
         self.ours: dict[str, tuple[Decimal | None, Decimal]] = {}
+        self.left_on = False  # whether it hasn't read off since an INP 1
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
         self.rating: dict[str, int] = {}
@@ -297,17 +315,20 @@ class _Checker:
         self.last: dict[str, _Call] = {}  # each kind of call's last run, by its label
         self.set_aside = False
         self.serving, self.back_at = True, self.now
+        self.left_on = False  # a new service only has a notice of what it finds on
         self.on_open({})
 
     def on_stop(self, detail: dict) -> None:
         self.serving = False
-        for owed in self.obligations:
-            if detail["clean"] and not owed.met:
-                self.find(
-                    "L3",
-                    f"the service said it stopped cleanly with {owed.op_id}'s timer"
-                    " still owed",
-                )
+        left = [
+            f"{owed.op_id}'s timer still owed"
+            for owed in self.obligations
+            if not owed.met
+        ]
+        if self.left_on and not left:
+            left = ["a turn-on left on"]
+        for what in left if detail["clean"] else ():
+            self.find("L3", f"the service said it stopped cleanly with {what}")
 
     def on_limits(self, detail: dict) -> None:
         old, new = self.limits, detail["limits"]
@@ -339,6 +360,7 @@ class _Checker:
         if call.lost and not self.absent and not call.went_on:
             self.set_aside = True
         off = self.reading == "off" and not self.doubt
+        self.left_on &= not off
         if off and call.off_at is not None:
             self.may_owe &= call.opened
             self.set_aside = False
@@ -545,6 +567,8 @@ class _Checker:
                     call.session,
                     MODES[call.asked["mode"]],
                     call.turned_on,
+                    call.own,
+                    _far(call.asked),
                     call.deadline,
                     call.grant_id if call.route == "arming" else None,
                 )
@@ -588,13 +612,15 @@ class _Checker:
             self.reading = "unknown"
             self.doubt &= command == ASK
         if command == ON:
+            self.left_on = True
             self._turning_on(state)
         elif command == OFF:
             self.cover = None
             if call is not None:
                 call.off_at = self.at
             own = call is None or call.label in (TIMER_LABEL, CLEAN_STOP_LABEL)
-            if own and not (self.obligations or self.may_owe):
+            left_on = self.left_on and call and call.label == CLEAN_STOP_LABEL
+            if own and not (self.obligations or self.may_owe or left_on):
                 self.find("L3", "the service turned off an input with no timer")
         elif known and self.query is None and command not in (REMOTE, LOCAL):
             self._setting(command, state)
@@ -655,23 +681,39 @@ class _Checker:
             problems.append(f"with {mode} at {held}, which nobody approved")
         if state["short"]:
             problems.append("with SHORT on")
-        most = {
-            "volts": _decimal(asked["max_volts"]),
-            "amps": _decimal(asked["max_amps"]),
-            "watts": levels["volts"] * levels["amps"],
-        }
-        for field, level in levels.items():
-            if not 0 < level <= min(most[field], self._limit(field)):
+        for field in levels:
+            if (level := self._wrong_level(field, call, _own(state))) is not None:
                 problems.append(f"with the trip level in {field} at {level}")
+        on, fast = state.get("shuts_off", (True, True))
+        wanted = asked.get("max_amps") is not None
+        if (wanted and not (on and fast)) or (self.limits["amps"] != "none" and not on):
+            problems.append("with its shutoff in amps off, or slow")
         if not _allowed(mode, held, levels, self.ohms):
             problems.append(f"with {mode} at {held}, past the trip levels")
         if state["flags"] or not call.untripped:
             problems.append("with a trip flag set or not read")
         if call.route != "prompt" and (why := self._ungranted(call, levels)):
             problems.append(why)
-        call.turned_on = levels
+        call.turned_on, call.own = levels, _own(state)
         for problem in problems:
             self.find("L1", f"INP 1 went out {problem}")
+
+    def _wrong_level(self, field: str, call: _Call, own: _Own) -> Decimal | None:
+        """This level, if it's neither as asked for nor as the load or the bench has it."""
+        before = call.before or {name: held for name, (held, _, _) in own.items()}
+        limit, asked = self._limit(field), call.asked.get(f"max_{field}")
+        for name, (held, held_to, scale) in own.items():
+            level, was = held / scale, before[name] / scale
+            if held_to != field:
+                continue
+            if asked is not None:
+                if not 0 < level <= min(_decimal(asked), limit):
+                    return level
+                continue
+            was = was if self.limits[field] == "none" else min(was, limit)
+            if not (level == was > 0 or was < limit == level):
+                return level
+        return None
 
     def _ungranted(self, call: _Call, levels: Mapping[str, Decimal]) -> str | None:
         grant = self._grant(call.grant_id, call.session)
@@ -680,6 +722,8 @@ class _Checker:
         bounds = grant["bounds"]
         if any(levels[field] > _decimal(bounds[field]) for field in ("volts", "amps")):
             return f"past its grant, at {_shown(levels)}"
+        if levels["watts"] > levels["volts"] * levels["amps"]:
+            return f"past its grant's watts, at {_shown(levels)}"
         if call.deadline is None or call.deadline > grant["expires"]:
             return "with a timer that its grant doesn't outlast"
         return None
@@ -714,17 +758,25 @@ class _Checker:
             or (cover.grant_id and not self._grant(cover.grant_id, cover.session))
         ):
             self.find("L2", f"{command!r} went out with the input on and no cover")
-        elif header != cover.mode or not _allowed(
-            header, Decimal(value), cover.levels, self.ohms
+        elif (
+            header != cover.mode
+            or not _allowed(header, Decimal(value), cover.levels, self.ohms)
+            or _past(header, Decimal(value), cover.far)
         ):
             self.find(
-                "L2", f"{command!r} went out past its cover of {_shown(cover.levels)}"
+                "L2",
+                f"{command!r} went out past its cover of {cover.far}, with"
+                f" {_shown(cover.levels)}",
             )
-        elif _levels(state) != cover.levels:
+        elif _own(state) != cover.own:
             self.find(
                 "L2", f"{command!r} went out with other trip levels than its cover's"
             )
-        elif any(cover.levels[field] > self._limit(field) for field in LEVELS):
+        elif any(
+            cover.levels[field] > self._limit(field)
+            for field in LEVELS
+            if self.limits[field] != "none"
+        ):
             self.find("L2", f"{command!r} went out past the limits in force")
 
     def _begin_ours(self, call: _Call, own: _Own) -> None:
@@ -736,6 +788,10 @@ class _Checker:
                 for name, (held, _, _) in own.items()
                 for before, was_set in [self.ours.get(name, (held, held))]
             }
+            # A shutoff that was off stands at the bench limit from then on.
+            if self.limits["amps"] != "none" and call.before.get("X84") == 0:
+                scale = own["X80"][2]
+                call.before["X80"] = self._limit("amps") * scale
 
     def _no_put_back(self, header: str, value: Decimal, own: _Own) -> str | None:
         """L1: why this isn't the putting back of what the last turn-on changed."""
@@ -851,6 +907,11 @@ class LoadLog:
     def own(self) -> dict[str, Decimal]:
         """The load's own limits now, by the command that sets each."""
         return {name: held for name, (held, _, _) in _own(self.state()).items()}
+
+    def own_by_quantity(self) -> dict[str, float]:
+        """The lowest of them that holds each quantity."""
+        own = [(q, held / scale) for held, q, scale in _own(self.state()).values()]
+        return {field: float(min(v for q, v in own if q == field)) for field in LEVELS}
 
     def note(self, kind: str, **detail: Any) -> None:
         sim = self.sim

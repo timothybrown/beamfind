@@ -7,7 +7,7 @@ These tools drive the four constant modes of an OWON OEL15, OEL30 or OEL60. [INS
 **A BK Precision 8500 or an ITECH IT8500+ has [a page of its own](bk-8500.md). Read it before you plug in a cable:** an ordinary RS-232 cable can damage one. They have the same tools, but another way to stop them at the panel, and at some of their limits they hold and go on drawing. Where this page tells how a load behaves, it's the OWON.
 
 - The **setting** (`setpoint`) is what the load aims for. A weak source may not reach it.
-- A **shutoff setting** (`max_volts`, `max_amps` and a power limit) is what makes the load turn itself off.
+- A **shutoff setting** (`max_volts`, `max_amps` or `max_watts`) is what makes the load turn itself off.
 - The **bench limit** is the most Beamfind lets you approve.
 
 | Tool | Effect | What it does |
@@ -39,38 +39,32 @@ A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-
 ## Turn the load on
 
 1. With the source off, wire the load to it and check the polarity. Take off any other load. Set a current limit on the source.
-2. Switch the load on and call `load_status`. Check that `input`, `short` and `remote_sense` read off and `test_program` reads `normal`. Find out why if one reads unknown or a shutoff setting reads 0. A new load usually warns that its shutoff settings are above your bench limits. That's expected: the next `load_input_on` sets them.
-3. Turn the source on. The preview reads its voltage to propose shutoff settings.
+2. Switch the load on and call `load_status`. Check that `input`, `short` and `remote_sense` read off and `test_program` reads `normal`. Find out why if one reads unknown or a shutoff setting reads 0. If your bench file has a number as a limit, a new load usually warns that its own shutoff is above it. That's expected: the next `load_input_on` sets it.
+3. Turn the source on. The preview reads its voltage, to see whether the load's own shutoffs would be in the way.
 4. Ask for a preview. This one is for 0.1 A from a 5 V supply.
 
    ```text
-   load_preview_input_on(mode="cc", setpoint=0.1, timer_s=600)
+   load_preview_input_on(mode="cc", setpoint=0.1)
    ```
 
    `setpoint` is in amps for constant current (`cc`), volts for constant voltage (`cv`), ohms for constant resistance (`cr`) and watts for constant power (`cp`). If `arguments` is null, follow `blocked` and preview again.
-5. Have Claude pass the returned `arguments` unchanged to `load_input_on`. With the example bench's limits, the prompt shows this:
+5. Have Claude pass the returned `arguments` unchanged to `load_input_on`. The prompt shows this for an OEL1520 with its own shutoffs, and `"none"` for every limit in the bench file:
 
    ```json
    {
      "mode": "cc",
      "setpoint": 0.1,
-     "max_volts": 5.5,
-     "max_amps": 0.11,
-     "timer_s": 600.0,
+     "timer_s": "none",
      "notes": [
        "Turn on the load with a 0.1 A target.",
-       "With the input on, this session may set up to 0.109 A without asking.",
-       "The load itself should shut off at 0.11 A or 5.5 V, or above 0.605 W.",
-       "Shutoff can take about half a second.",
-       "Current can go higher before then, so limit it at the source.",
-       "The load's own shutoffs go back to 30 V, 2 A and 30 W once the input reads off.",
-       "Beamfind tries to turn the input off after 600 s, including setup.",
-       "The input can stay on if Beamfind fails, the computer sleeps or USB disconnects."
+       "With the input on, this session may set 0.1 A or less without asking.",
+       "Beamfind sets no shutoff. The load's own stay at 155 V, 22 A and 320 W.",
+       "No timer. The input can stay on indefinitely."
      ]
    }
    ```
 
-   Check that `max_volts` and `max_amps` are safe for the source and the wiring, and read every note.
+   Read every note, and check that the source and the wiring can take this.
 6. About a second later, call `load_status`. The load can shut off just after `load_input_on` returns.
 7. When you've finished, call `load_input_off` and check that it reads off. Then turn the source off and release the load.
 
@@ -78,26 +72,29 @@ A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-
 
 **Turning the source off doesn't turn the load off.** The input stays on, and draws again as soon as the source comes back.
 
-**Preview with the source on.** Below 0.5 V, a `max_volts` you leave out becomes the highest allowed. So does `max_amps` in `cv`, `cr` and `cp` above 0 W. A grant can lower either. The preview's own notes say so. The prompt doesn't. If you give `max_volts` yourself, make it at least 1 mV above what the source reads.
+**Beamfind sets only what you ask for.** "100 ohms, 1 A max" is `mode="cr", setpoint=100, max_amps=1`. Then the prompt says that the load should shut off at 1 A, and that its own shutoff goes back to 22 A afterwards. `max_volts` and `max_watts` do the same for volts and watts, and `timer_s` sets a timer. There are two more reasons for which a turn-on sets a shutoff, and the prompt names each:
 
-**If you give `max_amps` yourself, leave at least 10% above the current you expect.** The preview warns you when it's closer, or when a bench limit or a grant holds it closer, since the load may shut itself off while its current rises. The OEL1520 we tested did that at 0.101 A for a 0.1 A target, and ran at 0.11 A.
+- **Your bench file has a number.** That limit is the load's shutoff too, and it stays in the load.
+- **The load's own is too low for what you asked for.** Then it's raised to your bench limit or the model's rating for this run, and goes back.
+
+**In `cc` a load can shut off right at its amps.** So "1 A, 1 A max" is refused, and Claude asks you what you want: a little less, a higher shutoff or none. Leave at least 10% above the current you expect: the current can pass a level that close while it rises, and the preview warns you. The OEL1520 we tested shut off at 0.101 A for a 0.1 A target, and ran at 0.11 A.
 
 Beamfind won't turn the input on after [the load has shut itself off](#if-the-load-shuts-itself-off), until you switch it off and on. It won't either while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change those at the panel, after the session that holds the load, if any, releases it with `bench_release`. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then. <!-- untested: owon-short-live -->
 
 ## What a load's approval allows
 
-You approve a mode, a setting, the shutoff settings and a timer. The power limit is `max_volts` × `max_amps`, or the bench file's `watts` if that's lower.
+You approve a mode, a setting, and what you asked for beside that. Later the session may change the setting without asking, but only so that the load draws less. **For more, ask for a range:** with `change_to=2` a sweep in `cc` can go up to 2 A.
 
-| Mode | What the load does | What the session may change without asking |
+| Mode | What the load does | What the session may set without asking |
 |---|---|---|
-| `cc` | Draws the set current | The current, up to 1 mA under `max_amps` |
-| `cv` | Pulls a higher source voltage down toward the setting, and draws whatever current that takes | The voltage, from 0 to `max_volts` |
-| `cr` | Acts as a resistor, so a lower resistance draws more | The resistance, anywhere from 0.05 to 7,500 Ω |
-| `cp` | Draws the set power, so its current rises as the voltage falls | The power, up to the power limit |
+| `cc` | Draws the set current | That current or less |
+| `cv` | Pulls a higher source voltage down toward the setting, and draws whatever current that takes | That voltage or more |
+| `cr` | Acts as a resistor, so a lower resistance draws more | That resistance or more |
+| `cp` | Draws the set power, so its current rises as the voltage falls | That power or less |
 
-**In `cv` and `cr` the setting doesn't limit the current.** For `cv` the preview always proposes the highest allowed `max_amps`, so give a lower one yourself.
+**In `cv` and `cr` the setting doesn't limit the current.** Without `max_amps` only the source does.
 
-For example, `load_configure(setpoint=0.05)` halves the target above. The result says whether the input read on just after the change, and names a shutoff that had happened by then. If the change made the load shut itself off, the approval ends. The load can take about half a second to do that, so call `load_status` about a second later to check that the input is still on and what it draws. A change doesn't extend the timer. To change the mode or a shutoff setting, turn the input off and approve a new turn-on.
+For example, `load_configure(setpoint=0.05)` halves the target above, which draws less. The result says whether the input read on just after the change, and names a shutoff that had happened by then. If the change made the load shut itself off, the approval ends. The load can take about half a second to do that, so call `load_status` about a second later to check that the input is still on and what it draws. A change doesn't extend the timer. To draw more than you approved, or to change the mode or a shutoff, turn the input off and approve a new turn-on.
 
 `load_status` shows the approval as `cover`. It ends when:
 - the input reads off or unknown, or a read of it fails;
@@ -113,7 +110,7 @@ A request past the approved range is refused, and the approval stays. **The inpu
 
 1. Preview with the grant you want, such as `load_preview_input_on(grant={"INPUT": {"volts": 6, "amps": 0.2}})`.
 2. Have Claude call `bench_arm` with those bounds under `load` in `envelope`, a `label`, `minutes` (`"until the session ends"`, or 1 to 60), and the returned `grant_notes` copied into `notes`. Check them in the prompt.
-3. Preview each turn-on again under the grant. The preview lowers the shutoff settings to fit it, and the timer too if the grant has a time limit. With under 40 seconds left on that, request a new grant.
+3. Preview each turn-on again under the grant. Each call under a grant sets its shutoffs and a timer. The preview fills in the grant's volts and amps and a timer that fits, unless you ask for less. With under 40 seconds left on that, request a new grant.
 4. Pass the returned `arguments` to `bench_armed_call` with `load_input_on`.
 
 **Turning the load off [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** When you've finished, and before you touch the wiring, turn the load off and call `bench_release(instruments=["load"], end_approval=true)`, which ends this session's grant. If another session may have a grant too, or you aren't sure, run `bench_safe`: it ends every grant and stops everybody's outputs.
@@ -144,7 +141,9 @@ Beamfind doesn't watch the load between calls. Call `load_status` and check `tri
 
 ## The load's timer
 
-**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. The preview suggests the bench file's `timer_default_s`, or 600 if it gives none. It starts before Beamfind sets the load up, which takes a second or two, sometimes longer. Time asleep counts toward it. Only a direct prompt can approve `"none"`, which leaves you to turn the input off.
+**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. **Without one the load has no timer,** unless the bench file has a `timer_default_s`. The prompt then says where the time comes from. It starts before Beamfind sets the load up, which takes a second or two, sometimes longer. Time asleep counts toward it. Under a grant each call needs a timer.
+
+**Without a timer, turning the input off is up to you.** With a battery on the load, ask for one: a session that ends or crashes leaves the load on, and it discharges the battery flat. When the Beamfind service is stopped or restarted in the ordinary way, it turns off a load that a Beamfind turn-on left on, with a timer or without. One that you turned on at the panel stays on, and so does one that was on before the service started.
 
 **The load can draw past its deadline.** Beamfind can't turn it off after a crash, while the lab machine sleeps or while the USB link is down. It tries again every 10 seconds, when the load reconnects and after a restart. If the timer itself stops, or can't be restored after a restart, a notice says so, as for [the generator's](generator.md#the-generator-timer). Turn the input off yourself then.
 

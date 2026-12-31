@@ -17,6 +17,8 @@ TRIPS = ("ovp", "ocp", "opp")
 LimitTables = dict[str, dict[str, StrictInt | StrictFloat | Literal["none"]]]
 Setpoint = StrictFloat | StrictInt | str
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+# The prompt shows it only if it was asked for.
+Asked = Annotated[Number | None, Field(exclude_if=lambda number: number is None)]
 # The shortest timer leaves room for the paced writes between the commit, where it
 # starts, and the turn-on. "none" is for prompted calls only: a grant refuses it.
 MIN_TIMER_S = 10.0
@@ -64,7 +66,7 @@ class LoadStatus(ToolResult):
     cover: dict | None = Field(
         None,
         description="This session's approval to change the setting without asking:"
-        " its mode and the shutoff settings it was approved with",
+        " its mode, how far, and the load's own limits as they were then",
     )
 
 
@@ -93,8 +95,13 @@ class ConfigureResult(ToolResult):
 
 # The same help for the preview's arguments and the call's: it may be all that shows
 # beside a number.
-MAX_VOLTS = "Voltage limit set in the load, in volts"
-MAX_AMPS = "Current limit set in the load, in amps"
+MAX_VOLTS = "Only if the user asks for one: the load shuts off at this voltage"
+MAX_AMPS = "Only if the user asks for one: the load shuts off at this current, in amps"
+MAX_WATTS = "Only if the user asks for one: the load shuts off above this power"
+CHANGE_TO = (
+    "Only if the user asks for a range: how far this session may change the setting without"
+    " asking again. In cc and cp that's higher than setpoint, in cv and cr lower"
+)
 TIMER = (
     'Seconds before Beamfind tries to stop the load, from 10, or "none" for no timer'
 )
@@ -109,8 +116,10 @@ class InputOnArgs(ToolInput):
     setpoint: Number = Field(
         description="The setting in amps (cc), volts (cv), ohms (cr) or watts (cp)"
     )
-    max_volts: Number = Field(description=MAX_VOLTS)
-    max_amps: Number = Field(description=MAX_AMPS)
+    change_to: Asked = Field(None, description=CHANGE_TO)
+    max_volts: Asked = Field(None, description=MAX_VOLTS)
+    max_amps: Asked = Field(None, description=MAX_AMPS)
+    max_watts: Asked = Field(None, description=MAX_WATTS)
     timer_s: TimerSeconds = Field(description=TIMER)
     notes: list[str] = Field(description="Copy exactly from the preview")
 
@@ -129,15 +138,20 @@ GrantLimit = Annotated[
 
 
 class PreviewInputOnArgs(ToolInput):
-    """Anything left out is proposed."""
+    """Nothing that was left out is set, but for the bench file's own limits and timer."""
 
     mode: Mode | None = Field(None, description="Leave out for the active mode")
     setpoint: Setpoint | None = Field(
         None, description="Leave out for the mode's stored setting"
     )
+    change_to: Number | None = Field(None, description=CHANGE_TO)
     max_volts: Number | None = Field(None, description=MAX_VOLTS)
     max_amps: Number | None = Field(None, description=MAX_AMPS)
-    timer_s: TimerSeconds | None = Field(None, description=TIMER)
+    max_watts: Number | None = Field(None, description=MAX_WATTS)
+    timer_s: TimerSeconds | None = Field(
+        None,
+        description=TIMER + ". Leave out for the bench file's timer_default_s, or none",
+    )
     grant: dict[str, GrantLimit] | None = Field(
         None, description="A proposed grant's volts and amps for INPUT, for its notes"
     )
@@ -159,8 +173,8 @@ class InputOnResult(ToolResult):
     outputs: dict[str, OutputState]
     mode: Mode
     setpoint: float
-    levels: dict[str, float] = Field(
-        description="The load's shutoff settings, read back"
+    levels: dict[str, float | None] = Field(
+        description="The load's own shutoff settings during this run"
     )
     readings: dict[str, float | None] = dict.fromkeys(QUANTITIES)
     timer_s: float | Literal["none"]

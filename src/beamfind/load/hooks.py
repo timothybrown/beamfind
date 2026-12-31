@@ -2,15 +2,13 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import asdict
 from types import MappingProxyType
 from typing import ClassVar, Literal
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
 from beamfind.limits import ChannelPolicy
-from beamfind.load.approval import Levels
-from beamfind.load.limits import INPUT, limit_warnings
+from beamfind.load.limits import _KINDS, INPUT, limit_warnings, with_symbol
 from beamfind.load.types import MODES, QUANTITIES, Measurements, Mode
 from beamfind.transports.base import Transport
 from beamfind.workers import SequenceContext
@@ -112,13 +110,18 @@ class LoadHooks(ABC):
         """Send one trip level in volts, amps or watts. The caller reads it back."""
 
     def read_changed(self, ctx: SequenceContext) -> dict[str, float | None]:
-        """Every setting that ``set_level`` and ``set_shutoff`` change: the three trip levels
-        by quantity, and any more by names of the family's own. None is unread."""
+        """Every setting that a turn-on may change, in the order that they go out in: the
+        three trip levels by quantity, and any more by names of the family's own. None is
+        unread."""
         return self.read_levels(ctx)
 
-    def changed_to(self, levels: Levels) -> dict[str, float]:
-        """What a turn-on with these levels sets each of them to."""
-        return asdict(levels)
+    # What goes with a new level for the shutoff in amps, such as its switch.
+    with_amps: ClassVar[Mapping[str, float]] = MappingProxyType({})
+
+    def said(self, name: str, value: float | None) -> tuple[str, str]:
+        """This setting and its value as people read them."""
+        shown = "unknown" if value is None else with_symbol(name, value)
+        return f"The {_KINDS[name]} shutoff setting", shown
 
     def limited_by(self, name: str) -> str | None:
         """The bench limit that holds this setting, "volts", "amps" or "watts", if any."""
@@ -138,17 +141,8 @@ class LoadHooks(ABC):
         return name
 
     def put_setting(self, ctx: SequenceContext, name: str, value: float) -> None:
-        """Send one of them, as it was before a turn-on."""
+        """Send one of them. The caller reads it back."""
         self.set_level(ctx, name, value)
-
-    def set_shutoff(self, ctx: SequenceContext, levels: Levels) -> None:
-        """Send what the load needs besides its trip levels to shut off or hold at them."""
-        return
-
-    def shutoff_problem(self, levels: Levels) -> str | None:
-        """What of that isn't as a turn-on sets it, as last read with the trip levels
-        (``read_levels``), or None. No I/O."""
-        return None
 
     def own_limit(
         self, quantity: str, levels: Mapping[str, float | None]

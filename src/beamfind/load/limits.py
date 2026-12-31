@@ -268,6 +268,8 @@ def level_problems(
     for field, symbol in _FIELDS:
         level = levels.get(field)
         ceiling = bound(policy, field, row)
+        if by_rating(policy, field, row):  # a load's own can be above that
+            continue
         if level is None or not isfinite(level):
             problems.append(f"The {_KINDS[field]} shutoff setting is unknown.")
         elif level <= 0:
@@ -301,7 +303,8 @@ def limit_warnings(
         for field, symbol in _FIELDS:
             level = levels.get(field)
             ceiling = bound(policy, field, row)
-            if level is not None and level > ceiling:
+            over = level is not None and level > ceiling
+            if over and not by_rating(policy, field, row):
                 warnings.append(
                     f"{shutoff_last_read(name, field)} {_exact(level)} {symbol}, above the"
                     f" {_exact(ceiling)} {symbol} bench limit. The next {name}_input_on"

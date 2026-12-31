@@ -645,17 +645,16 @@ _LOAD_FAMILY_COMMITTED = (
     '            raise Refused("The input is turned on only after the call\'s commit.")\n'
 )
 _LOAD_SET_LEVELS = (
-    "            for quantity in QUANTITIES:\n"
-    "                level = getattr(levels, quantity)\n"
+    "            for name, value in run.sends.items():\n"
+    "                self.put_setting(ctx, name, value)\n"
 )
 _LOAD_COMPARE_LEVELS = (
-    "        for quantity in QUANTITIES:\n"
-    "            wanted, level = getattr(approved, quantity), found[quantity]\n"
+    "        for name, wanted in run.holds.items():\n            held = found[name]\n"
 )
-_NO_AMPS = ("in QUANTITIES:", 'in ("volts", "watts"):')
+_NO_AMPS = (".items():", '.items() - {("amps", run.holds["amps"])}:')
 _LOAD_READ_OFF = (
     '        if live == "off":\n'
-    "            self._notice(ctx, self._unconfirmed(), None)\n"
+    "            self._off_in = ctx if self._left_on else self._off_in\n"
 )
 _LOAD_IDENTIFY = '        self._framing = None\n        self._record(ctx, "unknown")\n'
 _LOAD_CABLE_IDS = (
@@ -3509,7 +3508,7 @@ MUTANTS = (
             ),
             (
                 _LOAD_DRIVER,
-                "        if wrong := self._level_problem(levels, approved.levels):\n",
+                "        if wrong := self._unlike(ctx, found, approved.run):\n",
                 "        if wrong := None:\n",
             ),
         ),
@@ -3653,7 +3652,15 @@ MUTANTS = (
                 "        approved = self._require_cover(ctx, arming)\n",
                 (
                     "        approved = Approved(\n"
-                    "            self.read_mode(ctx), Levels(**self.read_levels(ctx))\n"
+                    "            self.read_mode(ctx),\n"
+                    "            args.setpoint,\n"
+                    "            Run(\n"
+                    "                holds=self.read_changed(ctx),\n"
+                    "                sends={},\n"
+                    "                changes={},\n"
+                    "                levels=self.read_levels(ctx),\n"
+                    "                lines=[],\n"
+                    "            ),\n"
                     "        )\n"
                 ),
             ),

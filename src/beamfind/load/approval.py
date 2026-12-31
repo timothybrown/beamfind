@@ -1,11 +1,10 @@
 """What a person approves when a load's input turns on: the trip levels that hold it,
 the setpoints they allow, a preview's proposal, and the text the server writes.
 
-**The envelope** is the most volts the source may show and the most amps the load may
-draw. The load's own trip levels hold it whatever Beamfind does, so each one is
-rounded down to the load's step before it is compared, shown or written: what is
-approved is what the load can hold. The power level isn't asked for. It is the bench
-file's watts or the volts times the amps, whichever is lower.
+**The load's own limits** hold whatever Beamfind does. A turn-on sets one only if it was
+asked for, if the bench file has a number for it, or if what's there is in the way of the
+setting (``needed``). Each is rounded down to the load's step before it is compared, shown
+or written: what is approved is what the load can hold.
 
 **The notes** are the server's own lines, compared word for word with the call's.
 
@@ -34,6 +33,7 @@ from beamfind.load.limits import (
     with_symbol,
 )
 from beamfind.load.types import MODES, TRIPS, Mode
+from beamfind.output.put_back import Change
 from beamfind.words import listed
 
 # The timer a preview proposes when none is asked for.
@@ -46,7 +46,11 @@ SOURCE_V: Final = Decimal("0.5")
 NO_VOLTAGE: Final = "The source's voltage couldn't be read."
 # The preview's margins: a tenth, and at least this much.
 _MARGIN: Final = Decimal("0.1")
-_MIN_MARGIN: Final = {"volts": Decimal("0.5"), "amps": Decimal("0.01")}
+_MIN_MARGIN: Final = {
+    "volts": Decimal("0.5"),
+    "amps": Decimal("0.01"),
+    "watts": Decimal("0.01"),
+}
 
 # Why a session can't change the setpoint while the input is on.
 COVER_REASONS: Final = CoverReasons(
@@ -87,20 +91,25 @@ def round_down(value: float | Decimal, step: float) -> float:
 
 
 @dataclass(frozen=True)
-class Levels:
-    """The load's three trip levels, each at its step."""
+class Run:
+    """What a turn-on does to the load's own limits, by the family's names for them."""
 
-    volts: float
-    amps: float
-    watts: float
+    holds: Mapping[str, float | None]  # each of them while it runs
+    sends: Mapping[str, float]
+    changes: Mapping[str, Change]  # what goes back afterwards
+    levels: Mapping[str, float]  # what holds the volts, the amps and the watts then
+    lines: list[str]
+    own: Mapping[str, float] = MappingProxyType({})  # the three that stay as they were
 
 
 @dataclass(frozen=True)
 class Approved:
-    """What a turn-on's approval lets its session change the setpoint within."""
+    """What a turn-on's approval lets its session change the setpoint within: as far as
+    ``far``, with the load's own limits as they were then."""
 
     mode: Mode
-    levels: Levels
+    far: float
+    run: Run
 
 
 def _held(row: LoadModelRow, quantity: str, value: float | Decimal) -> float:
@@ -115,52 +124,46 @@ def _held(row: LoadModelRow, quantity: str, value: float | Decimal) -> float:
     return level
 
 
-def trip_levels(
-    row: LoadModelRow,
-    policy: ChannelPolicy,
-    max_volts: float,
-    max_amps: float,
-) -> Levels:
-    """The levels that hold an envelope, once it is checked against the bench limits
-    as it was given: rounding never brings a request inside them."""
-    for quantity, value in (("volts", max_volts), ("amps", max_amps)):
-        limit = bound(policy, quantity, row)
-        if _decimal(value) > _decimal(limit):
-            symbol = dict(_FIELDS)[quantity]
-            raise ToolError(
-                f"max_{quantity} {_exact(value)} {symbol} is above the bench limit of"
-                f" {_exact(limit)} {symbol}.",
-                next_step=f"give at most {_exact(limit)} {symbol}",
-            )
-    volts, amps = _held(row, "volts", max_volts), _held(row, "amps", max_amps)
-    most = min(_decimal(bound(policy, "watts", row)), _decimal(volts) * _decimal(amps))
-    return Levels(volts, amps, _held(row, "watts", most))
+def asked_level(
+    row: LoadModelRow, policy: ChannelPolicy, quantity: str, value: float
+) -> float:
+    """A shutoff that was asked for, at the load's step, once it's checked against the bench
+    limit as it was given: rounding never brings a request inside it."""
+    limit = bound(policy, quantity, row)
+    if _decimal(value) > _decimal(limit):
+        symbol = dict(_FIELDS)[quantity]
+        raise ToolError(
+            f"max_{quantity} {_exact(value)} {symbol} is above the bench limit of"
+            f" {_exact(limit)} {symbol}.",
+            next_step=f"give at most {_exact(limit)} {symbol}",
+        )
+    return _held(row, quantity, value)
 
 
 def highest_setpoint(
-    row: LoadModelRow, levels: Levels, mode: Mode, cc_margin_steps: int
+    row: LoadModelRow, levels: Mapping[str, float], mode: Mode, cc_margin_steps: int
 ) -> float | None:
     """The highest setpoint these levels allow, or None where only the model's range
     does. A load may trip at its current level, so ``cc`` stays a margin under it."""
     if mode == "cc":
         margin = cc_margin_steps * _decimal(step_of(row, "amps"))
-        return float(_decimal(levels.amps) - margin)
-    return {"cv": levels.volts, "cp": levels.watts, "cr": None}[mode]
+        return float(_decimal(levels["amps"]) - margin)
+    return {"cv": levels["volts"], "cp": levels["watts"], "cr": None}[mode]
 
 
 def source_problem(
-    row: LoadModelRow, levels: Levels, volts: float | None
+    row: LoadModelRow, levels: Mapping[str, float], volts: float | None
 ) -> str | None:
     """Why this reading of the source's voltage doesn't allow a turn-on, or None. A
     reading at the level could trip the input at once."""
     if volts is None:
         return NO_VOLTAGE
     lowest = _decimal(volts) + _decimal(step_of(row, "volts"))
-    if lowest <= _decimal(levels.volts):
+    if lowest <= _decimal(levels["volts"]):
         return None
     return (
-        f"The source reads {_exact(volts)} V, so max_volts must be at least"
-        f" {_exact(float(lowest))} V, not {_exact(levels.volts)} V."
+        f"The source reads {_exact(volts)} V, so the load's shutoff has to be at least"
+        f" {_exact(float(lowest))} V, not {_exact(levels['volts'])} V."
     )
 
 
@@ -171,11 +174,27 @@ def _with_margin(value: Decimal, quantity: str) -> Decimal:
     return value + max(value * _MARGIN, _MIN_MARGIN[quantity])
 
 
-def proposed_volts(volts: float) -> Decimal | None:
-    """The most volts to propose for a source that reads ``volts``, or None for no
-    proposal of its own: the bench limit then."""
-    read = _decimal(volts)
-    return _with_margin(read, "volts") if read >= SOURCE_V else None
+def needed(
+    row: LoadModelRow,
+    mode: Mode,
+    far: float,
+    high: float,
+    volts: float,
+    holds: Collection[str] = (),
+) -> dict[str, Decimal]:
+    """What the load's own limits have to leave for this source and this setting, up to
+    ``high`` and ``far``, as far as anything implies it. One that's lower would shut the load
+    off, so there's a margin, or would hold it there (``holds``)."""
+    found = {"volts": _decimal(volts)}
+    if (amps := _implied_amps(mode, far, volts)) is not None:
+        found |= {"amps": amps, "watts": amps * _decimal(volts)}
+    if mode in ("cv", "cp"):
+        quantity = {"cv": "volts", "cp": "watts"}[mode]
+        found[quantity] = max(found.get(quantity, Decimal(0)), _decimal(high))
+    return {
+        q: value + _decimal(step_of(row, q)) if q in holds else _with_margin(value, q)
+        for q, value in found.items()
+    }
 
 
 def _implied_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
@@ -194,18 +213,6 @@ def _to_step(row: LoadModelRow, amps: Decimal, rounding: str) -> float:
     return float((amps / tick).to_integral_value(rounding) * tick)
 
 
-def proposed_amps(
-    row: LoadModelRow, mode: Mode, setpoint: float, volts: float
-) -> float | None:
-    """The most amps to propose, from the current the mode implies at this voltage. It
-    is rounded up to the load's step, which keeps the whole margin. None where nothing
-    implies one: the bench limit then."""
-    implied = _implied_amps(mode, setpoint, volts)
-    if implied is None:
-        return None
-    return _to_step(row, _with_margin(implied, "amps"), ROUND_CEILING)
-
-
 def tight_amps_note(
     row: LoadModelRow, mode: Mode, setpoint: float, volts: float, max_amps: float
 ) -> str | None:
@@ -221,16 +228,10 @@ def tight_amps_note(
     shown = with_symbol("amps", _to_step(row, implied, ROUND_HALF_EVEN))
     room = with_symbol("amps", _to_step(row, least, ROUND_CEILING))
     return (
-        "The load may shut itself off as it turns on: max_amps is"
+        "The load may shut itself off as it turns on: its shutoff is at"
         f" {with_symbol('amps', max_amps)}, less than {_MARGIN:.0%} above the {shown}"
         f" that this setting implies. At least {room} leaves more room."
     )
-
-
-def clipped(row: LoadModelRow, quantity: str, *bounds: float | Decimal | None) -> float:
-    """The lowest of these, rounded down to the load's step. None is no bound."""
-    lowest = min(Decimal(str(b)) for b in bounds if b is not None)
-    return round_down(lowest, step_of(row, quantity))
 
 
 # The text people approve
@@ -261,7 +262,7 @@ def shutoff_problem(flags: Mapping[str, bool | None]) -> str | None:
 
 
 def _shuts_off(
-    levels: Levels,
+    levels: Mapping[str, float],
     at_level: Collection[str],
     holds: Collection[str],
     amps_hold: bool,
@@ -271,9 +272,11 @@ def _shuts_off(
     this mode."""
     reached, passed, held = [], [], []
     # untested: bk-amps-in-cv
-    unsaid = "amps" in holds and not amps_hold
+    unsaid = "amps" in holds and "amps" in levels and not amps_hold
     for quantity in ("amps", "volts", "watts"):
-        shown = with_symbol(quantity, getattr(levels, quantity))
+        if quantity not in levels:
+            continue
+        shown = with_symbol(quantity, levels[quantity])
         if quantity in holds:
             if not (unsaid and quantity == "amps"):
                 held.append(shown)
@@ -282,22 +285,22 @@ def _shuts_off(
     parts = [f"at {listed(reached, 'or')}"] if reached else []
     if passed:
         parts.append(f"above {listed(passed, 'or')}")
-    says = f"The load itself should shut off {', or '.join(parts)}."
+    says = f"The load itself should shut off {', or '.join(parts)}." if parts else ""
     if held:
         says += (
-            f" At {listed(held, 'or')} it doesn't shut off: it holds there, and goes on"
-            " drawing."
+            f" At {listed(held, 'or')} {'it' if parts else 'the load'} doesn't shut off: it"
+            " holds there, and goes on drawing."
         )
     if unsaid:
         says += (
-            f" Its manual doesn't say that it holds at {with_symbol('amps', levels.amps)}"
+            f" Its manual doesn't say that it holds at {with_symbol('amps', levels['amps'])}"
             " in this mode, so more can flow."
         )
-    return says
+    return says.strip()
 
 
 def _ratings_that_apply(
-    row: LoadModelRow, policy: ChannelPolicy, levels: Levels
+    row: LoadModelRow, policy: ChannelPolicy, levels: Mapping[str, float]
 ) -> list[str]:
     """The model's ratings that set these levels, with no lower bench limit to do it."""
     return [
@@ -305,7 +308,7 @@ def _ratings_that_apply(
         f" {symbol} rating."
         for quantity, symbol in _FIELDS
         if by_rating(policy, quantity, row)
-        and getattr(levels, quantity)
+        and levels[quantity]
         == round_down(getattr(row, quantity), step_of(row, quantity))
     ]
 
@@ -338,26 +341,28 @@ def _turns_on(mode: Mode, setpoint: float) -> str:
     }[mode]
 
 
-def _may_set(mode: Mode, allowed: tuple[float, float]) -> list[str]:
-    """What the session may change while the input is on. In cv and cr the setting
-    doesn't bound the current, so a second note says what can."""
-    low, most = _exact(allowed[0]), with_symbol(mode, allowed[1])
-    span = f"{low} to {most}" if mode in ("cv", "cr") else f"up to {most}"
-    notes = [f"With the input on, this session may set {span} without asking."]
-    if mode == "cv":
-        notes.append("The load can draw high current trying to lower the voltage.")
-    if mode == "cr":
-        notes.append("Lower resistance can draw more current.")
-    return notes
+def _may_set(mode: Mode, setpoint: float, far: float) -> str:
+    """What the session may change while the input is on. In cv and cr the setting doesn't
+    bound the current, so that's said too."""
+    shown = with_symbol(mode, far)
+    span = f"{shown} or {'more' if mode in ('cv', 'cr') else 'less'}"
+    if far != setpoint:
+        span = f"{'down' if mode in ('cv', 'cr') else 'up'} to {shown}"
+    more = {
+        "cv": " The load can draw high current trying to lower the voltage.",
+        "cr": " Lower resistance can draw more current.",
+    }.get(mode, "")
+    return f"With the input on, this session may set {span} without asking.{more}"
 
 
-def _timer_notes(timer_s: float | str) -> list[str]:
+def _timer_notes(timer_s: float | str, from_file: bool) -> list[str]:
     if timer_s == "none":
         return ["No timer. The input can stay on indefinitely."]
+    source = " That's timer_default_s in the bench file." if from_file else ""
     return [
         (
             f"Beamfind tries to turn the input off after {_exact(timer_s)} s, including"
-            " setup."
+            f" setup.{source}"
         ),
         (
             "The input can stay on if Beamfind fails, the computer sleeps or USB"
@@ -367,40 +372,55 @@ def _timer_notes(timer_s: float | str) -> list[str]:
 
 
 def input_on_notes(
-    row: LoadModelRow,
-    policy: ChannelPolicy,
     mode: Mode,
     setpoint: float,
-    levels: Levels,
+    far: float,
+    asked: Mapping[str, float],
+    lines: list[str],
     timer_s: float | str,
     *,
-    allowed: tuple[float, float],
+    from_file: bool,
+    own: Mapping[str, float | None],
+    own_levels: Mapping[str, float | None],
     trip_time: str,
     at_level: Collection[str],
     holds: Collection[str] = (),
     amps_hold_in: Collection[Mode] = MODES,
+    limited: Mapping[str, float] = MappingProxyType({}),
     amps_doubt: str = "",
-    own_levels: Mapping[str, float | None] = MappingProxyType({}),
 ) -> list[str]:
     """The lines a turn-on is approved with, in the prompt's order: the most important
-    first. ``allowed`` is what a live change is checked against."""
-    return [
-        _turns_on(mode, setpoint),
-        *_may_set(mode, allowed),
-        _shuts_off(levels, at_level, holds, mode in amps_hold_in),
-        f"Shutoff can take {trip_time}.",
-        "Current can go higher before then, so limit it at the source."
-        + (amps_doubt and f" {amps_doubt}"),
-        *(
-            [
-                f"The load's own shutoffs {goes_back_to(own_levels)} once the input reads off."
-            ]
-            if own_levels
-            else []
-        ),
-        *_timer_notes(timer_s),
-        *_ratings_that_apply(row, policy, levels),
-    ]
+    first. ``asked`` has the shutoffs that were asked for, ``lines`` say what else changes,
+    ``own`` has the load's others, which stay, and ``own_levels`` what goes back afterwards.
+    ``limited`` has those that are at a bench limit with a number."""
+    notes = [_turns_on(mode, setpoint), _may_set(mode, setpoint, far)]
+    if asked:
+        notes += [
+            _shuts_off(asked, at_level, holds, mode in amps_hold_in),
+            f"Shutoff can take {trip_time}.",
+            "Current can go higher before then, so limit it at the source."
+            + (f" {amps_doubt}" if amps_doubt and "amps" in asked else ""),
+        ]
+    notes += lines
+    stay = listed(with_symbol(q, level) for q, level in own.items() if level)
+    if asked or lines:
+        notes += [f"The load's other shutoffs stay at {stay}."] if stay else []
+    else:
+        source = ""
+        if mode in ("cv", "cr") and "amps" not in limited:
+            source = ", so only the source limits the current"
+        notes.append(
+            f"Beamfind sets no shutoff{source}. The load's own stay at {stay}."
+        )
+    if held := {q: level for q, level in limited.items() if q in holds}:
+        notes.append(_shuts_off(held, at_level, holds, mode in amps_hold_in))
+    if amps_doubt and "amps" in limited:
+        notes.append(amps_doubt)
+    if own_levels:
+        notes.append(
+            f"The load's own shutoffs {goes_back_to(own_levels)} once the input reads off."
+        )
+    return [*notes, *_timer_notes(timer_s, from_file)]
 
 
 def grant_notes(
@@ -418,7 +438,8 @@ def grant_notes(
     volts, amps = _held(row, "volts", grant.volts), _held(row, "amps", grant.amps)
     most = _decimal(volts) * _decimal(amps)
     ceiling = _decimal(bound(policy, "watts", row))
-    levels = Levels(volts, amps, _held(row, "watts", min(most, ceiling)))
+    levels = {"volts": volts, "amps": amps}
+    levels["watts"] = _held(row, "watts", min(most, ceiling))
     lower = not by_rating(policy, "watts", row) and ceiling < most
     limits = [
         (

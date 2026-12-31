@@ -1281,11 +1281,13 @@ class TimerHooks:
     ``clean_stop`` is for a driver whose outputs mustn't outlast the service: as
     the service stops, it runs on the worker, turns off every channel with a
     timer pending, its deadline still ahead or not, and returns whether it had
-    any to turn off. Without it, the outputs stay as they are."""
+    any to turn off. Without it, the outputs stay as they are. It can turn off one without
+    a timer too. ``left_on`` then says whether that hasn't read off."""
 
     new_book: NewBook
     turn_off: ChannelTurnOff
     clean_stop: Callable[[SequenceContext], bool] | None = None
+    left_on: Callable[[], bool] = lambda: False
 
 
 def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:

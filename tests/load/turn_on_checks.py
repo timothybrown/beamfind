@@ -16,11 +16,11 @@ from unittest.mock import patch
 
 import pytest
 
-from beamfind.load.approval import Levels
+from beamfind.load.approval import Run
 from beamfind.workers import Health, Refused, SequenceContext
 from tests.test_server import text
 
-SET_BEFORE = Levels(5.5, 0.11, 0.605)
+SET_BEFORE = Run({}, {"volts": 5.5, "amps": 0.11, "watts": 0.605}, {}, {}, [])
 
 
 def cases(**inputs):
@@ -147,96 +147,184 @@ GRANT = {"INPUT": {"volts": 6.0, "amps": 0.2}}
 
 
 @cases(
-    cc={"asked": {"mode": "cc", "setpoint": 0.1}, "max_amps": 0.11},
-    least_margin={"asked": {"mode": "cc", "setpoint": 0.005}, "max_amps": 0.015},
-    cv={"asked": {"mode": "cv", "setpoint": 4}, "max_amps": 2},
-    cc_off_a_step={"asked": {"mode": "cc", "setpoint": 0.105}, "max_amps": 0.116},
-    cr={"asked": {"mode": "cr", "setpoint": 47}, "max_amps": 0.118},
-    cp={"asked": {"mode": "cp", "setpoint": 0.5}, "max_amps": 0.11},
-    cp_of_nothing={"asked": {"mode": "cp", "setpoint": 0}, "max_amps": 0.01},
-    no_source={
-        "asked": {"mode": "cr", "setpoint": 50},
-        "source": 0,
-        "max_volts": 30,
-        "max_amps": 2,
-        "explains": "reads 0 V, below 0.5 V. The preview uses the highest allowed"
-        " max_volts and max_amps.",
+    nothing={"asked": {"mode": "cc", "setpoint": 0.1}, "sets": {}},
+    a_shutoff_in_amps={
+        "asked": {"mode": "cr", "setpoint": 100, "max_amps": 1},
+        "sets": {"amps": 1},
     },
-    no_source_in_cv={
-        "asked": {"mode": "cv", "setpoint": 4},
-        "source": 0,
-        "max_volts": 30,
-        "max_amps": 2,
-        "explains": "uses the highest allowed max_volts and max_amps.",
+    all_of_them={
+        "asked": {
+            "mode": "cv",
+            "setpoint": 4,
+            "max_volts": 6,
+            "max_amps": 0.2,
+            "max_watts": 1,
+        },
+        "sets": {"volts": 6, "amps": 0.2, "watts": 1},
     },
-    no_source_in_cc={
+    the_bench_limits={
         "asked": {"mode": "cc", "setpoint": 0.1},
-        "source": 0,
-        "max_volts": 30,
-        "max_amps": 0.11,
-        "explains": "uses the highest allowed max_volts.",
+        "limits": True,
+        "sets": {"volts": 30, "amps": 2},
+        "stay": True,
     },
-    no_source_with_amps_given={
-        "asked": {"mode": "cr", "setpoint": 50, "max_amps": 1},
-        "source": 0,
-        "max_volts": 30,
-        "max_amps": 1,
-        "explains": "uses the highest allowed max_volts.",
+    one_in_the_way={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "panel": ("CURR", 0.05),
+        "sets": {"amps": None},  # to its rating
     },
-    no_source_under_a_grant={
-        "asked": {"mode": "cr", "setpoint": 50, "grant": GRANT},
-        "source": 0,
-        "max_volts": 6,
-        "max_amps": 0.2,
-        "explains": "uses the highest allowed max_volts. The grant holds max_volts to"
-        " 6 V. The grant holds max_amps to 0.2 A.",
+    one_with_just_enough_room={
+        "asked": {"mode": "cc", "setpoint": 0.9},
+        "panel": ("CURR", 0.99),
+        "sets": {},
     },
-    hardly_a_source={
-        "asked": {"mode": "cr", "setpoint": 50},
-        "source": 0.4,
-        "max_volts": 30,
-        "max_amps": 2,
-        "explains": "reads 0.4 V, below 0.5 V. The preview uses the highest allowed"
-        " max_volts and max_amps.",
+    one_close_by={
+        "asked": {"mode": "cc", "setpoint": 0.9},
+        "panel": ("CURR", 0.92),
+        "sets": {"amps": None},  # but not where the load only holds there
     },
-    held_by_a_grant={
-        "asked": {"mode": "cv", "setpoint": 4, "grant": GRANT},
-        "max_amps": 0.2,
-        "explains": "The grant holds max_amps to 0.2 A",
+    a_sweep_down={
+        "asked": {"mode": "cv", "setpoint": 10, "change_to": 4},
+        "panel": ("VOLT", 7),
+        "sets": {"volts": None},
+    },
+    a_slower_shutoff_of_the_panels={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "limits": True,
+        "panel": ("CURR", 2),
+        "delay_s": 3,
+        "sets": {"volts": 30},
+        "stay": True,
+    },
+    a_shutoff_that_is_off={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "limits": True,
+        "off_at": 1,
+        "sets": {"volts": 30, "amps": 2},
+        "stay": True,
+    },
+    a_run_with_a_shutoff_that_was_off={
+        "asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 1},
+        "limits": True,
+        "off_at": 0.5,
+        "sets": {"volts": 30, "amps": 1},
+        "after": {"volts": 30, "amps": 2},
+    },
+    one_above_what_can_be_sent={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "most_sent": {"amps": 5},
+        "sets": {},
     },
 )
-async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
+async def a_turn_on_sets_only_the_limits_that_were_asked_for(
     r,
     asked,
-    max_amps,
+    sets,
     *,
-    source=5,
-    max_volts=5.5,
-    explains="",
+    limits=False,
+    panel=None,
+    delay_s=1,
+    off_at=None,
+    most_sent=None,
+    stay=False,
+    after=None,
 ):
+    """Or that the bench file has, or that the setting needs. The others stay as they are,
+    and what's for one run goes back."""
+    if panel == ("CURR", 0.92) and "amps" in r.driver.holds:
+        sets = {}
     a = r.adapter
-    a.set_source(r.sim, source, 0.2)
-    r.mark()
+    if not limits:
+        raised = await r.raise_limits(volts="none", amps="none")
+        assert not raised.is_error, text(raised)
+    if panel is not None:
+        r.sim.panel_set_level(*panel)
+        if panel[0] == "CURR" and hasattr(r.driver, "with_amps") and r.driver.with_amps:
+            r.sim.panel_shutoff(True, panel[1], delay_s)
+    if off_at is not None and r.driver.with_amps:
+        r.sim.panel_shutoff(False, off_at, delay_s)
+    if most_sent is not None:
+        r.driver.most_sent = {**r.driver.most_sent, **most_sent}
+    a.set_source(r.sim, 5, 0.2)
+    was = r.log.own_by_quantity()
     preview = await r.preview(**asked)
-    assert preview["blocked"] == []
-    proposed = preview["arguments"]
-    assert proposed.pop("notes")
-    assert proposed == {
-        "mode": asked["mode"],
-        "setpoint": asked["setpoint"],
-        "max_volts": max_volts,
-        "max_amps": max_amps,
-        "timer_s": 600,
-    }
-    assert explains in " ".join(preview["notes"])
-    assert changes(r) == [] and not a.is_remote(r.sim)
-    assert r.sent[-2:] == [a.input, a.local]  # its own reading of the input is last
+    call = preview["arguments"]
+    named = {name: value for name, value in call.items() if name != "notes"}
+    assert named == asked | {"timer_s": "none"} and changes(r) == []
+    result = await r.tool("load_input_on", **call)
+    assert not result.is_error, text(result)
+    now = r.log.own_by_quantity()
+    sets = {q: v or getattr(r.driver.row, q) for q, v in sets.items()}
+    assert now == was | sets
+    assert delay_s == 1 or not r.driver.with_amps or r.sim.shutoff["delay_s"] == delay_s
+    await r.tool("load_input_off")
+    assert r.log.own_by_quantity() == (now if stay else was) | (after or {})
+    if off_at is not None and r.driver.with_amps:
+        assert (r.sim.shutoff["on"], r.sim.shutoff["amps"]) == (1, 2)
+
+
+@cases(
+    cc={"asked": {"mode": "cc", "setpoint": 0.1}, "less": 0.05, "more": 0.101},
+    cp={"asked": {"mode": "cp", "setpoint": 0.3}, "less": 0.2, "more": 0.31},
+    cr={"asked": {"mode": "cr", "setpoint": 100}, "less": 200, "more": 99},
+    cv={"asked": {"mode": "cv", "setpoint": 4}, "less": 4.5, "more": 3.9},
+    cc_to={
+        "asked": {"mode": "cc", "setpoint": 0.1, "change_to": 0.15},
+        "less": 0.15,
+        "more": 0.151,
+    },
+    cr_to={
+        "asked": {"mode": "cr", "setpoint": 100, "change_to": 50},
+        "less": 50,
+        "more": 49,
+    },
+    cv_under_a_shutoff={
+        "asked": {"mode": "cv", "setpoint": 4, "max_volts": 6},
+        "less": 5,
+        "more": 12,
+        "says": "The load's own shutoffs allow up to",
+    },
+)
+async def a_live_change_draws_no_more_than_was_approved(
+    r, asked, less, more, says="The approval goes"
+):
+    preview = await r.preview(**asked)
+    assert not (await r.tool("load_input_on", **preview["arguments"])).is_error
+    changed = await r.tool("load_configure", setpoint=less)
+    assert not changed.is_error, text(changed)
+    r.mark()
+    refused = await r.tool("load_configure", setpoint=more)
+    assert refused.is_error and says in text(refused), text(refused)
+    assert changes(r) == [] and r.sim.input_on
+
+
+@cases(
+    max_volts={"without": "max_volts"},
+    max_amps={"without": "max_amps"},
+    max_watts={"without": "max_watts"},
+    timer_s={"without": "timer_s"},
+)
+async def an_armed_turn_on_needs_the_grants_bounds_and_a_timer(r, without):
+    if not r.driver.identity or r.driver.identity.unconfirmed:
+        return  # no grant covers it
+    await r.arm(6.0, 0.20005)  # more digits than any load takes
+    call = (await r.preview(mode="cc", setpoint=0.1))["arguments"]
+    assert (call["max_volts"], call["max_watts"], call["change_to"]) == (6, 1.2, 0.199)
+    less = call | {"timer_s": "none"}
+    if without != "timer_s":
+        less = {name: value for name, value in call.items() if name != without}
+    for arguments in (less, call):
+        done = await r.tool(
+            "bench_armed_call", tool="load_input_on", arguments=arguments
+        )
+        assert done.is_error is (arguments is less), text(done)
+        assert r.sim.input_on is (arguments is call)
 
 
 @cases(
     cc={
         "asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.109},
-        "says": "max_amps is 0.109 A, less than 10% above the 0.1 A that this setting"
+        "says": "its shutoff is at 0.109 A, less than 10% above the 0.1 A that this setting"
         " implies. At least 0.11 A leaves more room.",
     },
     cr={
@@ -251,7 +339,7 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     a_tenth={"asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.11}},
     cc_a_step_over={
         "asked": {"mode": "cc", "setpoint": 0.019, "max_amps": 0.02},
-        "says": "max_amps is 0.02 A, less than 10% above the 0.019 A that this setting"
+        "says": "its shutoff is at 0.02 A, less than 10% above the 0.019 A that this setting"
         " implies. At least 0.021 A",
     },
     cr_at_its_current={
@@ -272,11 +360,11 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     left_out_at_the_least_cp={"asked": {"mode": "cp", "setpoint": LEAST_WATTS}},
     held_by_a_grant={
         "asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT},
-        "says": "max_amps is 0.2 A, less than 10% above the 0.19 A",
+        "says": "its shutoff is at 0.2 A, less than 10% above the 0.19 A",
     },
     held_by_the_bench_limit={
         "asked": {"mode": "cc", "setpoint": 1.9},
-        "says": "max_amps is 2 A, less than 10% above the 1.9 A",
+        "says": "its shutoff is at 2 A, less than 10% above the 1.9 A",
     },
 )
 async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
@@ -292,19 +380,19 @@ async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
 
 @cases(
     its_envelope={
-        "asked": {"mode": "cv", "setpoint": 5.6},
-        "says": "These shutoff settings allow up to 5.5 V. Choose 5.5 V or less. For"
-        " more, give a higher max_volts.",
+        "asked": {"mode": "cv", "setpoint": 5.6, "max_volts": 5.5},
+        "says": "The load's own shutoffs allow up to 5.5 V. Ask the user what they want:"
+        " 5.5 V or less, a higher shutoff or none.",
     },
     a_grant={
         "asked": {"mode": "cv", "setpoint": 7, "grant": GRANT},
-        "says": "The grant allows up to 6 V. Choose a setting within the grant and preview"
-        " again. For more, request a new grant with bench_arm.",
+        "says": "The load's own shutoffs allow up to 6 V.",
     },
     the_bench_limits={
         "asked": {"mode": "cc", "setpoint": 2},
-        "says": "The bench limits allow up to {highest} A. At 2 A the load {does}."
-        " Choose {highest} A or less. For more, raise the bench limits",
+        "says": "The load's own shutoffs allow up to {highest} A. At 2 A the load {does}."
+        " Ask the user what they want: {highest} A or less, a higher shutoff or none. A"
+        " bench limit is a shutoff too, and load_limits_raise raises it.",
     },
     an_input_already_on={
         "asked": {"mode": "cc", "setpoint": 0.1},
@@ -412,23 +500,25 @@ async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(
     no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
-        "says": "No setting was sent. These shutoff settings allow up to {highest} A. At"
-        " 0.11 A the load {does}.\nnext step: choose {highest} A or less. For"
-        " more, give a higher max_amps",
+        "says": "No setting was sent. The load's own shutoffs allow up to {highest} A. At"
+        " 0.11 A the load {does}.\nnext step: ask the user what they want: {highest} A or"
+        " less, a higher shutoff",
     },
     cv={
         "wrong": {
             "mode": "cv",
+            "change_to": None,
             "setpoint": Its(lambda its: round(5.5 + its.volts_step, 3)),
         },
-        "says": "5.5 V or less. For more, give a higher max_volts",
+        "says": "5.5 V or less, a higher shutoff or none",
     },
     cp={
         "wrong": {
             "mode": "cp",
+            "change_to": None,
             "setpoint": Its(lambda its: round(WATTS.of(its) + its.watts_step, 3)),
         },
-        "says": "These shutoff settings allow up to {watts} W",
+        "says": "The load's own shutoffs allow up to {watts} W",
     },
     cr={
         "wrong": {"mode": "cr", "setpoint": Its(lambda its: its.past_ohms[0])},
@@ -472,7 +562,7 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
     },
     # On the bench the load held 0.5 W at a 0.5 W cap for 5 s.
     cp_at_its_cap={
-        "asked": {"mode": "cp", "setpoint": 0.5, "max_amps": 0.11},
+        "asked": {"mode": "cp", "setpoint": 0.5, "max_amps": 0.11, "max_watts": 0.5},
         "held": (5.5, 0.11, 0.5),
         "watts": 0.5,
     },
@@ -957,7 +1047,7 @@ async def input_on_refuses_an_input_already_on_or_unknown_naming_the_way(
 @cases(
     turn_on={"sends": lambda driver, ctx: driver._send_on(ctx)},
     familys_turn_on={"sends": lambda driver, ctx: driver.send_on(ctx)},
-    levels={"sends": lambda driver, ctx: driver._write_levels(ctx, SET_BEFORE)},
+    levels={"sends": lambda driver, ctx: driver._send_run(ctx, SET_BEFORE)},
 )
 async def nothing_energizing_goes_out_before_a_commit(r, sends):
     def sequence(ctx):
@@ -1073,7 +1163,7 @@ async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense
     another_session={"says": "belongs to another session", "other": True},
     another_mode={"says": "mode can't change", "change": {"mode": "cv"}},
     past_the_envelope={
-        "says": "The approved current setting goes up to {highest} A",
+        "says": "The approval goes up to {highest} A",
         "change": {"setpoint": 0.11},
     },
 )
@@ -1135,7 +1225,7 @@ async def _changed(r, amps, live, says):
 async def _shut_off_by_a_change(r):
     await r.tool("load_input_off")
     await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
-    await r.input_on(setpoint=0.05, max_amps=0.11)
+    await r.input_on(setpoint=0.05, max_amps=0.11, max_watts=0.3)
     what = "power"
     if holds(r, "watts"):  # so the source has to rise as the change arrives
         what, change = "voltage", r.adapter.set_number["cc"].format("0.1")
@@ -1303,7 +1393,7 @@ async def the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled(r
     await restarted(r)
     assert not (await r.tool("load_status")).is_error
     assert not any(high in n for n in r.state.notices)
-    await r.input_on()
+    await r.input_on(max_volts=9)
 
 
 @cases(
@@ -1316,6 +1406,7 @@ async def its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end(
 ):
     """And one that somebody has changed since is theirs."""
     a, theirs = r.adapter, set()
+    await r.raise_limits(amps="none")  # or an ITECH's own shutoff stays on for it
     if changed and "X84" in r.log.own():
         r.sim.shutoff["on"] = 0
     was = r.log.own()
@@ -1357,14 +1448,13 @@ async def status_shows_the_timer_and_only_the_callers_cover(r):
     assert mine["timer"]["deadline"] == result["deadline"]
     assert 30 < mine["timer"]["seconds_left"] < 40 and not mine["timer"]["overdue"]
     levels = {"volts": 5.5, "amps": 0.11, "watts": WATTS.of(r.adapter.numbers)}
-    assert mine["cover"] == {"mode": "cc", "levels": levels}
+    assert mine["cover"] == {"mode": "cc", "change_to": 0.109, "levels": levels}
     theirs = (await r.tool("load_status", r.other)).structured_content
     assert theirs["cover"] is None and theirs["timer"] is not None
 
 
 CHECKS = {}
 for _check in (
-    preview_proposes_every_argument_at_the_loads_step_and_writes_nothing,
     preview_names_what_stops_a_call_and_the_way_past_it,
     preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth,
     input_on_refuses_notes_that_differ_naming_the_right_lines,
@@ -1387,6 +1477,9 @@ for _check in (
     the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover,
     the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled,
     its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end,
+    a_turn_on_sets_only_the_limits_that_were_asked_for,
+    a_live_change_draws_no_more_than_was_approved,
+    an_armed_turn_on_needs_the_grants_bounds_and_a_timer,
     status_shows_the_timer_and_only_the_callers_cover,
 ):
     for _case, _inputs in getattr(_check, "cases", {"": {}}).items():

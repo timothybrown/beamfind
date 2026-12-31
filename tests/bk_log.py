@@ -155,7 +155,7 @@ class BKLog(LoadLog):
 class ITECHLog(BKLog):
     """The same for an ITECH, whose shutoff for amps is a second ``CURR:PROT``: setting its
     level, its delay of 1 or its "on" counts as setting that. What the load holds there is
-    the higher of both levels, or 0 unless the shutoff is on with that delay. The level is
+    the higher of both levels, or its limit on the setting alone while the shutoff is off. The level is
     the one that was sent, whatever the load takes its unit for. Any other delay, or an
     "off", has no words. Its Max-P is a second ``POW:PROT`` in the same way.
 
@@ -205,9 +205,10 @@ class ITECHLog(BKLog):
     def state(self) -> dict[str, Any]:
         held, shutoff = super().state(), self.sim.shutoff
         level = round(shutoff["amps"] * self.sim.shutoff_steps) / 10000
-        works = shutoff["on"] == 1 and shutoff["delay_s"] == 1
         settings = held["settings"]
-        settings["CURR:PROT"] = max(settings["CURR:PROT"], level) if works else 0
+        held["shuts_off"] = shutoff["on"] == 1, shutoff["delay_s"] == 1
+        if shutoff["on"] == 1:
+            settings["CURR:PROT"] = max(settings["CURR:PROT"], level)
         watts = round(shutoff["watts"] * self.sim.max_power_steps) / 1000
         settings["POW:PROT"] = max(settings["POW:PROT"], watts)
         return held

@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from functools import partial
 from hashlib import sha256
 from types import SimpleNamespace
@@ -397,8 +398,21 @@ class Rig:
         return result.structured_content
 
     async def arguments(self, **asked):
-        """A turn-on that the preview proposes: 0.1 A in cc unless asked otherwise."""
-        preview = await self.preview(**{"mode": "cc", "setpoint": 0.1} | asked)
+        """A turn-on as the preview gives it, with each limit and a timer asked for: 0.1 A in
+        cc, up to a step under its 0.11 A, unless asked otherwise."""
+        asked = {
+            "mode": "cc",
+            "setpoint": 0.1,
+            "max_volts": 5.5,
+            "timer_s": 600,
+        } | asked
+        asked = {"max_amps": 0.11} | asked
+        if asked["mode"] == "cc" and "change_to" not in asked:
+            asked["change_to"] = round(asked["max_amps"] - 0.001, 3)
+        watts = Decimal(str(asked["max_volts"])) * Decimal(str(asked["max_amps"]))
+        step = Decimal(str(self.adapter.numbers.watts_step))
+        asked = {"max_watts": float(watts // step * step)} | asked
+        preview = await self.preview(**asked)
         assert preview["blocked"] == [], preview["blocked"]
         return preview["arguments"]
 
@@ -413,9 +427,10 @@ class Rig:
         return await self.tool("command_query", instrument="load", command=command)
 
     async def raise_amps(self, amps):
-        return await self.tool(
-            "load_limits_raise", **await _raise_args(self, amps=amps)
-        )
+        return await self.raise_limits(amps=amps)
+
+    async def raise_limits(self, **limits):
+        return await self.tool("load_limits_raise", **await _raise_args(self, **limits))
 
     async def found_taken_back(self, result, takeovers):
         """What every stop that found the panel taken back must leave: the input read
@@ -1713,14 +1728,12 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
     await r.arm()
     assert r.live == "off"
     r.turn_on()
-    # All three levels matter, including the two limits the call leaves alone.
+    # Each level with a limit that has a number matters, the one that the call leaves alone
+    # too.
     safe = {query: [a.low_level] for query in a.levels.values()}
     limits = {"INPUT": {"amps": 1}}
-    for quantity, query in a.levels.items():
-        highest = getattr(
-            r.driver.resolve("INPUT", r.driver.policy("INPUT")), quantity, 0
-        )
-        highest = highest or r.driver.row.watts
+    for quantity, query in [*a.levels.items()][:2]:
+        highest = r.driver.policy("INPUT")[quantity]
         for answer, why in (
             *([(None, "above")] if a.numbers.levels[quantity] > highest else []),
             (a.refused, "unknown"),
@@ -1734,7 +1747,7 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
             assert r.sent[0:2] == [a.remote, a.input] and r.sent[-1] == a.local
             assert set(r.sent[2:-1]) == set(a.asks_levels) and r.sim.input_on
     # A family returning a non-finite reading hasn't established protection.
-    levels = {"volts": 1, "amps": 1, "watts": float("nan")}
+    levels = {"volts": 1, "amps": float("nan"), "watts": 1}
     with patch.object(r.driver, "read_levels", return_value=levels):
         unknown = await r.tool("load_limits_lower", limits=limits)
     assert (
@@ -1781,13 +1794,9 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert refused.is_error and "load_input_off" in text(refused)
     notices = (await r.status())["notices"]
     assert any("current shutoff" in n and "may be disabled" in n for n in notices)
-    # One that starts above the model's rating is told, too.
-    watts, level = a.numbers.watts, a.numbers.levels["watts"]
-    rated, set_to = f"{watts} W", f"{level:g} W"
-    assert any("power shutoff" in n and set_to in n for n in notices) is (level > watts)
-    assert not any("voltage shutoff" in n for n in notices)
-    told = (set_to, rated) if level > watts else ()
-    for part in ("1 V", "0.5 V", "0 A", "may be disabled", *told):
+    # One without a limit is the load's own, also above the model's rating.
+    assert not any("power shutoff" in n or "voltage shutoff" in n for n in notices)
+    for part in ("1 V", "0.5 V", "0 A", "may be disabled"):
         assert part in text(refused), text(refused)
 
     # Once off, the same lower changes what the last 1 V reading means.
@@ -1807,8 +1816,6 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert r.sent == [a.identify]
     assert not any("voltage shutoff" in n for n in notices)
     assert any("may be disabled" in n for n in notices)
-    above = [n for n in notices if "power shutoff" in n]
-    assert any(set_to in n and rated in n for n in above) is (level > watts)
 
     # A new connection to the same model has no readings of its own yet.
     await r.unplug()

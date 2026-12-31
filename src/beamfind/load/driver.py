@@ -6,7 +6,8 @@ import logging
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from decimal import Decimal
 from functools import partial
 from math import floor, inf, isfinite
 from pathlib import Path
@@ -50,25 +51,22 @@ from beamfind.load.approval import (
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
     NO_VOLTAGE,
-    SOURCE_V,
     WARNINGS,
     Approved,
-    Levels,
-    clipped,
+    Run,
+    asked_level,
     clock_text,
     goes_back_to,
     grant_notes,
     high,
     highest_setpoint,
     input_on_notes,
-    proposed_amps,
-    proposed_volts,
+    needed,
     round_down,
     shutoff_problem,
     source_problem,
     step_of,
     tight_amps_note,
-    trip_levels,
     trips_in,
 )
 from beamfind.load.hooks import LoadHooks
@@ -186,6 +184,18 @@ def _with_way(error: ToolError) -> str:
     return f"{error.what} {_sentence(way)}" if way else error.what
 
 
+def _exactly(value: float) -> Decimal:
+    return Decimal(str(value))
+
+
+def _bounded(asked: Mapping[str, float]) -> bool:
+    """Whether these shutoffs have each bound that a grant's notes promise."""
+    if len(asked) < len(QUANTITIES):
+        return False
+    volts, amps, watts = (_exactly(asked[quantity]) for quantity in QUANTITIES)
+    return watts <= volts * amps
+
+
 def _sentence(words: str) -> str:
     """The words as a sentence. A tool's name keeps its case."""
     first, space, rest = words.rstrip(".").partition(" ")
@@ -200,9 +210,9 @@ class TurnOn:
     mode: Mode
     setpoint: float
     step: float  # the setpoint's
-    levels: Levels
+    far: float
+    run: Run
     plan: TimerPlan
-    changes: Mapping[str, Change]  # of the load's own settings
 
 
 @equipment_class
@@ -239,6 +249,9 @@ class LoadDriver(LoadHooks, Driver):
     _older: Sequence[Mapping[str, float]] = ()
     # The connection identified last (``identify``).
     _link: Transport | None = None
+    # Whether a turn-on went out and the input hasn't read off since.
+    _left_on = False
+    _off_in: SequenceContext | None = None  # the sequence that read it off
     # Whether a connection since then, whose identity wasn't accepted, showed a restart.
     _restart_seen = False
     # Replace on each reading. bench_status can read these on another thread.
@@ -583,7 +596,11 @@ class LoadDriver(LoadHooks, Driver):
         # A new connection forgets what turned the input on. Its timer doesn't.
         ctx.unit.turned_on_by = {**timed, **ctx.unit.turned_on_by}
         if live == "off":
+            self._off_in = ctx if self._left_on else self._off_in
+            self._left_on = False
             self._notice(ctx, self._unconfirmed(), None)
+        elif not asking and self._off_in is ctx:  # that off is in doubt
+            self._left_on = True
         self._found_on_notice(ctx, live)
 
     def _found_on_notice(self, ctx: SequenceContext, live: OutputState) -> None:
@@ -999,6 +1016,7 @@ class LoadDriver(LoadHooks, Driver):
         """The input's timer. A clean stop of the service ends it early, since a load
         left on goes on drawing with nothing to turn it off."""
         return TimerHooks(
+            left_on=lambda: self._left_on,
             new_book=self._new_timer,
             turn_off=self._timer_off,
             clean_stop=self._clean_stop,
@@ -1045,9 +1063,10 @@ class LoadDriver(LoadHooks, Driver):
         return report.outputs[channel]
 
     def _clean_stop(self, ctx: SequenceContext) -> bool:
-        """Turn the input off if a timer is pending (``TimerHooks.clean_stop``). An
-        input on without one was left on by choice, or turned on at the panel."""
-        if self.timer is None or self.timer.pending_op(INPUT) is None:
+        """Turn off an input that a turn-on of ours left on, with a timer or without
+        (``TimerHooks.clean_stop``). One that was turned on at the panel stays on."""
+        timed = self.timer is not None and self.timer.pending_op(INPUT) is not None
+        if not (timed or self._left_on):
             return False
         self._turn_off(ctx, emergency=ctx.identity_delegated)
         return True
@@ -1088,13 +1107,11 @@ class LoadDriver(LoadHooks, Driver):
             policy, row = self.policy(INPUT), self._rated()
             for levels in older:
                 if all(self._same(q, levels[q], held[q]) for q in QUANTITIES):
-                    ours = self.changed_to(Levels(**levels)).items()
-                    limits = {name: self.limited_by(name) for name, _ in ours}
                     self.changed.begin(
                         {
-                            n: (bound(policy, q, row), v)
-                            for n, v in ours
-                            if (q := limits[n])
+                            n: (bound(policy, q, row), levels[q])
+                            for n in held
+                            if (q := self.limited_by(n))
                         }
                     )
         return {**held, **self._ours(held)}
@@ -1116,6 +1133,9 @@ class LoadDriver(LoadHooks, Driver):
                 step = step_of(row, quantity)
                 most = round_down(bound(policy, quantity, row), step)
             back[name] = min(value, most)
+        if not by_rating(policy, "amps", row) and self._is_off("amps", before):
+            most = round_down(bound(policy, "amps", row), step_of(row, "amps"))
+            back |= {"amps": most, **self.with_amps}  # a limit is a shutoff that's on
         return back
 
     def _own_levels(self, changes: Mapping[str, Change]) -> dict[str, float | None]:
@@ -1156,7 +1176,8 @@ class LoadDriver(LoadHooks, Driver):
         self._own_before(held)
         back = self._back(self._ours(held))
         with self._energizing(ctx, "levels", putting_back=True):
-            for name, value in back.items():
+            # A shutoff's level goes last, since it says whose its switch is (``part_of``).
+            for name, value in reversed(back.items()):
                 self.put_setting(ctx, name, value)
         self.check_set(ctx, "shutoff setting")
         now = self.read_changed(ctx) if back else held
@@ -1426,7 +1447,9 @@ class LoadDriver(LoadHooks, Driver):
             result.timer = self.timer.view(INPUT)
         cover, _ = self._usable_cover(ctx, arming)
         if cover is not None:
-            result.cover = asdict(cover.envelope)
+            to = cover.envelope
+            levels = self.shown(to.run.holds)
+            result.cover = {"mode": to.mode, "change_to": to.far, "levels": levels}
         result.notices = [*ctx.unit.notices, *self.limit_notices()]
         if ctx.frozen_notice:
             result.notices.append(ctx.frozen_notice)
@@ -1568,46 +1591,38 @@ class LoadDriver(LoadHooks, Driver):
             f" {self.unit.name}_preview_input_on. The turn-on that it proposes sets both",
         )
 
-    def _send_levels(self, ctx: SequenceContext, levels: Levels) -> None:
-        """Send the three trip levels, with the input off."""
+    def _send_run(self, ctx: SequenceContext, run: Run) -> None:
+        """Send what this turn-on changes of the load's own limits, with the input off."""
+        self.changed.begin({**self.changed.due, **run.changes})
         with self._energizing(ctx, "levels"):
-            for quantity in QUANTITIES:
-                level = getattr(levels, quantity)
-                self.set_level(ctx, quantity, level)
-                self._sent.append(f"shutoff {with_symbol(quantity, level)}")
-            self.set_shutoff(ctx, levels)
+            for name, value in run.sends.items():
+                self.put_setting(ctx, name, value)
+                if name in QUANTITIES:
+                    self._sent.append(f"shutoff {with_symbol(name, value)}")
 
-    def _write_levels(self, ctx: SequenceContext, levels: Levels) -> Levels:
-        """Send the trip levels and read them back."""
-        self._send_levels(ctx, levels)
-        return self._read_back_levels(ctx, levels)
-
-    def _read_back_levels(self, ctx: SequenceContext, levels: Levels) -> Levels:
-        """The trip levels just sent, as read back. One that reads 0 or nothing never
-        matches."""
-        found = self.read_levels(ctx)
+    def _read_back_run(self, ctx: SequenceContext, run: Run) -> None:
+        """What was just sent. A level that reads 0 or nothing never matches."""
+        if not run.sends:
+            return
+        found = self.read_changed(ctx)
         self.check_set(ctx, "shutoff setting")
-        for quantity, level in found.items():
-            self._record_level(ctx, quantity, level)
-        if wrong := self._level_problem(found, levels):
+        if wrong := self._unlike(ctx, found, run):
             raise ToolError(f"{wrong}.", next_step=self._check())
-        return Levels(**found)
 
-    def _level_problem(
-        self, found: Mapping[str, float | None], approved: Levels
+    def _unlike(
+        self, ctx: SequenceContext, found: Mapping[str, float | None], run: Run
     ) -> str | None:
-        """The first shutoff setting that doesn't read as approved, or None."""
-        if problem := self.shutoff_problem(approved):
-            return problem
-        row = self._rated()
+        """The first of the load's own limits that isn't as this run has it, or None."""
         for quantity in QUANTITIES:
-            wanted, level = getattr(approved, quantity), found[quantity]
-            if not level or not held_to(wanted, level, step_of(row, quantity)):
-                reads = "unknown" if level is None else with_symbol(quantity, level)
-                return (
-                    f"The {_KINDS[quantity]} shutoff setting reads {reads}, not the"
-                    f" approved {with_symbol(quantity, wanted)}"
+            self._record_level(ctx, quantity, found[quantity])
+        for name, wanted in run.holds.items():
+            held = found[name]
+            if held is None or wanted is None or not self._same(name, wanted, held):
+                (what, reads), (_, approved) = (
+                    self.said(name, held),
+                    self.said(name, wanted),
                 )
+                return f"{what} reads {reads}, not the approved {approved}"
         return None
 
     def _panel_problem(self, ctx: SequenceContext) -> str | None:
@@ -1639,15 +1654,11 @@ class LoadDriver(LoadHooks, Driver):
                 return f"{what} couldn't be read. {way}"
         return None
 
-    def _allowed(self, mode: Mode, levels: Levels) -> tuple[float, float]:
-        """The setpoints that these trip levels allow: what a change is checked
-        against, and what the notes show."""
+    def _highest(self, mode: Mode, levels: Mapping[str, float]) -> float:
+        """The highest setpoint that the bench limits, the model and these levels allow."""
         row = self._rated()
         highest = highest_setpoint(row, levels, mode, self.cc_margin_steps)
-        return setpoint_range(row, self.policy(INPUT), mode, highest)
-
-    def _levels(self, volts: float, amps: float) -> Levels:
-        return trip_levels(self._rated(), self.policy(INPUT), volts, amps)
+        return setpoint_range(row, self.policy(INPUT), mode, highest)[1]
 
     def _checked_setpoint(self, mode: Mode, value: Setpoint) -> tuple[float, float]:
         """A setpoint that the bench limits and the model allow, and its step."""
@@ -1656,57 +1667,56 @@ class LoadDriver(LoadHooks, Driver):
             self._rated(), self.policy(INPUT), mode, value, raise_tool=raise_tool
         )
 
-    def _approved_setpoint(
-        self,
-        mode: Mode,
-        value: Setpoint,
-        levels: Levels,
-        *,
-        grant: ChannelLimit | None = None,
-        approved: bool = False,
+    def _setpoint_for(
+        self, mode: Mode, value: Setpoint, run: Run
     ) -> tuple[float, float]:
-        """A setpoint that these trip levels allow, and its step. A refusal names only
-        what bounds it: the bench limits, the grant that clips a proposal, the
-        envelope the user approved, or the call's own. In cp the cap itself is allowed:
-        a load that trips there turns itself off, which is safe, or holds there."""
+        """A setpoint that the load's own limits allow in this run, and its step. In cp the
+        limit itself is allowed: a load that trips there turns itself off, which is safe, or
+        holds there."""
         number, step = self._checked_setpoint(mode, value)
-        if number <= self._allowed(mode, levels)[1]:
+        most = self._highest(mode, run.levels)
+        if number <= most:
             return number, step
-        unit, limits = self.unit.name, self.ceilings(INPUT)
-        bounds = [
-            (
-                self._levels(limits.volts, limits.amps),
-                "The bench limits allow",
-                f"raise the bench limits with {unit}_limits_raise",
-            )
-        ]
-        if grant is not None:
-            volts = min(limits.volts, grant.volts)
-            amps = min(limits.amps, grant.amps)
-            bounds.append((self._levels(volts, amps), "The grant allows", None))
-        if approved:
-            kind = {"cc": "current", "cv": "voltage", "cp": "power"}.get(mode)
-            who, more = f"The approved {kind} setting goes", self._way_back_on()
-        else:
-            who = "These shutoff settings allow"
-            higher = {"cc": "max_amps", "cv": "max_volts"}
-            more = f"give a higher {higher.get(mode, 'max_volts or max_amps')}"
-        bounds.append((levels, who, more))
-        for bounding, who, more in bounds:
-            most = self._allowed(mode, bounding)[1]
-            if number > most:
-                break
         shown = with_symbol(mode, most)
-        near = with_symbol("amps", bounding.amps)
         does = "only holds" if "amps" in self.holds else "may shut off"
+        near = with_symbol("amps", run.levels["amps"])
         why = f" At {near} the load {does}." if mode == "cc" else ""
         raise ToolError(
-            f"No setting was sent. {who} up to {shown}.{why}",
-            next_step=f"choose {shown} or less. For more, {more}"
-            if more
-            else "choose a setting within the grant and preview again. For more, request a"
-            " new grant with bench_arm",
+            f"No setting was sent. The load's own shutoffs allow up to {shown}.{why}",
+            next_step=f"ask the user what they want: {shown} or less, a higher shutoff or"
+            f" none. A bench limit is a shutoff too, and {self.unit.name}_limits_raise"
+            " raises it",
         )
+
+    def _live_setpoint(
+        self, approved: Approved, value: Setpoint
+    ) -> tuple[float, float]:
+        """One that draws no more than the approval's far end, and that its shutoffs allow."""
+        number, _ = self._checked_setpoint(approved.mode, value)
+        far, falls = approved.far, approved.mode in ("cv", "cr")
+        if number < far if falls else number > far:
+            way = "down" if falls else "up"
+            raise ToolError(
+                f"No setting was sent. The approval goes {way} to"
+                f" {with_symbol(approved.mode, far)}.",
+                next_step=f"for more, {self._way_back_on()}. With change_to one approval"
+                " covers a range",
+            )
+        return self._setpoint_for(approved.mode, value, approved.run)
+
+    def _far(self, args: InputOnArgs, setpoint: float, run: Run) -> float:
+        """How far a live change may go: ``change_to``, or no further than the setpoint."""
+        if args.change_to is None:
+            return setpoint
+        far, _ = self._setpoint_for(args.mode, args.change_to, run)
+        falls = args.mode in ("cv", "cr")
+        if far > setpoint if falls else far < setpoint:
+            raise ToolError(
+                f"change_to is how far this session may go in the direction that can draw"
+                f" more. In {args.mode} that's {'lower' if falls else 'higher'} than the"
+                " setpoint. Less needs no approval."
+            )
+        return far
 
     def _way_back_on(self, ctx: SequenceContext | None = None) -> str:
         """The way to a new approval. With ``ctx``, and a trip on record, that takes the
@@ -1743,11 +1753,10 @@ class LoadDriver(LoadHooks, Driver):
             )
         if problem := self._panel_problem(ctx):
             return problem
-        levels = self.read_levels(ctx)
-        for quantity, level in levels.items():
-            self._record_level(ctx, quantity, level)
-        if wrong := self._level_problem(levels, approved.levels):
+        found = self.read_changed(ctx)
+        if wrong := self._unlike(ctx, found, approved.run):
             return f"{wrong}."
+        levels = {quantity: found[quantity] for quantity in QUANTITIES}
         # The bench limits can have been lowered since the approval.
         if problems := level_problems(levels, self.policy(INPUT), self._rated()):
             return " ".join(problems)
@@ -1778,9 +1787,7 @@ class LoadDriver(LoadHooks, Driver):
             raise ToolError(
                 f"{unit} is in {approved.mode} already. Give setpoint to change its setting."
             )
-        value, step = self._approved_setpoint(
-            approved.mode, args.setpoint, approved.levels, approved=True
-        )
+        value, step = self._live_setpoint(approved, args.setpoint)
         try:
             with ctx.optional_io([]):
                 surprise = self._surprise(ctx, approved)
@@ -1968,35 +1975,114 @@ class LoadDriver(LoadHooks, Driver):
             self.send_on(ctx)
 
     def _notes_for(
-        self,
-        mode: Mode,
-        setpoint: float,
-        levels: Levels,
-        timer_s: float | str,
-        changes: Mapping[str, Change],
+        self, args: InputOnArgs, setpoint: float, far: float, run: Run
     ) -> list[str]:
+        asked, row, policy = self._asked(args), self._rated(), self.policy(INPUT)
+        limited = {
+            quantity: run.levels[quantity]
+            for quantity in QUANTITIES
+            if quantity not in asked and not by_rating(policy, quantity, row)
+        }
+        amps = (asked | limited).get("amps")
         return input_on_notes(
-            self._rated(),
-            self.policy(INPUT),
-            mode,
+            args.mode,
             setpoint,
-            levels,
-            timer_s,
-            allowed=self._allowed(mode, levels),
+            far,
+            asked,
+            run.lines,
+            args.timer_s,
+            from_file=args.timer_s == self.unit.timer_default_s,
+            own=run.own,
+            own_levels=self._own_levels(run.changes),
             trip_time=self.trip_time,
             at_level=self.trips_at_level,
             holds=self.holds,
             amps_hold_in=self.amps_hold_in,
-            amps_doubt=self.amps_doubt(levels.amps),
-            own_levels=self._own_levels(changes),
+            limited=limited,
+            amps_doubt="" if amps is None else self.amps_doubt(amps),
         )
 
-    def _changes(
-        self, held: Mapping[str, float | None], levels: Levels
-    ) -> dict[str, Change]:
-        """What a turn-on with these levels changes of the load's own settings."""
-        before, after = self._own_before(held), self.changed_to(levels)
-        return {name: Change(before[name], value) for name, value in after.items()}
+    def _asked(self, args: InputOnArgs) -> dict[str, float]:
+        """The shutoffs that were asked for, at the load's steps."""
+        given = {q: getattr(args, f"max_{q}") for q in QUANTITIES}
+        row, policy = self._rated(), self.policy(INPUT)
+        return {
+            q: asked_level(row, policy, q, value)
+            for q, value in given.items()
+            if value is not None
+        }
+
+    def _run_for(
+        self, args: InputOnArgs, held: Mapping[str, float | None], volts: float | None
+    ) -> Run:
+        """What this turn-on does to the load's own limits. Each is as asked for, or as it
+        was, no higher than a bench limit with a number. One that would shut the load off at
+        this setting is raised for this run."""
+        if None in held.values():
+            raise ToolError("The load's own shutoffs couldn't be read. Try again.")
+        row, policy, asked = self._rated(), self.policy(INPUT), self._asked(args)
+        before = self._own_before(held)
+        back = self._back(before)
+        back |= {  # one that nothing is due for can be above what the catalog can send
+            name: level
+            for name, level in held.items()
+            if level
+            and before[name] == level
+            and (quantity := self.limited_by(name))
+            and by_rating(policy, quantity, row)
+        }
+        own = {**held, **back}
+        if self._is_off("amps", before) and not by_rating(policy, "amps", row):
+            before["amps"] = back["amps"]  # it's on from now on, at that limit
+        far = args.setpoint if args.change_to is None else args.change_to
+        needs = {}
+        if volts is not None:
+            high = max(args.setpoint, far)
+            needs = needed(row, args.mode, far, high, volts, self.holds)
+        run, lines, stay = dict(own), [], []
+        for name, level in own.items():
+            quantity = self.limited_by(name)
+            if quantity in asked:
+                run[name] = asked[quantity]
+            if quantity in (None, *asked) or self._is_off(name, own):
+                continue
+            most = round_down(bound(policy, quantity, row), step_of(row, quantity))
+            least = min(needs.get(quantity, 0), _exactly(most))
+            if not level or _exactly(level) < least:
+                run[name] = most
+            what, to = self.said(name, run[name])
+            was = self.said(name, before[name])[1]
+            was = "off" if self._is_off(name, before) else was
+            if was == to:
+                stay.append(name)
+            elif run[name] == level:
+                lines.append(
+                    f"{what} goes from {was} to {to}, your bench limit, and stays there."
+                )
+            else:
+                lines.append(
+                    f"{what} is {was}, too low for this. It's {to} for this run."
+                )
+        if "amps" in asked or run["amps"] != own["amps"]:
+            run |= self.with_amps
+        moved = {name for name in run if back.get(name) != run[name]}
+        moved |= {self.part_of(name) for name in moved}
+        holds = {n: v for n, v in run.items() if not self._is_off(n, run)}
+        return Run(
+            holds=run,
+            sends={name: value for name, value in run.items() if value != held[name]},
+            changes={n: Change(before[n], run[n]) for n in run if n in moved},
+            levels={
+                q: min(v for n, v in holds.items() if self.limited_by(n) == q)
+                for q in QUANTITIES
+            },
+            lines=lines,
+            own={q: run[q] for q in QUANTITIES if q in stay},
+        )
+
+    def _is_off(self, name: str, own: Mapping[str, float | None]) -> bool:
+        """Whether this is a shutoff that's switched off."""
+        return name in QUANTITIES and self.shown(own).get(name, 0) is None
 
     def _ready_to_turn_on(self, ctx: SequenceContext, args: InputOnArgs) -> TurnOn:
         """Read everything that the approval depends on, and refuse what it doesn't
@@ -2006,8 +2092,13 @@ class LoadDriver(LoadHooks, Driver):
         if problem := self._timer_problem():
             raise ToolError(problem, unit=unit)
         self._refuse_above_rating()
-        levels = self._levels(args.max_volts, args.max_amps)
-        setpoint, step = self._approved_setpoint(args.mode, args.setpoint, levels)
+        if ctx.authority.route == "arming" and not _bounded(self._asked(args)):
+            raise ToolError(
+                "Under a grant the load needs max_volts and max_amps, and max_watts no higher"
+                f" than one times the other. {NOT_SENT}",
+                unit=unit,
+                next_step=f"copy them from {unit}_preview_input_on",
+            )
         if problem := self._panel_problem(ctx):
             raise ToolError(f"{problem} {NOT_SENT}", unit=unit)
         sample = self.read_measurements(ctx)
@@ -2016,12 +2107,10 @@ class LoadDriver(LoadHooks, Driver):
         self._record_trips(ctx, sample.trip_flags)
         if problem := shutoff_problem(sample.trip_flags):
             raise ToolError(problem, unit=unit)
-        if problem := source_problem(self._rated(), levels, sample.volts):
-            raise ToolError(
-                problem, unit=unit, next_step=f"{unit}_preview_input_on proposes one"
-            )
-        changes = self._changes(self.read_changed(ctx), levels)
-        notes = self._notes_for(args.mode, setpoint, levels, args.timer_s, changes)
+        run, setpoint, step, far = self._checked_run(
+            args, self.read_changed(ctx), sample.volts
+        )
+        notes = self._notes_for(args, setpoint, far, run)
         shown = json.dumps(notes, ensure_ascii=False)
         mismatch = (
             "notes must be these lines, word for word and in this order, which the"
@@ -2045,7 +2134,26 @@ class LoadDriver(LoadHooks, Driver):
             plan = self.timer.plan([INPUT], args.timer_s)
         except TimerStopped:
             raise ToolError(self._timer_problem(), unit=unit) from None
-        return TurnOn(args.mode, setpoint, step, levels, plan, changes)
+        return TurnOn(args.mode, setpoint, step, far, run, plan)
+
+    def _checked_run(
+        self,
+        args: InputOnArgs,
+        held: Mapping[str, float | None],
+        volts: float | None,
+    ) -> tuple[Run, float, float, float]:
+        """The run, its setpoint with its step, and how far a live change may go."""
+        for value in (args.setpoint, args.change_to):
+            if value is not None:
+                self._checked_setpoint(args.mode, value)
+        run = self._run_for(args, held, volts)
+        setpoint, step = self._setpoint_for(args.mode, args.setpoint, run)
+        far = self._far(args, setpoint, run)
+        # A load's own shutoff can be above the volts that it's rated for.
+        most = min(run.levels["volts"], self.ceilings(INPUT).volts)
+        if problem := source_problem(self._rated(), {"volts": most}, volts):
+            raise ToolError(problem, unit=self.unit.name)
+        return run, setpoint, step, far
 
     def _refuse_not_off(self, live: OutputState | None) -> None:
         if live == "on":
@@ -2062,30 +2170,27 @@ class LoadDriver(LoadHooks, Driver):
 
     def _set_up_and_send(
         self, ctx: SequenceContext, on: TurnOn, change: ApprovedChange
-    ) -> Levels | FailedRaise:
+    ) -> FailedRaise | None:
         """After the commit: the mode first, since a load can drop a setpoint for
         another mode, then the setpoint, the trip levels and the turn-on. With
         ``limits_first`` the trip levels go out before the setpoint, and are read back
         behind it. A waiting turn-off goes before each of them, and before each
-        read-back, which can take a while. Return the levels as read back, or the
-        failure if the turn-on never went out."""
+        read-back, which can take a while. Return the failure if the turn-on never
+        went out."""
         sending = False
         next_step = f"{self.unit.name}_preview_input_on proposes a new call"
         try:
             with ctx.optional_io([]):
                 self._write_mode(ctx, on.mode)
                 if self.limits_first:
-                    self.changed.begin(on.changes)
-                    self._send_levels(ctx, on.levels)
+                    self._send_run(ctx, on.run)
                     self.check_set(ctx, "shutoff setting")
                 self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
-                if self.limits_first:
-                    levels = self._read_back_levels(ctx, on.levels)
-                else:
-                    self.changed.begin(on.changes)
-                    levels = self._write_levels(ctx, on.levels)
+                if not self.limits_first:
+                    self._send_run(ctx, on.run)
+                self._read_back_run(ctx, on.run)
                 if self.looks_last:
-                    self._look_last(ctx, on.levels)
+                    self._look_last(ctx, on.run.levels)
                 # The paced writes since the commit took a while. ``optional_io`` adds
                 # one more check, for a turn-off that is waiting or a stop that ran.
                 why = change.stop_line(
@@ -2095,9 +2200,10 @@ class LoadDriver(LoadHooks, Driver):
                 )
                 if not why:
                     self._record(ctx, "unknown")  # it may be on from here
+                    self._left_on = True
                     sending = True
                     self._send_on(ctx)
-                    return levels
+                    return None
         # Each of these was raised before the command it stopped went out.
         except TurnOffFirst:
             why = "a turn-off was waiting"
@@ -2122,7 +2228,7 @@ class LoadDriver(LoadHooks, Driver):
         change.outcome("failed", {"reason": why, "sent": sent})
         return FailedRaise(ToolError(what, unit=self.unit.name, next_step=next_step))
 
-    def _look_last(self, ctx: SequenceContext, levels: Levels) -> None:
+    def _look_last(self, ctx: SequenceContext, levels: Mapping[str, float]) -> None:
         """The input right before the turn-on, and by the same reply what else would have
         refused it before the commit."""
         live, _ = self._ask(ctx)
@@ -2163,7 +2269,6 @@ class LoadDriver(LoadHooks, Driver):
         self,
         ctx: SequenceContext,
         on: TurnOn,
-        levels: Levels,
         change: ApprovedChange,
     ) -> InputOnResult:
         """Read what the turn-on did, and say how it settles. Only a reading of on
@@ -2193,7 +2298,7 @@ class LoadDriver(LoadHooks, Driver):
             outputs={INPUT: live},
             mode=on.mode,
             setpoint=on.setpoint,
-            levels=asdict(levels),
+            levels=self.shown(on.run.holds),
             timer_s=on.plan.timer_s,
             deadline=clock_text(on.plan.deadline_wall),
         )
@@ -2201,9 +2306,9 @@ class LoadDriver(LoadHooks, Driver):
             result.readings = sample.values()
         done = live == "on" and not tripped
         if done:
-            approved = Approved(on.mode, levels)
+            approved = Approved(on.mode, on.far, on.run)
             self._cover_book().covers[INPUT] = change.cover(INPUT, approved)
-            self._note_holding(ctx, sample, asdict(levels))
+            self._note_holding(ctx, sample, self.shown(on.run.holds))
         self._note_reading(ctx, live, "turn-on", tripped=bool(tripped))
         if tripped:
             ctx.note("The approval has ended.")
@@ -2273,18 +2378,22 @@ class LoadDriver(LoadHooks, Driver):
             detail = {
                 "mode": on.mode,
                 "setpoint": on.setpoint,
-                "levels": asdict(on.levels),
-                "changes": on.changes,
+                "change_to": on.far,
+                "levels": self.shown(on.run.holds),
+                "changes": on.run.changes,
                 "timer_s": args.timer_s,
                 "serial": self.unit.known_as,
             }
-            envelope = ChannelLimit(volts=on.levels.volts, amps=on.levels.amps)
+            # A load's own level can be above its rating, which holds then.
+            most, levels = self.ceilings(INPUT), on.run.levels
+            envelope = ChannelLimit(
+                volts=min(levels["volts"], most.volts),
+                amps=min(levels["amps"], most.amps),
+            )
             change.commit(on.plan, detail, {INPUT: envelope})
             self._record(ctx, "unknown")  # until it is read again
-            levels = self._set_up_and_send(ctx, on, change)
-            if isinstance(levels, FailedRaise):
-                return levels
-            return self._confirm_on(ctx, on, levels, change)
+            failed = self._set_up_and_send(ctx, on, change)
+            return failed or self._confirm_on(ctx, on, change)
 
     # The preview
 
@@ -2306,10 +2415,10 @@ class LoadDriver(LoadHooks, Driver):
         blocked: list[str],
     ) -> tuple[ChannelLimit | None, float | str]:
         """What a grant leaves for the proposal: its volts and amps, and its time."""
-        timer_s = args.timer_s
+        grant, timer_s = self._session_grant(call), args.timer_s
         if timer_s is None:
-            timer_s = max(MIN_TIMER_S, self.unit.timer_default_s or DEFAULT_TIMER_S)
-        grant = self._session_grant(call)
+            given = self.unit.timer_default_s or (grant and DEFAULT_TIMER_S)
+            timer_s = max(MIN_TIMER_S, float(given)) if given else "none"
         if grant is None:
             notes.append(
                 "No active grant covers this load. The call goes through Claude Code's"
@@ -2336,43 +2445,6 @@ class LoadDriver(LoadHooks, Driver):
             timer_s = most
         return bounds, timer_s
 
-    def _proposed_levels(
-        self,
-        args: PreviewInputOnArgs,
-        mode: Mode,
-        value: float,
-        source: float,
-        grant: ChannelLimit | None,
-        notes: list[str],
-    ) -> Levels:
-        """The envelope asked for, or a margin over what the source and the setpoint
-        imply, within the bench limits and a grant."""
-        row, limits = self._rated(), self.ceilings(INPUT)
-        implied = {
-            "volts": proposed_volts(source),
-            "amps": proposed_amps(row, mode, value, source),
-        }
-        if args.max_volts is None and implied["volts"] is None:
-            # The amps too, where nothing implies them. A grant that holds them has its
-            # own line.
-            free = args.max_amps is None and implied["amps"] is None
-            held = grant is not None and grant.amps < limits.amps
-            also = " and max_amps" if free and not held else ""
-            notes.append(
-                f"The source reads {_exact(source)} V, below {SOURCE_V} V. The preview"
-                f" uses the highest allowed max_volts{also}."
-            )
-        chosen = {"volts": args.max_volts, "amps": args.max_amps}
-        for quantity, asked in chosen.items():
-            if asked is None:
-                limit = getattr(limits, quantity)
-                chosen[quantity] = clipped(row, quantity, limit, implied[quantity])
-            if grant is not None and getattr(grant, quantity) < chosen[quantity]:
-                chosen[quantity] = getattr(grant, quantity)
-                held = with_symbol(quantity, chosen[quantity])
-                notes.append(f"The grant holds max_{quantity} to {held}.")
-        return self._levels(chosen["volts"], chosen["amps"])
-
     def _proposal(
         self,
         call: CallContext,
@@ -2391,23 +2463,42 @@ class LoadDriver(LoadHooks, Driver):
         if sample.volts is None:
             raise ToolError(NO_VOLTAGE)
         value, _ = self._checked_setpoint(mode, setpoint)
-        levels = self._proposed_levels(args, mode, value, sample.volts, grant, notes)
-        self._approved_setpoint(mode, value, levels, grant=grant)
-        if problem := source_problem(self._rated(), levels, sample.volts):
-            raise ToolError(problem)
-        tight = tight_amps_note(self._rated(), mode, value, sample.volts, levels.amps)
-        if tight and "amps" not in self.holds:
-            notes.append(tight)
-        return InputOnArgs(
+        fields = {f"max_{q}": getattr(args, f"max_{q}") for q in QUANTITIES}
+        proposal = InputOnArgs(
             mode=mode,
             setpoint=value,
-            max_volts=levels.volts,
-            max_amps=levels.amps,
+            change_to=args.change_to,
+            **fields,
             timer_s=timer_s,
-            notes=self._notes_for(
-                mode, value, levels, timer_s, self._changes(held, levels)
-            ),
+            notes=[],
         )
+        if grant is not None:  # an armed call gives what the grant is for
+            for quantity in ("volts", "amps"):
+                asked, most = fields[f"max_{quantity}"], getattr(grant, quantity)
+                fields[f"max_{quantity}"] = most if asked is None else min(asked, most)
+            row = self._rated()
+            volts, amps = (
+                round_down(fields[f"max_{q}"], step_of(row, q))
+                for q in ("volts", "amps")
+            )
+            most = _exactly(volts) * _exactly(amps)
+            most = min(float(most), bound(self.policy(INPUT), "watts", row))
+            asked = most if args.max_watts is None else min(args.max_watts, most)
+            fields["max_watts"] = round_down(asked, step_of(row, "watts"))
+            proposal = proposal.model_copy(update=fields)
+            if args.change_to is None:
+                run = self._run_for(proposal, held, sample.volts)
+                least, most = setpoint_range(self._rated(), self.policy(INPUT), mode)
+                far = least if mode in ("cv", "cr") else self._highest(mode, run.levels)
+                proposal = proposal.model_copy(update={"change_to": far})
+        run, value, _, far = self._checked_run(proposal, held, sample.volts)
+        reach = value if args.change_to is None else far
+        amps = run.levels["amps"]
+        tight = tight_amps_note(self._rated(), mode, reach, sample.volts, amps)
+        if tight and "amps" not in self.holds:
+            notes.append(tight)
+        shown = self._notes_for(proposal, value, far, run)
+        return proposal.model_copy(update={"notes": shown})
 
     def _preview(
         self, ctx: SequenceContext, call: CallContext, args: PreviewInputOnArgs
@@ -2494,9 +2585,10 @@ class LoadDriver(LoadHooks, Driver):
         self, call: CallContext, args: PreviewInputOnArgs
     ) -> PreviewInputOnResult:
         """Preview turning the load on without changing its settings.
-        Copy arguments exactly to input_on, or see blocked if there are none. Left
-        out, max_volts and max_amps get a margin over what the source and the setting
-        imply, within the bench limits and this session's grant. Give grant, such as
+        Copy arguments exactly to input_on, or see blocked if there are none. Give
+        max_volts, max_amps, max_watts, change_to and timer_s only if the user asks for
+        them. Left out, nothing is set but the bench file's own limits and timer. Give grant,
+        such as
         {"INPUT": {"volts": 6, "amps": 0.25}}, for the notes that bench_arm needs.
         Reading takes remote control, which can interrupt someone at the panel."""
         unit = self.unit.name
@@ -2515,13 +2607,12 @@ class LoadDriver(LoadHooks, Driver):
     async def input_on(self, call: CallContext, args: InputOnArgs) -> InputOnResult:
         """Turn on the load and allow this session to change its setting within the approved range.
         Copy every argument from preview_input_on. The input must read off. A load that
-        shut itself off must be switched off and on at its power switch first. max_volts
-        and max_amps become the load's own shutoff settings, and so does their product
-        in watts, or the bench limit if that is lower. If the notes say that it holds
-        at a setting, it doesn't shut off there. Current can rise higher before the
-        load shuts off. Beamfind starts any timer before setup and tries to turn
-        the input off at the deadline. A normal service shutdown tries to stop a timed
-        load early. Check status a second after turn-on. Taking remote control can
+        shut itself off must be switched off and on at its power switch first. "100 ohms, 1 A
+        max" is for one run: max_amps, which the load shuts off at, and which goes back once
+        the input reads off. A limit that's to last goes to limits_lower. If the notes say
+        that it holds at a setting, it doesn't shut off there. Current can rise higher before
+        the load shuts off. Beamfind starts any timer before setup and tries to turn the
+        input off at the deadline. A normal service shutdown turns the input off too. Check status a second after turn-on. Taking remote control can
         interrupt someone at the panel."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(

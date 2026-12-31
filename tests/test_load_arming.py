@@ -59,7 +59,8 @@ async def test_an_armed_input_on_that_its_preview_proposes_runs(load):
     with patch.object(load.driver, "_session_grant", return_value=unlimited):
         assert (await load.arguments())["timer_s"] == 600
     await load.arm(6.0, 0.2)
-    call = await load.arguments(max_volts=30, max_amps=2)
+    more = {"max_watts": 1.2, "change_to": 0.199}
+    call = await load.arguments(max_volts=30, max_amps=2, **more)
     assert (call["max_volts"], call["max_amps"]) == (6, 0.2)
     result = await armed(load, call)
     assert not result.is_error, text(result)

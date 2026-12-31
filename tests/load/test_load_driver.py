@@ -9,7 +9,7 @@ import beamfind.load
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError, check_driver, tool_effects
-from beamfind.load.approval import Levels, input_on_notes
+from beamfind.load.approval import asked_level, input_on_notes
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
 from beamfind.transports.line import LineTransport
@@ -320,10 +320,11 @@ def test_a_limit_above_the_rating_is_held_to_it(load_unit):
         driver.row = replace(ROW, volts_step=0.001, amps_step=0.001, watts_step=0.001)
         most = driver.ceilings("INPUT")
         grant = driver.grant_notes({"INPUT": most})
-        found.append((most, driver._levels(150, 20), driver.limit_lines(), grant))
+        level = asked_level(driver.row, policy, "volts", 150)
+        found.append((most, level, driver.limit_lines(), grant))
         with pytest.raises(ToolError, match="limit of 150 V"):
-            driver._levels(150.001, 20)
-    assert found[0] == found[1] and found[1][1] == Levels(150, 20, 300)
+            asked_level(driver.row, policy, "volts", 150.001)
+    assert found[0] == found[1] and found[1][1] == 150
 
 
 def test_a_value_is_formatted_as_a_plain_decimal_at_the_step():
@@ -395,15 +396,16 @@ FREELY = "With the input on, this session may set"
     "changes, line, place",
     [
         ({}, "Turn on the load with a 0.1 A target.", 0),
-        ({}, f"{FREELY} up to 0.249 A without asking.", 1),
+        ({}, f"{FREELY} 0.1 A or less without asking.", 1),
+        ({"far": 2.0}, f"{FREELY} up to 2 A without asking.", 1),
         (
-            {"levels": Levels(1000.001, 0.25, 1.5)},
+            {"asked": {"volts": 1000.001, "amps": 0.25, "watts": 1.5}},
             "The load itself should shut off at 0.25 A or 1000.001 V, or above 1.5 W.",
             2,
         ),
         (
             {
-                "levels": Levels(5.5, 0.11, 0.605),
+                "asked": {"volts": 5.5, "amps": 0.11, "watts": 0.605},
                 "at_level": (),
                 "holds": {"amps", "watts"},
             },
@@ -413,12 +415,35 @@ FREELY = "With the input on, this session may set"
             ),
             2,
         ),
+        (
+            {"asked": {}},
+            "Beamfind sets no shutoff. The load's own stay at 155 V and 320 W.",
+            2,
+        ),
+        (
+            {"asked": {}, "mode": "cr", "setpoint": 9.0},
+            (
+                "Beamfind sets no shutoff, so only the source limits the current. The"
+                " load's own stay at 155 V and 320 W."
+            ),
+            2,
+        ),
+        ({}, "The load's other shutoffs stay at 155 V and 320 W.", 5),
+        ({}, "The load's own shutoffs go back to 22 A once the input reads off.", 6),
         ({}, "Shutoff can take a second.", 3),
         ({}, "Current can go higher before then, so limit it at the source.", 4),
         (
             {"timer_s": 600.0},
             "Beamfind tries to turn the input off after 600 s, including setup.",
-            5,
+            7,
+        ),
+        (
+            {"from_file": True},
+            (
+                "Beamfind tries to turn the input off after 60 s, including setup. That's"
+                " timer_default_s in the bench file."
+            ),
+            7,
         ),
         (
             {},
@@ -426,9 +451,9 @@ FREELY = "With the input on, this session may set"
                 "The input can stay on if Beamfind fails, the computer sleeps or USB"
                 " disconnects."
             ),
-            6,
+            8,
         ),
-        ({"timer_s": "none"}, "No timer. The input can stay on indefinitely.", 5),
+        ({"timer_s": "none"}, "No timer. The input can stay on indefinitely.", 7),
         (
             {"mode": "cv", "setpoint": 4.0},
             (
@@ -438,22 +463,22 @@ FREELY = "With the input on, this session may set"
             0,
         ),
         (
-            {"mode": "cv", "allowed": (0, 6.0)},
-            f"{FREELY} 0 to 6 V without asking.",
+            {"mode": "cv", "setpoint": 4.0, "far": 4.0},
+            (
+                f"{FREELY} 4 V or more without asking. The load can draw high current"
+                " trying to lower the voltage."
+            ),
             1,
-        ),
-        (
-            {"mode": "cv"},
-            "The load can draw high current trying to lower the voltage.",
-            2,
         ),
         ({"mode": "cr", "setpoint": 50.0}, "Turn on the load as a 50 Ω resistor.", 0),
         (
-            {"mode": "cr", "allowed": (0.05, 7500)},
-            f"{FREELY} 0.05 to 7500 Ω without asking.",
+            {"mode": "cr", "setpoint": 50.0, "far": 10.0},
+            (
+                f"{FREELY} down to 10 Ω without asking. Lower resistance can draw more"
+                " current."
+            ),
             1,
         ),
-        ({"mode": "cr"}, "Lower resistance can draw more current.", 2),
         (
             {"mode": "cp", "setpoint": 0.5},
             (
@@ -470,30 +495,20 @@ FREELY = "With the input on, this session may set"
             ),
             0,
         ),
-        (
-            {"mode": "cp", "allowed": (0, 1.5)},
-            f"{FREELY} up to 1.5 W without asking.",
-            1,
-        ),
-        (
-            {"policy": LIMITS, "levels": Levels(150.0, 20.0, 300.0)},
-            "The bench uses the L1's 300 W rating.",
-            7,
-        ),
-        ({"policy": LIMITS}, "The bench uses the L1's 300 W rating.", None),
     ],
 )
 def test_the_notes_are_written_by_the_server(changes, line, place):
     asked = {
-        "policy": {"volts": 30, "amps": 2, "watts": 30},
         "mode": "cc",
         "setpoint": 0.1,
-        "levels": Levels(6.0, 0.25, 1.5),
-        "allowed": (0, 0.249),
+        "asked": {"amps": 0.25},
+        "lines": [],
         "timer_s": 60.0,
+        "from_file": False,
+        "own": {"volts": 155, "watts": 320},
+        "own_levels": {"amps": 22},
         "trip_time": "a second",
         "at_level": {"volts", "amps"},
-    }
-    row = replace(ROW, volts_step=0.001, amps_step=0.001, watts_step=0.001)
-    notes = input_on_notes(row, **asked | changes)
+    } | changes
+    notes = input_on_notes(**{"far": asked["setpoint"]} | asked)
     assert (notes.index(line) if line in notes else None) == place, notes

@@ -20,13 +20,8 @@ from types import MappingProxyType
 from typing import Final
 
 from beamfind.instruments.bk_8500 import WHO, FramedLoad, State, load_row, simulated
-from beamfind.load.approval import Levels, step_of
-from beamfind.load.limits import (
-    LoadModelRow,
-    held_to,
-    shutoff_last_read,
-    with_symbol,
-)
+from beamfind.load.limits import LoadModelRow, shutoff_last_read, with_symbol
+from beamfind.load.types import QUANTITIES
 from beamfind.workers import SequenceContext
 
 # untested: itech-amps-delay
@@ -90,10 +85,8 @@ class ITECHIT8500(FramedLoad):
         " show OFF. If unsure, disconnect the source."
     )
 
-    # What caps its settings, and its shutoff's delay and switch, as last read. None is
-    # unread.
+    # What caps its settings, as last read. None is unread.
     _caps = MappingProxyType({"amps": None, "watts": None})
-    _shutoff = None, None
 
     @classmethod
     def identity_fields(cls, reply: str) -> list[str]:
@@ -124,18 +117,34 @@ class ITECHIT8500(FramedLoad):
         {"cap_amps": "amps", "cap_watts": "watts", "delay": None, "state": None}
     )
 
+    # untested: itech-shutoff-order
+    # untested: itech-watts-hold
     def read_changed(self, ctx: SequenceContext) -> dict[str, float | None]:
-        of = {"volts": "volts", **self.level_settings, "cap_amps": "amps"}
-        found = {
-            n: self._number(ctx, s) for n, s in {**of, "cap_watts": "watts"}.items()
-        }
+        """The shutoff's switch is last, so that it never runs with what the panel left."""
+        of = {"volts": "volts", **self.level_settings}
+        of |= {"cap_amps": "amps", "cap_watts": "watts"}
+        found = {name: self._number(ctx, setting) for name, setting in of.items()}
+        self._caps = {"amps": found["cap_amps"], "watts": found["cap_watts"]}
         entry = "current.shutoff.{}.read"
-        return found | {n: self._byte(ctx, entry.format(n)) for n in ("delay", "state")}
+        found |= {n: self._byte(ctx, entry.format(n)) for n in ("delay", "state")}
+        first = ("volts", "cap_amps", "cap_watts")
+        return {n: found[n] for n in (*first, "amps", "watts", "delay", "state")}
 
-    def changed_to(self, levels: Levels) -> dict[str, float]:
-        # The shutoff's level goes back last of the three, since it says whose they are.
-        caps = {"cap_amps": levels.amps, "cap_watts": levels.watts}
-        return {"delay": DELAY_S, "state": 1} | super().changed_to(levels) | caps
+    with_amps = MappingProxyType({"delay": DELAY_S, "state": 1})
+
+    def said(self, name: str, value: float | None) -> tuple[str, str]:
+        if name in QUANTITIES:
+            return super().said(name, value)
+        what = {
+            "delay": "The delay of its shutoff for amps",
+            "state": "Its shutoff for amps",
+        }
+        shown = {None: "unknown", 0: "off", 1: "on"}.get(value, str(value))
+        if name == "delay":
+            shown = "unknown" if value is None else f"{value:g} s"
+        elif name != "state" and value is not None:
+            shown = with_symbol(self._more[name], value)
+        return what.get(name, f"Its limit for {self._more[name]}"), shown
 
     def limited_by(self, name: str) -> str | None:
         return self._more.get(name, name)
@@ -161,23 +170,20 @@ class ITECHIT8500(FramedLoad):
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
         """The amps are those of its shutoff, and unknown while that's off. The watts are
         those of Max-P."""
-        levels = super().read_levels(ctx)
-        self._caps = {quantity: self._number(ctx, quantity) for quantity in self._caps}
-        delay = self._byte(ctx, "current.shutoff.delay.read")
-        on = self._byte(ctx, "current.shutoff.state.read")
-        self._shutoff = delay, on
+        found = self.read_changed(ctx)
+        levels, on = {q: found[q] for q in QUANTITIES}, found["state"]
         if on == 0:  # what it had while it was on says nothing any more
             self._last_levels = {**self._last_levels, "amps": None}
             self._notice(ctx, shutoff_last_read(self.unit.name, "amps"), None)
         if self._purpose == "read":
-            self._note_panel(ctx, levels)
+            self._note_panel(ctx, found)
         return levels if on == 1 else levels | {"amps": None}
 
     def _note_panel(
         self, ctx: SequenceContext, levels: Mapping[str, float | None]
     ) -> None:
         """What its panel shows for its shutoff and for Max-P, to compare."""
-        delay, on = self._shutoff
+        delay, on = levels["delay"], levels["state"]
         amps, wait = (
             "unknown" if each is None else f"{each:g}"
             for each in (levels["amps"], delay)
@@ -187,7 +193,7 @@ class ITECHIT8500(FramedLoad):
             switch = "on" if on else "off"
             says = f"The load's shutoff for amps (A-LIMIT) is {switch}: {amps} A, {wait} s."
         if on == 0:
-            says += " A turn-on sets it and switches it on."
+            says += " A turn-on with max_amps switches it on."
         watts = levels["watts"]
         holds = "Its limit for watts (Max-P) couldn't be read."
         if watts is not None:
@@ -203,30 +209,3 @@ class ITECHIT8500(FramedLoad):
         if quantity != "watts":
             return cap if quantity == "amps" else level
         return min((each for each in (cap, level) if each is not None), default=None)
-
-    # untested: itech-shutoff-order
-    # untested: itech-watts-hold
-    def set_shutoff(self, ctx: SequenceContext, levels: Levels) -> None:
-        """The shutoff is switched on last, so that it never runs with what the panel left."""
-        self._set_number(ctx, "max_power", levels.watts)
-        self._set_number(ctx, "shutoff", levels.amps)
-        self._set(ctx, "current.shutoff.delay", "delay", DELAY_S)
-        self._set(ctx, "current.shutoff.state", "state", 1)
-
-    def shutoff_problem(self, levels: Levels) -> str | None:
-        delay, on = self._shutoff
-        if on != 1:
-            return f"Its shutoff for amps reads {'off' if on == 0 else 'unknown'}"
-        if delay != DELAY_S:
-            reads = "unknown" if delay is None else f"{delay} s"
-            return f"The delay of its shutoff for amps reads {reads}, not {DELAY_S} s"
-        for quantity, cap in self._caps.items():
-            approved = getattr(levels, quantity)
-            step = step_of(self._rated(), quantity)
-            if cap is None or not held_to(approved, cap, step):
-                reads = "unknown" if cap is None else with_symbol(quantity, cap)
-                return (
-                    f"Its limit for {quantity} reads {reads}, not the approved"
-                    f" {with_symbol(quantity, approved)}"
-                )
-        return None

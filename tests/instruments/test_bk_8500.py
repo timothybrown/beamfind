@@ -179,14 +179,25 @@ async def test_a_turn_on_says_what_each_limit_does(
         found = await r.tool("load_configure", mode="cv", setpoint=0.09)
         assert "a plain decimal from 0.1 to 30 V" in text(found), text(found)
         call = await r.arguments(mode=mode, setpoint=value, max_amps=0.11)
-        may = "With the input on, this session may set 0.1 to 5.5 V without asking."
-        assert (may in call["notes"]) is (mode == "cv"), call["notes"]
+        may = "With the input on, this session may set 4 V or more without asking."
+        assert (may in str(call["notes"])) is (mode == "cv"), call["notes"]
         limit = "Current can go higher before then, so limit it at the source."
         assert {
             f"The load itself should shut off above {shuts_off}",
             f"Shutoff can take {takes}.",
             limit + ("" if confirmed else doubt),
         } <= {*call["notes"]}, call["notes"]
+        # A bench limit with a number is one of them, though nobody asked for it.
+        plain = (await r.preview(mode=mode, setpoint=value))["arguments"]["notes"]
+        says = (
+            f"At 2 A the load {HOLDS[3:]}"
+            if mode == "cr"
+            else UNSAID.replace("0.11", "2")
+        )
+        assert (says in plain) is (make is ADAPTER), plain
+        assert ("it may act only at 20 A." in str(plain)) is bool(
+            doubt and not confirmed
+        )
         grant = r.driver.grant_notes({"INPUT": ChannelLimit(volts=5, amps=1)})
         [line] = [note for note in grant if HOLDS in note]
         unsaid = "doesn't say that it holds at its amps in cv, so more can flow"
@@ -205,6 +216,7 @@ async def test_only_a_turn_on_moves_its_limits_and_more_than_one_is_told(
     async with load_rig(make, tmp_path) as r:
         r.sim.set_source(5, 2)
         r.sim.shutoff["on"] = 0
+        await r.raise_limits(amps="none")  # or that shutoff would stay on for it
         await r.input_on(max_amps=0.11)
         await r.tool("load_input_off")
         # An ITECH's went back to that, and nothing more is due.
@@ -254,7 +266,10 @@ async def test_an_itech_shows_its_panels_limits_and_goes_by_the_right_one(
     use_bk(monkeypatch, family=ITECHIT8500)
     async with load_rig(ITECH, tmp_path) as r:
         r.sim.set_source(5, 2)
-        for on, more in ((True, ""), (False, " A turn-on sets it and switches it on.")):
+        for on, more in (
+            (True, ""),
+            (False, " A turn-on with max_amps switches it on."),
+        ):
             r.sim.panel_shutoff(on, 3, 3)
             r.sim.panel_max_power(150)
             status = (await r.tool("load_status")).structured_content
@@ -273,10 +288,12 @@ async def test_an_itech_shows_its_panels_limits_and_goes_by_the_right_one(
             assert not found.is_error or "is 0.1 A now" in text(found), text(found)
             await r.tool("bench_release", instruments=["load"])
         r.sim.panel_shutoff(False, 3, 3)
-        # The load check sees that, and the higher one of its two limits for watts.
+        # The load check sees that, its limit on the setting, and the higher one of its two
+        # limits for watts.
         r.sim.panel_set_level("POW", 1)
         held = r.log.state()["settings"]
-        assert (held["CURR:PROT"], held["POW:PROT"]) == (0, 150)
+        assert (held["CURR:PROT"], held["POW:PROT"]) == (1, 150)
+        assert r.log.state()["shuts_off"] == (False, False)
         assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
 
 
@@ -290,7 +307,11 @@ async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
         asked = {"mode": "cr", "setpoint": 10, "max_amps": 0.11}
         for question, answer, says in (
             ("X25?", b"<one>", "limit for amps reads 1 A, not the approved 0.11 A"),
-            ("X83?", b"<list>", "delay of its shutoff for amps reads 3 s, not 1 s"),
+            (
+                "X83?",
+                b"<list>",
+                "delay of its shutoff for amps reads 3 s, not the approved 1 s",
+            ),
             ("X83?", b"<no>", "delay of its shutoff for amps reads unknown"),
             ("X85?", b"<off>", "shutoff for amps reads off"),
             ("X85?", b"<no>", "shutoff for amps reads unknown"),
@@ -325,6 +346,7 @@ async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
             (r.sim.settings, "VOLT:PROT", 5.495, ""),
         ):
             does = lambda sim, h=held, n=name, v=value: h.update({n: v})
+            r.sim.shutoff["on"] = 0  # so that its switch goes out, the last one
             r.tap.after["X84 1"] = does
             call = await r.arguments(**asked)
             found = await r.tool("load_input_on", **call)

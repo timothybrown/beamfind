@@ -505,7 +505,7 @@ async def test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead
         # back in between, but not on a connection that only the stop has used.
         off = [ASK, "mark", OFF, ASK, MEASURE]
         levels = [*ADAPTER.levels.values()]
-        back = ["VOLT:PROT 30", "CURR:PROT 2", "POW:PROT 320"]
+        back = ["POW:PROT 320", "CURR:PROT 2", "VOLT:PROT 30"]
         back = [ASK, MEASURE, *levels, *back, *levels]
         if away:
             assert r.sent == [IDENTIFY, *off, LOCAL, "end", "save"]
@@ -561,35 +561,46 @@ async def test_a_clean_stop_turns_off_a_set_aside_load(bench, why):
         assert r.ended == [op_id]
 
 
-LEFT_ALONE = ["a none timer", "a panel turn-on", "an unplugged load"]
+LEFT_ALONE = [
+    "a none timer",
+    "a doubtful status",
+    "a panel turn-on",
+    "an unplugged load",
+]
 UNCONFIRMED = [
     "a lost turn-off",
     "a doubtful reply",
     "no load",
+    "no load and no timer",
     "another load",
     "no time",
 ]
 
 
 @pytest.mark.parametrize("meets", LEFT_ALONE)
-async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone(
+async def test_a_clean_stop_turns_off_what_a_turn_on_left_on_and_no_panel_turn_on(
     bench, caplog, meets
 ):
     caplog.set_level(logging.INFO, "beamfind.app")
     async with serving(bench()) as r:
         if meets == "a panel turn-on":
             r.turn_on()
-        elif meets == "a none timer":
+        elif meets in LEFT_ALONE[:2]:
             await r.input_on("none")
+            if meets == "a doubtful status":
+                r.tap.answers[ASK] = [ADAPTER.off_reply + ADAPTER.on_reply]
+                await r.tool("load_status")
+                r.tap.answers.clear()
         else:
             await r.unplug()
             r.sim.gone = True
         r.mark()
         assert await stop(r) is True, r.app.unfinished
-        # At most the hand-back of a load that Beamfind had kept in remote.
-        assert r.sent == ([ASK, LOCAL] if meets == "a none timer" else [])
-        assert r.sim.input_on == (meets != "an unplugged load")
-        assert r.last_unasked() is None and "still pending" not in caplog.text
+        ours = meets in LEFT_ALONE[:2]
+        assert (OFF in r.sent) is ours and (ours or r.sent == [])
+        assert r.sim.input_on == (meets == "a panel turn-on")
+        assert (r.last_unasked() is None) is not ours
+        assert "still pending" not in caplog.text
         assert ("had no timer pending" in caplog.text) == r.sim.gone
 
 
@@ -597,12 +608,13 @@ async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone(
 async def test_a_clean_stop_names_what_it_could_not_confirm(bench, meets):
     r = bench()
     async with serving(r):
-        op_id = await r.input_on(600)
+        op_id = await r.input_on("none" if "no timer" in meets else 600)
+        op_id = None if "no timer" in meets else op_id
         if meets == "a lost turn-off":
             r.tap.answers[OFF] = [b""]
         elif meets == "a doubtful reply":
             r.tap.answers[ASK] = [ADAPTER.not_off[0]]
-        elif meets in ("no load", "another load"):
+        elif "load" in meets:
             await r.unplug()
             r.sim.gone = meets != "another load"
             r.sim.serial = "7654321"

@@ -288,7 +288,7 @@ ADAPTER = Adapter(
 
 # These come with the checks that know them, as in ``ITS_WAYS``.
 ITS_SHUTOFF = {
-    "more_sets": ("X02 600", "X80 1100", "X82 1", "X84 1"),
+    "more_sets": ("X80 1100", "X02 600", "X82 1"),
     "more_asked": ("X25?", "X27?", "X83?", "X85?"),
 }
 ITS_WATTS = {"watts_step": 0.01}

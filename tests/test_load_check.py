@@ -21,6 +21,8 @@ ASKED = {
     "setpoint": 0.1,
     "max_volts": 5.5,
     "max_amps": 0.11,
+    "max_watts": 0.605,
+    "change_to": 0.109,
     "timer_s": 60,
 }
 SET_UP = (
@@ -305,7 +307,7 @@ def test_l1_a_put_back_of_anything_but_what_the_last_turn_on_changed(
         (None, ["INP 0", "on at the panel", "FUNC VOLT"], {}),
         ("with the input on", ["INP 0", "on at the panel", "INP?", "FUNC VOLT"], {}),
         ("past the limits in force", ["CURR 0.109"], {"limit": 0.109}),
-        ("past its cover of 5.5 V, 0.11 A and 0.605 W", ["CURR 0.11"], {}),
+        ("past its cover of 0.109, with 5.5 V, 0.11 A and 0.605 W", ["CURR 0.11"], {}),
         ("with other trip levels than its cover's", RAISED, {}),
         (NO_COVER, ["CURR 0.05"], {"session": OTHER}),
         (NO_COVER, ["later", "INP?", "CURR 0.05"], {}),
@@ -353,7 +355,12 @@ SERVICE_TIMER = ("service timer", *TURN_OFF)
         (None, 60, {"call": SERVICE_TIMER, "stop": True}),
         (None, 60, {"stop": False}),
         (STOPPED, 60, {"stop": True}),
-        (None, "none", {"at": 10_000, "stop": True}),
+        (None, "none", {"at": 10_000}),
+        (
+            "the service said it stopped cleanly with a turn-on left on",
+            "none",
+            {"stop": True},
+        ),
         (
             "the service turned off an input with no timer",
             "none",

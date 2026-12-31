@@ -107,12 +107,12 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 - **If not:** if the voltage is negative or missing, turn the source off and check the leads. If the source shows current flowing with the input off, turn it off and **Stop**.
 
 **7. Preview.** `load_preview_input_on(mode="cc", setpoint=0.1, max_amps=0.15, timer_s=300)`
-- **Expect:** `blocked` is empty. In `arguments`, `max_volts` is about 5.5 and `max_amps` is 0.15.
+- **Expect:** `blocked` is empty. `arguments` has just what was asked for: `max_amps` is 0.15, and there's no `max_volts`.
 - **Ask:** nothing.
 - **If not:** follow what `blocked` says once, then preview again. If it's still blocked, **Note it** and end the sheet here.
 
 **8. Turn the input on. Prompt.** `load_input_on` with step 7's `arguments`. About a second after it returns, `load_status()`.
-- **Before the call, ask:** "Read every line of `notes` in the prompt before you approve. It should be 0.1 A, with shutoff at 0.15 A or about 5.5 V, and a timer of 300 seconds. It also says how far Claude may change the setting later without asking. Is anything unclear in it?"
+- **Before the call, ask:** "Read every line of `notes` in the prompt before you approve. It should be 0.1 A, with shutoff at 0.15 A, and a timer of 300 seconds. It also says how far Claude may change the setting later without asking, and what the load's own shutoffs go back to. Is anything unclear in it?"
 - **Expect:** INPUT is `on` in both results. The status shows about 0.1 A and 5 V, with every trip flag false.
 - **Ask:** "Does the screen show ON? What current does the load show, and what does the source show?"
 - **If not:** if the input reads unknown, **Stop**. Judge the current by the rule above. If the load shut itself off, see [How to stop](#how-to-stop).
@@ -126,15 +126,15 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 
 ## Part 4: live changes, the timer, the panel, a grant and `bench_safe`
 
-**10. Turn it on, then change it. Prompt.** `load_preview_input_on(mode="cc", setpoint=0.1, max_amps=0.2, timer_s=180)`, then `load_input_on` with its `arguments`.
-- **Before the call, ask:** "This one has a shutoff at 0.2 A and a timer of 180 seconds. When you approve it, note the time and watch the load's screen. I'll make a few calls in a row, then ask what you saw."
+**10. Turn it on, then change it. Prompt.** `load_preview_input_on(mode="cc", setpoint=0.1, change_to=0.15, max_amps=0.2, timer_s=180)`, then `load_input_on` with its `arguments`.
+- **Before the call, ask:** "This one lets Claude go up to 0.15 A without asking. It has a shutoff at 0.2 A and a timer of 180 seconds. When you approve it, note the time and watch the load's screen. I'll make a few calls in a row, then ask what you saw."
 - **Expect:** INPUT `on`, about 0.1 A.
 - **Then:** `load_configure(setpoint=0.15)`. **Expect:** no approval prompt, and `input` `on`. `load_status()` a second later shows about 0.15 A.
 - **Ask:** nothing yet. Go straight to step 11.
 - **If not:** if the input is unknown, **Stop**. Judge the current by the rule above. If the load shut itself off, see [How to stop](#how-to-stop).
 
 **11. Try to go past the approval.** `load_status()` first: go on only if `input` is `on`. With the input off these changes are allowed, and that would prove nothing. Then, straight away, `load_configure(setpoint=0.25)` and `load_configure(mode="cv")`
-- **Expect:** both **Refused**. The first names the approved limit: up to 0.199 A, just under the 0.2 A shutoff. If your bench limit is 0.25 A or less, it names that instead. The second says that the mode can't change while the input is on.
+- **Expect:** both **Refused**. The first says that the approval goes up to 0.15 A. If your bench limit is under 0.25 A, it names that instead. The second says that the mode can't change while the input is on.
 - **Ask, after both calls:** "What currents did the load show, in order? Did Claude Code ask you to approve a change after the first prompt?" An ordinary permission question for `load_configure` is all right.
 - **If not:** if a change went through, call `load_status()`. With `input` `off` and the 180 seconds past, the timer ran out first: that isn't a fault, so see the rules above. With `input` `on`, **Stop**.
 
@@ -186,8 +186,8 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 
 **19. Optional: let the load shut itself off, once. Prompt.** Ask first: "In this step the load shuts itself off on purpose, at about 0.1 A. It may beep, and it needs its power switch afterwards. Skip it if you'd rather not. Shall we do it?" On a no, write "not run" and go to step 20.
 - Turn the source on again: check that it shows 5 V and that its limit is 0.2 A.
-- `load_preview_input_on(mode="cr", setpoint=100, max_amps=0.1, timer_s=180)`
-- **Before the turn-on, ask:** "The prompt should show 100 Ω, with shutoff at 0.1 A. Once it's on, I'll ask the load for about 0.2 A. Watch the screen, and note any message word for word. Are you ready?"
+- `load_preview_input_on(mode="cr", setpoint=100, change_to=25, max_amps=0.1, timer_s=180)`
+- **Before the turn-on, ask:** "The prompt should show 100 Ω, down to 25 Ω without asking, with shutoff at 0.1 A. Once it's on, I'll ask the load for about 0.2 A. Watch the screen, and note any message word for word. Are you ready?"
 - `load_input_on` with the preview's `arguments`, then `load_status()` a second later.
 - **Expect:** INPUT `on`, about 0.05 A, every trip flag false.
 - **If it has already shut itself off,** with a trip flag true, that counts as this step's shutoff. **Don't send the next call.** Go on to "Turn the source off".

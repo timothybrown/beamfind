@@ -1234,7 +1234,8 @@ class App:
                 pending = _overdue(book, channels, ahead=True)
                 stops = [c for c in book.stopping() if book.view(c) is None]
                 pending = " and ".join(filter(None, [pending, *stops]))
-                if not pending and name not in self.unfinished:
+                left_on = driver.service_timer().left_on()
+                if not (pending or left_on) and name not in self.unfinished:
                     continue
                 message = (
                     "The service stopped without confirming that"

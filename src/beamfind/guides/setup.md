@@ -883,7 +883,9 @@ with what's said here about the source, the limits, their preview and the timer.
 - **It draws current from its source while its input is on.** Record that source as
   `INPUT`. Ask the user to limit the source's current too. If it's a battery, say that
   Beamfind doesn't stop a discharge at a low voltage: never leave it unattended.
-- `INPUT` needs three limits. They bound what Beamfind allows and the shutoffs it sets.
+  Offer `timer_default_s` then: without it a turn-on has a timer only if the user asks for one.
+- `INPUT` needs three limits. They bound what Beamfind allows, and one with a number is the
+  load's own shutoff too.
   **Current and power can go over them briefly.** Suggest `volts` a little above the
   source's highest, at least 1 mV, `amps` no more than the source and wiring can safely
   give, and a safe `watts`. Each is above 0 and at most the model's rating, or `"none"` for
