@@ -3418,6 +3418,9 @@ class InstrumentWorker:
                     if not self._can_hand_back(stopping=item.final):
                         return None, None, False
             elif item.authority is PUT_BACK:
+                # If nobody can say now whether the panel is the user's, the next item's.
+                if self._lookup_hold(block=item.final) is None:
+                    return None, None, False
                 with self._lock:
                     if not self._can_put_back(stopping=item.final):
                         return None, None, False

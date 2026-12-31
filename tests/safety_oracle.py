@@ -2812,7 +2812,7 @@ class Oracle:
         """Keep the oracle's own book of what a run found and what Beamfind set last."""
         held = self._own_timer(channel)
         before, was_set = self._run_timers.get(channel, (held, held))
-        if held != was_set and (held[0] or was_set[0]):  # somebody else's by now
+        if held != was_set:  # somebody else's by now
             before = held
         self._run_timers[channel] = before, self._own_timer(channel, t.field, t.new)
 
@@ -2832,6 +2832,7 @@ class Oracle:
             and self.shadow.master is False
             and self._own_timer(channel) == was_set
             and back.get(t.field) == t.new
+            and (t.field != "timer_on" or not t.new or was_set[1] == delay)
         )
 
     def _in_operation(self, op_id: str, mark: Mark | None, index: int) -> bool:

@@ -740,9 +740,9 @@ class PreviewOnResult(ToolResult):
     )
     timer_s: int | Literal["none"] = Field(
         description=(
-            "The one asked for, else the bench file's timer_default_s, or none. Under this"
-            " session's arming grant there's always one, capped to fit its time limit. It"
-            " must still fit the time left when output_on runs."
+            "The one asked for, else the bench file's timer_default_s, or none. If nobody"
+            " asked, there's always one under this session's arming grant, capped to fit"
+            " its time limit. It must still fit the time left when output_on runs."
         )
     )
     approval_notes: list[str] = Field(
@@ -982,11 +982,14 @@ def due_text(wall: float) -> str:
 
 
 # untested: keithley-timer-was-off
-def _same_timer(was_set: Sequence[Any], held: Sequence[Any]) -> bool:
-    """Whether a timer, its state and its delay, still is as Beamfind set it. The delay of
-    one that's off doesn't count."""
-    on, delay = held
-    return on is was_set[0] and (not on or _timer_armed(on, delay, was_set[1]))
+def _same_timer(one: Sequence[Any], held: Sequence[Any]) -> bool:
+    """Whether a timer's state and delay are the same, to within its resolution."""
+    return held[0] is one[0] and _timer_armed(True, held[1], one[1])
+
+
+def _is_back(back: Sequence[Any], held: Sequence[Any]) -> bool:
+    """The delay of one that goes back as off stays as it is."""
+    return _same_timer(back, held) if back[0] else held[0] is False
 
 
 def _goes_back_on(before: Sequence[Any]) -> bool:
@@ -1495,6 +1498,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         self._live_first: dict[str, LiveSince] = {}
         # What runs changed of the channels' own timers: each its state and its delay.
         self.changed = PutBack()
+        # And each as its last commit found it: ours too, until a write is read back.
+        self._at_commit: dict[str, list[Any]] = {}
 
     # The unit
 
@@ -5808,19 +5813,26 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     # The output timers of a run, and what was there before
 
+    def _is_ours(self, name: str, held: list[Any]) -> bool:
+        """Whether ``name``'s timer still is what Beamfind set last, or would have."""
+        due = self.changed.due.get(name)
+        ours = [] if due is None else [due.set, self._at_commit.get(name, due.set)]
+        return any(_same_timer(one, held) for one in ours)
+
     def _before_run(self, name: str, channel: Mapping[str, Any]) -> list[Any] | None:
         """``name``'s timer as the run found it, by what it is now. None if unread."""
         held = [channel["timer_on"], channel["timer_s"]]
-        if None in held:
-            return None
+        if None not in held and not self._is_ours(name, held):
+            return held
         due = self.changed.due.get(name)
-        return list(due.before) if due and _same_timer(due.set, held) else held
+        return None if due is None else list(due.before)
 
     def _timer_is(self, name: str, on: bool | None, delay: float | None) -> None:
         """Behind our write: what the supply made of it is ours too, taken whole or not."""
         due = self.changed.due.get(name)
         if due is not None and None not in (on, delay):
             self.changed.due[name] = due._replace(set=[on, delay])
+            self._at_commit.pop(name, None)
 
     def _timers_before(
         self, snap: Mapping[str, Any], names: Iterable[str]
@@ -5829,24 +5841,29 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         return {name: own for name, own in found.items() if own is not None}
 
     def _timer_changes(
-        self, before: Mapping[str, list[Any]], names: Iterable[str], delay: float | str
+        self, snap: Mapping[str, Any], names: Iterable[str], delay: float | str
     ) -> dict[str, Change]:
         """The book with this run's change in it, for its intent."""
-        changes = dict(self.changed.due)
+        changes, before = dict(self.changed.due), self._timers_before(snap, names)
         for name in names:
             changes.pop(name, None)
-            if (own := before.get(name)) is None:
-                continue
-            to = [False, own[1]] if delay == NO_TIMER else [True, delay]
-            if not _same_timer(own, to):
+            held = snap["channels"][name]["timer_s"]
+            to = [False, held] if delay == NO_TIMER else [True, delay]
+            if (own := before.get(name)) and not _same_timer(own, to):
                 changes[name] = Change(own, to)
         return changes
 
+    def _begin_run(self, changes: dict[str, Change], snap: Mapping[str, Any]) -> None:
+        self._at_commit = {
+            name: [snap["channels"][name][field] for field in ("timer_on", "timer_s")]
+            for name in changes
+        }
+        self.changed.begin(changes)
+
     def _check_notes(
         self, snap: Mapping[str, Any], channels: list[str], timer_s, given: list[str]
-    ) -> dict[str, list[Any]]:
-        """Refuse a turn-on whose text isn't what the supply's timers say now. Returns the
-        timers as the run finds them."""
+    ) -> None:
+        """Refuse a turn-on whose text isn't what the supply's timers say now."""
         before = self._timers_before(snap, map(self._carrier, channels))
         lines = timer_notes(channels, timer_s, before)
         shown = json.dumps(lines, ensure_ascii=False)
@@ -5859,7 +5876,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 next_step=f"{NOT_SENT}; preview it again with"
                 f" {self.unit.name}_preview_output_on and this timer_s; {STILL_OFF}",
             )
-        return before
 
     def read_journal(self, journal: Journal) -> None:
         """The book as the last run left it. An older Beamfind's intents don't say
@@ -5916,7 +5932,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     def _put_timer_back(self, ctx: SequenceContext, name: str) -> None:
         """Only one that still is what Beamfind set. Another is somebody else's by now."""
-        before, was_set = self.changed.due[name]
+        before = self.changed.due[name].before
         self._select(ctx, name)
 
         def read() -> list[Any]:
@@ -5927,7 +5943,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         if None in held:
             return
         back = [True, before[1]] if _goes_back_on(before) else [False, None]
-        if _same_timer(was_set, held) and not _same_timer(back, held):
+        if self._is_ours(name, held) and not _is_back(back, held):
             writes = [("output.timer", {"state": back[0]})]
             if back[0]:
                 writes.insert(0, ("output.timer.delay", {"seconds": back[1]}))
@@ -5940,7 +5956,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             channels = ctx.unit.snapshot["channels"]
             now = channels[name] | {"timer_on": held[0], "timer_s": held[1]}
             ctx.unit.snapshot |= {"channels": channels | {name: now}}
-            if not _same_timer(back, held):
+            if not _is_back(back, held):
                 return
         del self.changed.due[name]
 
@@ -6039,8 +6055,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     self._check_high_voltage(
                         ctx, {name: v.volts for name, v in values.items()}, high_voltage
                     )
-                    before = self._check_notes(snap, channels, timer_s, notes)
-                    changes = self._timer_changes(before, carriers, timer_s)
+                    self._check_notes(snap, channels, timer_s, notes)
+                    changes = self._timer_changes(snap, carriers, timer_s)
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -6071,19 +6087,24 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                             " enable."
                         )
                     raise
-                self.changed.begin(changes)
+                self._begin_run(changes, snap)
                 # 9b. Each channel's timer, on or off as approved and read back, with the
                 # master read off just before. A stop in here leaves them to the put-back.
                 for name in carriers:
                     channel = snap["channels"][name]
                     self._select(ctx, name)
-                    self._master_off(
-                        ctx,
-                        name,
-                        seen,
-                        f"{name}'s output timer was to be set",
-                        "its timer wasn't written",
-                    )
+                    try:
+                        self._master_off(
+                            ctx,
+                            name,
+                            seen,
+                            f"{name}'s output timer was to be set",
+                            "its timer wasn't written",
+                        )
+                    except ToolError:  # so what was read off before counts no more
+                        snap = self._mark_unknown(ctx, snap, self.layout.channels)
+                        snap["master"] = seen["master"]
+                        raise
                     if timer_s != NO_TIMER:
                         self._arm_timer(ctx, name, channel, timer_s)
                     elif channel["timer_on"] is not False:
@@ -6771,10 +6792,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 # 6. The point of no return.
                 self._check_high_voltage(ctx, {output: final_v}, high_voltage)
                 changes = self._timer_changes(
-                    self._timers_before(snap, [channel]),
-                    [channel],
-                    NO_TIMER if timer.delay is None else timer.delay,
+                    snap, [channel], NO_TIMER if timer.delay is None else timer.delay
                 )
+                found_timers = snap
                 snap = self._mark_unknown(ctx, snap, [channel])
                 op_id = ctx.commit(
                     Effect.ENERGIZE,
@@ -6795,7 +6815,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     values={output: ChannelLimit(volts=commit_v, amps=commit_a)},
                     timer_s=timer_s,
                 )
-                self.changed.begin(changes)
+                self._begin_run(changes, found_timers)
                 # 7. With the selection verified again: the timer, read back armed;
                 # then the setpoints. A timer is turned off last instead, once both
                 # read back, so the channel keeps the old one if a stop comes between
@@ -7268,12 +7288,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     def _proposed_timer(
         self, call: CallContext, asked: int | str | None
     ) -> tuple[int | str, list[str]]:
-        """The timer that the preview proposes, and a note if a grant caps it. Ruling R78
+        """The timer that the preview proposes, and a note if a grant caps it. One that was
+        asked for stays, since the user can approve it without the grant. Ruling R78
         (the re-review's Opus N4): an armed call's timer must end within its grant (R76,
         D2(a)), so under this session's grant on this unit it is capped at the grant's
         seconds left, less GRANT_SLACK_S for the calls in between (at least 1 s), unless it
         has no time limit."""
-        timer_s = asked or self.unit.timer_default_s or NO_TIMER
+        if asked is not None:
+            return asked, []
+        timer_s = self.unit.timer_default_s or NO_TIMER
         arming = getattr(call.app, "arming", None)
         session = getattr(call.session, "token", None)
         grant = arming.active(session) if arming and session else None
@@ -7287,10 +7310,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         cap = max(1, math.floor(left - GRANT_SLACK_S))
         if timer_s <= cap:
             return timer_s, []
-        whose = "the" if asked else "the supply's"
         return cap, [
             (
-                f"timer_s is {cap} s, not {whose} {timer_s} s: this session's"
+                f"timer_s is {cap} s, not the supply's {timer_s} s: this session's"
                 f" arming grant has {left:.0f} s left, and an armed call's timer must end"
                 " within it"
             )

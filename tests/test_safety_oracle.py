@@ -538,6 +538,7 @@ def test_2_a_timer_turned_off_on_a_channel_that_is_off(approval, allowed):
         ("as it was", (True, 900.0), [("timer_delay", 900.0)]),
         ("not as it was", (True, 900.0), [("timer_on", False)]),
         ("not as it was", (True, 900.0), [("timer_delay", 700.0)]),
+        ("only its state", (True, 900.0), [("timer_on", True)]),
         ("more than the timer", (False, 60.0), [("volts", 0.5)]),
         ("somebody's by now", (False, 60.0), [("timer_on", False)]),
         ("live", (False, 60.0), [("timer_on", False)]),
@@ -554,6 +555,8 @@ def test_2_the_put_back_sets_a_timer_only_to_what_was_there(kind, own, back):
         step.deadlines["CH1"] = None
     if kind == "somebody's by now":
         step.set("panel", "CH1", "timer_delay", 700.0)
+    if kind == "only its state":  # after a live change that switched it off
+        step.set("server", "CH1", "timer_on", False)
     item = "supply_status" if kind == "in another item" else PUT_BACK.label
     for text in ["SYSTEM:REMOTE", *["OUTPUT?"] * (kind != "not asked first")]:
         step.items[step.send(text).seq] = item
@@ -561,6 +564,8 @@ def test_2_the_put_back_sets_a_timer_only_to_what_was_there(kind, own, back):
         step.items[step.send("OUTPUT:TIMER OFF").seq] = item
         step.set("server", "CH1", field, new)
     problems = step.check()
+    if kind == "only its state":
+        problems = [p for p in problems if "turned CH1's timer off" not in p]
     if kind == "as it was":
         assert problems == []
     elif kind == "in another item":

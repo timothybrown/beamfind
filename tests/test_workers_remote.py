@@ -311,6 +311,11 @@ async def test_a_put_back_follows_each_call_once_and_waits_for_the_queue(make_wo
     state.identity, worker._bench_frozen = identity, lambda: True
     await run(rig, lambda ctx: None, writes=False)
     worker._bench_frozen = lambda: False
+    # Nor when nobody can say now whether the panel is the user's.
+    lookup, worker._lookup_hold = worker._lookup_hold, lambda block: None
+    await run(rig, lambda ctx: None, writes=False)
+    await asyncio.sleep(0.05)
+    worker._lookup_hold = lookup
 
     def set_aside(ctx):
         state.health = Health.QUARANTINED

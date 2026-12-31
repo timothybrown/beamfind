@@ -1352,7 +1352,10 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
         alone = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
         await arm(c, minutes=10)
         clock.sleep(5 * 60)  # 300 s of the grant left
-        preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
+        named = {"channels": ["CH1"]}
+        preview = await c.call_tool("supply_preview_output_on", named)
+        # One that the user asked for stays: it can be approved without the grant.
+        asked = await c.call_tool("supply_preview_output_on", named | {"timer_s": 600})
         plan = preview.structured_content
         on = await c.call_tool(
             "bench_armed_call",
@@ -1371,6 +1374,7 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
         check_stop(sim, safe, "bench_safe")
     assert alone.structured_content["timer_s"] == 3600
     assert plan["timer_s"] == 240
+    assert asked.structured_content["timer_s"] == 600
     assert any("arming grant" in note for note in plan["notes"]), plan["notes"]
     assert not on.is_error, text(on)
 

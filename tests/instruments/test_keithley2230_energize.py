@@ -274,6 +274,26 @@ def _takes_it_back(rig):
     rig.hold = "taken_back"
 
 
+async def _is_stopped(rig):
+    """A live change that a stop overtakes between its commit and the timer."""
+    commit = rig.worker._commit
+
+    def then_a_stop(*args):
+        op_id = commit(*args)
+        rig.worker.begin_safe()
+        return op_id
+
+    rig.worker._commit = then_a_stop
+    with pytest.raises(Refused):
+        await call(rig, "set_live", live_args(volts=4.0, timer_s=60))
+    rig.worker._commit = commit
+
+
+async def _garbles_it(rig):
+    rig.sim.garble_next("OUTPUT:TIMER?")
+    await call(rig, "set_live", live_args(volts=4.0, timer_s=60))
+
+
 def _forgets_what_was_there(rig):
     """As if the run was an older Beamfind's, whose intents don't say."""
     operations = rig.journal.operations
@@ -294,6 +314,9 @@ def _forgets_what_was_there(rig):
         ((True, 900), 600, _restarts, (True, 900)),
         ((True, 900), 600, _forgets_what_was_there, (False, 600)),
         ((False, 60), 600, _changes_it, (True, 700)),
+        ((True, 900), "none", _changes_it, (False, 700)),
+        ((True, 900), "none", _is_stopped, (True, 900)),
+        ((True, 900), 600, _garbles_it, (True, 900)),
         ((False, 60), 600, _takes_it_back, (True, 600)),
     ],
 )
@@ -312,12 +335,13 @@ async def test_a_runs_timer_goes_back_once_every_output_is_off(
     await call(rig, "output_on", asked)
     if isinstance(then, dict):
         await call(rig, "set_live", live_args(volts=4.0) | then)
-    elif then:
-        then(rig)
+    elif then and (done := then(rig)):
+        await done
     await call(rig, "status")
     await rig.settle()
     if then is not _sleeps:  # not while it's on
-        assert ch1.timer_on is (ops(rig)[-1]["detail"]["timer_s"] != "none")
+        if then is not _is_stopped:
+            assert ch1.timer_on is (ops(rig)[-1]["detail"]["timer_s"] != "none")
         await call(rig, "output_off")
     for _ in range(2):  # the second one waits for what follows the first
         await rig.settle()
@@ -1042,6 +1066,8 @@ async def test_the_master_is_read_before_each_timer_write(
     assert "just before CH1's output timer was to be set" in text
     assert "its timer wasn't written" in text
     assert "CH1 is enabled, so it may be live" in text
+    assert rig.state.snapshot["channels"]["CH1"]["live"] != "off"
+    assert rig.state.snapshot["master"] is not False
     assert not server_writes(rig, ("timer_on", "timer_delay", "enabled"))
     assert "OUTPUT:TIMER:DELAY 3600" not in rig.sim.received
     assert "OUTPUT ON" not in rig.sim.received

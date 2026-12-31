@@ -1099,8 +1099,8 @@ MUTANTS = (
         (
             (
                 _KEITHLEY,
-                "        if _same_timer(was_set, held) and not _same_timer(back, held):\n",
-                "        if not _same_timer(back, held):\n",
+                "        if self._is_ours(name, held) and not _is_back(back, held):\n",
+                "        if not _is_back(back, held):\n",
             ),
         ),
         (_PUT_BACK_TEST.format("own9-600-_changes_it-after9"),),
