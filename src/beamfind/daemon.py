@@ -144,7 +144,7 @@ import anyio.to_thread
 
 from beamfind import __version__, doctor
 from beamfind.app import App, SessionInfo
-from beamfind.bench_tools import held_since_read
+from beamfind.bench_tools import held_since_read, outputs_of
 from beamfind.benchfile import RESTART, BenchFile, describe_error
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
@@ -195,8 +195,9 @@ DRAIN_HOLD_S = 120.0
 # The ways out for a unit that can't be reached and still keeps the bench busy.
 WAYS_OUT = (
     "A call reads it again once it is plugged in and switched on. If it has to stay off,"
-    " make sure at the instrument that its outputs are off. The user can then run"
-    " beamfind restart --force on the lab machine"
+    " make sure at the instrument that its outputs are off. If it's gone for good, Claude"
+    " can remove it with bench_file_edit. Otherwise the user can then run beamfind"
+    " restart --force on the lab machine"
 )
 
 IDLE = "idle"
@@ -874,6 +875,7 @@ async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> 
                     f"{name}: {_absence(app, name)}"
                     for name in sorted(app.workers)
                     if app.workers[name].state.unreachable
+                    or (name in app.removed and _not_off(app, name, fresh.get(name)))
                 ]
                 if drain:
                     app.draining = True
@@ -930,10 +932,21 @@ def busy_reasons(
     return list(dict.fromkeys(reasons))
 
 
+def _not_off(app: App, name: str, fresh: dict | None) -> bool:
+    """Whether an output of a removed unit doesn't read off."""
+    outputs = outputs_of(app, name, fresh) if app.drivers[name].output_bearing else {}
+    return any(live != "off" for live in outputs.values())
+
+
 def _absence(app: App, name: str) -> str:
     """What the answer says of a unit that can't be reached, whether or not it keeps the
     bench busy: never that an output is off, whatever it last read."""
     state = app.workers[name].state
+    if name in app.removed and app.drivers[name].output_bearing:
+        return (
+            "was removed, and Beamfind can't read its outputs off now. They may be on, so"
+            " look at the instrument."
+        )
     found = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(state.health_since))
     why = " ".join((state.health_reason or "no reason was recorded").split())
     line = f"hasn't been reached since {found} ({why}). This check doesn't try again."
@@ -961,13 +974,21 @@ def _clock_time(epoch: object) -> str:
 
 def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
     """One unit's reasons: a sequence queued or running, its health unless OK or
-    ABSENT, and its driver's ``busy_reasons``. A driver that can't say is busy."""
+    ABSENT, and its driver's ``busy_reasons``. A driver that can't say is busy. One that
+    was removed holds nothing up otherwise: the user let it go. Only an output that has
+    read on since does, since that one can be turned off."""
     state = app.workers[name].state
     reasons: list[str] = []
     if state.busy is not None:
         reasons.append(f"running {state.busy}")
     if state.queued:
         reasons.append(f"{state.queued} queued")
+    if name in app.removed:
+        outputs = outputs_of(app, name, fresh)
+        since = fresh is not None or state.snapshot_at != state.left_at
+        on = [output for output, live in outputs.items() if live == "on" and since]
+        stop = f"{name}_{app.drivers[name].turn_off_suffix}"
+        return [*reasons, *(f"{output} reads on: {stop} turns it off" for output in on)]
     if state.health not in (Health.OK, Health.ABSENT):
         reasons.append(f"health {state.health}")
     try:

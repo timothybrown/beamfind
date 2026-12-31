@@ -96,14 +96,13 @@ _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _MOST_ERRORS = 30  # neither guide says how many there can be
 
 
-def out_by_hand(scope: str, plain: str) -> str:
+def way_out(scope: str, plain: str) -> str:
     """The way out for a scope that never answers about a generator it doesn't have: no
-    turn-off reads off then, so Beamfind changes nothing about its entry."""
+    turn-off reads off then."""
     return (
         f"If {scope} has no generator option, or its trial is over, it may never answer"
-        " this driver's questions. Then, once GI and GII are off at the scope, the user"
-        f" changes `driver` to {plain} in the bench file by hand and runs"
-        " `beamfind restart --force`. The scope's page says how"
+        " this driver's questions. Then, once GI and GII are off at the scope, remove its"
+        f" entry with bench_file_edit and add it again with `driver` set to {plain}"
     )
 
 

@@ -75,7 +75,7 @@ _PROGRAMS = {"0": "normal", "2": "ocp", "3": "opp", "4": "battery"}  # P pp. 15â
 _UNSUPPORTED = (
     "The OEL85 is not supported yet. Only identification is verified."
     " To help add support, send a bench report. Turn the input off at the panel"
-    " and remove the load from the bench file by hand."
+    " and remove the load from the bench file with bench_file_edit."
 )
 
 # The trip codes of the load's fault message (U p. 22 and the bench).

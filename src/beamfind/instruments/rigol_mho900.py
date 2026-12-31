@@ -16,7 +16,7 @@ from dataclasses import replace
 from types import MappingProxyType
 
 from beamfind.config import UnitConfig
-from beamfind.instruments._rigol_scope import SOURCES, WithBodePlot, out_by_hand
+from beamfind.instruments._rigol_scope import SOURCES, WithBodePlot, way_out
 from beamfind.instruments.base import IdentitySequence, OptionPair
 from beamfind.instruments.rigol_dho800 import AUX_OUT, PROBE_SIGNAL, RigolDHO800
 from beamfind.scope.driver import ScopeModelRow
@@ -209,5 +209,5 @@ class RigolMHO900S(WithBodePlot, RigolMHO900):
         return (
             "At the scope, end a Bode plot and switch GI and GII off. Their labels at the"
             " bottom of the screen are gray then. If unsure, use the scope's power switch."
-            f" {out_by_hand('an MHO934, MHO954 or MHO984', PAIR.without)}."
+            f" {way_out('an MHO934, MHO954 or MHO984', PAIR.without)}."
         )

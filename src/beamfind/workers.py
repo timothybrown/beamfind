@@ -394,7 +394,7 @@ class UnitState:
     identity: Identity | None = None
     # Whether one has passed on any connection since the service started; never reset.
     # Set under the worker's lock (``commit_barrier``), before anything can use that
-    # identity: ``App.retire_unidentified`` goes by it.
+    # identity: ``App.retire_if`` goes by it.
     ever_identified: bool = False
     health: Health = Health.ABSENT
     health_reason: str | None = None
@@ -411,6 +411,14 @@ class UnitState:
     maybe_on: frozenset[str] = frozenset()
     # The outputs the running item has read off: they leave maybe_on as it ends.
     read_off: frozenset[str] = frozenset()
+    # When each output last read off, wall time. It outlasts the connection too, for the
+    # removal of an instrument that can't be read (``setup_tools._unread_words``).
+    off_at: Mapping[str, float] = field(default_factory=dict)
+    # The bench file lost this unit without its outputs read off (``App.retire_if``). Set
+    # under the worker's lock: no turn-on commits after it, and no restart waits for it.
+    left_unread: bool = False
+    # When its last reading before that was: only a newer one says that an output is on.
+    left_at: float | None = None
     # True only after the current sequence read every output as off; reset when each
     # sequence starts and at commit.
     off_verified: bool = False
@@ -3179,6 +3187,7 @@ class InstrumentWorker:
             return
 
         ctx = SequenceContext(self, item, self._clock() + item.deadline_s)
+        began = self._wall()
         with self._lock:
             if queued:
                 self._pending.discard(item)
@@ -3254,6 +3263,9 @@ class InstrumentWorker:
         finally:
             ctx._closed = True
             self.state.maybe_on -= self.state.read_off
+            # No later than the reading was: a key may have been pressed since.
+            off_now = dict.fromkeys(self.state.read_off, began)
+            self.state.off_at = {**self.state.off_at, **off_now}
             self.state.read_off = frozenset()
             if item.startup:
                 try:
@@ -4851,10 +4863,10 @@ class InstrumentWorker:
         with item.lock:
             try:
                 self._commit_check(ctx, effect, values, timer_s, written=True)
-                self._commit_point(ctx, op_id, generation, NOTHING_SENT)
-                if effect is Effect.ENERGIZE:  # on, until a reading after it
-                    begun = dict.fromkeys(values or self.unit.limits, "on")
-                    self.state.read_outputs(begun)
+                begun = (
+                    (values or self.unit.limits) if effect is Effect.ENERGIZE else ()
+                )
+                self._commit_point(ctx, op_id, generation, NOTHING_SENT, begun)
             except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
                 refusal = e
                 if item.state is _ItemState.COMMITTING:
@@ -4966,7 +4978,12 @@ class InstrumentWorker:
         )
 
     def _commit_point(
-        self, ctx: SequenceContext, op_id: str, generation: int, nothing: str
+        self,
+        ctx: SequenceContext,
+        op_id: str,
+        generation: int,
+        nothing: str,
+        begun: Iterable[str] = (),
     ) -> None:
         """With the item's lock held, its second check passed: the last checks and
         the transition to COMMITTED, as one step under the worker's lock, with no
@@ -4974,7 +4991,8 @@ class InstrumentWorker:
         ``_freeze`` publishes, under that lock (``commit_barrier``), so a bench_safe begun,
         a drain, or a freeze published before this step refuses the item, and one
         after it finds the item committed; so do a new connection and the deadline
-        passing during the second check (Sol's review of Task 8)."""
+        passing during the second check (Sol's review of Task 8). ``begun`` are the
+        outputs that count as on from here, until a reading after it."""
         item = ctx._item
         with self._lock:
             self._at_commit_point(ctx, generation, nothing)
@@ -4982,6 +5000,7 @@ class InstrumentWorker:
             item.op_id = op_id
             ctx.op_id = op_id
             self.state.off_verified = False
+            self.state.read_outputs(dict.fromkeys(begun, "on"))
 
     def _at_commit_point(
         self, ctx: SequenceContext, generation: int, nothing: str
@@ -4998,6 +5017,11 @@ class InstrumentWorker:
             )
         if self._bench_frozen():
             raise Refused(BENCH_FILE_FROZEN)
+        if self.state.left_unread:
+            raise Refused(
+                f"{self.unit.name} was removed from the bench file during this call;"
+                f" {nothing}"
+            )
         if ctx.remaining_s() <= 0:
             raise DeadlineExceeded(f"the deadline passed before the commit; {nothing}")
 

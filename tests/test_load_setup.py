@@ -1,10 +1,13 @@
 """A load found by USB port, from the scan to the running tools."""
 
+from functools import partial
+
 import pytest
 
 from beamfind.config import LINE_FIELDS
+from beamfind.daemon import idle_answer
 from beamfind.sim.owon_oel import SimOwonOEL
-from beamfind.transports.discovery import UsbDevice
+from beamfind.transports.discovery import UsbDevice, find_serial
 from tests.test_app_swap import write_bench
 from tests.test_first_contact import lose_reply
 from tests.test_identify_port import CH340, FTDI, LOAD_TABLE, Cables, ask, bench
@@ -156,7 +159,7 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
 @pytest.mark.anyio
 async def test_a_load_moves_to_a_cable_on_its_rear_port(tmp_path, monkeypatch):
     """Any cable, known by its own number. The entry's cable can't be changed, so setup
-    says to remove the entry first."""
+    says to remove the entry first. One restart applies both edits."""
     cables = Cables(tmp_path, monkeypatch)
     cables.plug("ttyUSB0", "1-3", SimOwonOEL(), **FTDI)
     path = bench(tmp_path, LOAD_TABLE)
@@ -167,14 +170,26 @@ async def test_a_load_moves_to_a_cable_on_its_rear_port(tmp_path, monkeypatch):
         [note] = asked["notes"]
         assert asked["add"] is None
         assert note.endswith("remove that entry and add it again.")
-        whole = await table(client, "load")
-        edited(await edit(client, "load", before=whole))
+        # Its old port is empty, so nothing can read it off any more.
+        looked = {"usb_port": "1-2", "sysfs_root": cables.root, "dev_root": cables.dev}
+        look = partial(find_serial, "1a86", "7523", **looked)
+        monkeypatch.setattr(app.workers["load"], "_open_transport", look)
+        app.sims["load"].gone = True
+        assert (await client.call_tool("load_status")).is_error
+        read = edited(await client.call_tool("bench_file_read"))
+        whole, words = read["units"]["load"], read["unread"]["load"]
+        gone = {"without_reading_outputs": words}
+        edited(await edit(client, "load", before=whole, **gone))
         load = (await ask(client, "1-3", "owon_oel"))["add"]
         assert load["usb_serial"] == FTDI["serial"] and "usb_port" not in load
         after = load | {name: whole[name] for name in ("limits", "wiring")}
         after["wiring_date"] = "2026-12-30"
         shown = ["INPUT up to 30 V, 2 A and the model's rating in watts"]
         edited(await edit(client, "load", after=after, shown=shown))
+        # Never used yet, so it goes unasked, though the old one still can't be read.
+        edited(await edit(client, "load", before=await table(client, "load")))
+        edited(await edit(client, "load", after=after, shown=shown))
+        assert (await idle_answer(app, drain=False))["idle"]
     async with served(path) as (app, client):
         await settle(app)
         assert app.workers["load"].state.identity.row.idn_model == "OEL1520"

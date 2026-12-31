@@ -182,4 +182,4 @@ async def test_without_the_option_a_failed_stop_names_the_other_driver(bench):
     async with bench(family=RigolMSO5000S, generator=False) as (call, _, _, _, _):
         assert "its own turn-off" in await call("scope_status", fails=True)
         said = str(await call("bench_safe"))
-        assert "`driver` to rigol_mso5000 in the bench file by hand" in said
+        assert "add it again with `driver` set to rigol_mso5000" in said

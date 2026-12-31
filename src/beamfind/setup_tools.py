@@ -48,17 +48,19 @@
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
   every output off first (``Driver.outputs_not_off``), before anything touches the
   disk, so a stalled disk never holds back a turn-off queued behind it on that
-  worker. Unknown counts as on, so a
-  unit that can't be read can't be removed this way, nor one whose driver doesn't
-  implement the hook (the user removes it by hand). Every other edit, and every
+  worker. An output that reads on is refused. Every other edit, and every
   read, runs in the setup tools' own thread (``App.setup_limiter``), never on the
   event loop.
-- **An instrument Beamfind never controlled** may have its instrument serial changed,
-  or go without its outputs being read (``without_reading_outputs``): a serial that was
-  wrong from the start leaves no other way out. ``_check_never_controlled`` says when,
-  first and again just before the rename, where ``App.retire_unidentified`` settles
-  the race with an identity that passes meanwhile. In doubt it refuses, and then a
-  serial can't be changed and a removal reads every output off.
+- **One that can't be read can be removed too,** whatever Beamfind did with it: it's gone,
+  broken or switched off, or an output never reads off. The call then gives what's known
+  of each output (``_unread_words``) in ``without_reading_outputs``, so the user sees it in
+  the prompt. ``_retire_unread`` compares it again just before the rename. Only a newer
+  time of an off may differ. Its timers run until the restart, which it doesn't hold up
+  (``UnitState.left_unread``).
+- **An instrument Beamfind never controlled** may have its instrument serial changed: one
+  that was wrong from the start. ``_check_never_controlled`` says when, first and again
+  just before the rename, where ``App.retire_if`` settles the race with an identity that
+  passes meanwhile. In doubt it refuses.
 - **bench_restart** (CONFIGURE) runs ``App.restart`` (``daemon.restart_if_idle``):
   the service stops for systemd to start it again, which loads the bench file, but
   only if the file on disk is the one Beamfind loaded or wrote and the bench is
@@ -107,7 +109,7 @@ from pydantic import (
 )
 
 from beamfind.approval_text import checked_text_problem
-from beamfind.bench_tools import NoArgs
+from beamfind.bench_tools import NoArgs, outputs_of, outputs_on
 from beamfind.benchfile import (
     NO_BENCH_FILE,
     BenchFileChanged,
@@ -210,7 +212,14 @@ from beamfind.transports.discovery import (
 )
 from beamfind.transports.open import Ar488, UsbGpib, kind_for, kind_of, kinds_of
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
-from beamfind.workers import TURN_OFF_UNTESTED, Authority, Cancelled
+from beamfind.words import listed
+from beamfind.workers import (
+    TURN_OFF_UNTESTED,
+    Authority,
+    Cancelled,
+    Health,
+    Refused,
+)
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -242,8 +251,7 @@ CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add i
 BOARD_REFUSAL = "to change the GPIB address behind {}, remove it and add it again"
 LINK_REFUSAL = (
     "Another link leads to another instrument, and this one's outputs and timers go by it."
-    " So remove the entry, which needs every output read off, and add it again with"
-    " bench_identify_network."
+    " So remove the entry, and add it again with bench_identify_network."
 )
 ADAPTER_REFUSAL = (
     "to change an instrument's network adapter, remove it and add it again"
@@ -257,6 +265,7 @@ RESTART_NEXT = (
     " automatically within seconds. Check bench_status, then ask the user to type /mcp,"
     " pick beamfind and choose Reconnect to see a new instrument's tools."
 )
+LEFT_UNREAD = "Its outputs weren't read, so they may be on: look at the instrument."
 CHECK_FAILED = "the check before the restart failed (the service log says why)"
 # The real seconds a removal's item may take: a read of the unit, then the check,
 # which builds the whole service over the edited file.
@@ -2279,6 +2288,12 @@ class BenchFileView(ToolResult):
         exclude_if=lambda lines: not lines,
         description="Copy these lines into shown when adding the instrument.",
     )
+    unread: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=lambda units: not units,
+        description="For each instrument whose outputs Beamfind can't read now, the text"
+        " for without_reading_outputs in bench_file_edit.",
+    )
 
 
 def _driver_class(app: App, model: str) -> type[Driver]:
@@ -2351,6 +2366,11 @@ def _read_file(app: App, proposed: ProposedLimits | None) -> BenchFileView:
         waiting_for_restart=list(app.waiting_for_restart),
         units=unit_tables(config),
         shown=_proposed_lines(app, proposed) if proposed is not None else [],
+        unread={
+            name: _offer(app, name)
+            for name in config.units
+            if name in app.workers and name not in app.removed and _unread(app, name)
+        },
     )
 
 
@@ -2508,12 +2528,13 @@ class EditArgs(ToolInput):
             " proposed driver and limits. Omit it for changes and removals."
         ),
     )
-    without_reading_outputs: StrictBool = Field(
-        False,
+    without_reading_outputs: str | None = Field(
+        None,
         description=(
-            "Set true only to remove an instrument Beamfind never controlled and can't"
-            " read. Its entry goes without its outputs having been read, so they"
-            " could be on."
+            "Only to remove an instrument whose outputs Beamfind can't read, such as one"
+            " that's gone, broken or switched off. Copy its text from unread in"
+            " bench_file_read, word for word. Beamfind tries to read the outputs once more"
+            " first. If one reads on, the instrument isn't removed."
         ),
     )
     restart: StrictBool = Field(
@@ -2608,9 +2629,10 @@ class _Plan:
     # An addition's driver, from the drivers the check loads.
     driver: type[Driver] | None = None
     shown: list[str] | None = None
-    # Its serial changes, or its outputs go unread: only for an instrument Beamfind
-    # never controlled (``_check_never_controlled``).
+    # Its serial changes: only for an instrument Beamfind never controlled
+    # (``_check_never_controlled``).
     never_controlled: bool = False
+    unread: str | None = None  # what the user approved to remove it unread
 
 
 def _named(fields: UnitFields | None) -> dict[str, Any]:
@@ -2650,7 +2672,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     unit = args.instrument
     before, after = _named(args.before), _named(args.after)
     tables = _as_json(args.before), _as_json(args.after)
-    if args.without_reading_outputs and action != "remove":
+    if args.without_reading_outputs is not None and action != "remove":
         raise ToolError("Give without_reading_outputs only to remove an instrument.")
     if action == "add":
         driver = _driver_class(app, after["driver"]) if "driver" in after else None
@@ -2708,18 +2730,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError("Give shown only when adding an instrument.")
     if action == "remove":
         _no_absent(before, "before")
-        driver = app.drivers.get(unit)
-        return _Plan(
-            "remove",
-            unit,
-            before,
-            {},
-            *tables,
-            # One without outputs, or never loaded, goes unread anyway.
-            never_controlled=args.without_reading_outputs
-            and driver is not None
-            and driver.output_bearing,
-        )
+        return _Plan("remove", unit, before, {}, *tables)
     named = before.keys() | after.keys()
     if "limits" in named:
         raise ToolError(
@@ -3068,10 +3079,15 @@ def _ask_to_add(
 
 
 def _edit_in_thread(
-    app: App, authority: Authority, args: EditArgs, action: str
+    app: App,
+    authority: Authority,
+    args: EditArgs,
+    action: str,
+    unread: str | None = None,
 ) -> EditResult | UsbDevice:
     """Steps 2, 3 and 5 to 8, in the setup tools' thread. For an addition whose
-    instrument must be asked first it returns that device, with nothing written."""
+    instrument must be asked first it returns that device, with nothing written.
+    ``unread``: why the outputs of a removal couldn't be read just now."""
     with app.bench_edit(on_worker=False):
         app.check_writable_bench(edits_waiting_ok=True)
         plan = _planned(app, args, action)
@@ -3079,6 +3095,11 @@ def _edit_in_thread(
         if plan.never_controlled:
             _check_never_controlled(app, authority, plan)
             last_check = partial(_retire_never_controlled, app, authority, plan)
+        if unread is not None:
+            given = args.without_reading_outputs
+            _check_unread(app, authority, plan, given, unread)
+            plan = replace(plan, unread=given)
+            last_check = partial(_retire_unread, app, authority, plan)
         return _write(app, authority, plan, args.reason, last_check=last_check)
 
 
@@ -3101,7 +3122,7 @@ def _remove_on_worker(
     _check_holder(app, authority, plan)
     lines = driver.outputs_not_off(ctx)
     if lines:
-        raise ToolError(
+        raise (ToolError if outputs_on(app, unit) else _NotRead)(
             f"Beamfind must confirm every switchable output is off before removing {unit}."
             f" {'; '.join(lines)}",
             next_step=(
@@ -3116,6 +3137,114 @@ def _remove_on_worker(
         written = _write(app, authority, plan, reason, last_check=ctx.check_cancelled)
     assert isinstance(written, EditResult)  # only an addition may have to ask
     return written
+
+
+class _NotRead(ToolError):
+    """An instrument that answers, with an output that reads neither on nor off."""
+
+
+_CANT_BE_READ = (Health.ABSENT, Health.QUARANTINED, Health.WEDGED)
+_WHEN = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+
+
+def _unread(app: App, unit: str) -> bool:
+    """Whether ``unit`` has outputs that Beamfind couldn't read when it last tried."""
+    state = app.workers[unit].state
+    outputs = outputs_of(app, unit) if app.drivers[unit].output_bearing else {}
+    if state.health in _CANT_BE_READ:
+        return bool(outputs) and state.health_since is not None  # it has been tried
+    reads = set(outputs.values())
+    return state.health is Health.OK and "unknown" in reads and "on" not in reads
+
+
+def _unread_words(app: App, unit: str) -> str:
+    """What the user approves to remove ``unit`` unread: what's known of each output, from
+    memory alone, and what Beamfind can't do any more."""
+    state, book = app.workers[unit].state, app.timer_book(unit)
+    said, timed = [], []
+    for name in outputs_of(app, unit):
+        if name in state.maybe_on:
+            known = (
+                "last read on, or was being turned on or changed with no reading since"
+            )
+        elif at := state.off_at.get(name):
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))
+            known = f"last read off at {when}, and may have been turned on since"
+        else:
+            known = "hasn't read off since Beamfind started"
+        said.append(f"{name} {known}.")
+        if book is not None and (book.turns_off(name) or name in book.stopping()):
+            timed.append(name)
+    if never := [*app.drivers[unit].fixed_outputs()]:
+        said.append(f"{listed(never)} can't be read at all.")
+    if timed:
+        said.append(
+            f"Beamfind still means to turn {listed(timed)} off, and stops trying at the"
+            " restart. A timer goes on if the same entry is added again."
+        )
+    return (
+        f"Beamfind can't read {unit} now, so its outputs may be on. {' '.join(said)}"
+        " After the restart Beamfind can't turn anything off on it."
+    )
+
+
+def _reads_on(app: App, unit: str) -> list[str]:
+    """The outputs that read on while the link works. After a fault that's an old reading."""
+    lost = app.workers[unit].state.health in _CANT_BE_READ
+    return [] if lost else outputs_on(app, unit)
+
+
+def _offer(app: App, unit: str) -> str:
+    """``_unread_words``, which the call may give from now on."""
+    now = _unread_words(app, unit)
+    app.offered.setdefault(unit, set()).add(now)
+    return now
+
+
+def _still_so(app: App, unit: str, approved: str) -> bool:
+    """Whether the words approved are Beamfind's own and still hold, with no output read on
+    since. One may have read off again: then only its time differs."""
+    now = _unread_words(app, unit)
+    ours = approved in app.offered.get(unit, ())
+    same = _WHEN.sub("", approved) == _WHEN.sub("", now)
+    return ours and same and not _reads_on(app, unit)
+
+
+def _check_unread(
+    app: App, authority: Authority, plan: _Plan, given: str | None, why: str = ""
+) -> None:
+    """Refuse unless nobody else holds the unit and the call gives what's known of it.
+    ``why`` it couldn't be read."""
+    unit = plan.unit
+    _check_holder(app, authority, plan)
+    if given is not None and _still_so(app, unit, given):
+        return
+    if on := _reads_on(app, unit):
+        why = f"{unit} {listed(on)} reads on now."
+    elif given is not None:
+        why = "The text in without_reading_outputs isn't what Beamfind knows now."
+    raise ToolError(
+        f"{why} The bench file is unchanged.",
+        unit=unit,
+        next_step=f"have the user switch {unit} on and plug it in, turn it off with bench_safe"
+        " and try again. If they want it gone without a reading, call this again with"
+        f" without_reading_outputs set to this, word for word: {_offer(app, unit)}",
+    )
+
+
+def _retire_unread(app: App, authority: Authority, plan: _Plan) -> None:
+    """The last step before the rename: the check again, then the unit retires, in one
+    step with the commits that could turn it on."""
+    given = plan.unread
+    assert given is not None
+
+    def holds(_: object = None) -> bool:
+        return _still_so(app, plan.unit, given)
+
+    _check_unread(app, authority, plan, given)
+    if not app.retire_if(plan.unit, holds, unread=True):
+        _check_unread(app, authority, plan, given)
+        raise ToolError(f"{plan.unit} changed just now. The bench file is unchanged.")
 
 
 def _check_holder(app: App, authority: Authority, plan: _Plan) -> None:
@@ -3151,9 +3280,9 @@ def _check_never_controlled(app: App, authority: Authority, plan: _Plan) -> None
 
 def _retire_never_controlled(app: App, authority: Authority, plan: _Plan) -> None:
     """The last step before the rename: every check again, then the unit retires,
-    unless it has passed identity by now (``App.retire_unidentified``)."""
+    unless it has passed identity by now (``App.retire_if``)."""
     _check_never_controlled(app, authority, plan)
-    if not app.retire_unidentified(plan.unit):
+    if not app.retire_if(plan.unit, lambda state: not state.ever_identified):
         reason = app.controlled_since_start(plan.unit)
         assert reason is not None
         raise _controlled(app, plan, reason)
@@ -3161,21 +3290,9 @@ def _retire_never_controlled(app: App, authority: Authority, plan: _Plan) -> Non
 
 def _controlled(app: App, plan: _Plan, reason: str) -> ToolError:
     unit = plan.unit
-    refused = _refused(plan)
-    by_hand = (
-        ". If Beamfind can't read it, ask the user to check that its outputs are off,"
-        " correct the bench file by hand and run beamfind restart"
-    )
-    if plan.action == "remove":
-        refused += " without reading its outputs"
-        step = f"turn {unit}'s outputs off and leave out without_reading_outputs"
-    elif _has_outputs(app, unit):
-        step = f"remove {unit}, which needs every output read off, and add it again"
-    else:
-        step, by_hand = f"remove {unit} and add it again", ""
     return ToolError(
-        f"Beamfind may have controlled {unit}, so {refused}: {reason}",
-        next_step=step + by_hand,
+        f"Beamfind may have controlled {unit}, so {_refused(plan)}: {reason}",
+        next_step=f"remove {unit} and add it again",
     )
 
 
@@ -3316,6 +3433,7 @@ def _write(
         "action": plan.action,
         "before": plan.shown_before,
         "after": plan.shown_after,
+        **({} if plan.unread is None else {"without_reading_outputs": plan.unread}),
         "reason": reason,
         "sha256_before": candidate.sha256_before,
         "sha256_after": candidate.sha256_after,
@@ -3611,11 +3729,8 @@ def _change(app: App, plan: _Plan) -> str:
                 f"Removed {unit} from the bench file. Beamfind never loaded it, so"
                 " it has no tools to use."
             )
-        elif plan.never_controlled:
-            change = (
-                f"Removed {unit} from the bench file without reading its outputs."
-                f" {_never_controlled(unit)}"
-            )
+        elif plan.unread is not None:
+            change = f"Removed {unit} from the bench file. {_still_usable(True)} {LEFT_UNREAD}"
         else:
             change = (
                 f"Removed {unit} from the bench file."
@@ -3666,9 +3781,8 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     except Exception:
         log.exception("%s: the edit is saved, but its restart check failed", EDIT_TOOL)
     unit = done.unit
-    change, unread, _ = done.next.removesuffix(TO_APPLY).partition(
-        f" {_never_controlled(unit)}"
-    )
+    warned = LEFT_UNREAD if done.action == "remove" else _never_controlled(unit)
+    change, unread, _ = done.next.removesuffix(TO_APPLY).partition(f" {warned}")
     done.restarting = answer["restarting"]
     done.waiting_for_restart = list(app.waiting_for_restart)
     saved = {
@@ -3699,7 +3813,7 @@ async def _edit(call: CallContext, args: EditArgs) -> EditResult:
     app = call.app
     if call.authority.route != "prompt":
         raise ToolError(PROMPT_ONLY)
-    action = _action(args)
+    action, unread = _action(args), None
     worker = app.workers.get(args.instrument)
     driver = app.drivers.get(args.instrument)
     if (
@@ -3707,30 +3821,31 @@ async def _edit(call: CallContext, args: EditArgs) -> EditResult:
         and worker is not None
         and driver is not None
         and driver.output_bearing
-        and not args.without_reading_outputs
+        and args.instrument not in app.removed  # else added since, and never used
     ):
         plan = _planned(app, args, action)  # a removal's checks read nothing
-        if type(driver).outputs_not_off is Driver.outputs_not_off:
-            raise ToolError(
-                "Beamfind can't confirm that all switchable outputs on"
-                f" {args.instrument} are off. Without that check, it can't remove the entry.",
-                next_step=(
-                    f"Claude Code can call `{args.instrument}_{driver.turn_off_suffix}` for this"
-                    " instrument or `bench_safe` to request a stop on all switchable"
-                    " outputs on the bench. Ask the user to verify the outputs are off, remove"
-                    f" {args.instrument}'s entry from the bench file by hand and run"
-                    " `beamfind restart`."
+        try:
+            return await worker.submit(
+                partial(
+                    _remove_on_worker, app, call.authority, args.reason, plan, driver
                 ),
+                label="bench_file_edit",
+                authority=call.authority,
+                writes=False,
+                deadline_s=EDIT_DEADLINE_S,
+                only_reads_outputs=True,
             )
-        return await worker.submit(
-            partial(_remove_on_worker, app, call.authority, args.reason, plan, driver),
-            label="bench_file_edit",
-            authority=call.authority,
-            writes=False,
-            deadline_s=EDIT_DEADLINE_S,
-            only_reads_outputs=True,
-        )
-    edit = partial(_edit_in_thread, app, call.authority, args, action)
+        except Cancelled, LeaseHeld, Refused:  # nobody tried to read it
+            raise
+        except Exception as error:  # whatever its link raises, as for an empty USB port
+            if isinstance(error, _NotRead):
+                unread = error.what
+            elif _unread(app, args.instrument) and not app.draining:
+                why = str(error).partition("\n")[0].rstrip(".")
+                unread = f"Beamfind can't read {args.instrument} now: {why}."
+            else:
+                raise
+    edit = partial(_edit_in_thread, app, call.authority, args, action, unread)
     done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)
     if isinstance(done, EditResult):
         return done
@@ -3950,8 +4065,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " add asks it once, as bench_identify does. An instrument on a serial"
                 " cable must have answered bench_identify_port first, and one on the"
                 " network, or behind an adapter there, bench_identify_network. To remove"
-                " it, confirm every switchable output is off, copy all its settings from"
-                " bench_file_read into before and omit after. To change wiring, parts,"
+                " an instrument, turn its outputs off, copy all its settings from"
+                " bench_file_read into before and omit after. If it can't be read, such as one"
+                " that's gone or broken, without_reading_outputs says how. To change wiring, parts,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
                 " serial instrument's usb_port or line settings, or a network one's address or"
                 " link, copy the current values from"
@@ -3960,8 +4076,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " tools. To correct a wrong instrument_serial, change it the same way."
                 " That works only if the instrument hasn't passed its identity check"
                 " since Beamfind started, no timer stands for it and the journal shows no"
-                " energizing operation on it. On the same terms, without_reading_outputs"
-                " removes one whose outputs can't be read. To change any other serial, the"
+                " energizing operation on it. To change any other serial, the"
                 " driver or a cable's USB IDs, remove the instrument and add it again."
                 " Settings stay in effect until Beamfind restarts: set restart, or call"
                 " bench_restart. After a removal or a"

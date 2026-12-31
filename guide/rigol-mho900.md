@@ -15,7 +15,7 @@ This page is for the MHO934, MHO954, MHO984 and MHO98, with their analog channel
 
 **Beamfind doesn't ask the scope,** since an owner's hung at that question. <!-- untested: mho900-no-generator-option --> If you add the option later, ask Claude to remove the scope and add it again.
 
-**If the trial ends, or you added it with the wrong driver, every call may be refused,** and then Beamfind can't change its entry either. Switch GI and GII off at the scope, finish what else runs on the bench, and check that every other output is off. Then change `driver` to `"rigol_mho900"` yourself, as in [Editing the file by hand](bench-file.md#editing-the-file-by-hand), and run `beamfind restart --force`. [What that skips](install.md#forcing-a-restart)
+**If the trial ends, or you added it with the wrong driver, every call may be refused.** Switch GI and GII off at the scope. Then have Claude remove its entry, restart Beamfind, and add the scope again with `driver = "rigol_mho900"`.
 
 ## Read this first
 

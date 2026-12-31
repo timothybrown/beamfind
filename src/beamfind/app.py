@@ -66,8 +66,8 @@ App is built once, before the first is accepted (Design 5.1).
   waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed,
   or gave another instrument serial, is ``retiring``: ``authorize`` refuses its every
   energizing commit, so until the restart it only reads and turns off. An edit that
-  goes ahead because the unit never passed identity retires it before the rename
-  (``retire_unidentified``). ``restart`` is the tools' way to that
+  goes ahead because the unit never passed identity, or removes it unread, retires it
+  before the rename (``retire_if``). ``restart`` is the tools' way to that
   restart, which the daemon sets only when systemd starts the service again.
 - **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
   holds the writer's lock across reads, a check and writes. Every caller of the
@@ -241,6 +241,7 @@ from beamfind.workers import (
     Priority,
     Refused,
     SequenceContext,
+    UnitState,
 )
 
 log = logging.getLogger(__name__)
@@ -348,6 +349,10 @@ class App:
         # it removed or gave another serial (module docstring).
         self.waiting_for_restart: list[str] = []
         self.retiring: set[str] = set()
+        self.removed: set[str] = set()  # the units removed since start-up
+        # What each unit's removal unread may give for its approval: each text was true
+        # when bench_file_read or a refusal gave it.
+        self.offered: dict[str, set[str]] = {}
         # The thread running an edit (bench_edit), and how many worker-side callers
         # of the writer are inside bench_access, under the gate's lock.
         self._edit_gate = threading.Condition()
@@ -934,6 +939,8 @@ class App:
             if not renamed and not isinstance(e, RenamedButUnfinished):
                 if not retired:  # the edit's last check may have retired it
                     self.retiring.discard(unit)
+                    if worker := self.workers.get(unit):
+                        worker.state.left_unread = False
                 raise
             if action == "remove":
                 self.retiring.add(unit)  # first: the file no longer has it
@@ -951,20 +958,26 @@ class App:
         reasons = [] if book is None else book.busy_reasons()
         return reasons[0] if reasons else None
 
-    def retire_unidentified(self, unit: str) -> bool:
-        """Retire ``unit`` if it hasn't passed identity on any connection since the
-        service started, for an edit about to be renamed on that ground; False, with
-        nothing changed, if it has. The check and the retiring are one step under the
-        lock its first identity is recorded under, so an instrument that passes later
-        finds it retired, and nothing energizing is ever sent to it.
+    def retire_if(
+        self, unit: str, holds: Callable[[UnitState], bool], *, unread: bool = False
+    ) -> bool:
+        """Retire ``unit`` if ``holds`` is true of its state, for an edit about to be
+        renamed on that ground, such as that it never passed identity; False, with nothing
+        changed, if it isn't. The check and the retiring are one step under the lock that
+        its first identity is recorded and each turn-on commits under, so whatever comes
+        later finds it retired, and nothing energizing is ever sent to it. ``unread``:
+        the edit removes it without its outputs read off (``UnitState.left_unread``).
         ``commit_edit`` takes this back if nothing was renamed."""
         worker = self.workers.get(unit)
         if worker is None:  # added since start-up, so never connected to
             return True
         with worker.commit_barrier():
-            if worker.state.ever_identified:
+            if not holds(worker.state):
                 return False
             self.retiring.add(unit)
+            if unread:
+                worker.state.left_unread = True
+                worker.state.left_at = worker.state.snapshot_at
         return True
 
     def _publish_edit(
@@ -977,6 +990,7 @@ class App:
         running units and their drivers are untouched."""
         if action == "remove":
             self.retiring.add(unit)
+            self.removed.add(unit)
         self.file_config = config
         self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
         if action == "remove":
@@ -1238,6 +1252,9 @@ class App:
             self.unfinished[name] = message if why is None else f"{why} {message}"
             log.error("%s: %s", name, message)
         return not self.unfinished
+
+    def timer_book(self, unit: str) -> TimerBook | None:
+        return self._timer_books.get(unit)
 
     def _timed_units(self) -> dict[str, TimerBook]:
         """Each instrument with a service timer, by name: its book."""

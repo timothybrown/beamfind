@@ -167,7 +167,7 @@ Insulate each of the other wires, red, brown and green on that cable.
 - **The panel's settings are the same:** SCPI and 115200 baud.
 - **Unplug the load's USB cable.** Nobody has tried both ports at once. <!-- untested: owon-both-ports -->
 - **The cable is for this load alone.** Beamfind asks for the load's serial number when it opens the cable's port, and wouldn't notice another load on the same cable after that.
-- **To move a load that's already in the bench file,** leave it on its USB port first, turn its input off and have Claude remove its entry and restart. Then connect the rear port, and have Claude add it like a new one. An entry's cable can't be changed.
+- **To move a load that's already in the bench file,** turn its input off, connect the rear port, and have Claude remove its entry and add the load like a new one. One restart at the end is enough. An entry's cable can't be changed.
 - **So far we've only read the load there, with its input off.** Watch its first turn-on, with the source limited. <!-- untested: owon-rear-input-on -->
 
 ## If the load doesn't answer or blocks a restart
@@ -179,7 +179,7 @@ Follow the first line that fits what Beamfind reports. If another problem shows 
 - **The panel has control or was taken back:** approve `bench_reclaim` when you're ready to give control back. A power cycle can look the same to Beamfind.
 - **On, or a timer pending:** call `load_input_off` and verify off.
 
-Then call `bench_release` and try `bench_restart` again. If the load has to stay off, do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
+Then call `bench_release` and try `bench_restart` again. If the load is gone for good, have Claude remove it, and it blocks nothing any more. If it only has to stay off, do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
 
 The load's power switch stops its current. Switched off with its input on, the OEL1520 we tested came back with the input off, the panel unlocked and its settings kept.
 

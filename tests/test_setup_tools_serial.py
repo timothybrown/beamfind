@@ -7,12 +7,13 @@ import os
 import pytest
 
 from beamfind.effects import Effect
+from beamfind.setup_tools import LEFT_UNREAD
 from tests.generator.test_timer import turn_on as start_timer
 from tests.test_app_swap import from_file
 from tests.test_benchfile import FIXTURE, write_bench
 from tests.test_restart_absent import REST
 from tests.test_server import WAIT_S, connected, new_session, running, settle, text
-from tests.test_setup_tools import REASON, edit, edited, served, table, turn_on_ch1
+from tests.test_setup_tools import edit, edited, served, table, turn_on_ch1
 
 pytestmark = pytest.mark.anyio
 
@@ -25,16 +26,9 @@ NEVER_CONTROLLED = (
 
 
 async def remove_unread(client, unit, **more):
-    return await client.call_tool(
-        "bench_file_edit",
-        {
-            "instrument": unit,
-            "before": await table(client, unit),
-            "without_reading_outputs": True,
-            "reason": REASON,
-            **more,
-        },
-    )
+    read = edited(await client.call_tool("bench_file_read"))
+    words = {"without_reading_outputs": read["unread"][unit]}
+    return await edit(client, unit, before=read["units"][unit], **words, **more)
 
 
 async def change(client, unit, old, new, **more):
@@ -93,7 +87,8 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
             for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
                 done = edited(await change(client, "supply", old, new, **asked))
                 assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
-        assert NEVER_CONTROLLED in done["saved" if "restart" in way else "next"]
+        warned = LEFT_UNREAD if way.startswith("remove") else NEVER_CONTROLLED
+        assert warned in done["saved" if "restart" in way else "next"]
         assert done.get("unreached") == (UNREACHED if way == "restart" else None)
         if way == "failed":  # one more edit, which changes nothing
             await the_rename_fails(app, client, monkeypatch)
@@ -226,15 +221,15 @@ CASES = [
 
 
 @pytest.mark.parametrize(
-    ("missing", "reason", "action"),
+    ("missing", "reason"),
     [
-        *((*case, action) for case in CASES for action in ("change", "remove")),
+        *CASES,
         # The serial it would be given.
-        (operated("old", {"serial": "7654321"}), "on serial 7654321", "change"),
+        (operated("old", {"serial": "7654321"}), "on serial 7654321"),
     ],
 )
-async def test_a_serial_or_an_unread_entry_stays_if_beamfind_may_have_controlled_it(
-    tmp_path, monkeypatch, missing, reason, action
+async def test_a_serial_stays_if_beamfind_may_have_controlled_it(
+    tmp_path, monkeypatch, missing, reason
 ):
     rest = REST.replace(SERIAL.format(RIGHT), SERIAL.format(WRONG), 1)  # the afg's
     path = write_bench(tmp_path, FIXTURE.read_text() + rest)
@@ -244,10 +239,7 @@ async def test_a_serial_or_an_unread_entry_stays_if_beamfind_may_have_controlled
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         await missing(app, client, monkeypatch)
-        if action == "change":
-            refused = await change(client, "afg", WRONG, "7654321")
-        else:
-            refused = await remove_unread(client, "afg")
+        refused = await change(client, "afg", WRONG, "7654321")
         assert refused.is_error and reason in text(refused), text(refused)
         assert path.read_bytes() == original
         assert app.retiring == set() and app.waiting_for_restart == []

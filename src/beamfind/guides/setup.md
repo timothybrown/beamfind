@@ -821,8 +821,9 @@ with what's said here about the source, the limits, their preview and the timer.
 - **Or a USB-RS232 cable to its rear DB9 socket, with only three wires:** pins 2, 3 and 5.
   Before that cable is plugged in, ask the user what it is. **A ready-made RS-232 cable
   must never go there,** since the other pins are trigger lines and RS-485 (OWON
-  *OEL15/30/60 Series User Manual*, V1.0.5, p. 23). `guide/load.md` has the wiring, and what to measure first. If they aren't
-  sure, stop there. With that cable, the load's USB cable stays unplugged.
+  *OEL15/30/60 Series User Manual*, V1.0.5, p. 23). `guide/load.md` has
+  the wiring, and what to measure first. If they aren't sure, stop there. With that cable,
+  the load's USB cable stays unplugged.
 - If the port is missing or unusable, `brltty`, a braille program, may have it.
 - Use `driver="owon_oel"`, `baud=115200`, `data_bits=8`, `parity="none"`, `stop_bits=1`
   and `flow_control="none"`, always. Its panel must be set to SCPI and 115200 baud (same
@@ -940,15 +941,18 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
   what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter
   is silent, first check its power, cable and menu.
-- **To remove one,** keep it connected and on, and verify that each switchable output is
-  off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
-  change a USB serial number, cable or driver, remove it, then add it again. Remove it
-  while it's still on the old cable.
+- **To remove one,** turn its outputs off first and verify it. Copy all its settings into
+  `before`, and leave out `after`. To change a USB serial number, cable or driver, remove
+  it, then add it again. On another cable or port one restart at the end is enough. The
+  same USB device needs one in between, and Beamfind says so.
+- **If one can't be read,** because it's gone, broken or switched off, `bench_file_read` has
+  a text for it in `unread`. Read it to the user, and ask whether it can be switched on
+  instead. If they want it gone as it is, copy the text into `without_reading_outputs`.
+  Never do that only to get a restart through.
 - **If a status says the serial number doesn't match,** compare the label as in step 4.
   Never copy the error's number without that. Only if the file is wrong, change
   `instrument_serial` the same way. This works only if Beamfind never controlled the
-  instrument. On the same terms, `without_reading_outputs` removes an entry whose
-  outputs can't be read. Either way they could be on: have the user look.
+  instrument. Its outputs could be on: have the user look.
 - **If a load doesn't answer,** ask whether it's switched on. If so, treat its input as
   on: the user stops it at the panel. If not, have them switch it on, then read its
   status.

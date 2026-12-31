@@ -75,7 +75,7 @@
 ## mso5000-no-generator-option
 
 - **What we do:** The user says whether the scope has the generator option, and that picks the driver. The plain one never asks about the generator.
-- **What isn't known:** What a scope without the option answers when it's asked about GI. If it gives no answer, only a turn-off would go on, and that never reads off. The way out is by hand then, as the page says.
+- **What isn't known:** What a scope without the option answers when it's asked about GI. If it gives no answer, only a turn-off would go on, and that never reads off. The way out is then to remove the scope and add it with the other driver, as the page says.
 - **What settles it:** No step yet: with `rigol_mso5000_s` on a scope without the option, `scope_status()` either works or is refused.
 - **If it turns out fine:** If it answers `0`, one driver is enough, and the question in setup can go.
 

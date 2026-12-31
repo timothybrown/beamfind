@@ -304,6 +304,17 @@ def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
     return sorted(names)
 
 
+def outputs_of(
+    app: App, unit: str, fresh: dict | None = None
+) -> dict[str, OutputState]:
+    """What the unit's last snapshot has of each output, or a ``fresh`` one."""
+    return _outputs(app, unit, fresh or _copied(app.workers[unit].state.snapshot))
+
+
+def outputs_on(app: App, unit: str) -> list[str]:
+    return [name for name, live in outputs_of(app, unit).items() if live == "on"]
+
+
 # Models shared by the results
 
 

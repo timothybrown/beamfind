@@ -51,10 +51,8 @@ SERIALS_REFUSAL = (
 )
 IDENTIFIED = (
     "Beamfind may have controlled supply, so its serial number can't be changed: supply"
-    " has passed its identity check since Beamfind started\nnext step: remove supply,"
-    " which needs every output read off, and add it again. If Beamfind can't read it,"
-    " ask the user to check that its outputs are off, correct the bench file by hand and"
-    " run beamfind restart"
+    " has passed its identity check since Beamfind started\nnext step: remove supply"
+    " and add it again"
 )
 REMOVED = (
     "supply has been removed from the bench file. Until Beamfind restarts, you can"
@@ -675,23 +673,19 @@ def old_drop_in_bench(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
+async def test_one_whose_driver_cant_read_outputs_off_goes_with_the_words(tmp_path):
     path = old_drop_in_bench(tmp_path)
-    original = path.read_bytes()
     async with served(path) as (app, client):
         await settle(app)
         assert type(app.drivers["supply"]).model == "old2230"
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert (
-            "Beamfind can't confirm that all switchable outputs on supply are off"
-            in text(refused)
-        )
-        assert "beamfind restart" in text(refused)
+        assert "driver can't read its outputs off" in text(refused)
         assert bench_edits(app) == []
-        assert app.retiring == set()
-    assert path.read_bytes() == original
+        words = text(refused).partition("word for word: ")[2]
+        gone = {"without_reading_outputs": words}
+        edited(await edit(client, "supply", before=whole, **gone))
 
 
 @pytest.mark.anyio
