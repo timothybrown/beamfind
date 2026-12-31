@@ -2717,7 +2717,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             unwired = "current_jack" in after and not getattr(
                 driver, "current_jacks", None
             )
-            if unwired and picked in ("usbtmc", "network"):
+            if unwired and picked in ("usbtmc", "network", "adapter"):
                 extra.append("current_jack")
             if extra:
                 raise ToolError(

@@ -176,7 +176,7 @@ class Settings(_Record):
 
     function: str | None  # as FUNC? names it, and in a result by its word
     terminals: Literal["front", "rear"] | None
-    amps_terminals: Literal["3A", "10A"] | None = None  # in current only
+    amps_terminals: Literal["3A", "10A", "400mA"] | None = None  # in current only
     # In the function's unit, or in volts for frequency and period.
     range: float | None = None
     autorange: bool | None = None
@@ -192,6 +192,8 @@ class Settings(_Record):
     samples: float | None
     auto_delay: bool | None
     delay_s: float | None
+    # What the meter may change by itself while its range is automatic.
+    _follow: ClassVar[tuple[str, ...]] = ("range",)
 
     @field_serializer("function")
     def _word(self, name: str | None) -> FunctionWord | None:
@@ -290,7 +292,7 @@ def _differences(old: Settings, new: Settings) -> list[str]:
         return [f"function {WORDS[old.function]} -> {WORDS[new.function]}"]
     names = [name for name in type(new).model_fields if differs(name)]
     if old.autorange or new.autorange:
-        names = [name for name in names if name != "range"]
+        names = [name for name in names if name not in new._follow]
     if old.auto_delay and new.auto_delay:  # it follows the range
         names = [name for name in names if name != "delay_s"]
     return [f"{name} {getattr(old, name)} -> {getattr(new, name)}" for name in names]
@@ -831,7 +833,7 @@ class ScpiMultimeter(Multimeter):
                     " when this was measured."
                 )
             ctx.note(side)
-        self._note_jack(ctx, now)
+        self._note_jack(ctx, self._seen or now)  # an automatic range may have moved
         return result
 
     # What the tools do
@@ -851,9 +853,10 @@ class ScpiMultimeter(Multimeter):
                 "Null or scaling was on, or unknown, when the last reading was taken."
             )
         jack = self.unit.current_jack
-        if jack in ("3A", "10A") and now.function not in CURRENT:
+        if jack not in (None, "none") and now.function not in CURRENT:
+            shown = re.sub(r"(m?A)$", r" \1", jack)
             ctx.note(
-                f"The bench file has a lead in the {jack.replace('A', ' A')} jack. That"
+                f"The bench file has a lead in the {shown} jack. That"
                 f" jack {self.jack_conducts}. Check the wiring."
             )
         model, firmware = status_identity(unit.identity)

@@ -268,7 +268,7 @@ class Sim34401A:
             return self.errors.popleft() if self.errors else '+0,"No error"'
         if header in fixed:
             return fixed[header]
-        if header not in SETTINGS:
+        if header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         value = self.values[header]
         if header == "TRIG:DEL" and self.values["TRIG:DEL:AUTO"]:
@@ -321,7 +321,7 @@ class Sim34401A:
             return OVERLOAD if value > most else value
         if self.function not in ("FREQ", "PER"):
             group = self.function.removesuffix(":RAT")
-            ranges = SETTINGS[f"{group}:RANG"][1]
+            ranges = self.settings[f"{group}:RANG"][1]
             # 20% over the top, but not in the highest of volts and amps (pp. 217, 219).
             reach = {r: r * 1.2 for r in ranges}
             if not group.endswith("RES"):
@@ -441,8 +441,9 @@ def sim_adapter(
     *,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    meter: type[Sim34401A] = Sim34401A,
 ) -> SimGateway:
     """An adapter with this serial number, and the meter at ``link``."""
     says = SimAnswerer({b"*IDN?\n": f"ACME,GPIB adapter,{serial},1.0\n".encode()})
-    devices = {"inst0": says, link: Sim34401A(clock=clock)}
+    devices = {"inst0": says, link: meter(clock=clock)}
     return SimGateway(devices, clock=clock, sleep=sleep)

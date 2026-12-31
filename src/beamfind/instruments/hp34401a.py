@@ -194,6 +194,10 @@ class HP34401A(ScpiMultimeter):
     # By the service guide's circuit diagram. Nobody has measured it.
     # untested: hp34401a-amps-jack
     jack_conducts = "probably conducts to LO in every function"
+    # What a meter that took over its commands may answer otherwise.
+    version_form: ClassVar[re.Pattern[str]] = _VERSION
+    reading_form: ClassVar[re.Pattern[str]] = _READING
+    line_step: ClassVar[str] = CHECK_THE_LINE  # what to do if it says nothing there
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
@@ -202,7 +206,7 @@ class HP34401A(ScpiMultimeter):
         self._by_line = kind_of(unit, type(self)) == "serial"
         if self._by_line:
             self.gives_back, self.not_given_back = True, KEPT_IN_REMOTE
-            self.absent_next_step = CHECK_THE_LINE
+            self.absent_next_step = self.line_step
         # The function by its last name since SYSTem:REMote went out. None is unknown.
         self._named: str | None = None
         self._opened = False  # whether the port has been opened since the last call
@@ -371,7 +375,7 @@ class HP34401A(ScpiMultimeter):
         self._behind = False
         reply, again = ctx.query("system.version"), True
         for _ in range(OLD_MAX):
-            if _VERSION.fullmatch(reply.strip()):
+            if self.version_form.fullmatch(reply.strip()):
                 return
             try:
                 reply = ctx.listen(_OLD).decode("latin-1")
@@ -390,7 +394,7 @@ class HP34401A(ScpiMultimeter):
         # untested: hp34401a-line-pause
         if self._by_line:  # it may have beeped, for a closed circuit, say
             self.sleep(_PAUSE_S)
-        if not _READING.fullmatch(reply.strip()):
+        if not self.reading_form.fullmatch(reply.strip()):
             ctx.poison(f"{reply!r} isn't one reading")
         return reply
 
@@ -521,6 +525,9 @@ class HP34401A(ScpiMultimeter):
         Over GPIB the meter then stays in remote until the user presses its LOCAL key.
         Over RS-232 Beamfind gives the panel back, but not while a session holds the meter.
         Check validity, partial, reason and notes before using a value."""
+        return await self._take_reading(call, args)
+
+    async def _take_reading(self, call: CallContext, args: ReadArgs) -> ReadResult:
         if args.mode == "latest":
             unit = self.unit.name
             raise ToolError(

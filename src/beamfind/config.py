@@ -100,7 +100,7 @@ ENTRY_KINDS = {
         "network",
         "through a network adapter",
         needs=NETWORK_FIELDS,
-        may=(),
+        may=("current_jack",),
         fixed=("gateway_serial",),
     ),
     "ar488": EntryKind(
