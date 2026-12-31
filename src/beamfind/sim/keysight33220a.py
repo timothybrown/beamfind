@@ -7,7 +7,7 @@ adjusts to a new setting comes with -221. ``SIM_ASSUMPTIONS`` is in
 ``tests/sim/assumptions/keysight33220a.txt``."""
 
 from dataclasses import replace
-from math import inf
+from math import ceil, floor, inf
 from typing import Any, ClassVar
 
 from beamfind.sim.rigol_dg1000z import _WAVES, RigolChannel, SimRigolDG1000Z, _header
@@ -101,6 +101,7 @@ class SimKeysight33220A(SimRigolDG1000Z):
         super()._defaults()
         fresh = RigolChannel(load=50, amplitude=0.2, hold="WIDT", width=1e-4, rise=2e-8)
         self.channels = {name: replace(fresh, fall=2e-8) for name in self.channels}
+        self.marker = 500.0  # where a sweep's Sync signal goes low
 
     def _spelt(self, header: str) -> tuple[str | None, str]:
         key, name = super()._spelt(header)
@@ -210,8 +211,9 @@ class SimKeysight33220A(SimRigolDG1000Z):
             hz = cut(end, getattr(channel, end), 1e-6, model.top(channel.shape), end)
             setattr(channel, end, hz)
         ends = sorted((channel.sweep_start, channel.sweep_stop))
-        if mode == "SWE" and not ends[0] <= 500 <= ends[1]:  # where its marker is
+        if mode == "SWE" and self.marker != (near := _clip(self.marker, *ends)):
             self._conflict("marker forced into sweep span")
+            self.marker = near
         if mode == "BURS" and channel.burst_source == "INT":
             if not channel.burst_cycles:
                 channel.burst_cycles = 50000
@@ -237,8 +239,9 @@ class SimKeysight33220A(SimRigolDG1000Z):
             )
             gap = max(model.width, both / 0.625)
             of = "pulse_duty" if self._new == "pulse_duty" else "width"
-            width = cut(of, channel.width, gap, period - gap, "pulse width")
-            channel.width = round(width, 8)  # in steps of 10 ns (A p. 346)
+            least, most = ceil(gap * 1e8 - 1e-6), floor((period - gap) * 1e8 + 1e-6)
+            width = round(channel.width, 8)  # in steps of 10 ns (A p. 346)
+            channel.width = cut(of, width, least / 1e8, most / 1e8, "pulse width")
         self._fit_levels(channel)
 
     def _fit_levels(self, channel: Channel) -> None:

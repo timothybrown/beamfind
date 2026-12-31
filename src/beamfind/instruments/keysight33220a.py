@@ -19,6 +19,7 @@ change. But they also report -221 as they fit something else to a new setting. B
 - **a sweep's start and stop,** two settings: its marker (A p. 295)
 - **a sweep, a burst or FM that comes on,** three settings: what each has from its last use, as
   above, and the other modes, which end (A pp. 290 and 291)
+- **a burst's source, back on the timer:** its period, if the cycles don't fit (A p. 288)
 
 So does the load, at which dBm becomes Vpp (A p. 189).
 
@@ -131,10 +132,11 @@ _MOVES: Final = MOVES | {
     },
 }
 # The settings behind which a -221 only says what else was adjusted. A sweep's ends push its
-# marker (A p. 222), and a mode that comes on fits what it has from its last use.
+# marker (A p. 222), a mode that comes on fits what it has from its last use, and a burst
+# that goes back to its timer gets the period that it takes.
 # untested: k33220a-conflict-notes
 _ADJUSTS: Final = {"shape", "frequency", "fm_deviation", "sweep_start", "sweep_stop"}
-_ADJUSTS |= MODES.keys()
+_ADJUSTS |= {"trigger_source", *MODES}
 _POWER_ON = 128  # A p. 268
 _KEY = " Turn it off with the generator's {} key."
 _REAR = "is on that a signal at the rear panel starts."

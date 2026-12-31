@@ -25,7 +25,7 @@
 
 ## k33220a-conflict-notes
 
-- **What we do:** An error -221 is a note right behind a new waveform, frequency, FM deviation, sweep start or stop, and behind a sweep, a burst or FM that comes on. Behind anything else it stops the call. What's read back decides either way.
+- **What we do:** An error -221 is a note right behind a new waveform, frequency, FM deviation, sweep start or stop, behind a sweep, a burst or FM that comes on, and behind a burst that goes back to its timer. Behind anything else it stops the call. What's read back decides either way.
 - **What isn't known:** Which of these really bring one, whether others do in ordinary use, and whether everything that it adjusts reads back.
 - **What settles it:** The sheet, steps 4 and 9: the notes in the results, and no call that fails.
 - **If it turns out fine:** Take out of `_ADJUSTS` what never brought one, and the first half of `unsure`.

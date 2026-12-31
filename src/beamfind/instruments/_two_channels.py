@@ -686,8 +686,8 @@ class TwoChannelGenerator(GeneratorDriver):
             return (
                 "The width and the duty cycle are one setting. Give only one of them."
             )
-        if "shape" in asked and "frequency" not in asked:
-            return None  # that can come down with the waveform, so it's judged then
+        if "shape" in asked and (hz := after.get("frequency")):  # which can come down
+            after["frequency"] = min(hz, row.shape_max_hz["pulse"])
         edges = [after.get(name) for name in ("pulse_leading", "pulse_trailing")]
         hz, width = after.get("frequency"), after.get("pulse_width")
         kept = after.get("pulse_hold") == "duty" and "pulse_width" not in asked

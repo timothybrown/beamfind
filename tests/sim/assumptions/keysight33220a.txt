@@ -21,7 +21,7 @@ yet settled on the bench.
 
 What it adjusts: another setting that no longer fits gives way, with -221 (A pp. 288 to 297): the
 frequency for a new waveform or a burst, a pulse's edges and then its width, a square's duty cycle,
-a burst's period, FM's deviation, and the offset for an amplitude or the amplitude for an offset
+a burst's period, FM's deviation, a sweep's marker, which moves to the nearer end, and the offset for an amplitude or the amplitude for an offset
 (A pp. 182 and 184). Guess: a sweep's marker is pushed also while it's switched off, which is the
 harder way. Not yet settled on the bench.
 
