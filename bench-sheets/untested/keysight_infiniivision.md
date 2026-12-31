@@ -96,7 +96,7 @@
 ## infiniivision-speed
 
 - **What we do:** Up to 4 million points of a channel are read, whatever that takes, up to a minute.
-- **What isn't known:** How fast points come over USB and the network. An owner's 3034T took 17 s for 5 MB.
+- **What isn't known:** How fast points come over USB and the network. An owner's 3034T took 17 s for 5 MB. With the generator's driver it's 500,000 points at most, in 5 s.
 - **What settles it:** The sheet, step 13.
 - **If it turns out fine:** Correct the page.
 
@@ -106,6 +106,27 @@
 - **What isn't known:** Whether every 3000 X has them. One page of the guide has them only from 300 MHz on (3X p. 227).
 - **What settles it:** The sheet, step 15.
 - **If it turns out fine:** Nothing to take out.
+
+## infiniivision-generator
+
+- **What we do:** Off is what the output's switch reads. The status and each stop say that nobody has checked it on a real scope.
+- **What isn't known:** Whether a real scope takes the command and gives the answer (2X p. 785, 3T p. 1156), also while it records.
+- **What settles it:** The sheet, steps 16 to 18.
+- **If it turns out fine:** Nothing to take out for this scope alone: `UNCHECKED` in `scope/with_generator.py` is every such scope's.
+
+## infiniivision-options
+
+- **What we do:** The user says whether the scope has the generator, by the driver's name. The scope's own list of options is read once a connection, and a driver that doesn't fit is named.
+- **What isn't known:** How the list looks with a trial or a bundle, and whether a scope without the option answers a question about the output at all (2X p. 855).
+- **What settles it:** The sheet, step 19, on scopes with and without it.
+- **If it turns out fine:** If a scope without the option answers, one driver could do for both.
+
+## infiniivision-rejection-test
+
+- **What we do:** On a 3000 X and 3000T each stop names a power supply rejection test among what it can't switch.
+- **What isn't known:** What the output's switch reads during such a test (3X p. 584, 3T p. 618), and whether OFF ends it.
+- **What settles it:** A scope with the Power option: start the test, then `scope_gen_output_off()`.
+- **If it turns out fine:** Take `REJECTION_TEST` out if OFF ends it and it then reads off.
 
 ## infiniivision-picture
 

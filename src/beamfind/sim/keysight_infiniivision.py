@@ -11,7 +11,6 @@ can see of a recording, is in ``_scope_records.py``.
 """
 
 import time
-from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -19,6 +18,7 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 
+from beamfind.sim._rigol_generator import GeneratorInside
 from beamfind.sim._scope_records import (
     Acquisition,
     Cause,
@@ -161,6 +161,7 @@ _COMMANDS = tuple(
     for pattern, on_set, on_query in (
         ("*IDN", None, ("_q_idn",)),
         ("*ESR", None, ("_q_mark", "esr")),
+        ("*OPT", None, ("_q_options",)),
         (":TER", None, ("_q_mark", "triggered")),
         (":AER", None, ("_q_mark", "armed")),
         (":OPERegister:EVENt", None, ("_q_mark", "events")),
@@ -229,10 +230,11 @@ class _Wave:
     source: str = "CHAN1"
     mode: str = "NORM"
     format: str = "BYTE"
+    most: int | None = None  # points, None for all
     unsigned: bool = True
 
 
-class SimInfiniiVision(RecordingScope):
+class SimInfiniiVision(GeneratorInside, RecordingScope):
     """See ``RecordingScope`` for what tests can do with it. ``wave`` is what the
     ``:WAVeform`` commands have set, by whatever program."""
 
@@ -242,6 +244,7 @@ class SimInfiniiVision(RecordingScope):
     level_divisions = 6.0  # p. 679
     commands = _COMMANDS
     acquisition = Record
+    has_generator = False
 
     def __init__(
         self,
@@ -251,16 +254,21 @@ class SimInfiniiVision(RecordingScope):
         firmware: str = "02.66.2023",
         clock: Callable[[], float] = time.monotonic,
         answers: Answers | None = None,
+        generator: bool = False,
     ) -> None:
         self.channels = CHANNELS[: int(model[-2])]
         self.newest = model.endswith("T")
+        self.has_generator = generator
+        self.generator_command = _header(
+            ":WGEN1:OUTPut" if self.newest else ":WGEN:OUTPut"
+        )
         self.small = model[6] == "2"
         self.factory = partial(Settings, most=1_000_000 if self.small else 4_000_000)
         super().__init__(model, serial, firmware, clock, answers or Answers())
 
     def _power_up(self) -> None:
         self.wave = _Wave()
-        self.errors: deque[int] = deque()
+        self.errors: list[int] = []
         self.ink_saver = True
         self.marks = {"triggered": 0, "armed": 0, "events": 0, "esr": POWER_ON}
         self._armed_for = 0  # the last attempt whose readiness was marked
@@ -382,6 +390,13 @@ class SimInfiniiVision(RecordingScope):
         maker = "KEYSIGHT" if self.newest else "AGILENT"
         return f"{maker} TECHNOLOGIES,{self.model},{self.serial},{self.firmware}"
 
+    def _q_options(self, args: list[str]) -> str:
+        self._none(args)
+        places = ["0"] * 45
+        places[4] = "MSO" if self.model.startswith("MSO") else "0"
+        places[23] = "WAVEGEN(d)" if self.has_generator else "0"  # as an owner has it
+        return ",".join(places)
+
     def _q_mark(self, args: list[str], name: str) -> str:
         """Reading clears it."""
         self._none(args)
@@ -401,7 +416,7 @@ class SimInfiniiVision(RecordingScope):
 
     def _q_error(self, args: list[str]) -> str:
         self._none(args)
-        code = self.errors.popleft() if self.errors else 0
+        code = self.errors.pop(0) if self.errors else 0
         return f'{code:+d},"{"An error" if code else "No error"}"'
 
     def _s_locked(self, args: list[str]) -> None:
@@ -475,8 +490,9 @@ class SimInfiniiVision(RecordingScope):
         return str(int(value)) if isinstance(value, bool) else value
 
     def _s_points(self, args: list[str]) -> None:
-        self._one(args, words("MAXimum"))  # nothing else is modelled
-        if self.answers.mode_by_points:
+        most = self._one(args, words("MAXimum") | {"500000": 500_000})
+        self.wave.most = most if isinstance(most, int) else None
+        if self.wave.most is None and self.answers.mode_by_points:
             self.wave.mode = "MAX"
 
     def _there(self) -> tuple[Acquisition | None, np.ndarray]:
@@ -491,6 +507,8 @@ class SimInfiniiVision(RecordingScope):
             points = points[:: -(-len(points) // CONDENSED)]
         elif not own:
             return None, np.arange(0)
+        if wave.most and len(points) > wave.most:
+            points = points[:: -(-len(points) // wave.most)]
         return record, points
 
     def _q_points(self, args: list[str]) -> str:

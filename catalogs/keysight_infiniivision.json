@@ -256,6 +256,31 @@
    }
   },
   {
+   "id": "common.options",
+   "header": "*OPT",
+   "page": "150",
+   "group": "Common (*) Commands",
+   "description": "The scope's options, one place for each, with a 0 for each that it doesn't have. WAVEGEN is the built-in generator.",
+   "pattern": "*OPT",
+   "query": {
+    "wire": "*OPT?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "dsox2000x": [
+      "*OPT?"
+     ],
+     "dsox3000x": {
+      "*OPT?": "3000X PG p. 186"
+     },
+     "dsox3000t": {
+      "*OPT?": "3000T PG p. 177"
+     }
+    }
+   }
+  },
+  {
    "id": "system.error",
    "header": ":SYSTem:ERRor",
    "page": "624",
@@ -1838,7 +1863,8 @@
       "name": "points",
       "type": "enum",
       "values": [
-       "MAXimum"
+       "MAXimum",
+       "500000"
       ]
      }
     ],
@@ -2069,6 +2095,96 @@
    ]
   },
   {
+   "id": "generator.output",
+   "header": ":WGEN:OUTPut",
+   "page": "785",
+   "group": ":WGEN Commands",
+   "description": "Whether the built-in generator's output is on: 1 or 0. Only for a scope with that option.",
+   "pattern": "WGEN:OUTPut",
+   "set": {
+    "wire": ":WGEN:OUTPut",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_gen_output_off. Beamfind never turns it on",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WGEN:OUTPut"
+     ],
+     "dsox3000x": {
+      ":WGEN:OUTPut": "3000X PG p. 1062"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WGEN:OUTPut?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "use <unit>_status",
+    "manual_by_profile": {
+     "dsox2000x": [
+      ":WGEN:OUTPut?"
+     ],
+     "dsox3000x": {
+      ":WGEN:OUTPut?": "3000X PG p. 1062"
+     }
+    }
+   }
+  },
+  {
+   "id": "generator.output_1",
+   "header": ":WGEN:OUTPut",
+   "page": "785",
+   "group": ":WGEN Commands",
+   "description": "The same on a 3000T, whose guide has the output's number in it.",
+   "pattern": "WGEN<n>:OUTPut",
+   "set": {
+    "wire": ":WGEN{n}:OUTPut",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "OFF"
+      ]
+     }
+    ],
+    "internal": "use <unit>_gen_output_off. Beamfind never turns it on",
+    "manual_by_profile": {
+     "dsox3000t": {
+      ":WGEN1:OUTPut": "3000T PG p. 1156"
+     }
+    }
+   },
+   "query": {
+    "wire": ":WGEN{n}:OUTPut?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "deadline_s": 2.0,
+    "internal": "use <unit>_status",
+    "manual_by_profile": {
+     "dsox3000t": {
+      ":WGEN1:OUTPut?": "3000T PG p. 1156"
+     }
+    }
+   },
+   "infixes": {
+    "n": [
+     1,
+     1
+    ]
+   }
+  },
+  {
    "refused": "never sent because it belongs to the scope's own generator, which lets power out. Use the scope's panel",
    "commands": [
     ":WGEN:FREQuency",
@@ -2087,7 +2203,6 @@
     ":WGEN:MODulation:NOISe",
     ":WGEN:MODulation:STATe",
     ":WGEN:MODulation:TYPE",
-    ":WGEN:OUTPut",
     ":WGEN:OUTPut:LOAD",
     ":WGEN:PERiod",
     ":WGEN:RST",

@@ -37,7 +37,7 @@ CLASSES = {
     "SwitchDriver": ("Relay switch", "opens before it closes"),
 }
 # Only what several have in common, so what's on them hangs on the class or family above.
-LEFT_OUT = ("ScopeDriver", "GeneratorScope")
+LEFT_OUT = ("ScopeDriver", "GeneratorScope", "GeneratorEventScope")
 THEMES = {
     "light": {
         "page": "#FBFCFA", "box": "#FFFFFF", "class": "#EAF3EC", "root": "#15231C",

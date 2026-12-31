@@ -7,18 +7,26 @@ What owners have published is marked as theirs.
 
 They keep marks of what happened, so they are on ``EventScope``. A stopped scope gives its own
 samples, and a running one a condensed record. The scope chooses its record length itself.
-The digital lines of an MSO aren't read, nor is the built-in generator."""
+The digital lines of an MSO aren't read. The built-in generator is an option, so there are
+two drivers, and the user says which one the scope takes."""
 
 import math
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.instruments.base import (
+    Identity,
+    IdentitySequence,
+    OptionPair,
+    OutputState,
+    ToolError,
+)
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
@@ -43,6 +51,7 @@ from beamfind.scope.types import (
 )
 from beamfind.scope.uncounted import ChannelDetails, ScopeDetails, Turned
 from beamfind.scope.waveform import Waveform, validity
+from beamfind.scope.with_generator import GeneratorEventScope
 from beamfind.transports.base import ContractViolation
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
@@ -125,10 +134,37 @@ TRIG_OUT = (
     "The TRIG OUT connector on the rear. Beamfind doesn't switch it. It can pulse at each"
     " trigger, or with a mask test or the scope's own generator."
 )
-WAVEGEN = (
+# untested: infiniivision-options
+PAIR = OptionPair(
+    without="keysight_infiniivision",
+    with_it="keysight_infiniivision_s",
+    ask=(
+        "Does the scope have the built-in generator (WaveGen)? Its licence is listed under"
+        " Help > About Oscilloscope, and a trial counts. Don't let anybody press Wave Gen to"
+        " find out: that can switch the output on."
+    ),
+)
+NOT_MANAGED = (
     "Gen Out on the front, the scope's own generator, if it has that option. Beamfind"
-    " neither reads it nor switches it off: do that with the Wave Gen key at the scope,"
-    " which is lit while the output is on."
+    f" neither reads nor switches it with this driver. {PAIR.with_it} does."
+)
+STAYS_ON = {"Demo terminals": PROBE_SIGNAL, "TRIG OUT": TRIG_OUT}
+# 3X p. 584, 3T p. 618. The guides have no question for it and no command that ends it.
+# untested: infiniivision-rejection-test
+REJECTION_TEST = (
+    "A power supply rejection test of the scope's Power option, which sweeps the generator."
+    " Beamfind can't see whether one runs, nor end it. If one was started, end it at the"
+    " scope."
+)
+FEWER = (
+    "The scope left out samples in between, since it has more than Beamfind reads at once"
+    " from one with a generator, whose stop would have to wait. A short pulse can be missing."
+    " A shorter time per division gives fewer."
+)
+OTHER_DRIVER = (
+    "The scope's list of options {has} its generator, so this may be the wrong driver for it."
+    " {name} is the one for a scope {such}. To change that, remove this entry with"
+    " bench_file_edit and add it again with `driver` set to {name}."
 )
 
 
@@ -200,7 +236,8 @@ class _Preamble:
 
 
 class KeysightInfiniiVision(EventScope):
-    model = "keysight_infiniivision"
+    model = PAIR.without
+    option_pair = PAIR
     # untested: infiniivision-network
     reached_by = (Usbtmc(), Vxi11(untried=True))
     models = _ROWS
@@ -235,6 +272,10 @@ class KeysightInfiniiVision(EventScope):
     chooses_its_length = True
     own_samples = True
     most_points = 4 * 4_000_000  # so nothing is refused for its length
+    # How many points one answer has, and how long it and a picture may take. None: as the
+    # catalog has it.
+    most_at_once = MOST_POINTS
+    points_within_s = picture_within_s = None
     points_are = (
         "Each channel is the scope's own samples, as far as they're on the screen. If its"
         " settings were changed since the recording, its volts and times can be wrong."
@@ -332,10 +373,21 @@ class KeysightInfiniiVision(EventScope):
     # Session
 
     def on_connect(self, ctx: SequenceContext) -> None:
-        """Reads only: the errors from before, so that no call takes them for its own."""
+        """Reads only: the errors from before, so that no call takes them for its own, and
+        which options it has. A stop doesn't come by here."""
         self.probe_ratios = (self._series(ctx).lowest_ratio, 10000.0)
         for error in self.read_errors(ctx):
             ctx.note(f"The scope had this error from before: {error}")
+        # An owner's program takes these two endings off (p. 150).
+        reply = self._reply(ctx, "common.options")
+        options = {re.sub(r"(\(D\))?\*?$", "", o.strip()) for o in reply.split(",")}
+        fitted = "WAVEGEN" in options
+        if "," not in reply or options & {"ALL", "D2000BDLA", "D3000BDLA"}:
+            return  # not read, or one word for many
+        if fitted is not self.output_bearing:
+            has, such = ("has", "with it") if fitted else ("doesn't have", "without it")
+            name = PAIR.with_it if fitted else PAIR.without
+            ctx.note(OTHER_DRIVER.format(has=has, such=such, name=name))
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         return self.read_errors(ctx)
@@ -343,7 +395,9 @@ class KeysightInfiniiVision(EventScope):
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """Each question takes one off, and 0 is none (p. 624)."""
         found: list[str] = []
-        while len(found) < MOST_ERRORS:
+        while len(found) < MOST_ERRORS and not (
+            self.output_bearing and ctx.turn_off_waiting
+        ):
             try:
                 reply = ctx.query("system.error").strip()
             except ContractViolation as broken:
@@ -617,10 +671,16 @@ class KeysightInfiniiVision(EventScope):
                 f"{ch} has {points:,.0f} points, and Beamfind reads {MOST_POINTS:,} at most",
                 unit=self.unit.name,
             )
+        if points > self.most_at_once:
+            ctx.send("waveform.points", {"points": str(self.most_at_once)})
+            points = self._real(ctx, "waveform.points")
+            self.doubt(FEWER)
         before = self._preamble(ctx)
-        with ctx.busy(70, f"reading {ch}'s points"):
+        # One with outputs has no such mark, which would hold up its stop after a restart.
+        reading = f"reading {ch}'s points"
+        with nullcontext() if self.output_bearing else ctx.busy(70, reading):
             self._check_on(ctx, ch)
-            codes = ctx.query_bytes("waveform.data")
+            codes = ctx.query_bytes("waveform.data", deadline_s=self.points_within_s)
         if len(codes) != before.points or before.points != points:
             raise Turned(
                 f"it came as {len(codes)} points, with {before.points} announced"
@@ -736,7 +796,11 @@ class KeysightInfiniiVision(EventScope):
             raise ToolError("couldn't read whether the scope runs", unit=self.unit.name)
         if self._word(ctx, "screen.ink", _SWITCH):
             ctx.note(INK_SAVER)
-        png = ctx.query_bytes("screen.image", {"format": "PNG", "palette": "COLOR"})
+        png = ctx.query_bytes(
+            "screen.image",
+            {"format": "PNG", "palette": "COLOR"},
+            deadline_s=self.picture_within_s,
+        )
         if not whole_png(png):
             raise ToolError(
                 f"the picture came broken or cut off, in {len(png)} bytes",
@@ -745,11 +809,72 @@ class KeysightInfiniiVision(EventScope):
             )
         return TimedScreenImage(png, {}, True, running, "unknown", taken)
 
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"Gen Out": NOT_MANAGED} | STAYS_ON
+
     def outputs_inventory(self) -> list[str]:
-        return [PROBE_SIGNAL, TRIG_OUT, WAVEGEN]
+        return [*self.fixed_outputs().values()]
+
+
+class KeysightInfiniiVisionS(GeneratorEventScope, KeysightInfiniiVision):
+    """The same scopes with the generator option, WAVEGEN (p. 763)."""
+
+    model = PAIR.with_it
+    family_label = "Keysight InfiniiVision (WaveGen)"
+    identity_sequence = IdentitySequence()
+
+    switched = ("GEN1",)
+    generator_is = "The scope's own generator, Gen Out (GEN1) on the front:"
+    # An owner's 3034T gave 300,000 bytes a second over USB, so that's under 2 s.
+    # untested: infiniivision-speed
+    most_at_once = 500_000
+    points_within_s, picture_within_s = 5.0, 10.0
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to these scopes but a stop's last"
+        " resort, since nobody on the project has seen what one does there"
+    )
+    # Until it has said which model it is, the one that has more to say.
+    _profile = "dsox3000t"
+
+    def check_identity(self, reply: str) -> Identity:
+        found = super().check_identity(reply)
+        self._profile = found.row.profile
+        return found
+
+    @classmethod
+    def found_identity(cls, reply: str) -> Identity:
+        return super().found_identity(reply)
+
+    def _output(self) -> tuple[str, int | None]:
+        """The 3000T's guide has the output's number in the command (3T p. 1156)."""
+        if self._profile == "dsox3000t":
+            return "generator.output_1", 1
+        return "generator.output", None
+
+    # untested: infiniivision-generator
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """P. 785."""
+        entry, n = self._output()
+        return self._word(ctx, entry, {"1": "on", "0": "off"}, n) or "unknown"
+
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        entry, n = self._output()
+        ctx.send(entry, {"state": "OFF"} | ({"n": n} if n else {}))
 
     def fixed_outputs(self) -> Mapping[str, str]:
-        return {"Gen Out": WAVEGEN}
+        if self._profile == "dsox2000x":
+            return STAYS_ON
+        return STAYS_ON | {"Power supply rejection test": REJECTION_TEST}
+
+    def panel_stop(self) -> str:
+        return (
+            "At the scope, press Wave Gen only if it's lit: the key switches the output on"
+            " and off, and it's lit while the output is on. If unsure, use the scope's power"
+            " switch: the output is always off after that. If the scope has no generator"
+            " option, or its trial is over, it may never answer this driver's questions."
+            f" Then remove its entry with bench_file_edit and add it again with `driver` set"
+            f" to {PAIR.without}."
+        )
 
 
 _SIGNED = bytes((code - MIDDLE) % 256 for code in range(256))

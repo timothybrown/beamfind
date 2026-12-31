@@ -6,18 +6,23 @@ import asyncio
 import contextvars
 import errno
 import time
+from functools import partial
 from unittest.mock import Mock
 
 import pytest
 from scope_bench import scope_bench, scope_unit
 from test_server import wait_for
 
+from beamfind.instruments.keysight_infiniivision import KeysightInfiniiVisionS
 from beamfind.instruments.rigol_dho800 import RigolDHO800S
 from beamfind.instruments.rigol_ds1000z import RigolDS1000ZS
 from beamfind.instruments.rigol_mho900 import RigolMHO900S
 from beamfind.instruments.rigol_mso5000 import RigolMSO5000S
+from beamfind.scope.events import EventScope
 from beamfind.scope.with_generator import GAVE_WAY
 from beamfind.sim._scope_records import Signal
+from beamfind.sim.keysight_infiniivision import Answers as KeysightAnswers
+from beamfind.sim.keysight_infiniivision import SimInfiniiVision
 from beamfind.sim.rigol_dho800 import Answers as DHOAnswers
 from beamfind.sim.rigol_dho800 import SimRigolDHO800
 from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
@@ -29,11 +34,13 @@ from beamfind.sim.rigol_mso5000 import SimRigolMSO5000
 pytestmark = pytest.mark.anyio
 STEP = Signal("step", 2.0, 0.0, at=1e9, noise=2)  # it never comes
 OFF = "scope_gen_output_off"
+KEYSIGHT = partial(SimInfiniiVision, serial="1234567", generator=True)
 FAMILIES = {
     "ds1000z": (RigolDS1000ZS, SimRigolDS1000Z, Answers),
     "dho800": (RigolDHO800S, SimRigolDHO800, DHOAnswers),
     "mho900": (RigolMHO900S, SimRigolMHO900, MHOAnswers),
     "mso5000": (RigolMSO5000S, SimRigolMSO5000, MSOAnswers),
+    "infiniivision": (KeysightInfiniiVisionS, KEYSIGHT, KeysightAnswers),
 }
 
 
@@ -108,6 +115,8 @@ async def test_a_stop_doesnt_wait_for_the_scopes_own_calls(bench, during, most_s
         slow = during == "a slow recording"
         if slow and driver.rolls_by_itself:
             sim.panel_set(roll=False)
+        # One that shows when it's ready is armed too soon to be stopped in it.
+        slow |= during == "an arm" and isinstance(driver, EventScope)
         await call(
             "scope_configure", timebase={"seconds_per_div": 1.0 if slow else 1e-3}
         )
@@ -187,7 +196,7 @@ async def test_a_call_that_gives_way_before_it_wrote_leaves_an_arm(bench):
         await call("scope_arm")
         stop, stopped = stop_when(app, call, lambda: True)
         # The last answer before the call's first write.
-        tap.before = lambda text: stop() if text == ":SYSTem:LOCKed?" else None
+        tap.before = lambda text: stop() if text.startswith(":SYSTem:LOCK") else None
         assert GAVE_WAY in await call("scope_configure", fails=True, run=False)
         assert set((await stopped())["outputs"].values()) == {"off"}
         assert ":STOP" not in tap.received[-12:]
@@ -217,6 +226,8 @@ async def test_a_direct_question_gives_way_to_a_stop(bench):
     """What Beamfind asks before it, too: here how the trigger is set."""
     asks = {"instrument": "scope", "command": ":TRIGger:HOLDoff?"}
     async with bench() as (call, sim, tap, app, _):
+        if isinstance(app.drivers["scope"], EventScope):
+            asks["command"] = ":TRIGger:EDGE:SLOPe?"
         await call("scope_status")
         tap.received.clear()
         await call("command_query", **asks)
@@ -249,7 +260,8 @@ async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatc
         assert all(m == "*IDN?" or m.endswith("?") for m in tap.received)
         # Who it is, and two switches, or for each of two outputs its own and a Bode plot's.
         both = isinstance(app.drivers["scope"], RigolMSO5000S | RigolMHO900S)
-        assert len(tap.received) == (5 if both else 3)
+        one = isinstance(app.drivers["scope"], KeysightInfiniiVisionS)
+        assert len(tap.received) == (5 if both else 2 if one else 3)
         marked = Mock()  # it would hold up the first stop after a crash
         monkeypatch.setattr(app.journal, "busy", marked)
         status = await call("scope_status")
@@ -267,7 +279,12 @@ async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatc
         [unit] = (await call("bench_status"))["units"]
         assert unit["snapshot"].get("scope", {}).get("running") is not True
         # A direct command can't turn it on.
-        for text in (":OUTPut1 ON", ":SOURce:OUTPut:STATe ON", ":BODeplot:RUNStop ON"):
+        for text in (
+            ":OUTPut1 ON",
+            ":SOURce:OUTPut:STATe ON",
+            ":BODeplot:RUNStop ON",
+            ":WGEN:OUTPut ON",
+        ):
             await call("command_set", fails=True, instrument="scope", command=text)
         assert not [m for m in tap.received if m.endswith("ON") and "GEN" in m]
 
@@ -285,6 +302,8 @@ async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatc
         ("mho900", {}, (2,), True, {"GEN1": "on", "GEN2": "on"}),
         ("mso5000", {}, (2,), False, {"GEN1": "off", "GEN2": "on"}),
         ("mso5000", {}, (2,), True, {"GEN1": "on", "GEN2": "on"}),
+        ("infiniivision", {}, (1,), False, {"GEN1": "on"}),
+        ("infiniivision", {"output": "2"}, (), False, {"GEN1": "unknown"}),
         ("mso5000", {"bode": ""}, (), True, dict.fromkeys(("GEN1", "GEN2"), "unknown")),
     ],
     indirect=["bench"],

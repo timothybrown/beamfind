@@ -76,7 +76,19 @@ unknown command puts -113 there and gets no reply, and a question that doesn't a
 A lost reply: guess: it wedges the link until a clear, a replug or a power cycle
 (recovers_by), as on the DS1000Z. Not yet settled on the bench.
 
-Left out, so unknown here: every command that the catalog refuses, digital lines, the
-generator, math, measurements and the settings of every trigger but the edge. Zoom, XY, roll,
+Generator: :WGEN:OUTPut switches its output and reads 1 or 0 (2X p. 785, 3X p. 1062), and on
+a 3000T :WGEN1:OUTPut does (3T p. 1156). It's off after power-up (UG p. 245). Guess: without
+the option neither gets an answer. What it gives isn't simulated, nor a power supply
+rejection test. Not yet settled on the bench.
+untested: infiniivision-generator
+
+Options: *OPT? has a place for each, with WAVEGEN for the generator (2X p. 150). An owner's
+program takes "(d)" off the ends of some, so one is here. Not yet settled on the bench.
+untested: infiniivision-options
+
+Fewer points: guess: asked for 500,000 of a longer recording, the scope gives every so many
+of its points, 500,000 at most. Not yet settled on the bench.
+
+Left out, so unknown here: every command that the catalog refuses, digital lines, math, measurements and the settings of every trigger but the edge. Zoom, XY, roll,
 segments and the acquisition types can be set at the panel and read, and the recordings stay
 as they are. Not yet settled on the bench.

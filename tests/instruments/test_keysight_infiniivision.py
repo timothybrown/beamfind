@@ -10,7 +10,10 @@ from scope.conformance import CHECKS, run_conformance
 from scope_bench import scope_bench, scope_unit
 
 from beamfind.capture_tools import _load_waveform
-from beamfind.instruments.keysight_infiniivision import KeysightInfiniiVision
+from beamfind.instruments.keysight_infiniivision import (
+    KeysightInfiniiVision,
+    KeysightInfiniiVisionS,
+)
 from beamfind.scope.incident import HangRecovery
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.keysight_infiniivision import Answers, SimInfiniiVision
@@ -24,27 +27,35 @@ SCALE = 1e-5  # 200,000 points a recording with one channel on
 
 @pytest.fixture(name="bench")
 def keysight_bench(tmp_path, unit_config, monkeypatch):
-    def start(model="DSO-X 2024A", **answers):
+    def start(
+        model="DSO-X 2024A", family=KeysightInfiniiVision, generator=False, **answers
+    ):
         answers = Answers(**({"recovers_by": "reopen"} | answers))
+        how = {"serial": "1234567", "answers": answers, "generator": generator}
         return scope_bench(
             tmp_path,
-            scope_unit(unit_config, KeysightInfiniiVision),
-            KeysightInfiniiVision,
-            lambda clock: SimInfiniiVision(
-                model, serial="1234567", clock=clock, answers=answers
-            ),
+            scope_unit(unit_config, family),
+            family,
+            lambda clock: SimInfiniiVision(model, clock=clock, **how),
             monkeypatch,
         )
 
     return start
 
 
+@pytest.mark.parametrize("family", [KeysightInfiniiVision, KeysightInfiniiVisionS])
 @pytest.mark.parametrize("check", list(CHECKS))
-async def test_conformance(check, tmp_path):
+async def test_conformance(check, tmp_path, family):
+    has = family is KeysightInfiniiVisionS
+    if has and check == "waveform_read_is_marked_busy":
+        pytest.skip("one with outputs mustn't be: test_with_generator.py")
     await run_conformance(
-        KeysightInfiniiVision,
+        family,
         lambda clock, serial: SimInfiniiVision(
-            serial=serial, clock=clock, answers=Answers(stale_s=0.0, short_preamble=0)
+            generator=has,
+            serial=serial,
+            clock=clock,
+            answers=Answers(stale_s=0.0, short_preamble=0),
         ),
         tmp_path=tmp_path,
         only=check,
@@ -260,3 +271,47 @@ async def test_one_with_the_newer_vendor_id_comes_back_after_a_reset(tmp_path):
         incident = object.__new__(HangRecovery)
         incident._worker = worker
         assert incident._is_mine(found)
+
+
+@pytest.mark.parametrize("model", ["DSO-X 2024A", "DSO-X 3034A", "MSO-X 3034T"])
+async def test_the_generator_goes_off_and_a_test_that_uses_it_is_named(bench, model):
+    async with bench(model, KeysightInfiniiVisionS, generator=True) as (
+        call,
+        sim,
+        tap,
+        app,
+        clock,
+    ):
+        sim.panel_generator(1)
+        out = await call("bench_safe")  # before anybody asked it anything
+        assert out["all_off"] and not sim.live and "*OPT?" not in tap.received
+        said = str(out["units"]["scope"]["cannot_switch"])
+        assert ("rejection test" in said) is ("2024" not in model)
+        await ready(call, sim, clock)
+        out = await call("scope_capture")
+        assert out["recording"] == "new" and out["channels"]["CH1"]["points"] == 200_000
+        sim.panel_set(time_scale=1e-3)
+        out = await call("scope_capture")
+        true_of(app, sim, out)
+        assert 250_000 <= out["channels"]["CH1"]["points"] <= 500_000
+        assert "left out samples in between" in str(out["notes"])
+
+
+@pytest.mark.parametrize("has,listed", [(True, True), (False, False), (True, False)])
+async def test_the_wrong_driver_for_the_option_is_named(bench, has, listed):
+    for family in (KeysightInfiniiVision, KeysightInfiniiVisionS):
+        with_it = family is KeysightInfiniiVisionS
+        async with bench(family=family, generator=has) as (call, _, tap, _, _):
+            if not listed:
+                tap.rewrite = lambda text: (
+                    (lambda _: b"0,0,0,0\n") if text == "*OPT?" else None
+                )
+            said = await call("scope_status", fails=with_it and not has)
+            if with_it and not has:  # it never answers about an output that it lacks
+                said = await call("bench_safe")
+                assert "unknown" in str(said) and not said["all_off"]
+            other = (
+                family.option_pair.without if with_it else family.option_pair.with_it
+            )
+            named = f"`driver` set to {other}" in str(said)
+            assert named is (with_it is not listed), said

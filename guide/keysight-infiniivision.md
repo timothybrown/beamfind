@@ -4,6 +4,17 @@ This page is for the DSO-X and MSO-X models 2002A to 2024A, 3012A to 3104A and 3
 
 **We haven't tested this on a real scope yet.** Beamfind's commands come from Keysight's programmer's guides (pages here are the 2000 X-Series', 02.66), and we've tried them only on a simulated scope. We still have some questions, above all whether a recording that Beamfind calls new always is. <!-- untested: infiniivision-marks --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-infiniivision.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
+## First: does it have a generator?
+
+**The built-in generator (WaveGen) is an option, and it decides which driver the scope takes.** Look under [Help] > About Oscilloscope whether its licence is listed. A trial counts. **Don't press Wave Gen to find out:** that key switches the output on and off.
+
+- **With it:** `driver = "keysight_infiniivision_s"`. Beamfind reads whether the output is on and switches it off, with `scope_gen_output_off` or `bench_safe`. It never turns it on. <!-- untested: infiniivision-generator -->
+- **Without it:** `driver = "keysight_infiniivision"`.
+
+**If the driver doesn't fit,** Beamfind says so in the first result, since the scope lists its options. A scope without the option may not answer the other driver at all. <!-- untested: infiniivision-options -->
+
+**On a 3000 X or 3000T, a power supply rejection test sweeps the generator too.** Beamfind can't see whether one runs, so each stop names it among what it can't switch. End it at the scope. <!-- untested: infiniivision-rejection-test -->
+
 ## Connect it
 
 **By USB,** at the DEVICE port on the back: plug it in, and Claude finds it with `bench_scan` and [adds it with you](bench-file.md). **If `bench_scan` has no driver for it,** the scope has a USB ID that we don't know. Please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the one that `lsusb` shows, without the serial number. <!-- untested: infiniivision-usb-ids -->
@@ -20,7 +31,7 @@ This page is for the DSO-X and MSO-X models 2002A to 2024A, 3012A to 3104A and 3
 | `scope_capture` | Takes one new recording, or with `record="on_screen"` saves what the scope holds. Then `capture_window` and `capture_info` read it |
 | `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
 
-**The digital lines of an MSO aren't read yet.** The built-in generator isn't either, and `bench_safe` doesn't switch it off: the Wave Gen key at the scope does, and it's lit while the output is on.
+**The digital lines of an MSO aren't read yet.**
 
 ## Is a recording really new?
 
@@ -34,7 +45,7 @@ This page is for the DSO-X and MSO-X models 2002A to 2024A, 3012A to 3104A and 3
 
 ## Which points you get
 
-- **From a stopped scope, its own samples,** up to 1 million a channel on a 2000 X and 4 million on the others. It chooses the record length itself, by the time per division and the channels that are on, so there's no `record_length`. A long recording takes a while: an owner's scope needed 17 s for 5 MB over USB. <!-- untested: infiniivision-speed -->
+- **From a stopped scope, its own samples,** up to 1 million a channel on a 2000 X and 4 million on the others. It chooses the record length itself, by the time per division and the channels that are on, so there's no `record_length`. A long recording takes a while: an owner's scope needed 17 s for 5 MB over USB. **With the driver for a generator it's 500,000 at most,** since a turn-off has to wait for the answer that's under way. From a longer recording the scope then leaves out samples in between, and the result says so. <!-- untested: infiniivision-speed -->
 - **From a running scope, and in average, peak or roll, a condensed record** of up to 62,500 points, which the scope makes for its own measurements (p. 742). A short pulse can be missing in it. The result says which of the two it is. <!-- untested: infiniivision-condensed -->
 - **Each point has 8 bits.** What high resolution adds to that is lost. <!-- untested: infiniivision-high-resolution -->
 
@@ -46,7 +57,7 @@ This page is for the DSO-X and MSO-X models 2002A to 2024A, 3012A to 3104A and 3
 - **An offset or a level that's out of range** becomes the nearest that fits. Beamfind reads each setting back and tells you.
 - **50 Ω, on a 3000 X or 3000T:** Claude has to give the highest voltage at the input, and more than 5 V is refused. After too much voltage the scope goes back to 1 MΩ by itself, and the status says so. <!-- untested: infiniivision-50-ohms -->
 - **Pictures have inverted colours** unless the scope's option Invert Graticule Colors is off. <!-- untested: infiniivision-picture -->
-- **Beamfind doesn't switch these outputs:** Gen Out, the Demo 1 and Demo 2 terminals, and TRIG OUT on the back, which can pulse.
+- **Beamfind doesn't switch these outputs:** the Demo 1 and Demo 2 terminals, and TRIG OUT on the back, which can pulse.
 
 ## A first look
 

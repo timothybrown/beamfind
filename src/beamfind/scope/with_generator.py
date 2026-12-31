@@ -29,6 +29,7 @@ from beamfind.instruments.base import (
 from beamfind.output.switched import TURN_OFF_S, SwitchedOutputs
 from beamfind.scope.base import ArmPermit
 from beamfind.scope.driver import ScopeStatus
+from beamfind.scope.events import EventScope
 from beamfind.scope.uncounted import UncountedScope
 from beamfind.service_timer import TimerHooks
 from beamfind.workers import SequenceContext, TurnOffFirst
@@ -208,3 +209,8 @@ class GeneratorScope(SwitchedOutputs, UncountedScope):
             self._stop_asked_for,
             deadline_s=TURN_OFF_S,
         )
+
+
+@equipment_class
+class GeneratorEventScope(GeneratorScope, EventScope):
+    """One that marks its triggers, too."""

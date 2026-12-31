@@ -4,13 +4,13 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** a DSO-X or MSO-X 2002A to 2024A, 3012A to 3104A or 3012T to 3104T, over USB or its network module. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
 
-**What it shows:** Beamfind reads the scope rightly, sets it, and tells a new recording by the scope's own marks. **Part 2 matters most.** It takes about 35 minutes, and parts 1 and 2 alone about 20. No step has an approval prompt of Beamfind's own.
+**What it shows:** Beamfind reads the scope rightly, sets it, and tells a new recording by the scope's own marks. **Part 2 matters most.** It takes about 40 minutes, and parts 1 and 2 alone about 20. No step has an approval prompt of Beamfind's own.
 
 **It changes the scope's settings, and Beamfind can't put them back.** To keep yours, save the setup on the scope first, and load it at the end.
 
 ## How to stop
 
-**Say "stop."** The scope drives only its test signal, and TRIG OUT on the back can pulse. `bench_safe()` sends it nothing. Anybody can press Run/Stop at the panel.
+**Say "stop."** Claude calls `bench_safe()`, which switches the scope's generator off if it has the driver ending in `_s`. Its test signal stays on, and TRIG OUT on the back can pulse. Anybody can press Run/Stop at the panel.
 
 ## Rules for Claude
 
@@ -18,7 +18,7 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 ## Before the first call
 
-**At the scope, once:** a probe from CH1 to the Demo 2 terminal, which has the test signal for probes, and nothing on the other inputs, on Gen Out or on TRIG OUT. **The Wave Gen key isn't lit. If it is, the person presses it once,** and it goes dark. The time mode is Normal, zoom and segments are off, CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
+**At the scope, once:** a probe from CH1 to the Demo 2 terminal, which has the test signal for probes, and nothing on the other inputs, on Gen Out or on TRIG OUT. **The Wave Gen key isn't lit. If it is, the person presses it once,** and it goes dark. The licence for the generator is under [Help] > About Oscilloscope: with it the scope's `driver` is `keysight_infiniivision_s`. The time mode is Normal, zoom and segments are off, CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
 
 ## Part 1: read it and set it
 
@@ -60,6 +60,15 @@ The panel stays alone, but where a step says otherwise.
 14. **A knob after the stop.** `scope_capture()`, then **at the scope** the person turns CH1's scale one step. `scope_capture(record="on_screen")`. **Write down** whether the volts are still those of the capture before, and all its notes. The same with the time. <!-- untested: infiniivision-other-settings -->
 15. **50 Ω,** only on a 3000 X or 3000T, and **only with nothing on CH2:** `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then back with `"1Mohm"`. **Expect:** both are taken, and the scope shows them. <!-- untested: infiniivision-50-ohms -->
 
+## Part 4: the generator, only with its option
+
+**Nothing is connected to Gen Out.**
+
+16. `scope_status()`. **Expect:** GEN1 is off. **At the scope,** the person presses **Wave Gen** once, so that it's lit. `scope_status()`. **Expect:** GEN1 is on. **If it says anything else, press Wave Gen again until it's dark, and end this part.** <!-- untested: infiniivision-generator -->
+17. `scope_gen_output_off()`. **Expect:** GEN1 is off, and the key is dark. **Write down** if only one of the two is so. Then the same once more with `bench_safe()`.
+18. **A stop during a recording.** The person presses **Wave Gen** again. `scope_configure(trigger={"level": 3.8, "mode": "normal"})`, `scope_arm()`, and then `scope_gen_output_off()`. **Expect:** GEN1 is off within a second or two. <!-- untested: infiniivision-generator -->
+19. **The options.** `command_query(instrument="scope", command="*OPT?")`. **Write down** the answer, and whether the generator's licence is a trial. <!-- untested: infiniivision-options -->
+
 ## Put it back
 
-16. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.
+20. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.

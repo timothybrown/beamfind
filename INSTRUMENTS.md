@@ -333,7 +333,7 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 - **Its times aren't sure when the trigger isn't in the middle of the screen,** and each result says so.
 - **Not supported:** the SDS2000X-E, digital lines, and Siglent's generator module, which Beamfind and `bench_safe` don't switch off.
 
-### Keysight InfiniiVision 2000 X, 3000 X and 3000T (`keysight_infiniivision` driver)
+### Keysight InfiniiVision 2000 X, 3000 X and 3000T (`keysight_infiniivision` and `keysight_infiniivision_s` drivers)
 
 | Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
 |---|---:|---:|---|---|
@@ -367,7 +367,8 @@ On an MSO2024B with firmware v1.56 these worked: line, label and threshold setti
 
 - **It reads the settings, sets them, takes screenshots and saves the scope's own points,** up to 4 million a channel. The scope [can show that a recording is new](guide/keysight-infiniivision.md#is-a-recording-really-new), if a real one does what its guide says.
 - **50 Ω inputs** on the 3000 X and 3000T. Claude has to give the highest voltage at the input, and more than 5 V is refused.
-- **Not supported:** the digital lines of an MSO, and the built-in generator, which Beamfind and `bench_safe` don't switch off.
+- **The built-in generator is an option.** With it the driver ends in `_s`, and Beamfind reads the output and switches it off, but never turns it on.
+- **Not supported:** the digital lines of an MSO.
 
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 

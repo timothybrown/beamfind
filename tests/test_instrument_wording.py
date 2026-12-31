@@ -66,6 +66,7 @@ async def test_instrument_wording(tmp_path):
         "siglent_sds",
         "siglent_sds1000xe",
         "keysight_infiniivision",
+        "keysight_infiniivision_s",
         "siglent_sdg",
         "rigol_dg1000z",
         "rigol_dg800",
