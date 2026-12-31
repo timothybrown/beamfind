@@ -59,6 +59,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Keysight 34460A, 34461A, 34465A and 34470A](guide/meter.md#the-keysight-34461a) | USB or its network port. The 34470A by its network port only, so far | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
 | | [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | GPIB | HP 3456A, in DC volts and ohms |
+| | [HP 3457A](guide/meter.md#the-hp-3457a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3457a.md) |
 | | [HP 3478A](guide/meter.md#the-hp-3478a-behind-a-network-adapter) | GPIB | [Not yet](bench-sheets/meter3478a.md) |
 | | [Siglent SDM3045X, SDM3055, SDM3065X, SDM4055A and SDM4065A](guide/siglent-sdm.md) | Its network port or USB. The last two by their network port only, so far | [Not yet](bench-sheets/meter-sdm.md) |
 | | [Keithley 2000](guide/keithley-2000.md) | RS-232 or GPIB | [Not yet](bench-sheets/meter-2000.md) |
