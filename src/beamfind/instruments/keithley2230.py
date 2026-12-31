@@ -100,10 +100,13 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   - ``output_on`` works only from the master off, and the channels that go live (each
     enabled one, as the master turns them all on) must be exactly those named.
     It changes no enable: that is ``configure``'s. Before its commit it writes only
-    what can't energize: caps that only tighten, then each channel's output timer, with
-    the master read off just before; every write is read back, and the whole transition
-    is read again before the commit. After the commit, OUTPUT ON, then each channel is
-    judged as turning off judges it.
+    what can't energize: caps that only tighten, read back, and the whole transition is
+    read again before the commit. After the commit, each channel's output timer, with the
+    master read off just before and the timer read back; then OUTPUT ON, and each channel
+    is judged as turning off judges it.
+  - **The output timers go back** once every output is off (``put_changes_back``). What a
+    run found there is in its intents (``changes``), and only a timer that still is what
+    Beamfind set last goes back: state and delay, or only off if it was off.
   - ``set_live`` sets the channel's output timer, reads it back armed, and only
     then writes the setpoints, a lowered one first, all after its commit. The supply
     counts a live channel's timer from when the channel went live, and a delay
@@ -137,10 +140,11 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
 
 import copy
 import json
+import logging
 import math
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
@@ -150,6 +154,7 @@ from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import NO_TIMER, NO_TIMER_UNDER_GRANT
 from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -170,11 +175,13 @@ from beamfind.instruments.base import (
     status_identity,
     tool,
 )
+from beamfind.journal import Journal
 from beamfind.limits import (
     NONE,
     ChannelPolicy,
     LimitsError,
 )
+from beamfind.output.put_back import Change, PutBack
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.supply.combine import (
     PARALLEL_I1I2,
@@ -221,6 +228,8 @@ from beamfind.workers import (
     TurnOffFirst,
     UnitState,
 )
+
+log = logging.getLogger(__name__)
 
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
 # Every mode INSTRUMENT:COMBINE? reads as, once normalized (``_combine_mode``).
@@ -401,6 +410,7 @@ TIMER_QUANTUM = 0.01
 # The 2230's longest output timer (OUTPut:TIMer:DELay, programmer manual p. 2-31):
 # set_live's delay, the time a channel has been live plus timer_s, can't be longer.
 TIMER_MAX_S = 60000
+ONCE_OFF = "once every output reads off"
 
 # Once per connection, in its first delivered result, on every model (the 2220/2230
 # design, §10): Output Recall (user manual p. 20) can bring outputs back on at
@@ -711,6 +721,9 @@ class PreviewOnArgs(ToolInput):
     channels: list[ChannelName] = Field(
         description=f"Outputs to turn on. {_OUTPUT_NAMES}"
     )
+    timer_s: Timer | None = Field(
+        None, description="The time that the user asked for, if they did"
+    )
 
     @field_validator("channels")
     @classmethod
@@ -727,10 +740,13 @@ class PreviewOnResult(ToolResult):
     )
     timer_s: int | Literal["none"] = Field(
         description=(
-            "The bench file's timer_default_s, or none. If the user asks for a time, give"
-            " output_on that. Under this session's arming grant there's always one, capped"
-            " to fit its time limit. It must still fit the time left when output_on runs."
+            "The one asked for, else the bench file's timer_default_s, or none. Under this"
+            " session's arming grant there's always one, capped to fit its time limit. It"
+            " must still fit the time left when output_on runs."
         )
+    )
+    approval_notes: list[str] = Field(
+        description="Copy exactly to output_on, as its notes"
     )
     will_go_live: list[ChannelName] = Field(
         description="Every channel the master switch would turn on: the enabled ones."
@@ -748,6 +764,7 @@ class OutputOnArgs(ToolInput):
     )
     timer_s: Timer
     high_voltage: str | None = Field(None, description=_HIGH_VOLTAGE)
+    notes: list[str] = Field(description="Copy exactly the preview's approval_notes")
 
     @field_validator("channels")
     @classmethod
@@ -965,6 +982,56 @@ def due_text(wall: float) -> str:
 
 
 # untested: keithley-timer-was-off
+def _same_timer(was_set: Sequence[Any], held: Sequence[Any]) -> bool:
+    """Whether a timer, its state and its delay, still is as Beamfind set it. The delay of
+    one that's off doesn't count."""
+    on, delay = held
+    return on is was_set[0] and (not on or _timer_armed(on, delay, was_set[1]))
+
+
+def _goes_back_on(before: Sequence[Any]) -> bool:
+    """Whether a timer that was so goes back on. With a delay that Beamfind doesn't set,
+    it goes back as off."""
+    on, delay = before
+    return on and 1 <= delay <= TIMER_MAX_S
+
+
+def timer_notes(
+    names: Sequence[str], timer_s: int | str, before: Mapping[str, Sequence[Any]]
+) -> list[str]:
+    """The lines a turn-on of these outputs is approved with: their timer for this run, and
+    what goes back after it. ``before`` has each timer that could be read."""
+    if timer_s == NO_TIMER:
+        lines = [f"No timer. {listed(names)} can stay on for good."]
+    else:
+        come = "they come" if len(names) > 1 else "it comes"
+        lines = [
+            (
+                f"The supply's own timer turns {listed(names)} off {timer_s} s after {come}"
+                " on, also if Beamfind stops."
+            )
+        ]
+        if off := [name for name, (on, _) in before.items() if not on]:
+            whose = f"{off[0]}'s timer was off, and is"
+            if len(off) > 1:
+                whose = f"The timers of {listed(off)} were off, and are"
+            lines.append(f"{whose} off again {ONCE_OFF}.")
+    for name, own in before.items():
+        if not own[0]:
+            continue
+        back = _goes_back_on(own)
+        if timer_s == NO_TIMER:
+            then = f"on again {ONCE_OFF}" if back else "stays off"
+            lines.append(
+                f"{name}'s own timer is on at {own[1]:g} s. It's switched off for this run,"
+                f" and {then}."
+            )
+        else:
+            then = f", and is again {ONCE_OFF}" if back else f". It's off {ONCE_OFF}"
+            lines.append(f"{name}'s own timer was on at {own[1]:g} s{then}.")
+    return lines
+
+
 def _timer_off_reason(seen: LiveSince | None) -> str:
     """Why set_live credits no time live: what showed the channel's timer off (or
     not on) last (fix round 2)."""
@@ -1426,6 +1493,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         # timer (fix round 2): under the bench's model its count had started by then,
         # so option B judges every delay by it. It becomes a hint at local mode.
         self._live_first: dict[str, LiveSince] = {}
+        # What runs changed of the channels' own timers: each its state and its delay.
+        self.changed = PutBack()
 
     # The unit
 
@@ -5533,7 +5602,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             problems.extend(self._limit_problems(ctx, name, states[name], volts, amps))
             values[name] = ChannelLimit(volts=volts, amps=amps)
         if timer_s is not None:
-            # After the preparation: managed caps installed and each timer armed. A
+            # After the preparation: managed caps installed. A
             # combined output's carrier cap isn't Beamfind's (design §7).
             for name in outputs:
                 if not self._managed(name):
@@ -5545,16 +5614,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     problems.append(
                         f"{name}'s cap reads {_cap_text(cap, cap_on)} after preparation;"
                         f" it must be on at {cap_volts(limit)} V or below"
-                    )
-            for name in channels:
-                channel = states[name]
-                if timer_s == NO_TIMER:
-                    continue  # turned off after the commit, before the master
-                if not _timer_armed(channel["timer_on"], channel["timer_s"], timer_s):
-                    problems.append(
-                        f"{name}'s timer reads"
-                        f" {_timer_text(channel['timer_s'], channel['timer_on'])} after"
-                        f" the preparation set it to {timer_s} s (on)"
                     )
         return list(dict.fromkeys(problems)), live, held, values
 
@@ -5720,6 +5779,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         ctx.send("output.timer", {"state": True})
         channel["timer_s"] = delay = _number(ctx.query("output.timer.delay"))
         channel["timer_on"] = on = _bit(ctx.query("output.timer"))
+        self._timer_is(name, on, delay)
         if not _timer_armed(on, delay, timer_s):
             raise ToolError(
                 f"{name}'s timer read back {_timer_text(delay, on)} after it was set to"
@@ -5746,33 +5806,153 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
             )
 
-    def _prepare_channel(
-        self,
-        ctx: SequenceContext,
-        name: str,
-        channel: dict[str, Any],
-        timer_s: int | str,
-        begun: list[str],
-        seen: dict[str, bool | None],
-    ) -> None:
-        """Arm ``name``'s output timer, read back; a readback that differs refuses
-        (ToolError). OUTPUT? must read 0 just before the timer writes: had the front
-        panel turned the master on, they would reach a live channel before the commit.
-        ``begun`` gets the timer before the first of them, and ``seen["master"]`` keeps
-        the reading."""
-        self._select(ctx, name)
-        # For timer_s "none" the timer is turned off only after the commit (fix
-        # round 2: a refusal at the commit must leave it as it was).
-        if timer_s != NO_TIMER:
-            self._master_off(
-                ctx,
-                name,
-                seen,
-                f"{name}'s output timer was to be set",
-                "its timer wasn't written",
+    # The output timers of a run, and what was there before
+
+    def _before_run(self, name: str, channel: Mapping[str, Any]) -> list[Any] | None:
+        """``name``'s timer as the run found it, by what it is now. None if unread."""
+        held = [channel["timer_on"], channel["timer_s"]]
+        if None in held:
+            return None
+        due = self.changed.due.get(name)
+        return list(due.before) if due and _same_timer(due.set, held) else held
+
+    def _timer_is(self, name: str, on: bool | None, delay: float | None) -> None:
+        """Behind our write: what the supply made of it is ours too, taken whole or not."""
+        due = self.changed.due.get(name)
+        if due is not None and None not in (on, delay):
+            self.changed.due[name] = due._replace(set=[on, delay])
+
+    def _timers_before(
+        self, snap: Mapping[str, Any], names: Iterable[str]
+    ) -> dict[str, list[Any]]:
+        found = {n: self._before_run(n, snap["channels"][n]) for n in names}
+        return {name: own for name, own in found.items() if own is not None}
+
+    def _timer_changes(
+        self, before: Mapping[str, list[Any]], names: Iterable[str], delay: float | str
+    ) -> dict[str, Change]:
+        """The book with this run's change in it, for its intent."""
+        changes = dict(self.changed.due)
+        for name in names:
+            changes.pop(name, None)
+            if (own := before.get(name)) is None:
+                continue
+            to = [False, own[1]] if delay == NO_TIMER else [True, delay]
+            if not _same_timer(own, to):
+                changes[name] = Change(own, to)
+        return changes
+
+    def _check_notes(
+        self, snap: Mapping[str, Any], channels: list[str], timer_s, given: list[str]
+    ) -> dict[str, list[Any]]:
+        """Refuse a turn-on whose text isn't what the supply's timers say now. Returns the
+        timers as the run finds them."""
+        before = self._timers_before(snap, map(self._carrier, channels))
+        lines = timer_notes(channels, timer_s, before)
+        shown = json.dumps(lines, ensure_ascii=False)
+        if problem := checked_text_problem(
+            given, lines, mismatch=f"notes must be these lines, word for word: {shown}"
+        ):
+            raise ToolError(
+                problem,
+                unit=self.unit.name,
+                next_step=f"{NOT_SENT}; preview it again with"
+                f" {self.unit.name}_preview_output_on and this timer_s; {STILL_OFF}",
             )
-            begun.append(f"{name}'s output timer ({timer_s} s, on)")
-            self._arm_timer(ctx, name, channel, timer_s)
+        return before
+
+    def read_journal(self, journal: Journal) -> None:
+        """The book as the last run left it. An older Beamfind's intents don't say
+        what was there: if a channel's timer still is what one set, it was off before."""
+        due: dict[str, Any] = {}
+        try:
+            for op in journal.operations(unit=self.unit.name):
+                detail = op["detail"]
+                if "timer_s" not in detail:
+                    continue
+                if "changes" in detail:
+                    if detail.get("serial") == self.unit.known_as:
+                        due = detail["changes"]
+                    continue
+                delay = detail.get("delay_s", detail["timer_s"])
+                timed = isinstance(delay, int | float)
+                for name in map(self._carrier, op["channels"]):
+                    due = {n: change for n, change in due.items() if n != name}
+                    if timed:
+                        due[name] = ([False, delay], [True, delay])
+            self.changed.begin(due)
+        except Exception:  # the turn-ons go on without it
+            log.exception("%s: couldn't read what to put back", self.unit.name)
+
+    def changes_due(self, state: UnitState) -> bool:
+        return bool(self.changed.due) and state.snapshot.get("master") is False
+
+    # untested: keithley-timers-back
+    def put_changes_back(self, ctx: SequenceContext) -> None:
+        try:
+            with self.write_sequence(ctx) as found, ctx.optional_io([]):
+                for note in self._found_notes(ctx, found):
+                    ctx.note(note)
+                pair = self._combination()
+                for name in list(self.changed.due):
+                    # In a pair only its carrier can be selected.
+                    if not pair or name == pair.carrier or name not in pair.members:
+                        self._put_timer_back(ctx, name)
+        except (ToolError, Refused, TurnOffFirst) as why:
+            log.info("%s: its timers don't go back yet: %s", self.unit.name, why)
+        if not self.changed.due:
+            self._clear(ctx, "timers")
+        elif ctx.remote_hold() == "taken_back":
+            each = [
+                f"{name} on at {own[1]:g} s" if _goes_back_on(own) else f"{name} off"
+                for name, (own, _) in self.changed.due.items()
+            ]
+            self._condition(
+                ctx,
+                "timers",
+                f"{self.unit.name}'s own timers go back after bench_reclaim, {ONCE_OFF}:"
+                f" {listed(each)}.",
+            )
+
+    def _put_timer_back(self, ctx: SequenceContext, name: str) -> None:
+        """Only one that still is what Beamfind set. Another is somebody else's by now."""
+        before, was_set = self.changed.due[name]
+        self._select(ctx, name)
+
+        def read() -> list[Any]:
+            on = _bit(ctx.query("output.timer"))
+            return [on, _number(ctx.query("output.timer.delay"))]
+
+        held = read()
+        if None in held:
+            return
+        back = [True, before[1]] if _goes_back_on(before) else [False, None]
+        if _same_timer(was_set, held) and not _same_timer(back, held):
+            writes = [("output.timer", {"state": back[0]})]
+            if back[0]:
+                writes.insert(0, ("output.timer.delay", {"seconds": back[1]}))
+            for entry, args in writes:
+                self._master_off(
+                    ctx, name, {}, f"{name}'s timer was to go back", "it wasn't written"
+                )
+                ctx.send(entry, args)
+            held = read()
+            channels = ctx.unit.snapshot["channels"]
+            now = channels[name] | {"timer_on": held[0], "timer_s": held[1]}
+            ctx.unit.snapshot |= {"channels": channels | {name: now}}
+            if not _same_timer(back, held):
+                return
+        del self.changed.due[name]
+
+    def _refuse_errors(self, ctx: SequenceContext) -> None:
+        if errors := self._drain_errors(ctx):
+            raise ToolError(
+                f"{self._name(ctx)} reported errors while output_on prepared, so it"
+                " wasn't turned on",
+                unit=self.unit.name,
+                errors=errors,
+                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
+            )
 
     def _output_on(
         self,
@@ -5781,11 +5961,12 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         expect: dict[str, Expect],
         timer_s: int | str,
         high_voltage: str | None,
+        notes: list[str],
     ) -> OutputOnResult:
         """output_on lights exactly the channels that are enabled, and changes no enable:
         that is configure's. Nothing that could energize is sent before the commit,
-        which comes only after every expect value, the set that goes live, the caps and
-        the timers have been read back and match."""
+        which comes only after every expect value, the set that goes live and the caps have
+        been read back and match."""
         unit = self.unit.name
         self._no_timer_armed(ctx, timer_s)
         # Every channel expect names, in channel order: one the layout lacks is never
@@ -5807,8 +5988,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 stated = dict(zip(self._mapped(list(stated)), stated.values()))
                 carriers = [self._carrier(name) for name in channels]
                 snap = self._framed()
-                # 2. Only from master off: with it on, a timer would be set on a
-                # channel that is already live.
+                # 2. Only from master off: it lights every enabled channel at once.
                 reply = ctx.query("output.state")
                 snap["master"] = master = _bit(reply)
                 if master is not False:
@@ -5830,30 +6010,17 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 self._check_high_voltage(
                     ctx, {name: v.volts for name, v in values.items()}, high_voltage
                 )
+                self._check_notes(snap, channels, timer_s, notes)
                 ctx.check_cancelled()
                 try:
-                    # 6. The caps, as at connect; then the timer of each channel, the
-                    # master read off just before.
+                    # 6. The caps, as at connect.
                     # Paired members' caps aren't Beamfind's (design §7).
                     for name in self._outputs(self._combine):
                         if self._managed(name):
                             self._prepare_cap(ctx, name, snap, begun)
                     snap = self._mark_unknown(ctx, snap, carriers)
-                    for name in carriers:
-                        ctx.check_cancelled()
-                        self._prepare_channel(
-                            ctx, name, snap["channels"][name], timer_s, begun, seen
-                        )
                     # 7. Any error since the start refuses.
-                    errors = self._drain_errors(ctx)
-                    if errors:
-                        raise ToolError(
-                            f"{self._name(ctx)} reported errors while output_on prepared, so it"
-                            " wasn't turned on",
-                            unit=unit,
-                            errors=errors,
-                            next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
-                        )
+                    self._refuse_errors(ctx)
                     # 8. The whole transition again.
                     snap = self._framed()
                     snap["combine"] = self.read_mode(ctx)
@@ -5872,6 +6039,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     self._check_high_voltage(
                         ctx, {name: v.volts for name, v in values.items()}, high_voltage
                     )
+                    before = self._check_notes(snap, channels, timer_s, notes)
+                    changes = self._timer_changes(before, carriers, timer_s)
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -5882,6 +6051,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                                 for name, (v, a) in stated.items()
                             },
                             "timer_s": timer_s,
+                            "changes": changes,
+                            "serial": self.unit.known_as,
                             **({"high_voltage": high_voltage} if high_voltage else {}),
                         },
                         values=values,
@@ -5900,37 +6071,30 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                             " enable."
                         )
                     raise
-                timers_off: list[str] = []
-                try:
-                    # 9b. timer_s "none": each channel's timer turned off, read back off,
-                    # only now that the user's approval has committed, with the master
-                    # read off just before; then the master (fix round 2, Sol 1).
-                    if timer_s == NO_TIMER:
-                        for name in carriers:
-                            self._select(ctx, name)
-                            self._master_off(
-                                ctx,
-                                name,
-                                seen,
-                                f"{name}'s output timer was to be turned off",
-                                "its timer wasn't turned off",
-                            )
-                            self._timer_off(ctx, name, snap["channels"][name])
-                            timers_off.append(name)
-                    # 10. The master: every channel reads unknown until read back. The
-                    # reply after it is when each channel went live, at the latest
-                    # (set_live counts its timer from there; bench 2026-12-12).
-                    snap = self._mark_unknown(ctx, snap, self.layout.channels)
-                    command_at = ctx.clock()
-                    ctx.send("output.state", {"state": True})
-                except Refused:  # a stop came between the commit and OUTPUT ON
-                    if timers_off:
-                        ctx.note(
-                            f"No output timer is on for {', '.join(timers_off)} now. If"
-                            " one of those is turned on at the panel, no timer turns it"
-                            " off."
-                        )
-                    raise
+                self.changed.begin(changes)
+                # 9b. Each channel's timer, on or off as approved and read back, with the
+                # master read off just before. A stop in here leaves them to the put-back.
+                for name in carriers:
+                    channel = snap["channels"][name]
+                    self._select(ctx, name)
+                    self._master_off(
+                        ctx,
+                        name,
+                        seen,
+                        f"{name}'s output timer was to be set",
+                        "its timer wasn't written",
+                    )
+                    if timer_s != NO_TIMER:
+                        self._arm_timer(ctx, name, channel, timer_s)
+                    elif channel["timer_on"] is not False:
+                        self._timer_off(ctx, name, channel)
+                self._refuse_errors(ctx)
+                # 10. The master: every channel reads unknown until read back. The
+                # reply after it is when each channel went live, at the latest
+                # (set_live counts its timer from there; bench 2026-12-12).
+                snap = self._mark_unknown(ctx, snap, self.layout.channels)
+                command_at = ctx.clock()
+                ctx.send("output.state", {"state": True})
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
                 # 11 and 12.
@@ -6036,8 +6200,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         elif status == "done":
             notes.append(
                 f"each channel turned on turns itself off after {timer_s} s (its"
-                f" output timer), unless {unit}_output_off comes first. The timers stay"
-                " set after that, so an output turned on at the panel is timed too"
+                f" output timer), unless {unit}_output_off comes first. {ONCE_OFF[0].upper()}"
+                f"{ONCE_OFF[1:]}, the timers go back to what they were"
             )
         else:
             notes.append(
@@ -6066,9 +6230,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     and master is False
                     and channel["enabled"] is True
                 ):
-                    timer = _timer_text(channel["timer_s"], channel["timer_on"])
                     notes.append(
-                        f"{name} stays enabled, its output timer {timer}: it lights"
+                        f"{name} stays enabled: it lights"
                         f" when the master goes on (the panel's Output key too);"
                         f" {unit}_configure disables it"
                     )
@@ -6087,6 +6250,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         ctx: SequenceContext,
         channels: list[str],
         proposed: dict[str, Expect] | None,
+        timer_s: int | str,
     ) -> PreviewOnResult:
         """preview_output_on: read as status does (owner question O1), and give what
         output_on needs, with every reason it would refuse now."""
@@ -6158,7 +6322,12 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 name: Expect(volts=volts, amps=amps)
                 for name, (volts, amps) in held.items()
             },
-            timer_s=self.unit.timer_default_s or NO_TIMER,
+            timer_s=timer_s,
+            approval_notes=timer_notes(
+                live, timer_s, self._timers_before(snap, map(self._carrier, live))
+            )
+            if live
+            else [],
             will_go_live=live,
             blocked=problems,
             notes=notes,
@@ -6601,6 +6770,11 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     )
                 # 6. The point of no return.
                 self._check_high_voltage(ctx, {output: final_v}, high_voltage)
+                changes = self._timer_changes(
+                    self._timers_before(snap, [channel]),
+                    [channel],
+                    NO_TIMER if timer.delay is None else timer.delay,
+                )
                 snap = self._mark_unknown(ctx, snap, [channel])
                 op_id = ctx.commit(
                     Effect.ENERGIZE,
@@ -6614,11 +6788,14 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         },
                         "timer_s": timer_s,
                         "delay_s": timer.delay,
+                        "changes": changes,
+                        "serial": self.unit.known_as,
                         **({"high_voltage": high_voltage} if high_voltage else {}),
                     },
                     values={output: ChannelLimit(volts=commit_v, amps=commit_a)},
                     timer_s=timer_s,
                 )
+                self.changed.begin(changes)
                 # 7. With the selection verified again: the timer, read back armed;
                 # then the setpoints. A timer is turned off last instead, once both
                 # read back, so the channel keeps the old one if a stop comes between
@@ -6658,6 +6835,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     ctx.send("output.timer", {"state": True})
                 delay_read = _number(ctx.query("output.timer.delay"))
                 timer_read = _bit(ctx.query("output.timer"))
+                self._timer_is(channel, timer_read, delay_read)
                 armed_at = ctx.clock()  # after the 2230 took both
                 armed = self._timer_took(timer, timer_read, delay_read)
                 if armed and timer.basis == "timer_s":
@@ -7058,9 +7236,10 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         one second). blocked lists every reason output_on would refuse now (such as
         "the master is on"). output_on installs a cap
         only where the bench file asks for one.
-        Then call output_on with channels = will_go_live and this expect and
-        timer_s, to turn on all of them in one call, from every output off. Pass
-        high_voltage word for word when present. First tell the user
+        If the user asks for a time, give it as timer_s.
+        Then call output_on with channels = will_go_live, this expect and timer_s, and
+        approval_notes as notes, to turn on all of them in one call, from every output
+        off. Pass high_voltage word for word when present. First tell the user
         which other channels will light, and at what. Change or disable one only if
         they ask. To
         preview a live change, give its final setpoints in proposed. This changes
@@ -7072,10 +7251,11 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         self._refuse_lacking(
             "preview_output_on", [*channels, *(args.proposed or {})], limits=True
         )
+        timer_s, capped = self._proposed_timer(call, args.timer_s)
         result = await self._submit(
             call,
             "preview_output_on",
-            lambda ctx: self._preview(ctx, channels, args.proposed),
+            lambda ctx: self._preview(ctx, channels, args.proposed, timer_s),
             writes=False,
         )
         # If the worker also delivered this notice as the first connection note,
@@ -7083,36 +7263,38 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         notes = result.notes
         if notes and notes[0].startswith(UNTESTED) and notes[0] in notes[1:]:
             del notes[notes.index(notes[0], 1)]
-        return self._within_grant(call, result)
+        return result.model_copy(update={"notes": [*notes, *capped]})
 
-    def _within_grant(
-        self, call: CallContext, result: PreviewOnResult
-    ) -> PreviewOnResult:
-        """Ruling R78 (the re-review's Opus N4): an armed call's timer must end
-        within its grant (R76, D2(a)), so under this session's grant on this unit the
-        proposed timer is capped at the grant's seconds left, less GRANT_SLACK_S for
-        the calls in between (at least 1 s), unless it has no time limit."""
+    def _proposed_timer(
+        self, call: CallContext, asked: int | str | None
+    ) -> tuple[int | str, list[str]]:
+        """The timer that the preview proposes, and a note if a grant caps it. Ruling R78
+        (the re-review's Opus N4): an armed call's timer must end within its grant (R76,
+        D2(a)), so under this session's grant on this unit it is capped at the grant's
+        seconds left, less GRANT_SLACK_S for the calls in between (at least 1 s), unless it
+        has no time limit."""
+        timer_s = asked or self.unit.timer_default_s or NO_TIMER
         arming = getattr(call.app, "arming", None)
         session = getattr(call.session, "token", None)
         grant = arming.active(session) if arming and session else None
         if grant is None or self.unit.name not in grant.envelope:
-            return result
+            return timer_s, []
         left = grant.expires_monotonic - call.app.monotonic()
-        if result.timer_s == NO_TIMER:  # which no grant allows
-            result = result.model_copy(update={"timer_s": DEFAULT_TIMER_S})
+        if timer_s == NO_TIMER:  # which no grant allows
+            timer_s = DEFAULT_TIMER_S
         if left == math.inf:
-            return result
+            return timer_s, []
         cap = max(1, math.floor(left - GRANT_SLACK_S))
-        if result.timer_s <= cap:
-            return result
-        note = (
-            f"timer_s is {cap} s, not the supply's {result.timer_s} s: this session's"
-            f" arming grant has {left:.0f} s left, and an armed call's timer must end"
-            " within it"
-        )
-        return result.model_copy(
-            update={"timer_s": cap, "notes": [*result.notes, note]}
-        )
+        if timer_s <= cap:
+            return timer_s, []
+        whose = "the" if asked else "the supply's"
+        return cap, [
+            (
+                f"timer_s is {cap} s, not {whose} {timer_s} s: this session's"
+                f" arming grant has {left:.0f} s left, and an armed call's timer must end"
+                " within it"
+            )
+        ]
 
     @tool(
         name="output_on",
@@ -7125,8 +7307,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         With timer_s="none", outputs stay on until switched off.
         The user approves each call. This switches on the master output.
         It works only with every output off. Call
-        preview_output_on first and pass its will_go_live as channels, its expect and
-        its timer_s. Both channels and expect must name every enabled channel,
+        preview_output_on first and pass its will_go_live as channels, its expect,
+        its timer_s and its approval_notes as notes. Both channels and expect must name every enabled channel,
         with the setpoints the supply holds now: they all light in one call.
         Tell the user about the ones they didn't mention. Disable one, or change
         its setpoints, only if they ask. A disabled channel stays off: configure
@@ -7134,6 +7316,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         The supply turns each output off after timer_s seconds unless you
         choose "none" to disable the timers. Only the user can approve "none".
         An arming grant never covers it.
+        Once every output reads off, Beamfind sets each output's own timer back to what
+        it was before. The notes say what that is.
         Just before acting Beamfind reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the
@@ -7150,7 +7334,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             call,
             "output_on",
             lambda ctx: self._output_on(
-                ctx, channels, expect, args.timer_s, args.high_voltage
+                ctx, channels, expect, args.timer_s, args.high_voltage, args.notes
             ),
             writes=True,
         )

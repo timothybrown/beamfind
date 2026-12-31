@@ -60,12 +60,15 @@ async def test_two_demos_beside_a_real_installation(tmp_path, short_socket_path)
             expect = {"CH1": {"volts": 3.3, "amps": 0.5}}
             await ok(one, "demosupply_configure", {"channels": expect})
             preview = await ok(
-                one, "demosupply_preview_output_on", {"channels": ["CH1"]}
+                one,
+                "demosupply_preview_output_on",
+                {"channels": ["CH1"], "timer_s": 600},
             )
             turn_on = {
                 "channels": preview["will_go_live"],
                 "expect": preview["expect"],
                 "timer_s": 600,
+                "notes": preview["approval_notes"],
             }
             assert turn_on["channels"] == ["CH1", "CH2", "CH3"]
             on = await ok(one, "demosupply_output_on", turn_on)

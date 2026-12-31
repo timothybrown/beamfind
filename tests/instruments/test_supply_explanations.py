@@ -126,13 +126,13 @@ async def test_refusal_does_not_claim_a_write_to_a_kept_cap(bench, monkeypatch):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 3, True)
         driver = app.drivers["supply"]
-        prepare = driver._prepare_channel
+        prepared = driver._refuse_errors
 
         def after(*args):
-            prepare(*args)
+            prepared(*args)
             sim.panel_set_vlimit(CH, 6, True)
 
-        monkeypatch.setattr(driver, "_prepare_channel", after)
+        monkeypatch.setattr(driver, "_refuse_errors", after)
         mark = len(sim.sent)
         result = await client.call_tool("supply_output_on", ON)
         assert result.is_error and not sim.master

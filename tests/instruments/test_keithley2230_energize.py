@@ -18,10 +18,11 @@ import json
 import math
 import re
 import time
+from types import SimpleNamespace
 
 import pytest
 import test_keithley2230_base as base
-from conftest import set_up
+from conftest import set_up, timed
 from pydantic import ValidationError
 from test_keithley2230_base import TOKEN, _no_progress, panel_on, wait_until
 
@@ -55,11 +56,13 @@ async def call(rig, tool: str, arguments: dict | None = None, authority=PROMPT):
 
 
 def on_args(expect: dict, timer_s: int = TIMER_S, channels=None) -> dict:
-    return {
-        "channels": list(expect) if channels is None else channels,
-        "expect": expect,
-        "timer_s": timer_s,
-    }
+    return timed(
+        {
+            "channels": list(expect) if channels is None else channels,
+            "expect": expect,
+            "timer_s": timer_s,
+        }
+    )
 
 
 def expect_text(expect: dict) -> str:
@@ -251,6 +254,84 @@ async def test_typed_tools_refuse_ch3_before_queueing(
     assert enables(rig) == {"CH1": False, "CH2": False}
 
 
+# A run's timer goes back once every output is off
+
+
+def _sleeps(rig):
+    rig.clock.sleep(700)  # the supply's own timer ends the run
+
+
+def _restarts(rig):
+    rig.driver.changed.begin({})
+    rig.driver.read_journal(rig.journal)
+
+
+def _changes_it(rig):
+    rig.sim.channels["CH1"].timer_delay = 700.0
+
+
+def _takes_it_back(rig):
+    rig.hold = "taken_back"
+
+
+def _forgets_what_was_there(rig):
+    """As if the run was an older Beamfind's, whose intents don't say."""
+    operations = rig.journal.operations
+    old = [op | {"detail": {"timer_s": 600}} for op in operations()]
+    rig.driver.read_journal(SimpleNamespace(operations=lambda unit: old))
+
+
+@pytest.mark.parametrize(
+    ("own", "timer_s", "then", "after"),
+    [
+        ((False, 60), 600, None, (False, 600)),
+        ((True, 900), 600, None, (True, 900)),
+        ((True, 900), "none", None, (True, 900)),
+        ((True, 0.5), "none", None, (False, 0.5)),  # Beamfind never sets one so short
+        ((False, 60), "none", {"timer_s": 60}, (False, 59)),
+        ((True, 900), 600, {"timer_s": "none"}, (True, 900)),
+        ((False, 60), 600, _sleeps, (False, 600)),
+        ((True, 900), 600, _restarts, (True, 900)),
+        ((True, 900), 600, _forgets_what_was_there, (False, 600)),
+        ((False, 60), 600, _changes_it, (True, 700)),
+        ((False, 60), 600, _takes_it_back, (True, 600)),
+    ],
+)
+async def test_a_runs_timer_goes_back_once_every_output_is_off(
+    make_rig, own, timer_s, then, after
+):
+    rig = await ready(make_rig)
+    ch1 = rig.sim.channels["CH1"]
+    ch1.timer_on, ch1.timer_delay = own
+    preview = await call(
+        rig, "preview_output_on", {"channels": ["CH1"], "timer_s": timer_s}
+    )
+    asked = on_args(CH1_5V, timer_s) | {"notes": preview.approval_notes}
+    with pytest.raises(ToolError, match="word for word"):
+        await call(rig, "output_on", asked | {"notes": asked["notes"][:-1]})
+    await call(rig, "output_on", asked)
+    if isinstance(then, dict):
+        await call(rig, "set_live", live_args(volts=4.0) | then)
+    elif then:
+        then(rig)
+    await call(rig, "status")
+    await rig.settle()
+    if then is not _sleeps:  # not while it's on
+        assert ch1.timer_on is (ops(rig)[-1]["detail"]["timer_s"] != "none")
+        await call(rig, "output_off")
+    for _ in range(2):  # the second one waits for what follows the first
+        await rig.settle()
+    assert (ch1.timer_on, ch1.timer_delay) == after
+    left = [notice for notice in rig.state.notices if "go back after" in notice]
+    assert bool(left) is (then is _takes_it_back)
+    if left:
+        rig.hold = "free"
+        for _ in range(2):
+            await rig.settle()
+        assert ch1.timer_on is False and left[0] not in rig.state.notices
+    assert_back_in_local(rig)
+
+
 # The preview (brief: preview_output_on)
 
 
@@ -331,11 +412,13 @@ async def test_output_on_from_the_preview_succeeds(make_rig):
     result = await call(
         rig,
         "output_on",
-        {
-            "channels": preview.will_go_live,
-            "expect": preview.model_dump()["expect"],
-            "timer_s": preview.timer_s,
-        },
+        timed(
+            {
+                "channels": preview.will_go_live,
+                "expect": preview.model_dump()["expect"],
+                "timer_s": preview.timer_s,
+            }
+        ),
     )
     assert result.live["CH1"] == "on"
 
@@ -357,7 +440,13 @@ async def test_output_on_turns_on_and_reports(make_rig):
     assert op["op_id"] == result.op_id
     assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
     assert op["channels"] == ["CH1"]
-    assert op["detail"] == {"channels": ["CH1"], "expect": CH1_5V, "timer_s": TIMER_S}
+    assert op["detail"] == {
+        "channels": ["CH1"],
+        "expect": CH1_5V,
+        "timer_s": TIMER_S,
+        "changes": {"CH1": [[False, 60.0], [True, TIMER_S]]},
+        "serial": rig.unit.known_as,
+    }
     assert rig.state.turned_on_by == {"CH1": result.op_id}
     assert rig.state.snapshot["channels"]["CH1"]["live"] == "on"
     assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
@@ -694,12 +783,16 @@ async def test_ignored_preparation_write_refuses(make_rig, prefix):
     assert "OUTPUT ON" not in rig.sim.received
     assert rig.sim.master is False
     assert not server_writes(rig, ("enabled",))
-    assert ops(rig) == []
+    # A timer goes out only behind the commit.
+    timed_out = prefix.startswith("OUTPUT:TIMER")
+    assert [op["status"] for op in ops(rig)] == ["unknown"] * timed_out
+    await rig.settle()
+    assert rig.sim.channels["CH1"].timer_on is False
     assert rig.state.health is Health.OK
     assert_back_in_local(rig)
 
 
-@pytest.mark.parametrize("prefix", ["OUTPUT:TIMER", "OUTPUT:TIMER ON"])
+@pytest.mark.parametrize("prefix", ["OUTPUT:TIMER:DELAY ", "OUTPUT:TIMER ON"])
 async def test_error_before_master_on_refuses(make_rig, prefix):
     # Global Constraints: the error queue is drained again before the master switch
     # is turned on; an error there refuses the call.
@@ -710,7 +803,7 @@ async def test_error_before_master_on_refuses(make_rig, prefix):
     assert '-200, "Execution error"' in str(e.value)
     assert READ_OFF in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
-    assert ops(rig) == []
+    assert [op["status"] for op in ops(rig)] == ["unknown"]
     assert not server_writes(rig, ("enabled",))
 
 
@@ -718,9 +811,10 @@ async def test_error_before_master_on_refuses(make_rig, prefix):
 async def test_change_during_preparation_refused_at_the_recheck(make_rig, change):
     # The whole transition is checked again after the preparation.
     rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT:TIMER ON")
+    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
+    release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
+    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
     now = {"CH1": {"volts": 5.0, "amps": 0.2}}
     if change == "setpoint":
         rig.sim.panel_set("CH1", volts=6)
@@ -738,12 +832,14 @@ async def test_change_during_preparation_refused_at_the_recheck(make_rig, change
 
 async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
     rig = await ready(make_rig)
+    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
     mark = len(rig.sim.received)
     handle = rig.sim.handle
 
     def change_mode_for_recheck(message: bytes) -> None:
-        if message == b"INSTRUMENT:COMBINE?\n" and "OUTPUT:TIMER ON" in rig.sent_since(
-            mark
+        if (
+            message == b"INSTRUMENT:COMBINE?\n"
+            and "VOLTAGE:LIMIT:STATE ON" in rig.sent_since(mark)
         ):
             rig.sim.panel_combine("SERIES")
             handle(message)
@@ -765,14 +861,17 @@ async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
 
 @pytest.mark.parametrize("master", ["off", "on", "unreadable"])
 async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, master):
-    # A stop before the commit leaves the timers it set, and says so. It changed no
+    # A stop before the commit leaves the caps it set, and says so. It changed no
     # enable. The next step says what the master last read.
     rig = await ready(make_rig)
+    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
     if master == "off":
-        rig.sim.error_on_next("OUTPUT:TIMER ON", -200, "Execution error")  # step 7
-    release = rig.hold_next("OUTPUT:TIMER ON")
+        rig.sim.error_on_next(
+            "VOLTAGE:LIMIT:STATE ON", -200, "Execution error"
+        )  # step 7
+    release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
+    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
     if master == "on":
         rig.sim.panel_press_output()  # CH1 is now live by the panel's hand
     elif master == "unreadable":
@@ -781,7 +880,7 @@ async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, maste
     with pytest.raises(ToolError) as e:
         await task
     text, notes = str(e.value), notes_of(e.value)
-    assert "begun setting CH1's output timer (3600 s, on)" in notes
+    assert "begun setting CH1's cap" in notes
     assert "every enabled channel came on and stays on" in notes
     if master == "off":
         assert READ_OFF in text
@@ -833,9 +932,10 @@ async def test_a_refused_cap_leaves_no_other_output_called_off(
 
 @pytest.mark.parametrize("stopped", ["preparing", "committed"])
 async def test_a_stop_refuses_a_stale_output_on(make_rig, monkeypatch, stopped):
-    # A stop overtakes an output_on that is setting its timer, or that has committed
+    # A stop overtakes an output_on that is still preparing, or that has committed
     # and not yet sent OUTPUT ON. It sends nothing more that writes.
     rig = await ready(make_rig)
+    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
     commit = rig.worker._commit
 
     def commit_then_a_stop(*args):
@@ -847,9 +947,9 @@ async def test_a_stop_refuses_a_stale_output_on(make_rig, monkeypatch, stopped):
         monkeypatch.setattr(rig.worker, "_commit", commit_then_a_stop)
         on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
     else:
-        release = rig.hold_next("OUTPUT:TIMER ON")
+        release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
         on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-        await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
+        await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
         rig.worker.begin_safe()
         release.set()
     with pytest.raises(Refused, match="a stop ran after this call was made"):
@@ -875,35 +975,37 @@ async def test_a_stop_never_holds_up_a_configures_disable(make_rig):
     assert rig.sim.channels["CH2"].volts == 3
 
 
-async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
-    """Both channels were enabled already, so nothing is put back, and only the note
-    tells that CH1 has lost its timer."""
+async def test_a_stopped_turn_on_puts_the_timers_back(make_rig):
+    """Both channels were enabled already, so a timer left off would let the panel light
+    one for good."""
     rig = await ready(make_rig)
     for name in ("CH1", "CH2"):
         rig.sim.panel_enable(name, True)
         rig.sim.channels[name].timer_on = True
     release = rig.hold_next("OUTPUT:TIMER OFF")
-    expect = CH1_5V | {"CH2": {"volts": 1.0, "amps": 0.1}}
-    on = asyncio.create_task(call(rig, "output_on", on_args(expect, timer_s="none")))
+    args = on_args(CH1_5V | {"CH2": {"volts": 1.0, "amps": 0.1}}, timer_s="none")
+    own = {"CH1": (True, 60), "CH2": (True, 60)}
+    on = asyncio.create_task(call(rig, "output_on", timed(args, **own)))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER OFF"])
     rig.worker.begin_safe()
     release.set()
-    with pytest.raises(Refused, match="a stop ran after this call was made") as e:
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await on
-    assert [rig.sim.channels[n].timer_on for n in ("CH1", "CH2")] == [False, True]
-    assert "No output timer is on for CH1 now." in notes_of(e.value)
+    await rig.settle()
+    assert [rig.sim.channels[n].timer_on for n in ("CH1", "CH2")] == [True, True]
 
 
 async def test_a_deadline_before_the_commit_leaves_a_note(make_rig):
     rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT:TIMER ON")
+    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
+    release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
+    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
     rig.clock.now += k2230.SEQUENCE_S + 1
     release.set()
     with pytest.raises(DeadlineExceeded) as e:
         await task
-    assert "begun setting CH1's output timer" in notes_of(e.value)
+    assert "begun setting CH1's cap" in notes_of(e.value)
     assert not server_writes(rig, ("enabled",))
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received
@@ -915,22 +1017,26 @@ async def test_a_deadline_before_the_commit_leaves_a_note(make_rig):
     ("panel", "starts"),
     [("press", "the master is on"), ("garble", "the master couldn't be read")],
 )
-async def test_the_master_is_read_before_each_timer_write(make_rig, panel, starts):
-    # The panel's Output key is pressed during the preparation, before CH1's timer
+async def test_the_master_is_read_before_each_timer_write(
+    make_rig, monkeypatch, panel, starts
+):
+    # The panel's Output key is pressed right behind the commit, before CH1's timer
     # writes: OUTPUT? is read just before them, so they never reach a live channel.
     rig = await ready(make_rig)
-    rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due, before CH1's
-    release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
-    task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
-    rig.sim.transitions.clear()
-    if panel == "press":
-        rig.sim.panel_press_output()  # CH1 is live by the panel's hand
-    else:
-        rig.sim.garble_next("OUTPUT?")
-    release.set()
+    rig.sim.panel_enable("CH1", True)
+    commit = rig.worker._commit
+
+    def then_the_panel(*args):
+        op_id = commit(*args)
+        if panel == "press":
+            rig.sim.panel_press_output()  # CH1 is live by the panel's hand
+        else:
+            rig.sim.garble_next("OUTPUT?")
+        return op_id
+
+    monkeypatch.setattr(rig.worker, "_commit", then_the_panel)
     with pytest.raises(ToolError) as e:
-        await task
+        await call(rig, "output_on", on_args(CH1_5V))
     text = str(e.value)
     assert text.startswith(starts)
     assert "just before CH1's output timer was to be set" in text
@@ -939,7 +1045,7 @@ async def test_the_master_is_read_before_each_timer_write(make_rig, panel, start
     assert not server_writes(rig, ("timer_on", "timer_delay", "enabled"))
     assert "OUTPUT:TIMER:DELAY 3600" not in rig.sim.received
     assert "OUTPUT ON" not in rig.sim.received
-    assert ops(rig) == []
+    assert [op["status"] for op in ops(rig)] == ["unknown"]
 
 
 @pytest.mark.parametrize("case", ["unknown, master on", "unknown, master unreadable"])
@@ -994,16 +1100,15 @@ async def test_a_failed_outcome_with_the_master_on(make_rig):
     [
         # During step 3: first seen before any write, so nothing is written.
         ("OUTPUT:TIMER:DELAY?", CH1_5V, False, "before"),
-        # During the preparations, and after the last one: first seen at the commit.
-        ("OUTPUT:TIMER ON", CH1_5V, False, "commit"),
-        # CH1's timer, with CH2 to come: first seen at the boundary before CH2.
-        ("OUTPUT:TIMER ON", TWO, False, "boundary"),
+        # During the preparations: first seen at the commit.
+        ("VOLTAGE:LIMIT:STATE ON", CH1_5V, False, "commit"),
         # Just after the commit: the sequence runs on and its outcome is journaled.
+        ("OUTPUT:TIMER ON", CH1_5V, True, "after"),
         ("OUTPUT ON", CH1_5V, True, "after"),
     ],
 )
 async def test_cancel_at_each_boundary(make_rig, held, expect, committed, seen):
-    rig = await (ready_two if expect is TWO else ready)(make_rig)
+    rig = await ready(make_rig)
     rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
     start = len(rig.sim.received)
     release = rig.hold_next(held)
@@ -1041,9 +1146,6 @@ async def test_cancel_at_each_boundary(make_rig, held, expect, committed, seen):
                 )
                 for m in rig.sent_since(start)
             )
-        if seen == "boundary":
-            assert rig.sim.received.count("OUTPUT:TIMER ON") == 1  # CH2 untouched
-            assert rig.sim.channels["CH2"].timer_on is False
     assert rig.sim.remote is False
 
 
@@ -1093,12 +1195,12 @@ async def test_outcome_failed_when_the_master_stays_off(make_rig):
     assert op["status"] == "failed"
     # After the commit nothing is put back: the note says what stays.
     assert any(
-        "CH1 stays enabled, its output timer 3600 s (on)" in note
-        and "supply_configure" in note
+        "CH1 stays enabled" in note and "supply_configure" in note
         for note in result.notes
     )
     assert rig.sim.channels["CH1"].enabled is True
     assert rig.state.turned_on_by == {}
+    await rig.settle()
     assert_back_in_local(rig)
 
 
@@ -1396,7 +1498,9 @@ async def test_output_on_with_no_timer_turns_its_timer_off(make_rig):
     the journal say so."""
     rig = await ready(make_rig)
     rig.sim.channels["CH1"].timer_on = True  # left on by an earlier call, say
-    result = await call(rig, "output_on", on_args(CH1_5V, timer_s="none"))
+    result = await call(
+        rig, "output_on", timed(on_args(CH1_5V, timer_s="none"), CH1=(True, 60))
+    )
     assert result.live["CH1"] == "on" and result.timer_s == "none"
     assert result.timers["CH1"].on is False
     assert rig.sim.channels["CH1"].timer_deadline is None
@@ -1411,15 +1515,16 @@ async def test_output_on_turns_a_timer_off_only_after_its_commit(make_rig):
     """Fix round 2 (Sol 1): with timer_s "none", the timer is turned off only after
     the commit, with the master read off just before, and before OUTPUT ON. From a
     channel already enabled with its timer set (the master off), a reply lost right
-    after OUTPUT:TIMER OFF leaves it enabled with no timer and the master off: the
-    user approved "none", and its intent was on disk before the write."""
+    after OUTPUT:TIMER OFF leaves it enabled with the master off: the user approved
+    "none", and its intent was on disk before the write. Its timer goes back on."""
     rig = await ready(make_rig)
-    await call(rig, "output_on", on_args(CH1_5V, timer_s=600))
-    await call(rig, "output_off", {})
-    assert rig.sim.channels["CH1"].enabled and rig.sim.channels["CH1"].timer_on
+    rig.sim.panel_enable("CH1", True)
+    rig.sim.channels["CH1"].timer_on = True
     mark = len(rig.sim.received)
     release = rig.hold_next("OUTPUT:TIMER OFF")
-    task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V, timer_s="none")))
+    task = asyncio.create_task(
+        call(rig, "output_on", timed(on_args(CH1_5V, timer_s="none"), CH1=(True, 60)))
+    )
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER OFF"])
     op = ops(rig)[-1]
     assert (op["status"], op["detail"]["timer_s"]) == ("pending", "none")
@@ -1432,7 +1537,8 @@ async def test_output_on_turns_a_timer_off_only_after_its_commit(make_rig):
     assert ops(rig)[-1]["status"] == "unknown"
     assert "OUTPUT ON" not in rig.sent_since(mark)
     state = rig.sim.channels["CH1"]
-    assert (state.enabled, state.timer_on, rig.sim.master) == (True, False, False)
+    await rig.settle()
+    assert (state.enabled, state.timer_on, rig.sim.master) == (True, True, False)
 
 
 @pytest.mark.usefixtures("set_live_enabled")

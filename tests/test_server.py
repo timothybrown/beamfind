@@ -38,6 +38,7 @@ from conftest import (
     every_family,
     make_unit_config,
     set_up,
+    timed,
 )
 from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
@@ -660,12 +661,18 @@ async def test_supply_detail_moved_to_tools(app):
     # The mapping itself: the preview's will_go_live is output_on's channels, and
     # expect is the setpoints the supply holds now.
     assert "Call preview_output_on first" in on
-    assert "pass its will_go_live as channels, its expect and its timer_s" in on
+    assert (
+        "will_go_live as channels, its expect, its timer_s and its approval_notes as"
+        in on
+    )
     assert (
         "channels and expect must name every enabled channel, with the setpoints the"
         " supply holds now"
     ) in on
-    assert "Then call output_on with channels = will_go_live and this expect" in preview
+    assert (
+        "Then call output_on with channels = will_go_live, this expect and timer_s"
+        in preview
+    )
     assert (
         "will_go_live is each enabled channel, and expect gives the setpoints each of"
         " them holds"
@@ -1230,11 +1237,13 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         plan = preview.structured_content
         results["supply_output_on"] = await c.call_tool(
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": plan["timer_s"],
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": plan["timer_s"],
+                }
+            ),
         )
         results["supply_set_live"] = await c.call_tool(
             "supply_set_live",
@@ -1374,11 +1383,13 @@ async def test_a_marked_tool_runs_on_the_prompt_route(mode, app, session):
         assert plan["blocked"] == []
         on = await c.call_tool(
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": plan["timer_s"],
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": plan["timer_s"],
+                }
+            ),
         )
         assert sim.master is True
         off = await c.call_tool("supply_output_off")
@@ -1436,11 +1447,13 @@ async def test_invalid_arguments_are_tool_errors(mode, app, session):
     async with Client(server=build_server(app), mode=mode) as c:
         result = await c.call_tool(
             "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 5.0, "amps": 0.1}},
-                "timer_s": 0,
-            },
+            timed(
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 5.0, "amps": 0.1}},
+                    "timer_s": 0,
+                }
+            ),
         )
         extra = await c.call_tool("supply_status", {"verbose": True})
     assert result.is_error
@@ -1744,11 +1757,13 @@ async def test_an_unexpected_failure_after_a_commit_says_what_it_may_have_change
         monkeypatch.setattr(Keithley2230, "_read_on", broken)
         on = await c.call_tool(
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": plan["timer_s"],
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": plan["timer_s"],
+                }
+            ),
         )
         master = sim.master
         monkeypatch.undo()
@@ -1917,11 +1932,13 @@ async def test_an_approved_output_on_does_not_reopen_after_a_replug(
         return open_transport()
 
     monkeypatch.setattr(worker, "_open_transport", record_open)
-    arguments = {
-        "channels": ["CH1"],
-        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
-        "timer_s": 60,
-    }
+    arguments = timed(
+        {
+            "channels": ["CH1"],
+            "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+            "timer_s": 60,
+        }
+    )
     async with connected(app, "legacy", session) as c:
         configured = await c.call_tool(
             "supply_configure", {"channels": arguments["expect"]}
@@ -1962,7 +1979,7 @@ async def test_an_approved_output_on_does_not_reopen_after_a_replug(
 
 
 CH1_ON = {"CH1": {"volts": 5.0, "amps": 0.2}}
-TURN_ON = {"channels": ["CH1"], "expect": CH1_ON, "timer_s": 60}
+TURN_ON = timed({"channels": ["CH1"], "expect": CH1_ON, "timer_s": 60})
 WAITING = {  # what each call is; the others need no approval
     "prompt": ("supply_output_on", TURN_ON),
     "arming": (
@@ -2976,7 +2993,9 @@ async def _output_on(built, c, session, quantity, value):
     sim.panel_set(channel, volts=volts, amps=amps)
     expect = {channel: {"volts": volts, "amps": amps}}
     return await _called(
-        c, "supply_output_on", {"channels": [channel], "expect": expect, "timer_s": 600}
+        c,
+        "supply_output_on",
+        timed({"channels": [channel], "expect": expect, "timer_s": 600}),
     )
 
 

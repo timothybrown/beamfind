@@ -26,7 +26,7 @@ from mcp_types import CallToolResult, ToolListChangedNotification
 from beamfind.bridge import RESTARTED_CALL
 from beamfind.daemon import TOOL_LIST_NOTICE_ENV
 from beamfind.registry import REQUIRES_USER_INTERACTION
-from tests.conftest import LIMITS_2220, WIRING_2220
+from tests.conftest import LIMITS_2220, WIRING_2220, timed
 
 from .conftest import (
     PROCESS_S,
@@ -57,7 +57,7 @@ SIM_POLL_S = 0.002
 
 CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2, "enabled": True}}}
 EXPECT = {"CH1": {"volts": 5.0, "amps": 0.2}}
-ON = {"channels": ["CH1"], "expect": EXPECT, "timer_s": 300}
+ON = timed({"channels": ["CH1"], "expect": EXPECT, "timer_s": 300})
 ARM = {
     "envelope": {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}},
     "minutes": 10,
@@ -180,6 +180,7 @@ async def preview_and_turn_on(client: Client) -> dict:
         "channels": preview["will_go_live"],
         "expect": preview["expect"],
         "timer_s": preview["timer_s"],
+        "notes": preview["approval_notes"],
     }
 
 
@@ -276,12 +277,14 @@ async def test_kill_after_output_on_before_readback(
     assert sim["master"] is False
     assert sim["remote"] is False  # the clean stop handed the panel back
     assert sim["received"].count("OUTPUT ON") == 1
-    # The server's only energy changes since the crash: output_off's, to off.
+    # The server's only energy changes since the crash: output_off's, to off, and the
+    # timer, which goes back to what the crashed run had found.
     assert {
         (t["channel"], t["field"], t["new"]) for t in server_energy(sim, since)
     } == {
         (None, "master", False),
         ("CH1", "live", False),
+        ("CH1", "timer_on", False),
     }
     unit = supply(final)
     assert unit["outputs"] == LAST_OFF

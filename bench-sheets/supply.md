@@ -89,8 +89,8 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 ## Part 3: the first turn-on
 
-**6. Turn CH1 on. Prompt.** `supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 1.0, "amps": 0.1}}, timer_s=300)`
-- **Before the call, ask:** "Read the whole prompt before you approve. It should name CH1 only, at 1 V and 0.1 A, with a timer of 300 seconds. Is anything unclear in it?"
+**6. Turn CH1 on. Prompt.** `supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 1.0, "amps": 0.1}}, timer_s=300, notes=…)`. The notes are the `approval_notes` of `supply_preview_output_on(channels=["CH1"], timer_s=300)`.
+- **Before the call, ask:** "Read the whole prompt before you approve. It should name CH1 only, at 1 V and 0.1 A, with a timer of 300 seconds, and say what CH1's timer goes back to. Is anything unclear in it?"
 - **Expect:** `live` shows CH1 `on`. `measured` is about 1.0 V and about 0 A. CH1's timer is on, at 300 s.
 - **Ask:** nothing yet. Go straight to step 7.
 - **If not:** **Stop**.
@@ -104,6 +104,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 - **Expect:** every output reads `off`, at once.
 - **Ask:** "Does every channel show OFF?"
 - **If not:** **Stop**. Write down any voltage it reported.
+- **Then:** `supply_status()`. **Expect:** CH1's `timer_on` is what it was in step 2, and so is `timer_s` if it was on. <!-- untested: keithley-timers-back --> **If not:** **Note it,** with the replies from `bench_log`.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
 
@@ -111,7 +112,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 Use `supply_output_off()` with no channels in this part, even after a timer has run out. Beamfind turns outputs on only with the supply's master switch off, and naming one channel leaves the master on while another channel is still enabled.
 
-**9. Turn CH1 on again. Prompt.** First `supply_preview_output_on(channels=["CH1"])`, which should match step 5. Then the call in step 6, with `timer_s=600`.
+**9. Turn CH1 on again. Prompt.** First `supply_preview_output_on(channels=["CH1"], timer_s=600)`, which should match step 5. Then the call in step 6, with `timer_s=600` and these notes.
 - **Expect:** CH1 `on`, about 1.0 V.
 - **Ask:** "Is CH1 on, and only CH1?"
 - **If not:** **Stop**.
@@ -182,8 +183,8 @@ Use `supply_output_off()` with no channels in this part, even after a timer has 
 
 1. `supply_output_off()`. Every output reads `off`.
 2. `supply_configure` with the settings from step 2: each changed channel's `volts`, `amps` and `enabled`. If a value is over a bench limit, Beamfind refuses it, so ask the person to set it at the panel. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["supply"])` in its own prompt.
-3. **Tell the person that CH1's own output timer has changed,** and what it was in step 2. Each turn-on sets it, and `supply_configure` can't put it back. It matters only when someone turns CH1 on at the panel, and they can set it there (Menu > Protection Settings > Output Timers).
+3. `supply_status()`: CH1's `timer_on` is what it was in step 2. If it was off, its time may be another one now, which doesn't matter while it's off. If it isn't as it was, the person can set it at the panel (Menu > Protection Settings > Output Timers).
 4. If the person left series, parallel or tracking in step 2, they can set it again at the panel.
-5. `supply_status()`: everything is off, and the settings match step 2, apart from the timer.
+5. `supply_status()`: everything is off, and the settings match step 2.
 6. `bench_release(instruments=["supply"])`.
 7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

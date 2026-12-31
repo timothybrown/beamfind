@@ -23,7 +23,7 @@ from collections.abc import Callable
 
 import pytest
 import test_server as srv
-from conftest import FakeClock, FakeDriver, FakeTransport
+from conftest import FakeClock, FakeDriver, FakeTransport, timed
 from test_workers import (
     ANSWER_ENTRIES,
     DEFAULT_REPLIES,
@@ -304,11 +304,13 @@ async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig, timer):
         plan = preview.structured_content
         on = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": plan["timer_s"] if timer == "planned" else "none",
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": plan["timer_s"] if timer == "planned" else "none",
+                }
+            ),
         )
     assert not on.is_error, srv.text(on)
     unit, at, label = rig.elsewhere()
@@ -320,8 +322,6 @@ async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig, timer):
         if wall < master and b"?" not in message.split(b" ")[0]
     ]
     assert max(writes) < at == master
-    if timer == "none":
-        assert b"OUTPUT:TIMER OFF\n" in [message for message, _ in reached]
 
 
 async def test_stimulus_is_the_last_write_otherwise(rig):

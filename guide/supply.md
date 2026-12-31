@@ -53,8 +53,8 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
 | `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
 | `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
-| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, the bench file's timer if it has one and any required high-voltage text |
-| `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, the bench file's timer if it has one any required high-voltage text, and `approval_notes`, the lines that your prompt shows |
+| `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its own timer for the run, or with none |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
 
@@ -68,12 +68,14 @@ Then ask: "Set CH1 to 5 V, limited to 0.2 A, and turn it on for ten minutes." Th
 bench_reserve(instruments=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
 supply_configure(channels={"CH1": {"volts": 5.0, "amps": 0.2, "enabled": true}})
 supply_preview_output_on(channels=["CH1"])
-supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, timer_s=600)
+supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, timer_s=600,
+    notes=["The supply's own timer turns CH1 off 600 s after it comes on, also if Beamfind stops.",
+           "CH1's timer was off, and is off again once every output reads off."])
 ```
 
 With the [allow rules](install.md#6-choose-which-unmarked-tools-to-allow) installed, the first three calls run without a prompt. Check the preview before proceeding. Here `blocked` is empty, `will_go_live` lists only CH1 and `expect` shows 5 V and 0.2 A. The last call uses those readings and a 600 s timer for this job.
 
-Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps and CH1's armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
+Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, then sets CH1's timer and reads it back. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
 
 **When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`. The result also says if [voltage is left](safety.md#turning-off-is-never-blocked) on an output that's off.
 
@@ -89,7 +91,14 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 ## The supply's timer
 
-A turn-on sets a timer only if you ask for a time, from 1 to 60,000 s, or the bench file has `timer_default_s`. Without one it switches the timer of each channel it turns on off. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say. So after a timed turn-on by Beamfind, outputs turned on with the **Output** key are timed too.
+A turn-on sets a timer only if you ask for a time, from 1 to 60,000 s, or the bench file has `timer_default_s`. Without one it switches the timer of each channel it turns on off. **The supply runs this timer itself,** so it counts even if Beamfind stops. **It's for that run only.** Once every output reads off, Beamfind sets it back: on with its old time if it was on before, else off. Your prompt says which. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule.
+
+- **It goes back a second or so after the stop,** and takes the panel for that moment. <!-- untested: keithley-timers-back -->
+- **If the timer itself ends the run,** Beamfind notices only at the next call to the supply, and sets it back behind that. Until then a channel that you turn on with the **Output** key is timed too.
+- **A timer that you change at the panel meanwhile is yours.** Beamfind leaves it alone.
+- **If you take the panel back during a run,** it goes back only after you approve `bench_reclaim`. A notice says so.
+- **While CH1 and CH2 are joined,** CH2's waits until they're separate again.
+- **A timer left by an older Beamfind** goes off once, if it still has the time that one set.
 
 ## Series and parallel
 
@@ -124,7 +133,7 @@ bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label=
 bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes="until the session ends", label="load sweep")
 supply_configure(channels={"CH1": {"volts": 3.3, "amps": 0.2, "enabled": true}})
 supply_preview_output_on(channels=["CH1"])
-bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.2}}, "timer_s": 600})
+bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.2}}, "timer_s": 600, "notes": ["The supply's own timer turns CH1 off 600 s after it comes on, also if Beamfind stops.", "CH1's timer was off, and is off again once every output reads off."]})
 ```
 
 `bench_arm` prompts once. Give `minutes` a number from 1 to 60 instead if you want the grant to end by itself. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.

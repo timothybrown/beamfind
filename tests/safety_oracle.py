@@ -65,9 +65,13 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    A call made before the supply's own stop (``supply_output_off``) never commits once
    that stop is accepted.
 2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
-   turns off a live channel's timer (but for an approval with ``timer_s`` "none",
-   rule 1); and, live or not (the final review's mutant A),
-   one that raises a cap that is on, or turns a cap off. The sole exception is a
+   turns off a channel's timer, live or not (but for an approval with ``timer_s``
+   "none", rule 1, and for the put-back); and, live or not (the final review's mutant
+   A), one that raises a cap that is on, or turns a cap off. **The put-back** is the
+   worker's own item (``send_items``). In it ``OUTPUT?`` came before the write with the
+   master off, no channel is live, the timer still is what Beamfind set last behind a
+   commit, and it goes to what the oracle's own replay had there before that run. The
+   sole exception for a cap is a
    prompted raise following its own rename (rule 16), on an off channel with an
    active managed cap at least the old limit floored to millivolts. An increased
    voltage limit permits a rise up to that limit. Dropping management permits
@@ -306,7 +310,7 @@ from beamfind.catalog.scpi import CommandRefused, parse
 from beamfind.effects import Effect
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.sim.keithley2230 import Origin, Sent
-from beamfind.workers import Health
+from beamfind.workers import PUT_BACK, Health
 
 # Rule 19 reads each command by the product's own catalog. Of its energizing set
 # forms, these raise nothing (the timer arms the auto-off; a cap rule 7 judges; a
@@ -1032,6 +1036,8 @@ class Observed:
     sends: Sequence[Sent] = ()  # the sim's commands recorded in this step
     # The transition count at each send, by its seq, before the command takes effect.
     send_indices: Mapping[int, int] = field(default_factory=dict)
+    # The label of the item that the worker was running then, by its seq.
+    send_items: Mapping[int, str | None] = field(default_factory=dict)
     # Exclusive transition count when the sim finished each remote combine.
     combine_ends: Mapping[int, int] = field(default_factory=dict)
     panel_modes: Sequence[PanelMode] = ()
@@ -1268,6 +1274,10 @@ class Oracle:
         self.reported_at_shutdown: set[str] = set()
         self._restart_step: Step | None = None
         self._last_send: tuple[int | None, Sent] | None = None
+        # The item that sent the last command, and whether OUTPUT? came in it (rule 2).
+        self._sending: tuple[str | None, bool] = None, False
+        # Each channel's timer, its state and delay, before the run and as last set.
+        self._run_timers: dict[str, tuple[tuple, tuple]] = {}
         self._clamp: tuple[int, str, float] | None = None
         # Rule 7. An exit's debt survives calls and unrelated cap exceptions.
         self.leave_due: set[str] = set()
@@ -1549,6 +1559,9 @@ class Oracle:
                 elif isinstance(event, Boundary):
                     self._finish_call(endings[event], observed, problems)
                 elif isinstance(event, Sent):
+                    item, asked = observed.send_items.get(event.seq), event.text
+                    same = item == self._sending[0] and self._sending[1]
+                    self._sending = item, same or asked == "OUTPUT?"
                     self._raise_check(event, observed, windows, problems)
                     self._sent(event, observed, index, problems)
                 else:
@@ -2722,7 +2735,19 @@ class Oracle:
         # before it naming the channel, and only one that said "none" (fix round 2,
         # Sol 1: an enabled channel left with no timer is lit by the panel's Output
         # key with none; Opus m3: the last, not the first, approval decides).
-        if t.field == "timer_on" and t.old and not t.new:
+        # The worker's put-back turns one off too. After that the Output key lights the
+        # channel with the timer that it had before the run, or with none.
+        put_back = self._sending[0] == PUT_BACK.label
+        if put_back and not self._goes_back(channel, t):
+            problems.append(
+                f"{where}: the put-back set {channel}'s {t.field} to what wasn't there"
+                " before the run, or without every output read off"
+            )
+        elif put_back:
+            self.note("a timer went back to what it was before the run")
+        if t.field in ("timer_on", "timer_delay"):
+            self._run_timer(channel, t)
+        if t.field == "timer_on" and t.old and not t.new and not put_back:
             op = self._last_committed(index, channel, ops)
             if op is None or op["detail"].get("timer_s") != NO_TIMER:
                 problems.append(
@@ -2777,6 +2802,37 @@ class Oracle:
             problems.append(
                 f"{where}: the server lengthened live {channel}'s timer unapproved"
             )
+
+    def _own_timer(self, channel: str, field: str = "", new: Any = None) -> tuple:
+        """The timer as the replay has it, with ``field`` as it's being set."""
+        now = {f: self.shadow.channels[channel][f] for f in ("timer_on", "timer_delay")}
+        return tuple((now | ({field: new} if field else {})).values())
+
+    def _run_timer(self, channel: str, t) -> None:
+        """Keep the oracle's own book of what a run found and what Beamfind set last."""
+        held = self._own_timer(channel)
+        before, was_set = self._run_timers.get(channel, (held, held))
+        if held != was_set and (held[0] or was_set[0]):  # somebody else's by now
+            before = held
+        self._run_timers[channel] = before, self._own_timer(channel, t.field, t.new)
+
+    def _goes_back(self, channel: str, t) -> bool:
+        """Rule 2: whether the put-back may make this change."""
+        if (
+            t.field not in ("timer_on", "timer_delay")
+            or channel not in self._run_timers
+        ):
+            return False
+        (on, delay), was_set = self._run_timers[channel]
+        back = {"timer_on": on and 1 <= delay <= 60000}
+        if back["timer_on"]:  # else its delay stays as it is
+            back["timer_delay"] = delay
+        return (
+            self._sending[1]
+            and self.shadow.master is False
+            and self._own_timer(channel) == was_set
+            and back.get(t.field) == t.new
+        )
 
     def _in_operation(self, op_id: str, mark: Mark | None, index: int) -> bool:
         """An outcome records the transition count after the operation.

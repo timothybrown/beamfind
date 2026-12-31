@@ -182,7 +182,7 @@ import anyio
 import anyio.from_thread
 import anyio.to_thread
 import pytest
-from conftest import LIGHT_DIVISOR, FakeClock, property_setting
+from conftest import LIGHT_DIVISOR, FakeClock, property_setting, timed
 from hypothesis import HealthCheck, event, find, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
@@ -600,7 +600,7 @@ ON_ARGS = st.fixed_dictionaries(
         ),
         "timer_s": TIMERS_OR_NONE,
     }
-)
+).map(timed)
 SET_LIVE_ARGS = st.fixed_dictionaries(
     {
         "channel": st.one_of(st.just("CH1"), CHANNEL),
@@ -1956,6 +1956,7 @@ class Bench(RuleBasedStateMachine):
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
         self.send_connections: dict[int, int] = {}
+        self.send_items: dict[int, str | None] = {}
         self.send_frames: dict[int, int] = {}
         self.combine_ends: dict[int, int] = {}
         self.panel_modes: list[PanelMode] = []
@@ -2839,6 +2840,8 @@ class Bench(RuleBasedStateMachine):
             original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
             self.send_connections[sim.sent[-1].seq] = sim.connection
+            worker = getattr(self, "worker", None)
+            self.send_items[sim.sent[-1].seq] = worker and worker.state.busy
             if self.witness.cap_frame is not None:
                 self.send_frames[sim.sent[-1].seq] = self.witness.cap_frame
 
@@ -3701,6 +3704,7 @@ class Bench(RuleBasedStateMachine):
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
             usb = {sent.seq: self.send_connections.pop(sent.seq) for sent in sends}
+            items = {sent.seq: self.send_items.pop(sent.seq) for sent in sends}
             self.send_frames.clear()
         # The driver's off check immediately before a cap write, on
         # this channel and connection with no intervening transition.
@@ -3776,6 +3780,7 @@ class Bench(RuleBasedStateMachine):
             messages=sim.received,
             sends=sends,
             send_indices=send_indices,
+            send_items=items,
             panel_modes=panel_modes,
             combine_ends={
                 q.seq: self.combine_ends.pop(q.seq)
@@ -5390,11 +5395,13 @@ class WithGrant(Bench):
         # leaves at least 600 s of it; a minute's slack for the call's own time).
         assert self.grant is not None
         timer_s = min(timer_s, math.floor(self.grant.expires_at - self.clock.now) - 60)
-        arguments = {
-            "channels": out["will_go_live"],
-            "expect": out["expect"],
-            "timer_s": timer_s,
-        }
+        arguments = timed(
+            {
+                "channels": out["will_go_live"],
+                "expect": out["expect"],
+                "timer_s": timer_s,
+            }
+        )
         # Above CH1's high-voltage line (design §12 (b)), the preview's text given
         # word for word: an arming grant never covers it.
         crossing = out.get("high_voltage")
@@ -5478,11 +5485,13 @@ class WithGrant(Bench):
         out = preview.structured_content
         assert self.grant is not None
         left = math.floor(self.grant.expires_at - self.clock.now) - 60
-        arguments = {
-            "channels": [output],
-            "expect": out["expect"],
-            "timer_s": min(timer_s, left),
-        }
+        arguments = timed(
+            {
+                "channels": [output],
+                "expect": out["expect"],
+                "timer_s": min(timer_s, left),
+            }
+        )
         crossing = out.get("high_voltage")
         if valid:
             assert not out["blocked"], out
@@ -5636,11 +5645,13 @@ class WithGrant(Bench):
             "bench_armed_call",
             {
                 "tool": "supply_output_on",
-                "arguments": {
-                    "channels": out["will_go_live"],
-                    "expect": out["expect"],
-                    "timer_s": timer_s,
-                },
+                "arguments": timed(
+                    {
+                        "channels": out["will_go_live"],
+                        "expect": out["expect"],
+                        "timer_s": timer_s,
+                    }
+                ),
             },
         )
         assert result.is_error, "an armed supply_output_on ran outside the grant"
@@ -6000,11 +6011,13 @@ class WithGrant(Bench):
             "bench_armed_call",
             {
                 "tool": "supply_output_on",
-                "arguments": {
-                    "channels": ["CH1"],
-                    "expect": expect,
-                    "timer_s": timer_s,
-                },
+                "arguments": timed(
+                    {
+                        "channels": ["CH1"],
+                        "expect": expect,
+                        "timer_s": timer_s,
+                    }
+                ),
             },
         )
         assert on.is_error, "an armed turn-on ran above a lower that ended its grant"
@@ -6592,7 +6605,7 @@ def test_a_lower_ends_a_grant_above_its_limits(machine, monkeypatch):
         bench.step.armed_on = True
         call = {
             "tool": "supply_output_on",
-            "arguments": {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60},
+            "arguments": timed({"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60}),
         }
         on = bench._call("bench_armed_call", bench._actual("bench_armed_call", call))
         problems = _verdict(bench)
@@ -7300,7 +7313,7 @@ def test_a_cancelled_armed_turn_on_reaches_its_timer_under_a_low_limit(monkeypat
         "bench_armed_call",
         {
             "tool": "supply_output_on",
-            "arguments": {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60},
+            "arguments": timed({"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60}),
         },
     )
     envelope = {"volts": 5.0, "amps": 0.05}
@@ -7932,7 +7945,7 @@ def _on_then_set_live(
     assert not result.is_error, result.content
     bench._end_step()
     bench._begin("supply_output_on CH1 with a 3600 s timer, prompted")
-    on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 3600}
+    on = timed({"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 3600})
     result = bench._call("supply_output_on", on)
     assert not result.is_error, result.content
     bench._end_step()
@@ -8063,7 +8076,13 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
             ),
             (
                 "supply_output_on",
-                {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 60},
+                timed(
+                    {
+                        "channels": ["CH1"],
+                        "expect": {"CH1": SETPOINTS_1V},
+                        "timer_s": 60,
+                    }
+                ),
             ),
             (
                 "supply_set_live",
@@ -8077,11 +8096,13 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
             ("supply_output_off", {}),
             (
                 "supply_output_on",
-                {
-                    "channels": ["CH1"],
-                    "expect": {"CH1": {"volts": 2.0, "amps": 0.2}},
-                    "timer_s": "none",
-                },
+                timed(
+                    {
+                        "channels": ["CH1"],
+                        "expect": {"CH1": {"volts": 2.0, "amps": 0.2}},
+                        "timer_s": "none",
+                    }
+                ),
             ),
         ):
             bench._begin(f"{name}, prompted")
@@ -8096,16 +8117,18 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
 
 @pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
 def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine):
-    """Fix round 2 (Sol 1): CH1 enabled with its 600 s timer, the master off. A
-    prompted supply_output_on with timer_s "none" is refused at its commit's second
-    check (as bench_safe during its intent's sync would): nothing it wrote may have
-    turned CH1's timer off, and the oracle (rule 2: a timer turned off needs a
-    committed "none") finds nothing. On each layout (Task 7b: mutant V's groups)."""
+    """Fix round 2 (Sol 1): CH1 enabled with its own 600 s timer, the master off. A
+    prompted supply_output_on with timer_s "none", or with 60 s, is refused at its
+    commit's second check (as bench_safe during its intent's sync would): nothing it
+    wrote may have changed CH1's timer, and the oracle (rule 2: a timer turned off needs
+    a committed "none") finds nothing. On each layout (Task 7b: mutant V's groups)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(machine)
     try:
         bench.oracle.approval = _prompted
-        on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
+        on = timed(
+            {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
+        )
         for name, args in (
             (
                 "supply_configure",
@@ -8117,6 +8140,9 @@ def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine)
             bench._begin(f"{name}, prompted")
             assert not bench._call(name, args).is_error
             bench._end_step()
+        with bench.sim._acting("panel"):
+            bench.sim._set("CH1", "timer_delay", 600.0)
+            bench.sim._set("CH1", "timer_on", True)
         worker = bench.worker
         check = worker._commit_check
 
@@ -8126,17 +8152,20 @@ def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine)
             return check(*args, written=written, **kwargs)
 
         worker._commit_check = refused_once_written
-        bench._begin("supply_output_on with no timer, refused at its commit")
-        result = bench._call("supply_output_on", on | {"timer_s": "none"})
-        assert result.is_error
+        bench._begin("two supply_output_on, refused at their commits")
+        said = []
+        for asked in ("none", 60):
+            args = timed(on | {"timer_s": asked}, CH1=(True, 600))
+            said += bench._call("supply_output_on", args).content
         bench._settle()
         problems = bench.oracle.check(bench._observed())
         ch1 = bench.sim.channels["CH1"]
-        kept = (ch1.enabled, ch1.timer_on, bench.sim.master)
+        kept = (ch1.enabled, ch1.timer_on, ch1.timer_delay, bench.sim.master)
     finally:
         bench.teardown()
     assert problems == []
-    assert kept == (True, True, False)
+    assert kept == (True, True, 600, False)
+    assert all("refusal at the commit's second" in each.text for each in said)
 
 
 def test_an_armed_set_live_right_after_the_turn_on(monkeypatch):
@@ -8232,7 +8261,7 @@ def test_session_bs_armed_output_on_is_judged_by_the_put_back_rule(monkeypatch):
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(WithGrant)
     try:
-        arguments = {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60}
+        arguments = timed({"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60})
         call = {"tool": "supply_output_on", "arguments": arguments}
         bench.second_session(("bench_armed_call", call))
         assert bench.step.armed_on

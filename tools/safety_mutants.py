@@ -147,10 +147,6 @@ _TIMER_ON = '        ctx.send("output.timer", {"state": True})\n'
 _TIMER_READ = (
     '        channel["timer_s"] = delay = _number(ctx.query("output.timer.delay"))\n'
 )
-_TIMER_CHECK = (
-    '                if not _timer_armed(channel["timer_on"], channel["timer_s"],'
-    " timer_s):\n"
-)
 _MASTER_OFF = (
     "                if channels is None:\n"
     '                    ctx.send("output.state", {"state": False})\n'
@@ -218,9 +214,9 @@ _NO_TIMER_AT_CALL = '    if getattr(inner_args, "timer_s", 0) in (None, NO_TIMER
 _NO_TIMER_AT_START = (
     '        if timer_s in (None, NO_TIMER) and ctx.authority.route == "arming":\n'
 )
-_TIMER_OFF_AFTER_COMMIT = (
-    '        # For timer_s "none" the timer is turned off only after the commit (fix\n'
-    "        # round 2: a refusal at the commit must leave it as it was).\n"
+_BEFORE_COMMIT = "                    # 9. The point of no return.\n"
+_PUT_BACK_TEST = (
+    f"{_ENERGIZE}::test_a_runs_timer_goes_back_once_every_output_is_off[{{}}]"
 )
 _TIMER_OFF_TEST = (
     "tests/test_safety_property.py"
@@ -775,7 +771,6 @@ MUTANTS = (
                 "        if not _timer_armed(on, delay, timer_s):\n",
                 "        if False:\n",
             ),
-            (_KEITHLEY, _TIMER_CHECK, "                if False:\n"),
         ),
         _on_each_layout(f"{_TIMERS_TEST}[{{layout}}]"),
         "assert timer_on and delay and enabled",
@@ -1055,23 +1050,61 @@ MUTANTS = (
     ),
     Mutant(
         "V",
-        'output_on turns a timer off for timer_s "none" before its commit, so a call'
-        " refused there leaves an enabled channel with no timer, which the panel's"
-        " Output key then lights with none",
+        "output_on sets a timer, on or off, before its commit, so a call refused there"
+        " leaves an enabled channel with another timer, or none, for the panel's Output"
+        " key",
         # No machine makes a prompted output_on: the oracle judges the regression's.
         None,
         (
             (
                 _KEITHLEY,
-                _TIMER_OFF_AFTER_COMMIT,
+                _BEFORE_COMMIT,
                 (
-                    "        if timer_s == NO_TIMER:\n"
-                    "            self._timer_off(ctx, name, channel)\n"
-                ),
+                    "                    for name in carriers:\n"
+                    "                        self._select(ctx, name)\n"
+                    '                        ctx.send("output.timer", {"state": timer_s != "none"})\n'
+                    '                        ctx.send("output.timer.delay", {"seconds": 60})\n'
+                )
+                + _BEFORE_COMMIT,
             ),
         ),
         _on_each_layout(_TIMER_OFF_TEST),
         "assert problems == []",
+    ),
+    Mutant(
+        "TIMER_PUT_BACK_WHILE_ON",
+        "a channel's own timer goes back, which can switch the run's off, with the main"
+        " switch on",
+        None,
+        (
+            (_KEITHLEY, ' and state.snapshot.get("master") is False', ""),
+            (
+                _KEITHLEY,
+                (
+                    "                self._master_off(\n"
+                    '                    ctx, name, {}, f"{name}\'s timer was to go back",'
+                    ' "it wasn\'t written"\n'
+                    "                )\n"
+                ),
+                "",
+            ),
+        ),
+        (_PUT_BACK_TEST.format("own0-600-None-after0"),),
+        'assert ch1.timer_on is (ops(rig)[-1]["detail"]["timer_s"] != "none")',
+    ),
+    Mutant(
+        "TIMER_PUT_BACK_THEIRS",
+        "a channel's timer goes back although somebody has changed it since",
+        None,
+        (
+            (
+                _KEITHLEY,
+                "        if _same_timer(was_set, held) and not _same_timer(back, held):\n",
+                "        if not _same_timer(back, held):\n",
+            ),
+        ),
+        (_PUT_BACK_TEST.format("own9-600-_changes_it-after9"),),
+        "assert (ch1.timer_on, ch1.timer_delay) == after",
     ),
     Mutant(
         "E1",

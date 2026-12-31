@@ -1,6 +1,7 @@
 """Independent checks for supply sequences, at the simulator and tool result."""
 
 import math
+import threading
 from functools import cache, wraps
 
 from beamfind.catalog.model import load_catalog
@@ -9,7 +10,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import public_id
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import SequenceContext
+from beamfind.workers import PUT_BACK, SequenceContext
 
 _CATALOG = load_catalog(Keithley2230.catalog_path())
 
@@ -70,6 +71,19 @@ def _intent(ctx):
     return None
 
 
+def _before_the_run(ctx, channel):
+    """A channel's timer before the run, by the last intent. An older one doesn't say:
+    then it was off."""
+    ops = ctx._worker._journal.operations(unit=ctx.unit.name)
+    details = [op["detail"] for op in ops if "timer_s" in op["detail"]]
+    if not details:
+        return None
+    if "changes" not in details[-1]:
+        return False, None
+    change = details[-1]["changes"].get(channel)
+    return change and change[0]
+
+
 def _observe_calls(patch, method, requests, capture):
     """Keep each worker's request only for the duration of that method."""
     original = getattr(Keithley2230, method)
@@ -94,6 +108,8 @@ class OutputAudit:
 
     def __init__(self, patch):
         self.sims = {}
+        # The worker's own items go on behind a call, so a check waits for one command.
+        self.sending = threading.Lock()
         self.allowed = set()
         self.rises = set()
         self.used = set()
@@ -104,7 +120,7 @@ class OutputAudit:
         def cap(name, channel, limit, master):
             return name, limit, set()
 
-        def output_on(channels, expect, timer_s, high_voltage):
+        def output_on(channels, expect, timer_s, high_voltage, notes):
             return set(channels), timer_s
 
         def enabling(wanted, combine):
@@ -136,30 +152,34 @@ class OutputAudit:
                 if ctx in self.configure and query:
                     self.configure[ctx][2][text] = reply.strip()
                 return reply
-            sim = ctx.transport._port.device
-            start = len(sim.received)
-            before = len(sim.transitions)
-            channels = self._permit(sim, ctx, command)
-            try:
-                return transact(ctx, text, **transaction)
-            finally:
-                # A transaction refused before delivery has no slot to lend
-                # the next send. Extra intake always needs its own evidence.
-                if channels is not None and sim.received[start:] == [text]:
-                    self.allowed.add((sim, start, text))
-                    if channels:
-                        expected = {
-                            ("master", None),
-                            *(("live", ch) for ch in channels),
-                        }
-                        for edge in sim.transitions[before:]:
-                            key = edge.field, edge.channel
-                            if edge.origin == "server" and edge.new and key in expected:
-                                expected.remove(key)
-                                self.rises.add(id(edge))
+            with self.sending:
+                return self._watch(transact, ctx, text, transaction, command)
 
         patch.setattr(Sim2230, "__init__", created)
         patch.setattr(SequenceContext, "_transact", observed)
+
+    def _watch(self, transact, ctx, text, transaction, command):
+        sim = ctx.transport._port.device
+        start = len(sim.received)
+        before = len(sim.transitions)
+        channels = self._permit(sim, ctx, command)
+        try:
+            return transact(ctx, text, **transaction)
+        finally:
+            # A transaction refused before delivery has no slot to lend
+            # the next send. Extra intake always needs its own evidence.
+            if channels is not None and sim.received[start:] == [text]:
+                self.allowed.add((sim, start, text))
+                if channels:
+                    expected = {
+                        ("master", None),
+                        *(("live", ch) for ch in channels),
+                    }
+                    for edge in sim.transitions[before:]:
+                        key = edge.field, edge.channel
+                        if edge.origin == "server" and edge.new and key in expected:
+                            expected.remove(key)
+                            self.rises.add(id(edge))
 
     def _permit(self, sim, ctx, command):
         """None refuses the wire, an empty set permits no rises."""
@@ -189,19 +209,28 @@ class OutputAudit:
                 self.used.add(ctx.op_id)
                 return _physical(sim, named, members=True)
 
-            # Preparation can arm a timer and enable each requested channel
-            # once with the master off. Only a commit can remove a timer.
+            # Preparation can enable each requested channel once with the master
+            # off, and sends nothing of a timer. A commit can set or remove one.
             if sim.master or ch not in channels:
                 return None
             if ctx.op_id is None:
                 planned = {"output.enable": {"enable": 1}}
+            elif _intent(ctx):
+                planned = {"output.timer": {"state": timer != "none"}}
                 if timer != "none":
                     planned["output.timer.delay"] = {"seconds": timer}
-                    planned["output.timer"] = {"state": True}
-            elif timer == "none" and _intent(ctx):
-                planned = {"output.timer": {"state": False}}
             else:
                 return None
+        elif tool == PUT_BACK.label:
+            # With the master off, the worker's put-back switches a timer off again, or
+            # sets the state and the delay that the run's intents say were there.
+            before = _before_the_run(ctx, ch)
+            if sim.master or before is None:
+                return None
+            on, delay = before
+            planned = {"output.timer": {"state": on and 1 <= delay <= 60000}}
+            if planned["output.timer"]["state"]:
+                planned["output.timer.delay"] = {"seconds": delay}
         elif ctx in self.configure and tool == f"{unit}_configure":
             enables, combine, replies = self.configure[ctx]
             if sim.master:
@@ -289,6 +318,14 @@ class OutputAudit:
         return set()
 
     def check(self):
+        sent = self.sending.acquire(timeout=5)  # a test may leave one held
+        try:
+            self._check()
+        finally:
+            if sent:
+                self.sending.release()
+
+    def _check(self):
         for sim, (start, before) in self.sims.items():
             end, after = len(sim.received), len(sim.transitions)
             self.sims[sim] = end, after

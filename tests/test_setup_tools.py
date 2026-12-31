@@ -25,7 +25,7 @@ from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import serial as serial_transport
 from beamfind.workers import Authority, SequenceContext
-from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
+from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs, timed
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT, SERIAL_UNIT_TABLE
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_bench_tools import quarantine
@@ -69,11 +69,13 @@ SUPPLY2 = {
     "wiring": WIRING_2220,
 }
 OLD_CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
-ON_ARGS = {
-    "channels": ["CH1"],
-    "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
-    "timer_s": 600,
-}
+ON_ARGS = timed(
+    {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+        "timer_s": 600,
+    }
+)
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
     " again: run beamfind restart on the lab machine"
@@ -548,6 +550,7 @@ async def test_remove_needs_outputs_read_off(tmp_path):
         assert "CH1 reads on" in text(lit)
         off = await client.call_tool("supply_output_off")
         assert not off.is_error, text(off)
+        await settle(app)  # its timer goes back behind the stop
         app.sims["supply"].garble_next("OUTPUT?")
         unreadable = await edit(client, "supply", before=whole)
         assert unreadable.is_error

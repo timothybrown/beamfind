@@ -21,6 +21,7 @@ from xdist.scheduler import LoadGroupScheduling
 
 from beamfind.config import BenchConfig, UnitConfig, load_bench
 from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
+from beamfind.instruments.keithley2230 import timer_notes
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -271,9 +272,13 @@ def set_up(sim, *channels: str):
     return sim
 
 
-def timed(arguments: dict) -> dict:
-    """A Keithley turn-on's arguments."""
-    return arguments
+def timed(arguments: dict, **own: tuple[bool, float]) -> dict:
+    """A Keithley turn-on's arguments with the notes that its preview gives, for timers that
+    are off, or as given: ``CH1=(True, 600)``."""
+    names, carriers = arguments["channels"], {"V1+V2": "CH1", "I1+I2": "CH1"}
+    before = {name: (False, 60) for name in (carriers.get(n, n) for n in names)}
+    notes = timer_notes(names, arguments["timer_s"], before | own)
+    return arguments | {"notes": notes}
 
 
 def power_on_notices(notices: Iterable[str]) -> list[str]:

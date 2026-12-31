@@ -279,15 +279,15 @@ def test_mutant_u_lets_a_grant_cover_no_timer():
     assert mutant.expect == "assert refused.is_error"
 
 
-def test_mutant_v_turns_a_timer_off_before_the_commit():
-    """Fix round 2 (Sol 1): output_on turns a timer off for "none" only after its
-    commit; V does it in the preparation, judged by the oracle on a prompted call
-    refused at its commit's second check."""
+def test_mutant_v_sets_a_timer_before_the_commit():
+    """Fix round 2 (Sol 1): output_on sets a timer, on or off, only after its commit; V
+    does it in the preparation, judged by the oracle on a prompted call refused at its
+    commit's second check."""
     mutant = safety_mutants.BY_NAME["V"]
     assert mutant.machine is None
     [(path, old, new)] = mutant.edits
     assert path == SUPPLY_DRIVER
-    assert "only after the commit" in old and "_timer_off" in new
+    assert "point of no return" in old and '"output.timer"' in new
     assert mutant.expect == "assert problems == []"
 
 

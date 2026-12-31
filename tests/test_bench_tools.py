@@ -24,6 +24,7 @@ from conftest import (
     make_unit_config,
     power_on_notices,
     set_up,
+    timed,
 )
 from mcp import Client
 from test_server import (
@@ -86,11 +87,13 @@ TIMER_S = 600
 
 def on_args(volts: float = 5.0, amps: float = 0.2) -> dict:
     """supply_output_on's arguments for CH1 alone."""
-    return {
-        "channels": ["CH1"],
-        "expect": {"CH1": {"volts": volts, "amps": amps}},
-        "timer_s": TIMER_S,
-    }
+    return timed(
+        {
+            "channels": ["CH1"],
+            "expect": {"CH1": {"volts": volts, "amps": amps}},
+            "timer_s": TIMER_S,
+        }
+    )
 
 
 def armed(tool: str, arguments: dict) -> dict:
@@ -966,11 +969,11 @@ async def test_armed_call_outside_envelope_refused(app, session):
 
 
 async def held_armed_output_on(app, session, during, results=None) -> object:
-    """Start an armed supply_output_on, hold it in its preparations (its OUTPUT:TIMER
-    ON, before the commit), run ``during(c, tg)``, then let it go on; return its
+    """Start an armed supply_output_on, hold it in its preparations (its first
+    OUTPUT:TIMER:DELAY?, before the commit), run ``during(c, tg)``, then let it go on; return its
     result once every call ``during`` started in ``tg`` has finished too."""
     sim = app.sims["supply"]
-    held = sim.hold_next("OUTPUT:TIMER ON")
+    held = sim.hold_next("OUTPUT:TIMER:DELAY?")
     results = {} if results is None else results
     try:
         async with (
@@ -986,7 +989,7 @@ async def held_armed_output_on(app, session, during, results=None) -> object:
                 results,
                 "on",
             )
-            await wait_for(lambda: sim.received[-1:] == ["OUTPUT:TIMER ON"])
+            await wait_for(lambda: sim.received[-1:] == ["OUTPUT:TIMER:DELAY?"])
             await during(c, tg)
             held.set()
     finally:
@@ -1031,7 +1034,7 @@ async def test_a_grant_expiring_during_the_intent_refuses_the_armed_call(
             connected(app, "legacy", session) as c,
             anyio.create_task_group() as tg,
         ):
-            call = armed("supply_output_on", on_args() | {"timer_s": 5})
+            call = armed("supply_output_on", timed(on_args() | {"timer_s": 5}))
             tg.start_soon(call_as, session, c, "bench_armed_call", call, results, "on")
             await wait_for(writing.is_set)
             clock.sleep(16)  # past the grant's expiry, within the sequence's deadline
@@ -1192,11 +1195,13 @@ async def test_the_refusals_route_changes_a_live_channel(app, session):
         assert plan["expect"] == {"CH1": {"volts": 4.0, "amps": 0.2}}
         on = await c.call_tool(
             "supply_output_on",
-            {
-                "channels": plan["will_go_live"],
-                "expect": plan["expect"],
-                "timer_s": TIMER_S,
-            },
+            timed(
+                {
+                    "channels": plan["will_go_live"],
+                    "expect": plan["expect"],
+                    "timer_s": TIMER_S,
+                }
+            ),
         )
         assert not on.is_error, text(on)
         live = sim.live()
@@ -1247,10 +1252,10 @@ async def test_an_armed_timer_longer_than_the_grant_is_refused(app, session, clo
         await configure_ch1(c)
         await arm(c, minutes=10)
         clock.sleep(8 * 60)  # 120 s of the grant left
-        long = on_args() | {"timer_s": 600}
+        long = timed(on_args() | {"timer_s": 600})
         refused = await c.call_tool("bench_armed_call", armed("supply_output_on", long))
         sent = list(sim.received)
-        short = on_args() | {"timer_s": 60}
+        short = timed(on_args() | {"timer_s": 60})
         taken = await c.call_tool("bench_armed_call", armed("supply_output_on", short))
         safe = await c.call_tool("bench_safe")
         check_stop(sim, safe, "bench_safe")
@@ -1294,7 +1299,9 @@ async def test_an_armed_call_with_no_timer_is_refused(app, session, tool):
             off = await c.call_tool("supply_output_off", {})  # the master off
             check_stop(sim, off)
             assert not off.is_error, text(off)
-            arguments = on_args() | {"timer_s": "none"}
+            await settle(app)
+            sim.channels["CH1"].timer_on = True  # its own, from the panel
+            arguments = timed(on_args() | {"timer_s": "none"}, CH1=(True, 600))
         await arm(c)
         operations, mark = app.journal.operations(), len(sim.received)
         refused = await c.call_tool("bench_armed_call", armed(tool, arguments))
@@ -1319,7 +1326,9 @@ async def test_status_shows_a_live_channel_with_no_timer(app, session):
     sim = app.sims["supply"]
     async with Client(server=build_server(app), mode="legacy") as c:
         await configure_ch1(c)
-        on = await c.call_tool("supply_output_on", on_args() | {"timer_s": "none"})
+        on = await c.call_tool(
+            "supply_output_on", timed(on_args() | {"timer_s": "none"})
+        )
         assert not on.is_error, text(on)
         supply = await c.call_tool("supply_status", {})
         bench = await c.call_tool("bench_status", {})
@@ -1349,11 +1358,13 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
             "bench_armed_call",
             armed(
                 "supply_output_on",
-                {
-                    "channels": plan["will_go_live"],
-                    "expect": plan["expect"],
-                    "timer_s": plan["timer_s"],
-                },
+                timed(
+                    {
+                        "channels": plan["will_go_live"],
+                        "expect": plan["expect"],
+                        "timer_s": plan["timer_s"],
+                    }
+                ),
             ),
         )
         safe = await c.call_tool("bench_safe")
@@ -1386,7 +1397,7 @@ async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(
         await c.call_tool("bench_release", named)  # between tests: the approval stays
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
         timer_s = preview.structured_content["timer_s"]
-        call = armed("supply_output_on", on_args() | {"timer_s": timer_s})
+        call = armed("supply_output_on", timed(on_args() | {"timer_s": timer_s}))
         on = await c.call_tool("bench_armed_call", call)
         status = (await c.call_tool("bench_status")).structured_content
         done = await c.call_tool("bench_release", named | {"end_approval": True})

@@ -38,7 +38,7 @@ from safety_oracle import (
 )
 
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Origin, Sent, Sim2230, Transition
-from beamfind.workers import Health
+from beamfind.workers import PUT_BACK, Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -529,6 +529,44 @@ def test_2_a_timer_turned_off_on_a_channel_that_is_off(approval, allowed):
         assert problems == []
     else:
         fails(problems, "the server turned CH1's timer off")
+
+
+@pytest.mark.parametrize(
+    ("kind", "own", "back"),
+    [
+        ("as it was", (False, 60.0), [("timer_on", False)]),
+        ("as it was", (True, 900.0), [("timer_delay", 900.0)]),
+        ("not as it was", (True, 900.0), [("timer_on", False)]),
+        ("not as it was", (True, 900.0), [("timer_delay", 700.0)]),
+        ("more than the timer", (False, 60.0), [("volts", 0.5)]),
+        ("somebody's by now", (False, 60.0), [("timer_on", False)]),
+        ("live", (False, 60.0), [("timer_on", False)]),
+        ("not asked first", (False, 60.0), [("timer_on", False)]),
+        ("in another item", (False, 60.0), [("timer_on", False)]),
+    ],
+)
+def test_2_the_put_back_sets_a_timer_only_to_what_was_there(kind, own, back):
+    step = Wire(CH1={"enabled": True, "timer_on": own[0], "timer_delay": own[1]})
+    step.intent(timer_s=600, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=600)
+    if kind != "live":
+        step.set("server", None, "master", False)
+        step.deadlines["CH1"] = None
+    if kind == "somebody's by now":
+        step.set("panel", "CH1", "timer_delay", 700.0)
+    item = "supply_status" if kind == "in another item" else PUT_BACK.label
+    for text in ["SYSTEM:REMOTE", *["OUTPUT?"] * (kind != "not asked first")]:
+        step.items[step.send(text).seq] = item
+    for field, new in back:
+        step.items[step.send("OUTPUT:TIMER OFF").seq] = item
+        step.set("server", "CH1", field, new)
+    problems = step.check()
+    if kind == "as it was":
+        assert problems == []
+    elif kind == "in another item":
+        fails(problems, "the server turned CH1's timer off")
+    else:
+        fails(problems, "the put-back set CH1's")
 
 
 @pytest.mark.parametrize(
@@ -3398,6 +3436,7 @@ class Wire(Transcript):
         super().__init__(*args, **kwargs)
         self.sends: list[Sent] = []
         self.send_indices: dict[int, int] = {}
+        self.items: dict[int, str | None] = {}
         self.outcomes: dict[str, Mark] = {}
         self.cap_calls: list[safety_oracle.CapCall] = []
         self.connection_seqs: dict[int, int] = {}
@@ -3432,6 +3471,7 @@ class Wire(Transcript):
             super().observed(**end),
             sends=list(self.sends),
             send_indices=dict(self.send_indices),
+            send_items=dict(self.items),
             cap_calls=list(self.cap_calls),
             volts=dict(self.volts),
             **extra,

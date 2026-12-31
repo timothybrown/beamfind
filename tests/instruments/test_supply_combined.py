@@ -4,6 +4,7 @@ import time
 from unittest.mock import Mock
 
 import pytest
+from conftest import timed
 
 from beamfind import daemon
 from beamfind.config import ConfigError
@@ -880,14 +881,13 @@ async def enter(client, mode, channels=None, enabled=True):
     return result
 
 
-async def turn_on(client, expect, channels=None, timer_s=600):
+async def turn_on(client, expect, channels=None, timer_s=600, means=()):
+    """``means`` is what the channels mean while combined, as the notes say it."""
+    channels = list(expect) if channels is None else channels
+    named = timed({"channels": list(means) or channels, "timer_s": timer_s})
+    points = {n: {"volts": v, "amps": a} for n, (v, a) in expect.items()}
     return await client.call_tool(
-        "supply_output_on",
-        {
-            "channels": list(expect) if channels is None else channels,
-            "expect": {n: {"volts": v, "amps": a} for n, (v, a) in expect.items()},
-            "timer_s": timer_s,
-        },
+        "supply_output_on", named | {"channels": channels, "expect": points}
     )
 
 
@@ -1035,7 +1035,7 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
             "supply_configure", {"channels": {"CH1": {"volts": 46}}}
         )
         assert refused.is_error and "45" in text(refused)
-        result = await turn_on(client, {"CH1": (25, 0.5)})
+        result = await turn_on(client, {"CH1": (25, 0.5)}, means=["V1+V2"])
         assert not result.is_error, text(result)
         assert set(app.journal.operations()[-1]["values"]) == {"V1+V2"}
         assert "CH1 (V1+V2, series)" in text(result)
@@ -1047,12 +1047,14 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
         assert not changed.is_error, text(changed)
         result = await client.call_tool(
             "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": points,
-                "timer_s": 600,
-                "high_voltage": "CH1 (V1+V2, series): 40 V, above your 30 V high-voltage line",
-            },
+            timed(
+                {
+                    "channels": ["V1+V2"],
+                    "timer_s": 600,
+                    "high_voltage": "CH1 (V1+V2, series): 40 V, above your 30 V high-voltage line",
+                }
+            )
+            | {"channels": ["CH1"], "expect": points},
         )
         assert not result.is_error, text(result)
         assert result.structured_content["live"]["V1+V2"] == "on"
@@ -1118,7 +1120,10 @@ async def test_ch2_is_refused_while_combined(bench, rows):
         mark = len(sim.received)
         why = "CH2 is part of V1+V2 while the supply is in series; use CH1"
         for tool, arguments in (
-            ("supply_output_on", {"channels": ["CH2"], "expect": {}, "timer_s": 60}),
+            (
+                "supply_output_on",
+                timed({"channels": ["CH2"], "expect": {}, "timer_s": 60}),
+            ),
             ("supply_configure", {"channels": {"CH2": {"volts": 1}}}),
             (
                 "supply_set_live",
@@ -1554,6 +1559,8 @@ async def test_idle_resolves_ch2_after_the_pair_timer_expires(bench, rows):
         await settle(app)
         assert not sim.live() and not sim.master
         mark = len(sim.received)
+        await daemon.idle_answer(app, drain=False)
+        await settle(app)  # its timer goes back behind that reading
         assert await daemon.idle_answer(app, drain=True) == {"idle": True}
         snap = app.workers["supply"].state.snapshot
         assert "MEASURE:VOLTAGE? ALL" in sim.received[mark:]
