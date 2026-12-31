@@ -102,7 +102,7 @@ class ConfigureResult(ToolResult):
 # The shortest timer leaves room for what goes out between the commit, where it starts,
 # and the turn-on.
 MIN_TIMER_S = 30.0
-DEFAULT_TIMER_S = 3600  # what a preview proposes if the bench file gives none
+DEFAULT_TIMER_S = 3600  # what a preview proposes under a grant, which needs one
 TimerSeconds = (
     Annotated[
         float,
@@ -163,7 +163,11 @@ class SetLiveArgs(ToolInput):
 
     channel: str = Field(description="The output to change, such as CH1. It must be on")
     expect_before: Expect
-    timer_s: TimerSeconds = Field(description=TIMER.format("the change"))
+    timer_s: TimerSeconds | None = Field(
+        None,
+        description=TIMER.format("the change")
+        + ". Leave out to keep the timer that it has",
+    )
     high_voltage: str | None = Field(
         None,
         description="Only if the new volts are above the output's high_voltage_v in the"
@@ -177,7 +181,9 @@ class SetLiveArgs(ToolInput):
 class PreviewOnArgs(ToolInput):
     channels: Channels
     timer_s: TimerSeconds | None = Field(
-        None, description="Leave out for the bench file's timer_default_s"
+        None,
+        description="Only if the user asks for a time. Left out, it's the bench file's"
+        " timer_default_s, or none",
     )
 
 

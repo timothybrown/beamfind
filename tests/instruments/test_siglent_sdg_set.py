@@ -656,7 +656,8 @@ async def test_what_somebody_undoes_of_a_sweep_or_burst_is_told(
 async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeypatch):
     async with sdg_rig(tmp_path, monkeypatch) as r:
         await r.call("gen_configure", channel="CH2")
-        await turned_on(r, "CH1", "CH2")
+        room = dict.fromkeys(("CH1", "CH2"), of(high=2.2, low=-2.2))
+        await turned_on(r, "CH1", "CH2", envelope=room, timer_s=600)
         before = {n: dict(p) for n, p in r.app.drivers["gen"].unit.limits.items()}
         after = before | of(CH1=of(high=10.0, low=-10.0, load="high_z"))
         line = (await r.call("gen_status", after=after)).data["change"]

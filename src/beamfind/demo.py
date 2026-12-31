@@ -79,7 +79,6 @@ BENCH = """\
 driver = "keithley2230"
 usb_serial = "1234567"
 instrument_serial = "1234567"
-timer_default_s = 600
 wiring_date = 2026-12-22
 
 [units.demosupply.limits]

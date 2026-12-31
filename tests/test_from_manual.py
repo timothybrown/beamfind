@@ -431,7 +431,7 @@ async def test_a_call_on_one_output_sees_that_the_other_went_off(
             return edited(await b.call(tool, **given))["arguments"]
 
         edited(await b.call("acme_configure", channel="CH1", amplitude=0.5))
-        both = {"channels": ["CH1"] * live + ["CH2"]}
+        both = {"channels": ["CH1"] * live + ["CH2"], "timer_s": 600}
         edited(await b.call("acme_output_on", **await approved("acme_output_on", both)))
         if name in ("acme_set_live", "acme_output_on"):
             given = await approved(name, given)

@@ -10,7 +10,6 @@
 driver = "rigol_dp800"
 usb_serial = "2345678"          # the USB device's serial number, from bench_scan
 instrument_serial = "2345678"   # the supply's own, from its label or menus
-timer_default_s = 600           # the timer the preview proposes, in seconds
 wiring_date = 2026-12-24        # the date you checked the wiring below
 # The driver is written from Rigol's manuals, and nobody has tried it on a real supply.
 # That includes the turn-off, so stay within reach of the supply's keys. With this line

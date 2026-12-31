@@ -167,7 +167,7 @@ CH1 comes on at 4.9 V, limited to 0.5 A.
     ),
     (  # One that tripped, and the bench file's own time.
         {"CH1": (5, 0.5, ("amps", 1, True), "tripped")},
-        {"channels": ["CH1"]},
+        {"channels": ["CH1"], "timer_s": 3600.0},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
 After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.

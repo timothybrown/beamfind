@@ -294,7 +294,11 @@ class PreviewOnArgs(ToolInput):
     envelope: Envelope | None = Field(
         None, description="Your own high and low per channel, at the declared load"
     )
-    timer_s: TimerSeconds | None = None
+    timer_s: TimerSeconds | None = Field(
+        None,
+        description="Only if the user asks for a time. Left out, it's the bench file's"
+        " timer_default_s, or none",
+    )
     grant: Envelope | None = Field(
         None, description="A grant's high and low per channel, for its notes"
     )
@@ -324,7 +328,9 @@ class SetLiveArgs(ToolInput):
     envelope: LevelRange = Field(
         description="The new high and low in volts at the declared load"
     )
-    timer_s: TimerSeconds
+    timer_s: TimerSeconds | None = Field(
+        None, description="Leave out to keep the timer that the channel has"
+    )
     notes: list[str] = Field(description="Copy exactly from the preview")
 
 
@@ -332,7 +338,11 @@ class PreviewSetLiveArgs(ToolInput):
     channel: str | None = None
     change: SignalChange
     envelope: LevelRange | None = None
-    timer_s: TimerSeconds | None = None
+    timer_s: TimerSeconds | None = Field(
+        None,
+        description="Only if the user asks for a time. Left out, the channel keeps the"
+        " timer that it has",
+    )
     grant: Envelope | None = Field(
         None, description="A grant's high and low per channel, for its notes"
     )

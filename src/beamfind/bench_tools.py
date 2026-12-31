@@ -1994,7 +1994,7 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
         inner_args = spec.input_model.model_validate(args.arguments)
     except ValidationError as e:
         raise Refused(f"{spec.name}: invalid arguments: {_problems(e)}") from None
-    if getattr(inner_args, "timer_s", None) == NO_TIMER:
+    if getattr(inner_args, "timer_s", 0) in (None, NO_TIMER):
         # Fix round 2 (Sol 1): before the tool runs, so nothing reaches the unit.
         raise Refused(f"{spec.name}: {NO_TIMER_UNDER_GRANT}")
     if app.workers[spec.unit].unconfirmed:

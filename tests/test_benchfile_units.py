@@ -19,6 +19,9 @@ def example_path(tmp_path):
     # serial meter themselves and others remove both to exercise an empty file.
     body = EXAMPLE.read_text().partition("[units.meter]")[0]
     scope = tomllib.loads(body)["units"]["scope"]
+    # A field that an edit can change, which the example has no need of.
+    timed = "timer_default_s = 3600\nwiring_date = 2026-12-09"
+    body = body.replace("wiring_date = 2026-12-09", timed, 1)
     return write_bench(tmp_path, body.replace(scope["usb_serial"], "1234567"))
 
 

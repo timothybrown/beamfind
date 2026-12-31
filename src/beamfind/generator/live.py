@@ -45,12 +45,7 @@ from beamfind.generator.types import ChannelStatus
 # The settings whose writes can move a channel's peaks. Every other setting a
 # generator takes leaves the settled peaks where they are.
 LEVEL_SETTINGS = ("shape", "amplitude", "offset", "high", "low")
-# The preview's proposed margin around the peaks: a tenth of the larger peak
-# magnitude, and at least this much. Only a proposal: the server accepts any
-# envelope that contains the peaks and lies within the limits.
-MARGIN = Decimal("0.1")
-MIN_MARGIN_V = Decimal("0.05")
-# The timer a preview proposes when none is asked for.
+# The timer a preview proposes under a grant, which needs one, when none is asked for.
 DEFAULT_TIMER_S = 600
 # What a preview leaves between an armed call's timer and its grant's end, for
 # the calls in between. The generator's own, at least a second.
@@ -212,14 +207,13 @@ def _decimal(value: float) -> Decimal:
 def proposed_envelope(
     row: GeneratorModelRow, signal: Levels, clips: Iterable[Levels]
 ) -> Levels:
-    """The signal's peaks with the margin, out to the row's resolution, then
-    clipped to each of ``clips``. It may fail to contain the peaks when they lie
+    """The signal's own peaks, out to the row's resolution, then clipped to each of
+    ``clips``: a wider one is only for who asks. It may fail to contain the peaks when they lie
     outside a clip: the caller checks."""
     step = _decimal(row.resolution_v)
     low, high = _decimal(signal.low), _decimal(signal.high)
-    margin = max(MARGIN * max(abs(low), abs(high)), MIN_MARGIN_V)
-    low = ((low - margin) / step).to_integral_value(ROUND_FLOOR) * step
-    high = ((high + margin) / step).to_integral_value(ROUND_CEILING) * step
+    low = (low / step).to_integral_value(ROUND_FLOOR) * step
+    high = (high / step).to_integral_value(ROUND_CEILING) * step
     proposal = Levels(float(low), float(high))
     for clip in clips:
         proposal = Levels(max(proposal.low, clip.low), min(proposal.high, clip.high))
@@ -308,14 +302,26 @@ def describe(
 
 
 def timer_note(
-    channel: str, timer_s: float | str, *, change: bool = False, link: str = "USB"
+    channel: str,
+    timer_s: float | str | None,
+    *,
+    change: bool = False,
+    link: str = "USB",
+    ends: str | None = None,
 ) -> str:
-    if timer_s == "none":
+    """``timer_s`` None keeps the channel's timer, which ``ends`` then, if it has one."""
+    if timer_s == "none" or (timer_s is None and ends is None):
         return f"Beamfind won't turn {channel} off by itself."
-    after = f"changing {channel}" if change else f"turning {channel} on"
+    if timer_s is None:
+        starts = f"{channel}'s timer stays as it is and ends at {ends}. Beamfind then"
+    else:
+        after = f"changing {channel}" if change else f"turning {channel} on"
+        starts = (
+            f"Beamfind starts the {seconds_text(timer_s)} timer before {after}."
+            " At the deadline it"
+        )
     return (
-        f"Beamfind starts the {seconds_text(timer_s)} timer before {after}."
-        f" At the deadline it tries to turn {channel} off, even after panel changes."
+        f"{starts} tries to turn {channel} off, even after panel changes."
         f" This needs Beamfind running, the computer awake and {link} connected."
         f" {channel} can stay on past the deadline."
     )
@@ -338,19 +344,21 @@ def approval_notes(
     row: GeneratorModelRow,
     envelopes: Mapping[str, Levels],
     loads: Mapping[str, Load],
-    timer_s: float | str,
+    timer_s: float | str | None,
     always_live: Iterable[str],
     *,
     change: bool = False,
     link: str = "USB",
     settings: Mapping[str, Settings] | None = None,
+    ends: Mapping[str, str | None] | None = None,
 ) -> list[str]:
     """The consequence lines a turn-on or a live change is approved with: each
     channel's timer and envelope, then each output that is always live. ``link`` is what
     lies between them and the computer, and ``settings`` what each channel shows."""
     lines = []
     for channel, envelope in envelopes.items():
-        lines.append(timer_note(channel, timer_s, change=change, link=link))
+        end = (ends or {}).get(channel)
+        lines.append(timer_note(channel, timer_s, change=change, link=link, ends=end))
         shows = (settings or {}).get(channel, {})
         lines.append(envelope_note(row, channel, envelope, loads[channel], shows))
     lines.extend(f"{line}." for line in always_live)

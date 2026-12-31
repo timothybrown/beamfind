@@ -603,14 +603,25 @@ class TimerBook:
 
     # Commits
 
-    def plan(self, channels: Iterable[str], timer_s: float | str) -> TimerPlan:
-        """The timer of a commit about to be made on ``channels``; ValueError for a
+    def plan(self, channels: Iterable[str], timer_s: float | str | None) -> TimerPlan:
+        """The timer of a commit about to be made on ``channels``. None, from a live change
+        that names no timer, keeps what stands: their earliest deadline, with the seconds
+        left until then, or none, since the plan of a commit that's done replaces all before
+        it. ValueError for a
         timer that isn't 1 to 60,000 seconds or ``"none"``, and TimerStopped,
         whatever the timer, once the loop has stopped."""
-        channels = _check_channels(channels, self._channels)
+        channels, stands = _check_channels(channels, self._channels), None
+        if timer_s is None:
+            found = filter(None, map(self.earliest, channels))
+            stands = min(found, key=lambda one: one.deadline, default=None)
+            left = 0.0 if stands is None else stands.deadline - self.clock()
+            timer_s = NO_TIMER if stands is None else max(MIN_TIMER_S, round(left, 1))
         timer_s = _check_timer(timer_s)
         if self.is_stopped():
             raise TimerStopped(f"{self.unit}'s service timer has stopped")
+        if stands is not None:
+            ends = stands.deadline, stands.deadline_wall
+            return TimerPlan(self.serial, channels, timer_s, *ends)
         if timer_s == NO_TIMER:
             return TimerPlan(self.serial, channels, NO_TIMER, None, None)
         assert not isinstance(timer_s, str)

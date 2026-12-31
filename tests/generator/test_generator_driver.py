@@ -125,7 +125,7 @@ async def test_tools_and_effects_are_declared_once(unit_config):
             "limits_lower": {"limits"},
             "limits_raise": {"before", "after", "change"},
             "output_on": {"channels", "envelope", "timer_s", "expect", "notes"},
-            "set_live": {"channel", "change", "before", "envelope", "timer_s", "notes"},
+            "set_live": {"channel", "change", "before", "envelope", "notes"},
             "preview_set_live": {"change"},
         }.get(name)
         if name in {"trigger", "preview_output_on"}:
@@ -406,7 +406,7 @@ def test_turn_on_and_set_live_are_marked_and_armable(unit_config):
         "Beamfind can turn on one or more generator outputs and set or remove the automatic shutoff timer."
     )
     assert tools["wave_set_live"].description.startswith(
-        "Change the generator's signal while its output is on and set or remove its shutoff timer."
+        "Change the generator's signal while its output is on and set or remove its shutoff timer if the user asks for that."
     )
     for name in ("output_on", "set_live", "preview_output_on", "preview_set_live"):
         assert "unit" not in tools[f"wave_{name}"].description

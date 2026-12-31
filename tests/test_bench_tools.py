@@ -1375,8 +1375,12 @@ async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(
 ):
     sim = app.sims["supply"]
     named = {"instruments": ["supply"]}
+    driver = app.drivers["supply"]
+    driver.unit = driver.unit.model_copy(update={"timer_default_s": None})
     async with Client(server=build_server(app), mode="legacy") as c:
         await configure_ch1(c)
+        asked = "supply_preview_output_on", {"channels": ["CH1"]}
+        prompted = (await c.call_tool(*asked)).structured_content["timer_s"]
         grant = await arm(c, minutes=UNTIL_SESSION_ENDS)
         clock.sleep(2 * 3600)
         await c.call_tool("bench_release", named)  # between tests: the approval stays
@@ -1390,7 +1394,8 @@ async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(
         refused = await c.call_tool("bench_armed_call", call)
         check_stop(sim, await c.call_tool("bench_safe"), "bench_safe")
     assert (grant["seconds_left"], grant["expires_at"]) == (None, None)
-    assert timer_s == 3600 and not on.is_error, text(on)
+    # No timer unless somebody asks, but under a grant there's always one.
+    assert (prompted, timer_s) == ("none", 3600) and not on.is_error, text(on)
     assert status["grants"][0]["seconds_left"] is None
     assert UNTIL_SESSION_ENDS in render_status(status)
     assert done.structured_content["approval_ended"] is True

@@ -149,8 +149,8 @@ its own way. If the user has several, say which steps are for which.
 - Suggest `supply_volts_cap` only if the user wants the supply itself to enforce a
   channel's voltage limit. It needs a number in `volts`. It restricts the front panel
   too, and can lower the voltage set on a channel that's off.
-- Tell the user that a turn-on proposes a 3600 s timer. For another, give
-  `timer_default_s`.
+- Tell the user that an output stays on until it's turned off, unless they ask for a time.
+  Give `timer_default_s` only if they want a timer at every turn-on.
 - **Stopping it at the panel:** if unsure, use the power switch. Otherwise press Menu if
   the display shows REM. Then press Output once, only if a channel shows readings and
   not OFF. It toggles: with the outputs off, it turns them on (Keithley *Series 2200*
@@ -206,7 +206,8 @@ PGH03109-1110.
   about it, and switches them one after the other.** Say it in `wiring` for each of them,
   and choose limits whose sum is safe.
 - **Beamfind runs its timer.** Tell the user the generator's conditions and have them make
-  its check here too. A turn-on proposes 3600 s. For another, give `timer_default_s`.
+  its check here too. A turn-on has a timer only if they ask for a time. Give
+  `timer_default_s` only if they want one every time.
 - **Stopping it at the panel:** if unsure, use the power switch. The same if it's on its
   network port and seems to hang, or its screen and Beamfind disagree. Otherwise press the
   On/Off key beside each output that's on, and only those. It toggles: on an output that's
@@ -390,7 +391,8 @@ preview and the timer.
   Check the `shown` lines with the user. Copy them exactly into `shown` in
   `bench_file_edit`, with the same driver and limits in `after`. If either changes,
   preview again.
-- **Beamfind runs its timer,** 600 s unless you give `timer_default_s`. It can turn CH1
+- **Beamfind runs its timer.** A turn-on has one only if the user asks for a time. Give
+  `timer_default_s` only if they want one every time. It can turn CH1
   off only while the service runs, the computer is awake and the link to it is up. Have
   the user check with `~/.local/bin/beamfind doctor` on the lab machine that the service
   keeps running after they log out (lingering).

@@ -148,7 +148,8 @@ MOVED += [("phase", 0, "")]
 async def test_a_turn_ons_pause_comes_first(tmp_path, monkeypatch, name, value, why):
     """On the Siglent, which asks for no pause itself."""
     async with siglent.sdg_rig(tmp_path, monkeypatch) as r:
-        given = await approved(r, "output_on", channels=["CH1"])
+        wide = {"CH1": {"high": 2.2, "low": -2.2}}
+        given = await approved(r, "output_on", channels=["CH1"], envelope=wide)
         r.tap.received.clear()
 
         def pause(seconds):

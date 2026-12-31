@@ -718,7 +718,8 @@ async def a_refused_identity_leaves_the_outputs_unknown(r):
         wall=r.clock.wall,
     )
     await r.tool("configure", amplitude=0.2)
-    on = (await r.tool("preview_output_on")).arguments
+    wide = {r.channel: {"high": 0.15, "low": -0.15}}
+    on = (await r.tool("preview_output_on", envelope=wide, timer_s=600)).arguments
     r.worker._authorize = approve
     r.call.authority = Authority("session", "test", "prompt")
     await r.tool("output_on", **on.model_dump())
@@ -1231,7 +1232,8 @@ LIVE_LIMITS = {"high": 1.0, "low": -0.5, "load": "high_z"}
 # Peaks of ±0.5 V at High Z, from a 1 Vpp sine at 0 V offset, give a proposed
 # envelope of −0.5 V to +0.55 V: the peaks and a margin of 0.05 V, clipped to the
 # limits' low.
-PROPOSED = {"high": 0.55, "low": -0.5}
+# What most checks approve: more than the peaks, which are all that a preview proposes.
+APPROVED = {"high": 0.55, "low": -0.5}
 # Past the automatic lease a session's last write leaves it.
 AFTER_WRITE_S = 200
 
@@ -1345,9 +1347,27 @@ async def _preview(r, **arguments):
     return preview["arguments"]
 
 
+async def _with_room(r, **arguments):
+    """A turn-on with a timer and, unless ``arguments`` says, a tenth of the peaks more on
+    each side, at least 0.05 V, as far as the limits go."""
+    arguments = {"timer_s": 600} | arguments
+    if "envelope" in arguments:
+        return await _preview(r, **arguments)
+    wide = {}
+    found = _ok(await _call(r, "wave_preview_output_on", arguments))
+    for name, now in found["peaks"].items():
+        limits = r.driver.signed_limits(name).limits
+        room = max(0.1 * max(abs(now["low"]), abs(now["high"])), 0.05)
+        wide[name] = {
+            "high": min(round(now["high"] + room, 3), limits.high),
+            "low": max(round(now["low"] - room, 3), limits.low),
+        }
+    return await _preview(r, envelope=wide, **arguments)
+
+
 async def _turn_on(r, **arguments):
-    """Turn the channel on through the prompt's route, as previewed."""
-    on = await _preview(r, **arguments)
+    """Turn the channel on through the prompt's route (``_with_room``)."""
+    on = await _with_room(r, **arguments)
     return _ok(await _call(r, "wave_output_on", on)), on
 
 
@@ -1400,22 +1420,24 @@ async def preview_proposes_envelope_expect_and_notes(r):
     assert preview["blocked"] == []
     on = preview["arguments"]
     ch = r.channel
-    assert on["channels"] == [ch] and on["envelope"] == {ch: PROPOSED}
-    assert on["timer_s"] == 600
+    # The peaks, and at most what the display rounds away.
+    [envelope] = on["envelope"].values()
+    assert on["channels"] == [ch] and envelope["low"] == -0.5
+    assert 0.5 <= envelope["high"] <= 0.501
+    assert on["timer_s"] == "none"
     assert on["expect"][ch].endswith(": peaks −0.5 V to +0.5 V at High Z")
     assert "1 Vpp, offset 0 V" in on["expect"][ch]
-    assert on["notes"][0].startswith(
-        f"Beamfind starts the 600 s timer before turning {ch} on."
-    )
+    assert on["notes"][0] == f"Beamfind won't turn {ch} off by itself."
     assert on["notes"][1] == (
-        f"Within {ch} −0.5 V to +0.55 V at High Z, levels, frequency, shape and"
+        f"Within {ch} −0.5 V to +{envelope['high']:g} V at High Z, levels, frequency, shape and"
         " modulation may change without asking."
     )
     assert on["notes"][2:] == [f"{line}." for line in r.driver.always_live()]
     # A caller's own envelope and timer are proposed as given.
-    own = await _preview(r, envelope={ch: {"high": 0.75, "low": -0.5}}, timer_s="none")
+    own = await _preview(r, envelope={ch: {"high": 0.75, "low": -0.5}}, timer_s=600)
     assert own["envelope"] == {ch: {"high": 0.75, "low": -0.5}}
-    assert own["notes"][0] == f"Beamfind won't turn {ch} off by itself."
+    starts = f"Beamfind starts the 600 s timer before turning {ch} on."
+    assert own["notes"][0].startswith(starts)
     # One outside the limits proposes nothing, and says why.
     blocked = _ok(
         await _call(
@@ -1435,13 +1457,10 @@ async def preview_gives_the_grant_notes_bench_arm_requires(r):
     grant = {ch: {"high": 0.6, "low": -0.5}}
     # Without a grant in force, the one asked about clips the proposal.
     preview = _ok(await _call(r, "wave_preview_output_on", {"grant": grant}))
-    assert preview["arguments"]["envelope"] == {ch: PROPOSED}
-    tight = _ok(
-        await _call(
-            r, "wave_preview_output_on", {"grant": {ch: {"high": 0.52, "low": -0.5}}}
-        )
-    )
-    assert tight["arguments"]["envelope"] == {ch: {"high": 0.52, "low": -0.5}}
+    own = preview["arguments"]["envelope"]
+    tight, wide = ({ch: {"high": high, "low": -0.5}} for high in (0.52, 0.6))
+    clipped = await _preview(r, grant=tight, envelope=wide)
+    assert clipped["envelope"] == tight
     # Its notes are what bench_arm requires, word for word.
     notes = preview["grant_notes"]
     assert notes[0] == f"wave {ch} −0.5 V to +0.6 V at High Z"
@@ -1479,7 +1498,7 @@ async def preview_gives_the_grant_notes_bench_arm_requires(r):
     assert 460 <= timer_s <= 470
     assert any(f"{timer_s:.0f} s" in note for note in under["notes"])
     under = await _preview(r)
-    assert under["envelope"] == {ch: PROPOSED} and under["timer_s"] <= timer_s
+    assert under["envelope"] == own and under["timer_s"] <= timer_s
     result = _armed_ok(await _armed(r, "output_on", under))
     assert result["outputs"] == {ch: "on"}
     [op] = _ops(r)
@@ -1497,7 +1516,7 @@ async def an_armed_live_change_keeps_every_state_inside_the_grant_and_stops_past
     # offset goes first, and every state stays inside.
     change = {"amplitude": 1.05, "offset": 0.025}
     live = await _live_preview(r, change)
-    assert live["envelope"] == {"high": 0.6, "low": -0.5}
+    assert live["envelope"]["low"] == -0.5 and 0.55 <= live["envelope"]["high"] < 0.552
     mark = len(r.tap.received)
     result = _armed_ok(await _armed(r, "set_live", live))
     assert result["sent"] == ["offset", "amplitude"]
@@ -1661,7 +1680,7 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
         send_on(ctx, channel)
 
     r.driver.send_on = observed
-    on = await _preview(r)
+    on = await _with_room(r)
     mark = len(r.tap.received)
     result = _ok(await _call(r, "wave_output_on", on))
     op_id = result["op_id"]
@@ -1670,7 +1689,7 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     assert sent.index(r.adapter.on) < len(sent) - 1 - sent[::-1].index(r.adapter.output)
     [op] = _ops(r)
     assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
-    assert op["detail"]["envelope"] == {ch: PROPOSED}
+    assert op["detail"]["envelope"] == {ch: APPROVED}
     assert op["detail"]["service_timer"]["timer_s"] == 600
     assert "grant_range" not in op["detail"]
     assert result["outputs"] == {ch: "on"} and result["deadline"]
@@ -1682,7 +1701,7 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
         if m == r.adapter.output and r.adapter.is_on(r.sim)
         else None
     )
-    result = _ok(await _call(r, "wave_output_on", await _preview(r)))
+    result = _ok(await _call(r, "wave_output_on", await _preview(r, timer_s=600)))
     r.tap.rewrite = None
     assert result["outputs"] == {ch: "unknown"}
     assert _ops(r)[-1]["status"] == "unknown"
@@ -1690,7 +1709,7 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
 
     # Nor does a reply lost after ON end its timer: the output may be on.
     r.tap.drop = lambda m: m == r.adapter.output and r.adapter.is_on(r.sim)
-    lost = await _call(r, "wave_output_on", await _preview(r))
+    lost = await _call(r, "wave_output_on", await _preview(r, timer_s=600))
     r.tap.drop = None
     assert lost.is_error and r.adapter.is_on(r.sim)
     op = _ops(r)[-1]
@@ -1708,7 +1727,7 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     r.driver.timer.begin = late
     mark = len(r.tap.received)
     try:
-        late_result = await _call(r, "wave_output_on", await _preview(r))
+        late_result = await _call(r, "wave_output_on", await _preview(r, timer_s=600))
     finally:
         del r.driver.timer.begin
     _refused(late_result, "deadline")
@@ -1895,7 +1914,7 @@ async def a_limits_raise_keeps_the_cover_unless_its_identity_check_fails(r):
     result = _ok(await _call(r, "wave_configure", {"frequency": 2000}))
     assert result["after"]["output"] == "on" and len(_ops(r)) == 2
     status = _ok(await _call(r, "wave_status"))["channels"][ch]
-    assert status["cover"] == PROPOSED
+    assert status["cover"] == APPROVED
 
     def garbled(message):
         return (lambda _: b"unreadable\n") if message == r.adapter.identify else None
@@ -1915,14 +1934,16 @@ async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     await _ready(r)
     ch = r.channel
     first, _ = await _turn_on(r)
-    live = await _live_preview(r, {"amplitude": 1.08, "offset": 0.04}, timer_s=300)
+    wide = {"high": 0.6, "low": -0.5}
+    live = await _live_preview(
+        r, {"amplitude": 1.08, "offset": 0.04}, timer_s=300, envelope=wide
+    )
     assert live["change"] == {"amplitude": 1.08, "offset": 0.04}  # and nothing else
-    assert live["envelope"]["low"] == -0.5 and 0.58 < live["envelope"]["high"] <= 1
     mark = len(r.tap.received)
     result = _ok(await _call(r, "wave_set_live", live))
     assert r.adapter.on not in r.tap.received[mark:]
     assert result["after"]["output"] == "on"
-    assert result["before"]["cover"] == {"low": -0.5, "high": 0.55}
+    assert result["before"]["cover"] == APPROVED
     assert result["after"]["cover"] == live["envelope"]
     op = _ops(r)[-1]
     assert (op["effect"], op["status"]) == ("ENERGIZE", "done")
@@ -1931,6 +1952,15 @@ async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     assert result["op_id"] != first["op_id"]
     # The new cover: inside it, though outside the first.
     _ok(await _call(r, "wave_configure", {"amplitude": 1.1, "offset": 0.05}))
+    # A change that names no timer keeps the one that stands.
+    [stood] = r.driver.timer.obligations(ch)
+    r.clock.sleep(5)
+    kept = await _live_preview(r, {"frequency": 2000}, envelope=wide)
+    assert kept["timer_s"] is None and "stays as it is" in kept["notes"][0]
+    changed = _ok(await _call(r, "wave_set_live", kept))
+    assert 0 < changed["timer_s"] < 300  # what's left of it
+    [stands] = r.driver.timer.obligations(ch)
+    assert stands.op_id != stood.op_id and stands.deadline == stood.deadline
     # Off, it names the turn-on and sends nothing.
     _ok(await _call(r, "wave_output_off"))
     mark = len(r.tap.received)
@@ -1954,7 +1984,7 @@ async def set_live_can_bring_a_found_on_channel_inside_the_limits(r):
     await _ready(r, amplitude=1.2)
     r.adapter.turn_on(r.sim)
     live = await _live_preview(r, {"amplitude": 1})
-    assert live["envelope"] == PROPOSED
+    assert live["envelope"]["low"] == -0.5 and live["envelope"]["high"] <= 0.501
     result = _ok(await _call(r, "wave_set_live", live))
     assert result["after"]["nominal_peaks"] == {"low": -0.5, "high": 0.5}, result
     # Then it is covered.

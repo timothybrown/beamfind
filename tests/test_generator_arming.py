@@ -102,7 +102,7 @@ async def test_an_armed_generator_turn_on_inside_the_grant_runs(bench, minutes):
     await _armed(app, session, minutes=minutes)
     arguments = await _preview(app, session)
     assert (arguments["timer_s"] == 600) == (minutes == UNTIL_SESSION_ENDS)
-    assert arguments["envelope"] == {"CH1": {"high": 0.55, "low": -0.5}}
+    assert arguments["envelope"] == {"CH1": {"high": 0.501, "low": -0.5}}
     # The notes carry the bench file's µ, and copied exactly they pass.
     assert any("µs" in line for line in arguments["notes"])
     result = await _run(app, session, arguments)
@@ -111,7 +111,7 @@ async def test_an_armed_generator_turn_on_inside_the_grant_runs(bench, minutes):
     assert sim.output_on
     op = app.journal.operations(unit="afg")[-1]
     assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "arming", "done")
-    assert op["detail"]["envelope"] == {"CH1": {"high": 0.55, "low": -0.5}}
+    assert op["detail"]["envelope"] == {"CH1": {"high": 0.501, "low": -0.5}}
     assert op["detail"]["service_timer"]["timer_s"] == arguments["timer_s"]
     # Inside its cover, a later change needs no prompt.
     changed = await call(app, session, "afg_configure", {"amplitude": 0.9})
@@ -242,6 +242,8 @@ async def test_a_live_preview_without_a_grant_names_the_prompt(bench):
     assert "Claude Code's prompt" in " ".join(proposal["notes"])
     args = proposal["arguments"]
     refused = await _run(app, session, args, "afg_set_live")
+    assert refused.is_error and "never allowed under" in text(refused)
+    refused = await _run(app, session, args | {"timer_s": 60}, "afg_set_live")
     assert refused.is_error and "no arming grant" in text(refused)
     approved = await call(app, session, "afg_set_live", args)
     assert not approved.is_error, text(approved)

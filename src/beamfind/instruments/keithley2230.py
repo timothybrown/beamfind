@@ -670,16 +670,15 @@ TimerSeconds = Annotated[
 ]
 # Or no timer at all (the owner's, fix round 1; open question 13): "none", spelled
 # out so Claude Code's approval prompt shows it as given. Never under an arming grant.
+_TIMER = (
+    "The dead-man timer: seconds until the supply itself turns the channel off"
+    ' (OUTPut:TIMer), 1 to 60000; or "none" for no timer, so it stays on'
+    " until it is turned off (the user's approval only, never under an"
+    " arming grant)"
+)
 Timer = Annotated[
     Annotated[int, Field(ge=1, le=60000, strict=True)] | Literal["none"],
-    Field(
-        description=(
-            "The dead-man timer: seconds until the supply itself turns the channel off"
-            ' (OUTPut:TIMer), 1 to 60000; or "none" for no timer, so it stays on'
-            " until it is turned off (the user's approval only, never under an"
-            " arming grant)"
-        ),
-    ),
+    Field(description=_TIMER),
 ]
 
 
@@ -726,10 +725,11 @@ class PreviewOnResult(ToolResult):
     expect: dict[ChannelName, Expect] = Field(
         description=f"The setpoints of every output that would go live, for output_on. {_OUTPUT_NAMES}"
     )
-    timer_s: int = Field(
+    timer_s: int | Literal["none"] = Field(
         description=(
-            "The supply's default timer, capped to fit any time limit of this session's"
-            " arming grant. It must still fit the time left when output_on runs."
+            "The bench file's timer_default_s, or none. If the user asks for a time, give"
+            " output_on that. Under this session's arming grant there's always one, capped"
+            " to fit its time limit. It must still fit the time left when output_on runs."
         )
     )
     will_go_live: list[ChannelName] = Field(
@@ -791,7 +791,9 @@ class SetLiveArgs(ToolInput):
         None, description="The new current limit, in amps; leave out to keep it"
     )
     expect_before: Expect = Field(description="The channel's setpoints as they are now")
-    timer_s: Timer
+    timer_s: Timer | None = Field(
+        None, description=f"Leave out to keep the channel's timer as it is. {_TIMER}"
+    )
     high_voltage: str | None = Field(None, description=_HIGH_VOLTAGE)
 
     @model_validator(mode="after")
@@ -6156,7 +6158,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 name: Expect(volts=volts, amps=amps)
                 for name, (volts, amps) in held.items()
             },
-            timer_s=self.unit.timer_default_s or DEFAULT_TIMER_S,
+            timer_s=self.unit.timer_default_s or NO_TIMER,
             will_go_live=live,
             blocked=problems,
             notes=notes,
@@ -6480,10 +6482,32 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             f"{sooner}"
         )
 
-    def _no_timer_armed(self, ctx: SequenceContext, timer_s: int | str) -> None:
+    def _kept_timer(
+        self, ctx: SequenceContext, channel: str, now: dict[str, Any]
+    ) -> int | str:
+        """For a set_live that names no timer: the timer_s with which ``_live_timer`` sets
+        the delay that the channel has already."""
+        on, delay, seen = now["timer_on"], now["timer_s"], self._live_since.get(channel)
+        if on is False:
+            return NO_TIMER
+        if on is None or delay is None:
+            raise ToolError(
+                f"{channel}'s timer couldn't be read, so it can't be kept",
+                unit=self.unit.name,
+                next_step=f"nothing was changed; give timer_s, or try again; {STILL_OFF}",
+            )
+        elapsed = 0.0 if seen is None else ctx.clock() - seen.at
+        if seen is not None and elapsed >= delay:
+            return math.floor(delay)  # it went off and on again unseen
+        counted = seen is not None and (seen.confirmed or seen.timer_on is True)
+        if not counted:
+            return min(math.floor(delay) + 1, TIMER_MAX_S)
+        return math.ceil(delay - elapsed)
+
+    def _no_timer_armed(self, ctx: SequenceContext, timer_s: int | str | None) -> None:
         """Refuse timer_s "none" on the arming route before anything is sent (fix
         round 2, Sol 1; bench_armed_call and the commit refuse it too)."""
-        if timer_s == NO_TIMER and ctx.authority.route == "arming":
+        if timer_s in (None, NO_TIMER) and ctx.authority.route == "arming":
             raise ToolError(
                 NO_TIMER_UNDER_GRANT,
                 unit=self.unit.name,
@@ -6505,7 +6529,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         volts: float | None,
         amps: float | None,
         expect_before: Expect,
-        timer_s: int | str,
+        timer_s: int | str | None,
         high_voltage: str | None,
     ) -> SetLiveResult:
         """set_live (brief steps 1 to 7). After the commit, with the selection
@@ -6553,6 +6577,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     )
                 self._check_high_voltage(ctx, {output: final_v}, high_voltage)
                 # 5. The timer's delay, reckoned just before the commit; or none.
+                if timer_s is None:
+                    timer_s = self._kept_timer(ctx, channel, now)
                 if timer_s == NO_TIMER:
                     timer = LiveTimer(None, "none", None, None)
                 else:
@@ -7025,7 +7051,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         channel's voltage setting.
         The master switch turns on every enabled channel, so will_go_live is each
         enabled channel, and expect gives the setpoints each of them holds. If a
-        channel you name is disabled, both are empty and blocked says so. timer_s proposes the supply's default shutoff time in seconds.
+        channel you name is disabled, both are empty and blocked says so. timer_s is the
+        bench file's timer_default_s, or none: a timer is only for who asks.
         If this session has an arming grant for the supply with a time limit, the
         preview caps timer_s at the grant's remaining time minus one minute (minimum
         one second). blocked lists every reason output_on would refuse now (such as
@@ -7071,6 +7098,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         if grant is None or self.unit.name not in grant.envelope:
             return result
         left = grant.expires_monotonic - call.app.monotonic()
+        if result.timer_s == NO_TIMER:  # which no grant allows
+            result = result.model_copy(update={"timer_s": DEFAULT_TIMER_S})
         if left == math.inf:
             return result
         cap = max(1, math.floor(left - GRANT_SLACK_S))
@@ -7104,7 +7133,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         enables it if they want it on.
         The supply turns each output off after timer_s seconds unless you
         choose "none" to disable the timers. Only the user can approve "none".
-        An arming grant never covers it and the preview never proposes it.
+        An arming grant never covers it.
         Just before acting Beamfind reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the
@@ -7128,7 +7157,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     @tool(name="set_live", title="Change a live supply output", effect=Effect.ENERGIZE)
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Raise or lower a live supply output's voltage, current limit or both, and set or disable its timer.
+        """Raise or lower a live supply output's voltage, current limit or both, and set or disable its timer if the user asks for that.
+        Without timer_s, its timer stays as it is.
         With timer_s="none", the supply won't turn that output off automatically.
         While combined, name the combined output (V1+V2 in series or I1+I2 in
         parallel). CH1 means that output and CH2 accepts only a turn-off.

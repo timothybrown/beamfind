@@ -332,6 +332,10 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         link = listed(self.can_fail)
         shows = {ch: current.settings for ch, current in currents.items()}
         how = {"change": change is not None, "link": link, "settings": shows}
+        stand = {ch: self.timer and self.timer.earliest(ch) for ch in shows}
+        how["ends"] = {
+            ch: one and clock_text(one.deadline_wall) for ch, one in stand.items()
+        }
         lines = approval_notes(*terms, self.always_live(), **how)
         lines += self._unseen(currents)
         after = (self.rests(ch, shows[ch] | (change or {})) for ch in shows)
@@ -1269,7 +1273,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                 error.add_note(f"{listed(sent)} may be on. Use {way}.")
             raise
 
-    def _plan(self, channels: list[str], timer_s: float | str) -> TimerPlan:
+    def _plan(self, channels: list[str], timer_s: float | str | None) -> TimerPlan:
         """The commit's timer, refused once the timer loop has stopped."""
         try:
             return self.timer.plan(channels, timer_s)
@@ -1479,16 +1483,17 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         notes: list[str],
         blocked: list[str],
         tool: str,
-    ) -> float | str:
-        """The timer a preview proposes: the one asked for, or the default; under
-        this session's grant, no longer than its seconds left less a slack, and
-        none when the slack leaves no whole second. A grant with no time limit changes
+    ) -> float | str | None:
+        """The timer a preview proposes: the one asked for. Else a turn-on gets the bench
+        file's, or none, and a live change keeps the one that stands (None). Under this
+        session's grant there's always one, no longer than its seconds left less a slack,
+        and none when the slack leaves no whole second. A grant with no time limit changes
         nothing."""
-        proposed: float | str = (
-            self.unit.timer_default_s or DEFAULT_TIMER_S if timer_s is None else timer_s
-        )
+        given = self.unit.timer_default_s
         if grant is None:
-            return proposed
+            kept = None if tool == "set_live" else given or "none"
+            return kept if timer_s is None else timer_s
+        proposed: float | str = given or DEFAULT_TIMER_S if timer_s is None else timer_s
         left = grant[1]
         if left == math.inf:
             if proposed == "none":
@@ -1520,7 +1525,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         args: PreviewOnArgs | PreviewSetLiveArgs,
         notes: list[str],
         blocked: list[str],
-    ) -> tuple[dict[str, Levels], float | str]:
+    ) -> tuple[dict[str, Levels], float | str | None]:
         """Use the grant and its remaining time after the instrument reads."""
         grant = self._session_grant(call)
         if grant is None or any(ch not in grant[0] for ch in channels):
@@ -1565,7 +1570,9 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                     f" {self._show(channel, limits)}. {way}"
                 )
                 return None
-            envelope = proposed_envelope(row, signal, [limits])
+            # With what the display may round away: an end that a live change leaves alone
+            # can then read half a step further out.
+            envelope = proposed_envelope(row, current.peaks or signal, [limits])
         else:
             envelope = Levels(given.low, given.high)
         if grant is None:
@@ -1674,8 +1681,8 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         """Preview turning on generator outputs without changing signals or switching any output on.
         Beamfind may release a panel lock when connecting. Copy arguments exactly
         to output_on. Check blocked if no arguments are returned. By default the
-        preview adds a margin to the peaks within the bench limits and any
-        applicable grant. Supply grant to get the notes for bench_arm."""
+        envelope is the signal's own peaks: give a wider one only for changes that the user
+        wants without another prompt. Supply grant to get the notes for bench_arm."""
         unit = self.unit.name
         channels = self._channels_named(args.channels)
         if args.envelope is not None:
@@ -2335,7 +2342,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                     channel=channel,
                     sent=sent,
                     envelope=args.envelope,
-                    timer_s=args.timer_s,
+                    timer_s=plan.timer_s,
                     deadline=clock_text(plan.deadline_wall),
                     before=shown_before,
                     after=self._shown_covered(ctx, channel, after, arming),
@@ -2361,7 +2368,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
         effect=Effect.ENERGIZE,
     )
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Change the generator's signal while its output is on and set or remove its shutoff timer.
+        """Change the generator's signal while its output is on and set or remove its shutoff timer if the user asks for that.
         This session can then change the signal within the approved voltage range without asking again.
         Copy preview_set_live's arguments exactly. The channel must read on.
         Each step must fit both the bench limits and the range spanning the

@@ -170,7 +170,6 @@ def test_tool_inputs_are_checked(unit_config):
     }
     assert set_live.model_validate(live).amps is None
     for bad in (
-        {k: v for k, v in live.items() if k != "timer_s"},
         {k: v for k, v in live.items() if k != "expect_before"},
         {k: v for k, v in live.items() if k != "volts"},  # at least one of volts, amps
         live | {"channel": "CH4"},
@@ -290,7 +289,7 @@ async def test_preview_lists_every_channel_that_would_go_live(make_rig):
         "CH1": {"volts": 5.0, "amps": 0.2},
         "CH3": {"volts": 1.0, "amps": 0.1},
     }
-    assert preview.timer_s == 3600  # the unit's default (the user's)
+    assert preview.timer_s == "none"  # nobody asked for one
     assert any(
         "CH3" in reason and "only if they ask" in reason for reason in preview.blocked
     )
@@ -1161,7 +1160,7 @@ def test_set_live_is_enabled_and_describes_its_timer(unit_config):
     text = " ".join(spec.description.split())
     assert text.startswith(
         "Raise or lower a live supply output's voltage, current limit or both,"
-        " and set or disable its timer."
+        " and set or disable its timer if the user asks for that."
     )
     assert "counts its output timer from when the channel went live" in text
     assert "may fire sooner" in text and "60000 s" in text
@@ -1591,6 +1590,35 @@ async def test_set_live_gives_a_channel_it_turned_on_timer_s_from_the_change(mak
     assert result.due_by == pytest.approx(time.time() + left, abs=5)
     # The time shown is due_by rounded up, never earlier (Sol 1, fix round 1).
     assert f"off by {k2230.due_text(result.due_by)}," in notes
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+@pytest.mark.parametrize(
+    "lit_by", ["output_on", "the panel", "the panel, timed later", None]
+)
+async def test_set_live_that_names_no_timer_leaves_the_channels_own(make_rig, lit_by):
+    """None: there's none to leave, since output_on had none."""
+    rig = await ready(make_rig)
+    rig.hold = "held"
+    channel = rig.sim.channels["CH1"]
+    if lit_by in ("output_on", None):
+        timer_s = 600 if lit_by else "none"
+        await call(rig, "output_on", on_args(CH1_5V, timer_s=timer_s))
+    else:
+        channel.timer_on, channel.timer_delay = lit_by == "the panel", 600.0
+        panel_on(rig.sim, "CH1")
+        await call(rig, "configure", {"channels": {"CH2": {"volts": 2.0}}})
+        channel.timer_on = True
+        rig.sim._retime("CH1")
+    rig.clock.sleep(100.123)
+    stood = channel.timer_deadline
+    asked = live_args(volts=4.0)
+    del asked["timer_s"]
+    result = await call(rig, "set_live", asked)
+    assert ops(rig)[-1]["status"] == "done" and result.after.volts_set == 4.0
+    assert channel.timer_deadline == stood and channel.timer_on is (lit_by is not None)
+    with pytest.raises(ToolError, match="under an arming grant"):
+        await call(rig, "set_live", asked, ARMED)
 
 
 @pytest.mark.usefixtures("set_live_enabled")

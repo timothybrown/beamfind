@@ -121,13 +121,13 @@ Beamfind looks at the volts, the amps and the shutoffs a last time about 2 secon
 
 ## Change an output that's on
 
-`supply_set_live` changes the volts, the amps or both, with a new timer or none. It asks you each time. For example, this takes CH1 from 5 V to 4.5 V:
+`supply_set_live` changes the volts, the amps or both. With `timer_s` it also sets a new timer, or none. Without it the timer that's running goes on. It asks you each time. For example, this takes CH1 from 5 V to 4.5 V:
 
 ```text
 supply_set_live(channel="CH1", expect_before={"volts": 5, "amps": 0.5}, timer_s=600, volts=4.5)
 ```
 
-Check in the prompt what CH1 is set to now (`expect_before`), the new timer, and the new value at the end. The prompt has no notes, so it doesn't warn you if the new volts are close to a shutoff, or if `"none"` leaves the output on for good. If CH1 isn't on, or isn't set to that any more, nothing is changed. This never turns an output on, and never changes the supply's own shutoffs.
+Check in the prompt what CH1 is set to now (`expect_before`), the new timer if there is one, and the new value at the end. The prompt has no notes, so it doesn't warn you if the new volts are close to a shutoff, or if `"none"` leaves the output on for good. If CH1 isn't on, or isn't set to that any more, nothing is changed. This never turns an output on, and never changes the supply's own shutoffs.
 
 If the new volts are above the output's [high-voltage line](bench-file.md), the call needs `high_voltage` too, with the line that a turn-on's prompt would show, such as `CH1: 36 V, above your 30 V high-voltage line`. Without it nothing is changed, and the refusal gives the text for the next call.
 
@@ -146,7 +146,7 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
 
 ## The timer
 
-**Beamfind runs this timer, not the supply.** Choose `timer_s` from 30 to 60,000 seconds, or `"none"`. A preview proposes `timer_default_s` from the bench file.
+**Beamfind runs this timer, not the supply.** Choose `timer_s` from 30 to 60,000 seconds, or `"none"`. A turn-on has a timer only if you ask for a time or the bench file has `timer_default_s`. Without one, the output stays on until something turns it off.
 
 **An output can stay on past its deadline.** Beamfind can't turn it off while its service is stopped, the lab machine sleeps, the cable is out or the supply doesn't answer. It tries again every 10 seconds, when the supply is back and after a restart. Have `~/.local/bin/beamfind doctor` check that the service keeps running after you log out.
 

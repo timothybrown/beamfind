@@ -1850,7 +1850,15 @@ async def a_live_change_stays_within_what_was_approved(r):
     assert found.data["set_to"]["CH1"][0] == 4
     assert f"from 4.0009 to {a.rounded[4.0009]}" in found.text
     now["volts"] = 4.0
-    # The new timer has taken the old one's place, and then none has.
+    # A change that names no timer keeps the one that stands. With a new one that has taken
+    # the old one's place, and then none has.
+    stood = r.driver.timer.earliest("CH1")
+    r.clock.sleep(5)
+    kept = {"channel": "CH1", "expect_before": dict(now), "amps": 0.35}
+    assert not (await r.call("psu_set_live", **kept)).error
+    stands = r.driver.timer.earliest("CH1")
+    assert stands.op_id != stood.op_id and stands.deadline == stood.deadline
+    now["amps"] = 0.35
     assert (await r.wait(600)) == [fill(a.off, "CH3"), *r.all(a.state), a.local]
     assert r.timed() == ["CH1"]
     assert not (await change(amps=0.3, timer_s="none")).error and not r.timed()

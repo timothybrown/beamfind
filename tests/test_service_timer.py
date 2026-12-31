@@ -257,14 +257,17 @@ async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
 
 
 @pytest.mark.parametrize(
-    ("name", "tool", "args"),
+    ("name", "tool", "args", "otherwise"),
     [
-        ("afg", "preview_output_on", {}),
-        ("load", "preview_input_on", {"mode": "cc", "setpoint": 0.1}),
+        ("afg", "preview_output_on", {}, "none"),
+        ("load", "preview_input_on", {"mode": "cc", "setpoint": 0.1}, 600),
+        ("supply", "preview_output_on", {"channels": ["CH1"]}, "none"),
     ],
 )
-async def test_a_preview_proposes_the_bench_files_timer(tmp_path, name, tool, args):
-    example = {"afg": "generator", "load": "load"}[name]
+async def test_a_preview_proposes_the_bench_files_timer(
+    tmp_path, name, tool, args, otherwise
+):
+    example = {"afg": "generator", "load": "load", "supply": "supply-rigol"}[name]
     [unit] = load_bench(EXAMPLES / f"{example}.toml").units.values()
     clock, proposed = SleepingClock(), []
     for n, given in enumerate(({}, {"timer_default_s": 120})):
@@ -281,9 +284,12 @@ async def test_a_preview_proposes_the_bench_files_timer(tmp_path, name, tool, ar
             await settle(app)
             if name == "afg":
                 await call(app, session, "afg_configure", {"amplitude": 0.5})
+            elif name == "supply":
+                low = {"channel": "CH1", "volts": 1.0, "amps": 0.1}
+                await call(app, session, "supply_configure", low)
             else:
                 app.sims["load"].set_source(5, 0.2)
                 clock.sleep(2)
             shown = await call(app, session, f"{name}_{tool}", args)
         proposed.append(shown.structured_content["arguments"]["timer_s"])
-    assert proposed == [600, 120]
+    assert proposed == [otherwise, 120]

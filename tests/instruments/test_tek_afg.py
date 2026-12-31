@@ -275,7 +275,8 @@ async def test_an_endpoint_write_expects_the_other_end_to_tick(tmp_path, route):
     policy = {"low": -1, "high": 1, "load": "high_z"}
     async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
         await live._ready(r, amplitude=0.8, offset=-0.1)
-        await live._turn_on(r)
+        # In the envelope that the preview proposes, too.
+        await live._turn_on(r, envelope=(await live._preview(r))["envelope"])
         if route == "set_live":
             args = await live._live_preview(r, {"high": 0.301})
             done = live._ok(await live._call(r, "wave_set_live", args))
@@ -720,7 +721,7 @@ async def test_a_preview_proposes_no_timer_from_a_grant_inside_its_slack(
         await live._ready(r)
         if tool == "set_live":
             await live._turn_on(r)
-        await live._arm(r, {"CH1": live.PROPOSED}, minutes=1)
+        await live._arm(r, {"CH1": live.APPROVED}, minutes=1)
         r.clock.sleep(40)
         arguments = {"change": {"amplitude": 0.9}} if tool == "set_live" else {}
         preview = live._ok(await live._call(r, f"wave_preview_{tool}", arguments))
@@ -788,7 +789,7 @@ async def test_trigger_reports_off_only_after_readback(tmp_path, fault):
 async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:
         await live._ready(r)
-        await live._arm(r, {"CH1": live.PROPOSED})
+        await live._arm(r, {"CH1": live.APPROVED})
         on = await live._preview(r, timer_s=3)
         live._armed_ok(await live._armed(r, "output_on", on))
         assert r.sim.panel_set_unit("VRMS")
@@ -1238,7 +1239,7 @@ async def test_live_pulse_keeps_the_family_timing_order(tmp_path, tool, from_dc)
         if from_dc:
             start.update(shape="dc", amplitude=2)
         live._ok(await live._call(r, "wave_configure", start))
-        await live._turn_on(r, envelope={"CH1": live.PROPOSED})
+        await live._turn_on(r, envelope={"CH1": live.APPROVED})
         change = {"shape": "pulse", "frequency": 10e6, "pulse_width": 40e-9}
         if from_dc:
             # Reduce the swing before leaving DC or the peaks exceed the cover.

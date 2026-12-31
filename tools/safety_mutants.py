@@ -214,9 +214,9 @@ _FORGET_AT_LOCAL = (
 _NO_TIMER_GUARD = (
     "            if timer_s == NO_TIMER:\n                return NO_TIMER_UNDER_GRANT\n"
 )
-_NO_TIMER_AT_CALL = '    if getattr(inner_args, "timer_s", None) == NO_TIMER:\n'
+_NO_TIMER_AT_CALL = '    if getattr(inner_args, "timer_s", 0) in (None, NO_TIMER):\n'
 _NO_TIMER_AT_START = (
-    '        if timer_s == NO_TIMER and ctx.authority.route == "arming":\n'
+    '        if timer_s in (None, NO_TIMER) and ctx.authority.route == "arming":\n'
 )
 _TIMER_OFF_AFTER_COMMIT = (
     '        # For timer_s "none" the timer is turned off only after the commit (fix\n'

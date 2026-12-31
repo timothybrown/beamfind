@@ -92,15 +92,15 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 - **If not:** **Note it**.
 
 **6. Preview.** `afg_preview_output_on(channels=["CH1"], timer_s=300)`
-- **Expect:** `blocked` is empty. In `arguments`, `envelope` is −0.3 V to +0.3 V for CH1, and `timer_s` is 300.
+- **Expect:** `blocked` is empty. In `arguments`, `envelope` is −0.251 V to +0.251 V for CH1, and `timer_s` is 300.
 - **Ask:** nothing.
 - **If not:** follow what `blocked` says once, then preview again. If it's still blocked, **Note it** and end the sheet here.
 
 ## Part 3: the first turn-on
 
 **7. Turn CH1 on, and read it back. Prompt.** `afg_output_on` with step 6's `arguments`, then `afg_status()`.
-- **Before the call, ask:** "Read the whole prompt before you approve. It should name CH1 only, from −0.3 V to +0.3 V at High Z, with a timer of 300 seconds. It also says that Claude may change the signal inside that range later without asking. Is anything unclear in it?"
-- **Expect:** CH1 is `on` in both results. In the status, `cover` shows −0.3 V to +0.3 V, and `timer` shows the time left.
+- **Before the call, ask:** "Read the whole prompt before you approve. It should name CH1 only, from −0.251 V to +0.251 V at High Z, with a timer of 300 seconds. It also says that Claude may change the signal inside that range later without asking. Is anything unclear in it?"
+- **Expect:** CH1 is `on` in both results. In the status, `cover` shows −0.251 V to +0.251 V, and `timer` shows the time left.
 - **Ask:** "Is CH1's light on? If you have a scope or voltmeter on it, what does it read?" A scope should show 0.5 V peak to peak. An AC voltmeter should show about 0.18 V.
 - **If not:** if CH1 was off or unknown in either result, or the voltage is wrong, **Stop**. Twice or half the voltage means the load setting doesn't match the wiring. If only `cover` or `timer` is missing, **Note it**.
 
@@ -125,12 +125,12 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 - **If not:** if CH1's timer ran out, see the rules above. If CH1 went off for no reason you can see, or the level is wrong, **Stop**.
 
 **11. Try to leave the range.** `afg_status()` first: go on only if CH1 is `on`. With CH1 off this change is allowed, and that would prove nothing. Then, straight away, `afg_configure(channel="CH1", amplitude=0.8)`
-- **Expect:** **Refused**, because ±0.4 V is outside the approved −0.3 V to +0.3 V.
+- **Expect:** **Refused**, because ±0.4 V is outside the approved −0.251 V to +0.251 V.
 - **Ask:** "What amplitude does the screen show?" It should still be 0.4 Vpp.
 - **If not:** if the amplitude changed, call `afg_status()`. With CH1 `off` and its timer past, the timer ran out first: that isn't a fault, so see the rules above. With CH1 still `on`, **Stop**.
 
 **12. Ask for a wider range. Prompt.** `afg_preview_set_live(channel="CH1", change={"amplitude": 0.8}, timer_s=60)`, then `afg_set_live` with its `arguments`.
-- **Before the call, ask:** "The prompt should show the amplitude going to 0.8 Vpp, a range of about −0.45 V to +0.45 V, and 60 seconds on the timer. When you approve it, note the time, and watch CH1's light until it goes off."
+- **Before the call, ask:** "The prompt should show the amplitude going to 0.8 Vpp, a range of −0.401 V to +0.401 V, and 60 seconds on the timer. When you approve it, note the time, and watch CH1's light until it goes off."
 - **Expect:** `after` shows 0.8 Vpp, `on`, with a new `deadline`.
 - **Ask:** nothing yet. The question is in step 13.
 - **If not:** if the preview was blocked or the call refused because CH1 had gone off, its timer ran out: see the rules above. Otherwise **Stop**.

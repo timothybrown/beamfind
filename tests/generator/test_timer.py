@@ -726,7 +726,7 @@ async def test_none_arms_no_timer(tmp_path):
     for bad in (0, 0.5, 0.999, 60_000.001, 60_001, -1, math.nan, math.inf):
         with pytest.raises(ValueError, match="1 to 60000"):
             book.plan(["CH1"], bad)
-    for bad in (True, "never", None):
+    for bad in (True, "never"):
         with pytest.raises(ValueError):
             book.plan(["CH1"], bad)
     with pytest.raises(ValueError):

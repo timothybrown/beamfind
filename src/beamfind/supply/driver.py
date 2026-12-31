@@ -83,7 +83,6 @@ from beamfind.supply.limits import (
     unlimited,
 )
 from beamfind.supply.types import (
-    DEFAULT_TIMER_S,
     MIN_TIMER_S,
     ConfigureArgs,
     ConfigureResult,
@@ -991,9 +990,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         reason."""
         channels, timer_s = self._going_on(args.channels), args.timer_s
         if timer_s is None:
-            timer_s = max(
-                MIN_TIMER_S, float(self.unit.timer_default_s or DEFAULT_TIMER_S)
-            )
+            given = self.unit.timer_default_s
+            timer_s = max(MIN_TIMER_S, float(given)) if given else "none"
         return await self._submit(
             call,
             "preview_output_on",
@@ -1325,7 +1323,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             after = replace(before, **{q: float(v) for q, v in targets.items()})
             self._check_settings(after)
             self._heed(ctx, output, after.volts)
-            line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
+            line = self._approval(ctx, [after], "none")["high_voltage"]
             if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
                 said = f"{problem[:1].upper()}{problem[1:]}"
                 raise ToolError(f"Nothing was changed. {said}", unit=unit)
@@ -1375,10 +1373,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     )
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> OutputOnResult:
         """Change the volts, the amps or both of a supply output that's on, and set or
-        remove its timer.
+        remove its timer if the user asks for that.
         The user approves each call. Give only what changes, last, and what the output
-        is set to now as expect_before. Beamfind tries to turn the output off within
-        timer_s of the change, whatever its timer was before. A value between two of the
+        is set to now as expect_before. With timer_s Beamfind tries to turn the output off
+        within that time of the change, whatever its timer was before. Without it that
+        timer goes on. A value between two of the
         supply's steps goes down to the lower one. This never turns an output on, and
         never changes the supply's own shutoffs."""
         [output] = self._named([args.channel])

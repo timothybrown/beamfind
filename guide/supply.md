@@ -53,7 +53,7 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
 | `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
 | `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
-| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, a proposed timer and any required high-voltage text |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, the bench file's timer if it has one and any required high-voltage text |
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
@@ -80,7 +80,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 - **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live` with its setpoints, and `supply_output_on` would refuse a call that doesn't name it, so the prompt shows you everything that will light. Claude tells you about the others, and disables one or changes it only if you ask.
 - **A disabled channel stays off.** The preview and the result name it. Stopping a channel by name while another is enabled, as in `supply_output_off(channels=["CH2"])`, disables it. If no other is enabled, or you name none, the main switch goes off, as with the supply's Output button, and the channels stay enabled. To enable one again, turn the whole supply off with `supply_output_off()`, then use `supply_configure`.
 - **Output-on works only with the master off.** To bring a channel in later without turning anything off, have it on at 0 V from the start and raise it with `supply_set_live`, which asks you. Each channel keeps its own timer, and the result says if another ends sooner. A channel at 0 V is still on, so it can take current from a battery, a charged capacitor or another supply connected to it: use this only with nothing on it that holds a voltage.
-- **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change.
+- **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and, if you want another timer, a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. Without it, the channel's timer stays as it is.
   - **The timer counts from when the channel went live,** and a change doesn't restart it. So Beamfind adds the time that it knows the channel has been live to `timer_s`, and reads the timer back before it writes new values. If it can't be sure of that time, the channel may go off sooner than `due_by`, and the notes say so. <!-- untested: keithley-timer-was-off -->
   - **When it's refused.** If that sum could already be over, or would pass the supply's 60,000 s, nothing is written, and the refusal says what would fit.
   - **When it turns off.** The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off.
@@ -89,7 +89,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 ## The supply's timer
 
-Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say. So after a timed turn-on by Beamfind, outputs turned on with the **Output** key are timed too.
+A turn-on sets a timer only if you ask for a time, from 1 to 60,000 s, or the bench file has `timer_default_s`. Without one it switches the timer of each channel it turns on off. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say. So after a timed turn-on by Beamfind, outputs turned on with the **Output** key are timed too.
 
 ## Series and parallel
 
