@@ -424,11 +424,13 @@ class Keysight33220A(ScpiGenerator):
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:
         """Their list says nothing of a power-on. Behind an adapter, whose link doesn't notice
-        one either, the event register does."""
+        one either, the event register does. Reading clears it, so an answer that can't be read
+        may have been the only word of one, and counts as one."""
         kept, self._kept = self._kept, []
         if self.unit.link is not None:
             found = self._ask(ctx, "common.esr", r"[+-]?\d+")
-            if found and int(found[0]) & _POWER_ON and not connecting:
+            cycled = found is None or int(found[0]) & _POWER_ON
+            if cycled and not connecting:
                 ctx.restarted()
         return kept + super().read_errors(ctx, connecting)
 

@@ -324,13 +324,17 @@ async def test_a_stop_sends_its_off_first_and_gets_through(rig, port, stop, befo
         assert r.live() == siglent.said_of(found) == {"CH1": "off"}, found.text
 
 
-@pytest.mark.parametrize("cycled", [False, True])
-async def test_behind_an_adapter_a_power_cycle_ends_the_approval(rig, cycled):
-    """The adapter stays connected, and somebody turned the output on again."""
+@pytest.mark.parametrize("happens", ["nothing", "a power cycle", "an odd answer"])
+async def test_behind_an_adapter_a_power_cycle_ends_the_approval(rig, happens):
+    """The adapter stays connected, and somebody turned the output on again. An answer that
+    can't be read may have told of one."""
+    cycled = happens != "nothing"
     async with rig(port="gpib") as r:
         r.sim.panel_set("CH1", load=None)
         await turned_on(r, "CH1")
-        if cycled:
+        if happens == "an odd answer":
+            r.tap.rewrite = {"*ESR?": lambda data: b"+\n"}.get
+        if happens == "a power cycle":
             r.sim.mains(False)
             r.sim.mains(True)
             r.sim.panel_set("CH1", load=None, on=True)
