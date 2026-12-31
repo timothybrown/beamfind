@@ -1956,7 +1956,7 @@ async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     [stood] = r.driver.timer.obligations(ch)
     r.clock.sleep(5)
     kept = await _live_preview(r, {"frequency": 2000}, envelope=wide)
-    assert kept["timer_s"] is None and "stays as it is" in kept["notes"][0]
+    assert "timer_s" not in kept and "stays as it is" in kept["notes"][0]
     changed = _ok(await _call(r, "wave_set_live", kept))
     assert 0 < changed["timer_s"] < 300  # what's left of it
     [stands] = r.driver.timer.obligations(ch)

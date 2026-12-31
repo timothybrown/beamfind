@@ -329,7 +329,9 @@ class SetLiveArgs(ToolInput):
         description="The new high and low in volts at the declared load"
     )
     timer_s: TimerSeconds | None = Field(
-        None, description="Leave out to keep the timer that the channel has"
+        None,
+        description="Leave out to keep the timer that the channel has",
+        exclude_if=lambda timer_s: timer_s is None,  # as in ``SignalChange``
     )
     notes: list[str] = Field(description="Copy exactly from the preview")
 
