@@ -127,7 +127,7 @@ Beamfind doesn't watch the load between calls. Call `load_status` and check `tri
 - **If Beamfind can't read whether the load shut itself off,** it refuses that call too. Try again.
 - **If it shuts itself off again as soon as it's back on,** the source may be above a shutoff setting that the load kept. Turn the source off, then switch the load off and on. Turn its input on from a preview, and bring the source back last. That preview can't see the source's voltage, so give `max_volts` and `max_amps` yourself, with room for what the source will show.
 - **Nothing else is sure to clear a shutoff.** On the OEL1520 we tested, the power switch cleared one for high current every time. Turning the input on again seldom did: in nine of ten tries the load came back shut off. Turning the input off didn't clear it, nor did the ENTER key that the manual gives (p. 21). We haven't tried the power switch after a shutoff for voltage or power. <!-- untested: owon-other-trips -->
-- **Don't cause another shutoff before you've switched it off and on.** A test that did crashed the load's firmware once.
+- **Don't cause another shutoff before you've switched it off and on.** A test that did crashed the load's firmware once. Another time it crashed as Beamfind turned its input off after a shutoff. It restarts by itself then, and Beamfind shows its input as unknown until it has read it again.
 
 ## The load's timer
 
@@ -168,7 +168,6 @@ Insulate each of the other wires, red, brown and green on that cable.
 - **Unplug the load's USB cable.** Nobody has tried both ports at once. <!-- untested: owon-both-ports -->
 - **The cable is for this load alone.** Beamfind asks for the load's serial number when it opens the cable's port, and wouldn't notice another load on the same cable after that.
 - **To move a load that's already in the bench file,** turn its input off, connect the rear port, and have Claude remove its entry and add the load like a new one. One restart at the end is enough. An entry's cable can't be changed.
-- **So far we've only read the load there, with its input off.** Watch its first turn-on, with the source limited. <!-- untested: owon-rear-input-on -->
 
 ## If the load doesn't answer or blocks a restart
 

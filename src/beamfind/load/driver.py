@@ -226,6 +226,8 @@ class LoadDriver(LoadHooks, Driver):
     timer: TimerBook | None = None
     # The connection identified last (``identify``).
     _link: Transport | None = None
+    # Whether a connection since then, whose identity wasn't accepted, showed a restart.
+    _restart_seen = False
     # Replace on each reading. bench_status can read these on another thread.
     _last_levels: Mapping[str, float] = MappingProxyType({})
     # The purpose the class gave the sequence about to begin (``_sequence``).
@@ -641,16 +643,23 @@ class LoadDriver(LoadHooks, Driver):
         # Until this identity is accepted, nothing known before it stands.
         self._framing = None
         self._record(ctx, "unknown")
-        if ctx.transport is not self._link:
+        new = ctx.transport is not self._link
+        if new:
             self._forget_levels(ctx)
-        identity = self.check_identity(self.read_identity(ctx))
-        if ctx.transport is not self._link:
+        try:
+            identity = self.check_identity(self.read_identity(ctx))
+        except Exception:
+            if new and self.restarted(ctx.transport):
+                self._restart_seen = True
+            raise
+        if new:
             links = [link for link in (self._link, ctx.transport) if link is not None]
             self._link = ctx.transport
             restarted = [self.restarted(link) for link in links]  # each is asked
-            if any(restarted):
+            if any(restarted) or self._restart_seen:
                 # Finding it in local is no takeover then.
                 ctx.record_remote("local")
+            self._restart_seen = False
         # A turn-off that wasn't confirmed still isn't, but the panel's stop in its
         # notice may have been for another model than this one's.
         start = self._unconfirmed()

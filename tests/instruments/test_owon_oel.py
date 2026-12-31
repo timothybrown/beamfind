@@ -255,6 +255,25 @@ async def test_only_a_line_from_after_the_identity_casts_doubt(
 
 
 @pytest.mark.anyio
+async def test_a_restart_seen_on_a_failed_connection_is_no_takeover(tmp_path):
+    """The one before it had gone silent, and the next one has nothing to show. It
+    explains that one alone."""
+    async with load_rig(ADAPTER, tmp_path) as r:
+        await r.hold()
+        await r.unplug()
+        r.tap.after["*IDN?"] = ADAPTER.restart
+        with pytest.raises(TransportError):
+            await r.read()
+        await r.write()
+        assert r.worker.takeovers() == 0 and r.sim.remote
+        ADAPTER.take_panel(r.sim)
+        await r.unplug()
+        with pytest.raises(ToolError, match="bench_reclaim"):
+            await r.write()
+        assert r.worker.takeovers() == 1
+
+
+@pytest.mark.anyio
 async def test_fault_codes_become_notes(tmp_path):
     async with load_rig(ADAPTER, tmp_path) as r:
         for code, meaning in (

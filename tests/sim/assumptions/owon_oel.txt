@@ -78,9 +78,10 @@ Use the longest time that INP? went on answering ON after a trip, and after an I
 that came back tripped. Assume that INP 0 doesn't cut it short. Not yet settled on the
 bench (OEL1520, V1.5.0, 2026-12-22).
 
-Setting up another trip while still tripped crashed the firmware once, and it restarted
-with the flag set. The simulator leaves that out. Not yet settled on the bench (OEL1520,
-V1.5.0, 2026-12-22).
+The firmware crashed twice while the load was tripped: as another trip was set up, and
+after nothing but an INP 0, sent 4 s after the trip. It went silent, sent its startup
+lines some seconds later and came back with the flag set. Why is unknown. The simulator
+leaves that out. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-31).
 
 CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP) has no
 terminator. It arrived 600 to 850 ms after the flag, sometimes right after a reply's LF.

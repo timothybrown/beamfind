@@ -37,13 +37,6 @@
 - **What settles it:** No step yet. With nothing connected to its input, plug in the USB cable too and read the load's status on the rear port.
 - **If it turns out fine:** Take the sentence off the page, and out of the load's section in `src/beamfind/guides/setup.md`.
 
-## owon-rear-input-on
-
-- **What we do:** The page says that we've only read the load on its rear port, with its input off.
-- **What isn't known:** Whether a turn-on, a change, a turn-off and the message of a shutoff go there as over USB. It answers and restarts the same.
-- **What settles it:** Steps 8 to 12, 19 and 20 of the sheet, with the load on its rear port.
-- **If it turns out fine:** Take the sentence off the page.
-
 ## owon-oel85
 
 - **What we do:** An OEL85 is only identified. Beamfind shows its input as unknown and refuses to set it or turn it on. It sends a turn-off, but can't confirm it.
