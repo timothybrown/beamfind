@@ -986,6 +986,14 @@ class SequenceContext:
         held it in remote before this item, not a hold this call claimed."""
         return self._remote_at_start
 
+    def record_put_back(self, op_id: str | None, due: dict) -> None:
+        """Note on disk what's still due, so that a restart puts nothing back twice. If that
+        fails, it's logged: the settings are back all the same."""
+        try:
+            self._worker._journal.put_back(self.unit.name, op_id, due)
+        except JournalError:
+            log.exception("%s: couldn't note what went back", self.unit.name)
+
     def record_remote(self, mode: RemoteMode) -> None:
         """Record the unit's remote mode; ``remote_since`` changes only with it."""
         if mode not in ("local", "held", "unknown"):

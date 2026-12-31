@@ -1500,6 +1500,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         self.changed = PutBack()
         # And each as its last commit found it: ours too, until a write is read back.
         self._at_commit: dict[str, list[Any]] = {}
+        self._last_run: str | None = None  # the last intent in the book
 
     # The unit
 
@@ -5853,7 +5854,10 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 changes[name] = Change(own, to)
         return changes
 
-    def _begin_run(self, changes: dict[str, Change], snap: Mapping[str, Any]) -> None:
+    def _begin_run(
+        self, op_id: str, changes: dict[str, Change], snap: Mapping[str, Any]
+    ) -> None:
+        self._last_run = op_id
         self._at_commit = {
             name: [snap["channels"][name][field] for field in ("timer_on", "timer_s")]
             for name in changes
@@ -5878,25 +5882,32 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             )
 
     def read_journal(self, journal: Journal) -> None:
-        """The book as the last run left it. An older Beamfind's intents don't say
-        what was there: if a channel's timer still is what one set, it was off before."""
+        """The book as the last run left it, or the last put-back. An older Beamfind's intents
+        don't say what was there: if a channel's timer still is what one set, it was off
+        before."""
         due: dict[str, Any] = {}
+        held: dict[str, Any] = {}
         try:
+            last = journal.put_back_last(self.unit.name) or {"op_id": ""}
             for op in journal.operations(unit=self.unit.name):
                 detail = op["detail"]
                 if "timer_s" not in detail:
                     continue
-                if "changes" in detail:
-                    if detail.get("serial") == self.unit.known_as:
-                        due = detail["changes"]
-                    continue
-                delay = detail.get("delay_s", detail["timer_s"])
-                timed = isinstance(delay, int | float)
-                for name in map(self._carrier, op["channels"]):
-                    due = {n: change for n, change in due.items() if n != name}
-                    if timed:
-                        due[name] = ([False, delay], [True, delay])
+                if "changes" not in detail:
+                    delay = detail.get("delay_s", detail["timer_s"])
+                    names = {*map(self._carrier, op["channels"])}
+                    due = {name: own for name, own in due.items() if name not in names}
+                    if isinstance(delay, int | float):
+                        due |= dict.fromkeys(names, ([False, delay], [True, delay]))
+                elif detail.get("serial") == self.unit.known_as:
+                    # If it died before its write, each still is as the one before left it.
+                    held = {name: own[1] for name, own in due.items()}
+                    due = detail["changes"]
+                self._last_run = op["op_id"]
+                if op["op_id"] == last["op_id"]:
+                    due, held = last["due"], {}
             self.changed.begin(due)
+            self._at_commit = held
         except Exception:  # the turn-ons go on without it
             log.exception("%s: couldn't read what to put back", self.unit.name)
 
@@ -5905,6 +5916,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     # untested: keithley-timers-back
     def put_changes_back(self, ctx: SequenceContext) -> None:
+        were_due = dict(self.changed.due)
         try:
             with self.write_sequence(ctx) as found, ctx.optional_io([]):
                 for note in self._found_notes(ctx, found):
@@ -5916,6 +5928,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         self._put_timer_back(ctx, name)
         except (ToolError, Refused, TurnOffFirst) as why:
             log.info("%s: its timers don't go back yet: %s", self.unit.name, why)
+        if self.changed.due != were_due:
+            ctx.record_put_back(self._last_run, self.changed.due)
         if not self.changed.due:
             self._clear(ctx, "timers")
         elif ctx.remote_hold() == "taken_back":
@@ -6087,7 +6101,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                             " enable."
                         )
                     raise
-                self._begin_run(changes, snap)
+                self._begin_run(op_id, changes, snap)
                 # 9b. Each channel's timer, on or off as approved and read back, with the
                 # master read off just before. A stop in here leaves them to the put-back.
                 for name in carriers:
@@ -6815,7 +6829,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     values={output: ChannelLimit(volts=commit_v, amps=commit_a)},
                     timer_s=timer_s,
                 )
-                self._begin_run(changes, found_timers)
+                self._begin_run(op_id, changes, found_timers)
                 # 7. With the selection verified again: the timer, read back armed;
                 # then the setpoints. A timer is turned off last instead, once both
                 # read back, so the channel keeps the old one if a stop comes between

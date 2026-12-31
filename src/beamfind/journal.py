@@ -108,6 +108,12 @@ _AUDIT_RECORDS = {
         "reason": _TEXT,
     },
     "busy_cleared": {"wall_time": _NUMBER, "unit": _TEXT},
+    "put_back": {
+        "wall_time": _NUMBER,
+        "unit": _TEXT,
+        "op_id": _OPTIONAL_TEXT,
+        "due": (dict,),
+    },
     "reauthorize_started": {
         "wall_time": _NUMBER,
         "unit": _TEXT,
@@ -419,6 +425,16 @@ class Journal:
         """Record, durably, that ``unit``'s busy marker no longer stands: its operation
         has ended. Any failure raises JournalError."""
         self._mark("busy_cleared", unit)
+
+    def put_back(self, unit: str, op_id: str | None, due: dict) -> None:
+        """Record, durably, what's still ``due`` to go back of what ``unit``'s runs changed,
+        the last of them ``op_id``. The next start-up goes on from here. Any failure raises
+        JournalError."""
+        self._mark("put_back", unit, op_id=op_id, due=due)
+
+    def put_back_last(self, unit: str) -> dict | None:
+        """``unit``'s newest ``put_back`` record, read as ``busy_until`` reads."""
+        return self._unended(unit, b"put_back", "put_back", "")
 
     def reauthorize_started(
         self,

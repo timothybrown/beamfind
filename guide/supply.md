@@ -53,7 +53,7 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
 | `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
 | `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
-| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, the bench file's timer if it has one any required high-voltage text, and `approval_notes`, the lines that your prompt shows |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, the bench file's timer if it has one, any required high-voltage text, and `approval_notes`, the lines that your prompt shows |
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its own timer for the run, or with none |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
@@ -97,6 +97,7 @@ A turn-on sets a timer only if you ask for a time, from 1 to 60,000 s, or the be
 - **If the timer itself ends the run,** Beamfind notices only at the next call to the supply, and sets it back behind that. Until then a channel that you turn on with the **Output** key is timed too.
 - **A timer that you change at the panel meanwhile is yours.** Beamfind leaves it alone.
 - **If you take the panel back during a run,** it goes back only after you approve `bench_reclaim`. A notice says so.
+- **While the main switch is on,** they wait, even if every output reads off. That can happen after a stop of a single channel. `supply_output_off` without channels ends it.
 - **While CH1 and CH2 are joined,** CH2's waits until they're separate again.
 - **A timer left by an older Beamfind** goes off once, if it still has the time that one set.
 

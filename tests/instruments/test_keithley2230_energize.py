@@ -18,7 +18,6 @@ import json
 import math
 import re
 import time
-from types import SimpleNamespace
 
 import pytest
 import test_keithley2230_base as base
@@ -263,6 +262,7 @@ def _sleeps(rig):
 
 def _restarts(rig):
     rig.driver.changed.begin({})
+    rig.driver._at_commit = {}
     rig.driver.read_journal(rig.journal)
 
 
@@ -289,6 +289,15 @@ async def _is_stopped(rig):
     rig.worker._commit = commit
 
 
+def _dies(rig):
+    """As if the service had died behind the intent of a live change to 60 s."""
+    op = rig.journal.operations()[-1]
+    changes = {"CH1": [[True, 900], [True, 60]]}
+    more = op | {"op_id": "later", "detail": op["detail"] | {"changes": changes}}
+    rig.journal.operations = lambda unit=None: [op, more]
+    _restarts(rig)
+
+
 async def _garbles_it(rig):
     rig.sim.garble_next("OUTPUT:TIMER?")
     await call(rig, "set_live", live_args(volts=4.0, timer_s=60))
@@ -296,9 +305,9 @@ async def _garbles_it(rig):
 
 def _forgets_what_was_there(rig):
     """As if the run was an older Beamfind's, whose intents don't say."""
-    operations = rig.journal.operations
-    old = [op | {"detail": {"timer_s": 600}} for op in operations()]
-    rig.driver.read_journal(SimpleNamespace(operations=lambda unit: old))
+    old = [op | {"detail": {"timer_s": 600}} for op in rig.journal.operations()]
+    rig.journal.operations = lambda unit=None: old
+    _restarts(rig)
 
 
 @pytest.mark.parametrize(
@@ -317,6 +326,7 @@ def _forgets_what_was_there(rig):
         ((True, 900), "none", _changes_it, (False, 700)),
         ((True, 900), "none", _is_stopped, (True, 900)),
         ((True, 900), 600, _garbles_it, (True, 900)),
+        ((True, 900), 600, _dies, (True, 900)),
         ((False, 60), 600, _takes_it_back, (True, 600)),
     ],
 )
@@ -353,6 +363,13 @@ async def test_a_runs_timer_goes_back_once_every_output_is_off(
         for _ in range(2):
             await rig.settle()
         assert ch1.timer_on is False and left[0] not in rig.state.notices
+    # It's done, so what somebody sets from here on is theirs, also after a restart.
+    ch1.timer_on = theirs = not ch1.timer_on
+    _restarts(rig)
+    await call(rig, "status")
+    for _ in range(2):
+        await rig.settle()
+    assert ch1.timer_on is theirs
     assert_back_in_local(rig)
 
 
