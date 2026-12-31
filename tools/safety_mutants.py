@@ -637,7 +637,7 @@ _LOAD_STOP = (
 )
 _LOAD_COMMIT = "            change.commit(on.plan, detail, {INPUT: envelope})\n"
 _LOAD_COMMITTED = (
-    "        if ctx.op_id is None:\n"
+    '        if ctx.op_id is None and not (putting_back and what == "levels"):\n'
     '            raise Refused(f"{what} can be sent only after this call\'s commit")\n'
 )
 _LOAD_FAMILY_COMMITTED = (
@@ -3458,6 +3458,45 @@ MUTANTS = (
         "assert ADAPTER.on not in load.sent",
     ),
     Mutant(
+        "LOAD_PUT_BACK_WHILE_ON",
+        "a load's own shutoffs go back, which can loosen them, with its input on",
+        None,
+        (
+            (_LOAD_DRIVER, '            and live == "off"\n', ""),
+            (
+                _LOAD_DRIVER,
+                'self._sequence(ctx, "write"), ctx.optional_io([]):\n',
+                'self._sequence(ctx, "read"), ctx.optional_io([]):\n',
+            ),
+            (
+                _LOAD_DRIVER,
+                ' or self._last_read(ctx) != "off":\n            return',
+                ":\n            return",
+            ),
+        ),
+        _load_check(
+            "a_live_setpoint_change_inside_the_cover_needs_no_prompt", "after_a_status"
+        ),
+        "assert not result.is_error, text(result)",
+    ),
+    Mutant(
+        "LOAD_PUT_BACK_THEIRS",
+        "a load's own shutoff goes back although somebody has changed it since",
+        None,
+        (
+            (
+                "src/beamfind/output/put_back.py",
+                " and same(name, change.set, held[name])",
+                "",
+            ),
+        ),
+        _load_check(
+            "its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end",
+            "changed_at_the_panel",
+        ),
+        "assert kept ==",
+    ),
+    Mutant(
         "LOAD_LIVE_UNCOMPARED",
         "a live load change doesn't compare the mode and trip levels it reads with the"
         " approved ones",
@@ -3514,7 +3553,7 @@ MUTANTS = (
                 "[alone]"
             ),
         ),
-        'assert r.sent == [*off, "end", "save", ASK, LOCAL]',
+        'assert r.sent == [*off, "end", "save", *back, ASK, LOCAL]',
     ),
     Mutant(
         "LOAD_OTHER_CABLE",

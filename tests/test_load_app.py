@@ -121,7 +121,7 @@ class Bench(Rig):
         assert self.sim.input_on and self.state.remote == "held"
         return op_id
 
-    def journal_input_on(self, op_id, timer_s):
+    def journal_input_on(self, op_id, timer_s, **more):
         """The journal's record of an input-on by a run that then crashed: this
         run's own timer doesn't know of it, so its stop leaves the input alone."""
         plan = self.book.plan(["INPUT"], timer_s)
@@ -136,7 +136,7 @@ class Bench(Rig):
             grant_id=None,
             channels=["INPUT"],
             values={},
-            detail=plan.detail(),
+            detail=plan.detail() | more,
         )
         self.app.journal.outcome(op_id, "done", {})
 
@@ -312,6 +312,47 @@ async def test_a_load_gets_a_timer_book_and_a_generator_keeps_its_own(
         assert r.driver.busy_reasons(r.state) == [] and r.ended == [op_id]
 
 
+SHUTOFFS = ("VOLT:PROT", "CURR:PROT", "POW:PROT")
+
+
+def shutoffs(sim):
+    return [sim.settings[name] for name in SHUTOFFS]
+
+
+@pytest.mark.parametrize(
+    "by", ["load_input_off", "bench_safe", "timer", "crash", "older", "another load"]
+)
+async def test_a_loads_own_shutoffs_go_back_with_no_further_call(bench, clock, by):
+    """To what they were, or the bench limit if that's lower: here 30 V and 2 A. An older
+    version's turn-on doesn't say what they were, so it's the limit or the rating."""
+    run = {"volts": 5.5, "amps": 0.11, "watts": 0.605}
+    async with serving(bench()) as r:
+        r.sim.set_source(5, 0.2)
+        assert shutoffs(r.sim) == [155, 22, 320]
+        if by in ("older", "another load"):
+            serial = "1234567" if by == "older" else "7654321"
+            r.journal_input_on("op-1", "none", serial=serial, levels=run)
+            r.journal_input_on("op-2", "none", serial=serial, levels=run | {"volts": 9})
+            r.sim.settings |= dict(zip(SHUTOFFS, run.values(), strict=True))
+            r.log.note("older", levels=run)
+        else:
+            await r.input_on(60)
+            if by == "timer":
+                clock.sleep(60)
+                await r.ends()
+            elif by == "crash":
+                r.driver.changes_due = lambda state: False
+            else:
+                await r.tool(by)
+                assert shutoffs(r.sim) == [30, 2, 320]
+    if by in ("crash", "older", "another load"):
+        assert shutoffs(r.sim) == [*run.values()]
+        async with serving(bench(r.sim)):
+            pass
+    back = {"older": [30, 2, 300], "another load": [*run.values()]}
+    assert shutoffs(r.sim) == back.get(by, [30, 2, 320])
+
+
 async def test_a_due_timer_turns_off_a_leased_quarantined_load(bench, clock):
     async with serving(bench()) as r:
         op_id = await r.input_on(60)
@@ -460,12 +501,16 @@ async def test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead
             assert set(sim.received[commands:]) <= {"SYSTEM:ERROR?", "SYSTEM:LOCAL"}
         await wait_for(r.worker._exited.is_set)
         # The load was held in remote, so it is asked first. It gets its panel back at
-        # once on a new connection, and otherwise as its worker ends.
+        # once on a new connection, and otherwise as its worker ends. Its own shutoffs go
+        # back in between, but not on a connection that only the stop has used.
         off = [ASK, "mark", OFF, ASK, MEASURE]
+        levels = [*ADAPTER.levels.values()]
+        back = ["VOLT:PROT 30", "CURR:PROT 2", "POW:PROT 320"]
+        back = [ASK, MEASURE, *levels, *back, *levels]
         if away:
             assert r.sent == [IDENTIFY, *off, LOCAL, "end", "save"]
         else:
-            assert r.sent == [*off, "end", "save", ASK, LOCAL]
+            assert r.sent == [*off, "end", "save", *back, ASK, LOCAL]
         assert not r.sim.input_on and not ADAPTER.is_remote(r.sim)
         assert r.pending is None and r.ended == [op_id]
         assert ("while its timer was still running" in caplog.text) != away

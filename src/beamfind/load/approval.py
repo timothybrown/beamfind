@@ -16,6 +16,7 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
+from types import MappingProxyType
 from typing import Final
 
 from beamfind.config import ChannelLimit
@@ -309,6 +310,15 @@ def _ratings_that_apply(
     ]
 
 
+def goes_back_to(levels: Mapping[str, float | None]) -> str:
+    """What the load's own shutoffs go back to: "go back to 155 V, 22 A and 320 W"."""
+    shown = [
+        f"no shutoff in {quantity}" if level is None else with_symbol(quantity, level)
+        for quantity, level in levels.items()
+    ]
+    return f"go back to {listed(shown)}"
+
+
 def _turns_on(mode: Mode, setpoint: float) -> str:
     """The first note. It says that this turns the load on, and what it aims for."""
     shown = with_symbol(mode, setpoint)
@@ -370,6 +380,7 @@ def input_on_notes(
     holds: Collection[str] = (),
     amps_hold_in: Collection[Mode] = MODES,
     amps_doubt: str = "",
+    own_levels: Mapping[str, float | None] = MappingProxyType({}),
 ) -> list[str]:
     """The lines a turn-on is approved with, in the prompt's order: the most important
     first. ``allowed`` is what a live change is checked against."""
@@ -380,6 +391,13 @@ def input_on_notes(
         f"Shutoff can take {trip_time}.",
         "Current can go higher before then, so limit it at the source."
         + (amps_doubt and f" {amps_doubt}"),
+        *(
+            [
+                f"The load's own shutoffs {goes_back_to(own_levels)} once the input reads off."
+            ]
+            if own_levels
+            else []
+        ),
         *_timer_notes(timer_s),
         *_ratings_that_apply(row, policy, levels),
     ]

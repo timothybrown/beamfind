@@ -23,6 +23,13 @@
 - **What settles it:** No step yet. Beamfind always waits, so it takes a program of its own.
 - **If it turns out fine:** Shorten `WRITE_GAP_S` to what lost nothing, with some room. Each reading of a load that nobody holds is then done sooner. A change with the input on keeps its 0.25 s, since the current takes that long to follow.
 
+## owon-put-back
+
+- **What we do:** Behind a stop that read off, with no shutoff reported, Beamfind sets the load's own shutoffs back to what they were before the turn-on. A turn-on sends the same three commands with the input off.
+- **What isn't known:** Whether a real load takes them right behind a stop, and whether it takes the 320 W that ours came with. Its firmware crashed twice on a write after a shutoff, so then nothing is sent.
+- **What settles it:** The sheet, "Put it back", point 3.
+- **If it turns out fine:** Take this entry out.
+
 ## owon-rear-levels
 
 - **What we do:** The page asks for a measurement before a cable goes on the rear port: pin 2 against pin 5 has to be clearly negative.

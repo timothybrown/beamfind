@@ -138,6 +138,14 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   stops or its owner cancels) is reported to its ``on_drop``, on the worker's
   thread. Ambiguous I/O in it, ``ctx.poison`` included, goes to
   ``driver.recover`` as in any item.
+- **Putting back** (``Driver.put_changes_back``). What a turn-on changed of the instrument's own
+  settings goes back in an item of the worker's own, once the output has read off. So a
+  stop answers first and waits for none of it. The worker asks the driver behind each item
+  but its own (``changes_due``), and once more at a clean stop. It doesn't ask while idle:
+  what can't go back then waits for the next item, since each try takes the panel. Behind
+  the start-up it asks only on a model that's confirmed, as any other gets questions alone
+  there. The item runs under the hand-back's conditions, and not while the bench file is
+  half changed.
 - **Busy markers** (``ctx.busy``). A long operation that a query mustn't
   interrupt, such as a scope's transfer, is marked busy in the journal, synced,
   before it starts, and cleared when it ends. A marker still standing at start-up
@@ -375,6 +383,8 @@ STARTUP = Authority(None, "start-up", "none")
 IDENTIFY = Authority(None, "identify", "none")
 # The worker's own item that returns a unit to local once nobody holds it.
 HAND_BACK = Authority(None, "hand-back", "none")
+# The worker's own item that puts back what a turn-on changed for one run.
+PUT_BACK = Authority(None, "put-back", "none")
 # The worker's own recurring items (``schedule_background``).
 BACKGROUND = Authority(None, "background", "none")
 # A quarantine incident's probe of a reset link (``HangRecovery``).
@@ -569,6 +579,12 @@ class _Item:
     @property
     def turn_off(self) -> bool:
         return self.priority is Priority.SAFE and not self.startup
+
+    @property
+    def follows(self) -> bool:
+        """Whether it's the worker's own, behind another item: it never opens, identifies,
+        runs on_connect or reopens."""
+        return self.authority is HAND_BACK or self.authority is PUT_BACK
 
 
 @dataclass(frozen=True)
@@ -2624,11 +2640,15 @@ class InstrumentWorker:
                 return False
             item = self._hand_back_item()
             self._hand_back_pending = True
-            self._seq += 1
-            self._pending.add(item)
-            self.state.queued += 1
-            self._queue.put((item.priority, self._seq, item))
+            self._queue_own(item)
             return True
+
+    def _queue_own(self, item: _Item) -> None:
+        """With the lock held: queue the worker's own item."""
+        self._seq += 1
+        self._pending.add(item)
+        self.state.queued += 1
+        self._queue.put((item.priority, self._seq, item))
 
     def schedule_background(
         self,
@@ -2832,12 +2852,19 @@ class InstrumentWorker:
     def _can_hand_back(self, *, stopping: bool = False) -> bool:
         """With the lock held: whether a hand-back may go out on the open connection
         (``stopping``: the clean stop's, past the drain)."""
-        transport = self._transport
         return (
             self._remote_tracked
             and self._driver.local_key is not None
-            and (stopping or not (self.draining or self._stopped))
             and self.state.remote in ("held", "unknown")
+            and self._can_follow(stopping)
+        )
+
+    def _can_follow(self, stopping: bool) -> bool:
+        """With the lock held: whether an item of the worker's own may go out on the open
+        connection, behind another one or at the clean stop."""
+        transport = self._transport
+        return (
+            (stopping or not (self.draining or self._stopped))
             and self.state.health is Health.OK
             and self.state.connected
             and transport is not None
@@ -2864,6 +2891,36 @@ class InstrumentWorker:
             final=final,
         )
 
+    def _can_put_back(self, *, stopping: bool = False) -> bool:
+        """With the lock held: whether a put-back is due and may go out now."""
+        return (
+            self._can_follow(stopping)
+            and not self._bench_frozen()
+            and self._driver.changes_due(self.state)
+        )
+
+    def _put_back_item(self, *, final: bool = False) -> _Item:
+        item = self._hand_back_item(final=final)
+        return replace(
+            item,
+            fn=self._driver.put_changes_back,
+            label=PUT_BACK.label,
+            authority=PUT_BACK,
+        )
+
+    def _maybe_put_back(self, behind: _Item) -> None:
+        """Queue a put-back if one is due behind this item and nothing else is queued. If
+        something is, that one asks again as it ends. A failure is logged."""
+        identity = self.state.identity
+        if behind.startup and (identity is None or identity.unconfirmed):
+            return
+        try:
+            with self._lock:
+                if self._queue.empty() and self._can_put_back():
+                    self._queue_own(self._put_back_item())
+        except Exception:  # a bug: logged; the worker keeps serving
+            log.exception("%s: couldn't check what to put back", self.unit.name)
+
     def _maybe_hand_back(self, *, block: bool = True) -> None:
         """``request_hand_back`` from the worker's own thread, which a failure there
         (in ``hold``, say) must never stop: it is logged."""
@@ -2881,13 +2938,13 @@ class InstrumentWorker:
         with self._lock:
             self.draining = True
             self._drop_background(RESTARTING)
-            # A queued hand-back isn't cancelled: it sends nothing while draining,
-            # and the stop's own hand-back follows the marker.
+            # A queued hand-back or put-back isn't cancelled: it sends nothing while
+            # draining, and the stop's own follow the marker.
             pending = [
                 i
                 for i in self._pending
                 if i.authority.route != "safe"
-                and i.authority is not HAND_BACK
+                and not i.follows
                 and not (self._drain_turn_offs and i.turn_off)
             ]
         for item in pending:
@@ -3152,6 +3209,13 @@ class InstrumentWorker:
 
         # The clean stop hands the unit back, whoever holds it, before the thread
         # exits: stop() waits for that, up to its drain time.
+        try:
+            with self._lock:
+                due = self._can_put_back(stopping=True)
+            if due:
+                self._run_item(self._put_back_item(final=True))
+        except Exception:  # a bug: logged, and the panel still goes back
+            log.exception("%s: the stop's put-back failed", self.unit.name)
         with self._lock:
             needed = self._can_hand_back(stopping=True)
         if needed:
@@ -3182,6 +3246,9 @@ class InstrumentWorker:
             )
             if item.startup:
                 self._startup_ended(Cancelled(item.cancel_reason or CALLER_GONE))
+            # One that stood behind a stop: the put-back was left to it.
+            if not item.follows:
+                self._maybe_put_back(item)
             if item.authority is not HAND_BACK:
                 self._maybe_hand_back(block=False)
             return
@@ -3244,9 +3311,7 @@ class InstrumentWorker:
                 # A hand-back that sent nothing leaves the error queue unread, and a
                 # background item always does (its policy, whatever it sent).
                 collect = (
-                    ran
-                    and item.background is None
-                    and (item.authority is not HAND_BACK or ctx._sent)
+                    ran and item.background is None and (not item.follows or ctx._sent)
                 )
                 collected = self._collect_errors(ctx, error) if collect else None
                 if collect:  # an answer to that read may show a link out of step too
@@ -3301,7 +3366,9 @@ class InstrumentWorker:
             # After finished, so a hold that ended with this item is seen; queued
             # before the item stops being current, so the worker never looks idle
             # in between. It doesn't wait on the leases (R74): if their lock is busy,
-            # the next idle poll asks again.
+            # the next idle poll asks again. A put-back goes first: it needs remote too.
+            if not item.follows:
+                self._maybe_put_back(item)
             if item.authority is not HAND_BACK:
                 self._maybe_hand_back(block=False)
             deferred = ctx._deferred_takeover
@@ -3349,6 +3416,10 @@ class InstrumentWorker:
                     return None, None, False
                 with self._lock:
                     if not self._can_hand_back(stopping=item.final):
+                        return None, None, False
+            elif item.authority is PUT_BACK:
+                with self._lock:
+                    if not self._can_put_back(stopping=item.final):
                         return None, None, False
             elif item.background is not None:
                 # The worker's own recurring item: never opens, identifies or runs
@@ -3418,7 +3489,7 @@ class InstrumentWorker:
         if (
             error is None
             or isinstance(error, Cancelled)
-            or item.authority is HAND_BACK
+            or item.follows
             or ctx._reopened
             or ctx._opened
             or ctx._ambiguous is not None
@@ -3568,14 +3639,14 @@ class InstrumentWorker:
         self, item: _Item, ctx: SequenceContext
     ) -> UnitUnavailable | None:
         """Refuse an item that left the queue after its unit was quarantined, unless
-        it is a bench_safe item. A hand-back or a background item checks the health
+        it is a bench_safe item. A worker's own item behind another checks the health
         itself, and on an unhealthy unit sends nothing, quietly.
 
         A unit that leaves a quarantine by re-enumeration has nothing for bench_safe
         to turn off, so no item passes its quarantine: on a reset USB link, the item
         first probes it, and goes on only if the probe made the unit OK.
         """
-        if item.authority is HAND_BACK or item.background is not None:
+        if item.follows or item.background is not None:
             return None
         with self._lock:
             quarantined = self.state.health is Health.QUARANTINED

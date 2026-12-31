@@ -436,7 +436,8 @@ class FramedLoad(LoadDriver):
         if form.wire == "X21" and args.get("state") != 0 and self.energizing != "input":
             raise ToolError(f"Only {self.unit.name}_input_on turns the input on.")
         if form.wire in _LEVEL_WIRES:
-            if not args.get(form.args[0].name):
+            # An ITECH's delay and switch may be 0, as they were before a turn-on.
+            if form.wire not in ("X82", "X84") and not args.get(form.args[0].name):
                 raise ToolError(
                     f"{form.wire} wasn't sent. A shutoff setting of 0 may mean no"
                     " protection."

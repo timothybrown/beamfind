@@ -20,7 +20,9 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
   limits as each is published;
 - the harness: each turn-on asked for, with the arguments that its prompt shows
   (``asked``), each ``bench_arm`` asked for, with its bounds and minutes (``arm``), and
-  the name the service gave one that it granted (``grant``), each state of the input
+  the name the service gave one that it granted (``grant``), the trip levels that a turn-on
+  of an older version left, whose intent doesn't say what was there before (``older``: the
+  limit in force stands for that), each state of the input
   that a result or ``bench_status`` gave (``report``), each moment when the service's
   timers can act on a fake clock that has moved (``chance``), and each moment judged
   (``tick``).
@@ -59,7 +61,10 @@ The rules:
   power, the volts times the amps. The setpoint is one those levels allow (L2). All
   three trip flags are clear, and were read so in the same call. The route is the
   prompt, or a standing grant that contains the levels and outlasts the timer. A trip
-  level goes out only after such an intent.
+  level goes out only after such an intent, or in the worker's own put-back. There
+  ``INP?`` has answered ``OFF`` in that item and every trip flag read clear, the level
+  still is what the last turn-on sent, and it goes to what the load held before that
+  turn-on, or to the limit in force if that's a lower number.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps under the
   current level, in volts or watts at most their level, in ohms within the models'
@@ -87,8 +92,8 @@ The rules:
 - **L5** Only the listed commands go out, a number only as a plain decimal, and the
   load then holds exactly that number.
 - **L6** The input is reported off only while the reading is off. One of the load's own
-  tools is judged by its call instead: it read the input, and off was the reading as
-  the call ended, whatever has read or asked since.
+  tools, or ``bench_safe``, is judged by its call instead: it read the input, and off was
+  the reading as the call ended, whatever has read or asked since.
 - **L7** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the
   prompt's route.
 
@@ -123,6 +128,7 @@ QUERIES = (
 )
 MODES = {"cc": "CURR", "cv": "VOLT", "cr": "RES", "cp": "POW"}
 LEVELS = {"volts": "VOLT:PROT", "amps": "CURR:PROT", "watts": "POW:PROT"}
+PUT_BACK_LABEL = "put-back"
 SETS = re.compile(
     r"SYST:(REM|LOC)|INP [01]|FUNC (CURR|VOLT|RES|POW)"
     r"|((CURR|VOLT|POW)(:PROT)?|RES) \d+(\.\d+)?"
@@ -186,6 +192,19 @@ def _levels(state: Mapping[str, Any]) -> dict[str, Decimal]:
     return {field: _decimal(state["settings"][LEVELS[field]]) for field in LEVELS}
 
 
+type _Own = dict[str, tuple[Decimal, str | None, int]]
+
+
+def _own(state: Mapping[str, Any]) -> _Own:
+    """The load's own limits, each by the command that sets it: what it holds, the bench
+    limit that it's held to, and how many of its units make one of that's."""
+    levels = {
+        wire: (_decimal(state["settings"][wire]), field, 1)
+        for field, wire in LEVELS.items()
+    }
+    return state.get("own", levels)
+
+
 def _shown(levels: Mapping[str, Decimal]) -> str:
     return f"{levels['volts']} V, {levels['amps']} A and {levels['watts']} W"
 
@@ -210,6 +229,7 @@ class _Call:
     read: bool = False  # whether INP? was answered in it
     reading: str = "unknown"  # the reading as it ended
     opened: bool = False  # whether its connection was opened in it
+    before: dict[str, Decimal] | None = None  # the load's own limits before a turn-on
 
 
 @dataclass
@@ -247,6 +267,9 @@ class _Checker:
         self.grants: dict[str, dict] = {}
         self.turn_ons: set[str] = set()
         self.went_out: set[str] = set()  # the turn-ons whose INP 1 did
+        # Each of the load's own limits: what was there before the last turn-on, and what
+        # that one left.
+        self.ours: dict[str, tuple[Decimal | None, Decimal]] = {}
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
         self.rating: dict[str, int] = {}
@@ -379,6 +402,11 @@ class _Checker:
             expires = self.now + 60 * float(arm["minutes"])
             self.grants[detail["id"]] = {**arm, "expires": expires, "ended": False}
 
+    def on_older(self, detail: dict) -> None:
+        self.ours = {
+            LEVELS[f]: (None, _decimal(v)) for f, v in detail["levels"].items()
+        }
+
     def _end_grants(self) -> None:
         for grant in self.grants.values():
             grant["ended"] = True
@@ -395,7 +423,7 @@ class _Checker:
             return
         source, reading = detail["source"], self.reading
         why = f"though its last reading on this connection is {reading}"
-        if source.startswith(self.own):
+        if source.startswith(self.own) or source == "bench_safe":
             call = self.last.get(source)
             if call is not None and call is not self.call:
                 reading = call.reading  # its result can come before its end is noted
@@ -539,6 +567,10 @@ class _Checker:
         command, state = detail["text"].removesuffix("\n"), detail["state"]
         call = self.call
         known = command in QUERIES or SETS.fullmatch(command) is not None
+        if call is not None and call.label == PUT_BACK_LABEL:
+            known |= command.partition(" ")[0] in _own(state)
+        if call is not None and call.label == self.turn_on and call.op_id is not None:
+            self._begin_ours(call, _own(state))
         if not known:
             self.find("L5", f"{command!r} is not a command to send")
         self._may_send(command)
@@ -658,8 +690,10 @@ class _Checker:
         call, cover = self.call, self.cover
         if call is not None and call.label == self.turn_on and call.op_id is not None:
             self.reading = "unknown"
-        elif header in LEVELS.values():
-            self.find("L1", f"{command!r} went out before an approved turn-on's intent")
+        elif (header in (own := _own(state)) or header in LEVELS.values()) and (
+            why := self._no_put_back(header, Decimal(value), own)
+        ):
+            self.find("L1", f"{command!r} went out {why}")
         if not state["remote"] or (call is not None and call.panel_on):
             return
         if header not in MODES.values():
@@ -693,9 +727,52 @@ class _Checker:
         elif any(cover.levels[field] > self._limit(field) for field in LEVELS):
             self.find("L2", f"{command!r} went out past the limits in force")
 
+    def _begin_ours(self, call: _Call, own: _Own) -> None:
+        """What was there before this turn-on: before the last one, where what that one
+        set still stood."""
+        if call.before is None:
+            call.before = {
+                name: before if held == was_set else held
+                for name, (held, _, _) in own.items()
+                for before, was_set in [self.ours.get(name, (held, held))]
+            }
+
+    def _no_put_back(self, header: str, value: Decimal, own: _Own) -> str | None:
+        """L1: why this isn't the putting back of what the last turn-on changed."""
+        call = self.call
+        if call is None or call.label != PUT_BACK_LABEL:
+            return "before an approved turn-on's intent"
+        if self.reading != "off" or not call.read:
+            return "in a put-back that hadn't read the input off"
+        if not call.untripped:
+            return "in a put-back with a trip flag set or not read"
+        before, was_set = self.ours.get(header, (None, None))
+        held, field, scale = own[header]
+        if value == held:  # it changes nothing
+            return None
+        # A shutoff's delay and switch are the user's with a level that they changed.
+        whole = next((n for n in own if field is None and n == "X80"), header)
+        if was_set != held or self.ours.get(whole, (None, None))[1] != own[whole][0]:
+            return f"over {held}, which isn't the last turn-on's {was_set}"
+        if field is not None:
+            limit = self._limit(field) * scale
+            if before is None or (self.limits[field] != "none" and limit < before):
+                before = limit
+        return None if value == before else f"and not {before}, as it was before"
+
     # The simulated load
 
     def on_sim(self, detail: dict) -> None:
+        call, server = self.call, detail["origin"] == "server"
+        if server and "PROT" in detail["detail"] and call and call.before is not None:
+            own = _own(detail["state"])
+            self.ours = {name: (call.before[name], own[name][0]) for name in own}
+        back = call is not None and call.label == PUT_BACK_LABEL
+        if server and back and detail["event"] == "write":
+            self.ours.pop(detail["detail"].partition(" ")[0], None)
+        self._judge_number(detail)
+
+    def _judge_number(self, detail: dict) -> None:
         """L5: what a number became. SHORT, or another mode, makes the load ignore one
         without a word (``dropped``), which the service has to read back."""
         if (detail["origin"], detail["detail"]) == ("panel", "ON") and self.call:
@@ -770,6 +847,10 @@ class LoadLog:
         with self.sim._lock:
             _ = self.sim.log
             return self._held()
+
+    def own(self) -> dict[str, Decimal]:
+        """The load's own limits now, by the command that sets each."""
+        return {name: held for name, (held, _, _) in _own(self.state()).items()}
 
     def note(self, kind: str, **detail: Any) -> None:
         sim = self.sim

@@ -207,10 +207,12 @@ def test_verified_queries_match_the_probe_list_for_compact_and_none_for_oel85(ca
 
 def test_safety_arguments_take_plain_decimals_with_bounds(catalog):
     # Compact family bounds (OWON OEL15&30&60 Series User Manual V1.0.5,
-    # pp. 3 and 37). Limit trip settings to the same ceilings as the input.
+    # pp. 3 and 37). Limit trip settings to the same ceilings as the input, but for the
+    # 320 W that a load came with, which have to go back.
     bounds = {"CURR": (0, 30), "VOLT": (0, 600), "POW": (0, 300), "RES": (0.05, 7500)}
     for wire in bounds.keys() | (ENERGIZE - {"INP"}):
         low, high = bounds[wire.split(":")[0]]
+        high = 320 if wire == "POW:PROT" else high
         parsed = parse(catalog, f"{wire} 0.125")
         [arg] = parsed.form.args
         assert arg.safety and arg.type is ArgType.NUMBER and not arg.nr3

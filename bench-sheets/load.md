@@ -21,7 +21,7 @@ If Beamfind also drives your source, add one prompt each time you turn the sourc
 - The load's bench limits at 6 V, 0.2 A and 1.2 W or more. Step 2 checks.
 - **A bench supply with a current limit you can set.** Don't use a battery or a fixed adapter: more current can flow for a moment before the load shuts itself off, and only the source's limit holds it down.
 - Two leads.
-- **A few minutes at the panel afterwards.** Each turn-on, the first one included, sets the load's own shutoff settings low, and Beamfind can't put them back. You set them again at the panel at the end. Step 2 writes down what they were. Until then the load shuts itself off in ordinary use.
+- **A look at the panel afterwards.** Each turn-on sets the load's own shutoff settings low, and Beamfind sets them back once the input reads off. Step 2 writes down what they were, and at the end you check them. <!-- untested: owon-put-back -->
 
 ## Wiring
 
@@ -208,7 +208,7 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 
 1. Turn the source off. `load_input_off()`: INPUT reads `off`. Take the leads off the load.
 2. For each setpoint that changed (`cc` and `cr`, and `cp` if you did step 16), `load_configure` with that `mode` and its `setpoint` from step 2. Then `load_configure` with the `mode` from step 2.
-3. **Tell the person the three `levels` from step 2, and ask them to set them again at the panel.** Beamfind can't put back the load's own shutoff settings. They are still low from the last turn-on, so the load would shut itself off in ordinary use. This goes for the short version too.
+3. **`load_status()`, and compare `levels` with step 2.** **Expect:** the same three, or your bench limit where that's a lower number. If they're still low from the last turn-on, write that down, and ask the person to set them again at the panel: otherwise the load would shut itself off in ordinary use. This goes for the short version too. <!-- untested: owon-put-back -->
 4. If Beamfind refuses a setting because it's over a bench limit, ask the person to set that one at the panel too.
 5. If the person turned off remote sense or a test program in step 2, tell them, so they can set it again if they want it.
 6. `load_status()`: the input is off, and the mode and setpoints match step 2. Then `bench_release(instruments=["load"])`.

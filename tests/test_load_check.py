@@ -263,6 +263,40 @@ NO_COVER = "with the input on and no cover"
 RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
 
 
+BACK = ("VOLT:PROT 30", "CURR:PROT 2", "POW:PROT 320")
+READ = ("SYST:REM", "INP?", FLAGS)
+
+
+@pytest.mark.parametrize(
+    "found, label, steps, off",
+    [
+        (None, "put-back", (*READ, *BACK), TURN_OFF),
+        (
+            "before an approved turn-on's intent",
+            "load_status",
+            (*READ, *BACK),
+            TURN_OFF,
+        ),
+        ("hadn't read the input off", "put-back", (READ[0], FLAGS, *BACK), TURN_OFF),
+        ("hadn't read the input off", "put-back", (*READ, *BACK), ()),
+        ("a trip flag set or not read", "put-back", (*READ[:2], *BACK), TURN_OFF),
+        ("a trip flag set", "put-back", ("flag", *READ, *BACK), TURN_OFF),
+        ("not 30, as it was", "put-back", (*READ, "VOLT:PROT 155"), TURN_OFF),
+        ("not 320, as it was", "put-back", (*READ, "POW:PROT 300"), TURN_OFF),
+        ("which isn't the last", "put-back", ("level", *READ, *BACK), TURN_OFF),
+    ],
+)
+def test_l1_a_put_back_of_anything_but_what_the_last_turn_on_changed(
+    found, label, steps, off
+):
+    story = Story()
+    story.turn_on()
+    story.call("load_input_off", *off, "SYST:LOC")
+    story.call(label, *steps)
+    findings = story.log.check()
+    assert [f for f in findings if found and found in f] or not (found or findings)
+
+
 @pytest.mark.parametrize(
     "found, steps, case",
     [

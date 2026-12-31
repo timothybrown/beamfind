@@ -559,6 +559,8 @@ class App:
         try:
             self._attach_drivers()
             timers = await self._restore_timers()
+            for driver in self.drivers.values():
+                await anyio.to_thread.run_sync(driver.read_journal, self.journal)
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).

@@ -43,7 +43,7 @@ one then runs once more. `call_s` is how long a status or a change may take in a
 
 Implement the synchronous hooks in `src/beamfind/load/hooks.py`. Optional are
 `read_problem`, `unit_problem`, `limit_notices`, `check_query_reply` and those in the table's last row. Of these
-only `set_shutoff` does any I/O. `reads_input`, `input_state`, `found_local`, `observe_protection`,
+only `set_shutoff`, `read_changed` and `put_setting` do any I/O. `reads_input`, `input_state`, `found_local`, `observe_protection`,
 `read_messages`, `restarted` and `panel_stop` do none.
 
 | What the class needs | What the family supplies |
@@ -57,6 +57,7 @@ only `set_shutoff` does any I/O. `reads_input`, `input_state`, `found_local`, `o
 | Unasked messages | `read_messages` puts them in words and says whether any of them could be a reply. `restarted` says whether a restart was seen since the last call. Report each one once: a stale one would hide a later takeover. |
 | Direct commands | `check_parsed` and `check_wire` refuse unsupported values. `check_wire` runs on every send. Allow the shutoff settings only while `energizing` is `"levels"` and the turn-on only while it's `"input"`. Always allow the turn-off. `check_query_reply` refuses a reply that only means the panel has control. |
 | What only some loads have | `why_unknown` says why a reply about the input is neither on nor off, and what to do. `beside` returns the readings and trip flags in that same reply. `set_shutoff` sends what else the load needs to shut off or hold at its settings, and `shutoff_problem` says what of that isn't as a turn-on sets it. `own_limit` gives the load's own setting that caps a setpoint, `off_by` how far a reading can be off, and `amps_doubt` what the prompt says that nobody knows of the shutoff at these amps. |
+| Putting back | What a turn-on changes goes back once the input reads off, which the class does. If `set_shutoff` sends more than the three levels, name each of those settings in `read_changed`, `changed_to`, `limited_by` and `put_setting`. `most_sent` has the highest levels that the catalog can send. |
 
 An unread value is `None` or unknown, never a default. Keep a shutoff setting that reads 0 as 0, since
 it may mean no protection. A setter only sends. The class reads back every setting.
@@ -64,7 +65,8 @@ it may mean no protection. A setter only sends. The class reads back every setti
 **Limits.** The bench file gives `volts`, `amps` and `watts` for `INPUT`, each above 0 or `"none"`
 for the model's rating. The rating is known only once the load is identified, so `resolve` raises
 until then. A turn-off never reads the limits. The class writes the shutoff settings only after a
-turn-on's commit, with the input off, and never above the limits. Lowering a limit with the input on
+turn-on's commit, with the input off, and never above the limits, or to put back what one changed, with
+the input read off. Lowering a limit with the input on
 needs all three to read inside the new limits.
 
 **Conformance.** Follow `tests/instruments/test_owon_oel.py`. Build an `Adapter` from

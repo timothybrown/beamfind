@@ -103,6 +103,11 @@ Use these modules for a new class with outputs, as the generator and load classe
   answer. Give `outcome` the result: `failed` only if nothing went live, since it drops the timer of
   every output in the plan, and `unknown` if some did. Keep a `cover` for each output whose live
   changes the call approved and that reads on with nothing against it, such as a tripped shutoff.
+- **`src/beamfind/output/put_back.py`** keeps what a turn-on changed of the instrument's own settings
+  for one run, such as its shutoffs. **Leave nothing behind:** read what was there first, give it to the
+  turn-on's intent as `changes` and to the book, and set it back in `put_changes_back` once the output
+  reads off. `changes_due` says whether anything may go back now, and the worker asks it behind each
+  call. `read_journal` fills the book again after a restart.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
   `new_book` and `turn_off`. `turn_off` is the timer's own turn-off. Send each OFF alone inside

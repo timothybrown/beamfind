@@ -633,8 +633,8 @@ async def a_readback_that_differs_stops_before_inp_1(
     if r.driver.limits_first and sent != MODE:
         sent = LEVELS_FIRST
     sent = said(r, sent)
-    for command, reply in answers(r.adapter).items():
-        r.tap.answers[command] = [reply]
+    lies = {command: [reply] for command, reply in answers(r.adapter).items()}
+    r.tap.after[r.adapter.select["cc"]] = lambda sim: r.tap.answers.update(lies)
     if then is not None:
         r.tap.after[r.adapter.setpoints["cc"]] = lambda sim: then(r)
     refused = await r.tool("load_input_on", **call)
@@ -908,7 +908,7 @@ async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(
     assert found == "on" and AGAIN in said, said
     assert stopped.structured_content["outputs"] == {"INPUT": "off"}
     sent, at = came
-    assert r.sent[sent:] == [a.input, a.off, a.input, a.measure]
+    assert r.sent[sent : sent + 4] == [a.input, a.off, a.input, a.measure]
     assert r.tap.times[sent + 1] - at < a.at_once_s and not r.sim.input_on
 
 
@@ -1043,7 +1043,9 @@ async def _lower_the_limits(r):
         "notice": "load last reported {trip} ({flag}).",
         "says": "next step: turn INPUT off with load_input_off, switch the load off and on",
     },
-    input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
+    input_off_by_now={
+        "answers": lambda a: {a.input: [a.on_reply, a.off_reply, a.on_reply]}
+    },
     limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
 )
 async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved(
@@ -1304,6 +1306,49 @@ async def the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled(r
     await r.input_on()
 
 
+@cases(
+    taken_back={},
+    changed_at_the_panel={"changed": True},
+    shut_off={"tripped": True},
+)
+async def its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end(
+    r, changed=False, tripped=False
+):
+    """And one that somebody has changed since is theirs."""
+    a, theirs = r.adapter, set()
+    if changed and "X84" in r.log.own():
+        r.sim.shutoff["on"] = 0
+    was = r.log.own()
+    await r.input_on()
+    ours = r.log.own()
+    if tripped:
+        a.set_source(r.sim, 8, 0.2)
+        r.clock.sleep(2)
+        await r.tool("load_input_off")
+    else:
+        a.take_panel(r.sim)
+        a.on_off(r.sim)
+        if changed:
+            r.sim.panel_set_level("VOLT", 25)
+            theirs = {next(iter(ours))}
+            if "X84" in ours:  # an ITECH's own shutoff, on already, with another level
+                r.sim.panel_shutoff(True, 3, 5)
+                theirs |= {"X80", "X82", "X84"}
+            ours = r.log.own()
+    await r.tool("load_status")
+    assert r.log.own() == ours
+    assert "own shutoffs go back to" in " ".join(r.state.notices)
+    if tripped:
+        await restarted(r)
+    else:
+        await r.tool("bench_reclaim", instruments=["load"])
+    await r.tool("load_status")
+    now = r.log.own()
+    assert "own shutoffs go back" not in " ".join(r.state.notices)
+    kept = {name for name in ours if now[name] == ours[name] != was[name]}
+    assert kept == theirs, (ours, now)
+
+
 async def status_shows_the_timer_and_only_the_callers_cover(r):
     result = await r.input_on(timer_s=60)
     r.clock.sleep(20)
@@ -1341,6 +1386,7 @@ for _check in (
     a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way,
     the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover,
     the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled,
+    its_own_shutoffs_wait_for_the_panel_and_for_a_shutoffs_end,
     status_shows_the_timer_and_only_the_callers_cover,
 ):
     for _case, _inputs in getattr(_check, "cases", {"": {}}).items():

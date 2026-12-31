@@ -2,8 +2,9 @@
 its input off. Families translate commands and replies (``hooks``)."""
 
 import json
+import logging
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -32,6 +33,7 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
+from beamfind.journal import Journal
 from beamfind.limit_changes import (
     CheckedRaise,
     FailedRaise,
@@ -54,12 +56,14 @@ from beamfind.load.approval import (
     Levels,
     clipped,
     clock_text,
+    goes_back_to,
     grant_notes,
     high,
     highest_setpoint,
     input_on_notes,
     proposed_amps,
     proposed_volts,
+    round_down,
     shutoff_problem,
     source_problem,
     step_of,
@@ -77,6 +81,7 @@ from beamfind.load.limits import (
     _exact,
     above_rating,
     bound,
+    by_rating,
     checked_setpoint,
     held_to,
     level_problems,
@@ -111,6 +116,7 @@ from beamfind.load.types import (
 )
 from beamfind.output import readings as output_readings
 from beamfind.output.approved import ApprovedChange
+from beamfind.output.put_back import Change, PutBack
 from beamfind.service_timer import (
     OffMark,
     TimerBook,
@@ -138,6 +144,8 @@ from beamfind.workers import (
     TurnOffFirst,
     UnitState,
 )
+
+log = logging.getLogger(__name__)
 
 # A restarted load's wait, the identity check, the stop and its reads, with room to
 # spare.
@@ -194,6 +202,7 @@ class TurnOn:
     step: float  # the setpoint's
     levels: Levels
     plan: TimerPlan
+    changes: Mapping[str, Change]  # of the load's own settings
 
 
 @equipment_class
@@ -225,6 +234,9 @@ class LoadDriver(LoadHooks, Driver):
     identity: Identity | None = None
     # The input's service timer, once the App has started (``_new_timer``).
     timer: TimerBook | None = None
+    # The shutoffs that turn-ons from before 0.7 set, which nobody has put back. Their intents
+    # don't say what was there before.
+    _older: Sequence[Mapping[str, float]] = ()
     # The connection identified last (``identify``).
     _link: Transport | None = None
     # Whether a connection since then, whose identity wasn't accepted, showed a restart.
@@ -420,6 +432,7 @@ class LoadDriver(LoadHooks, Driver):
         whatever the input reads: the load has shut itself off, or will read off soon."""
         if trips_in(flags):
             self._end_cover()
+            self._note_left(ctx, "once it was switched off and on at its power switch")
         for flag, active in flags.items():
             if active is None:
                 continue
@@ -912,6 +925,7 @@ class LoadDriver(LoadHooks, Driver):
         load. It can wait on the disk."""
         self._end_cover()
         ctx.report_takeover("a read was answered as in local", remote=remote)
+        self._note_left(ctx, "after bench_reclaim, once the input reads off")
         # The worker's notice says that the user took the panel back, and how. In a
         # bench_safe it is written once the stop has answered, so it keeps those words.
         how = f", with its {self.local_key} key or its power switch."
@@ -1037,6 +1051,132 @@ class LoadDriver(LoadHooks, Driver):
             return False
         self._turn_off(ctx, emergency=ctx.identity_delegated)
         return True
+
+    # Putting the load's own shutoffs back
+
+    @property
+    def changed(self) -> PutBack:
+        """What the last turn-on changed of them (``output.put_back``)."""
+        return self.__dict__.setdefault("_changed", PutBack())
+
+    def read_journal(self, journal: Journal) -> None:
+        try:
+            turn_ons = [
+                op["detail"]
+                for op in journal.operations(unit=self.unit.name)
+                if "levels" in op["detail"]
+                and op["detail"].get("serial") == self.unit.known_as
+            ]
+            if turn_ons and "changes" in turn_ons[-1]:
+                self.changed.begin(turn_ons[-1]["changes"])
+            else:
+                self._older = [detail["levels"] for detail in turn_ons]
+        except Exception:  # the turn-ons go on without it
+            log.exception("%s: couldn't read what to put back", self.unit.name)
+
+    def _same(self, name: str, was_set: float, held: float) -> bool:
+        quantity = self.limited_by(name)
+        if quantity is None:
+            return was_set == held
+        return held_to(was_set, held, step_of(self._rated(), quantity))
+
+    def _own_before(self, held: Mapping[str, float | None]) -> dict[str, float | None]:
+        """What the load held before our own turn-ons, by what it holds now. Where that's just
+        what an older one set, it's the bench limit, once."""
+        if self._older and None not in held.values():
+            older, self._older = self._older, ()
+            policy, row = self.policy(INPUT), self._rated()
+            for levels in older:
+                if all(self._same(q, levels[q], held[q]) for q in QUANTITIES):
+                    ours = self.changed_to(Levels(**levels)).items()
+                    limits = {name: self.limited_by(name) for name, _ in ours}
+                    self.changed.begin(
+                        {
+                            n: (bound(policy, q, row), v)
+                            for n, v in ours
+                            if (q := limits[n])
+                        }
+                    )
+        return {**held, **self._ours(held)}
+
+    def _ours(self, held: Mapping[str, float | None]) -> dict[str, float | None]:
+        """What was there before, for each setting that nobody has changed since."""
+        ours = self.changed.still_ours(held, self._same)
+        return {name: v for name, v in ours.items() if self.part_of(name) in ours}
+
+    def _back(self, before: Mapping[str, float | None]) -> dict[str, float]:
+        """What goes back: what was there, and never above a bench limit with a number. Not
+        what was unread, nor a level of 0, which is never sent."""
+        policy, row, back = self.policy(INPUT), self._rated(), {}
+        for name, value in before.items():
+            quantity, most = self.limited_by(name), self.most_sent.get(name, value)
+            if value is None or (quantity and not value):
+                continue
+            if quantity and not by_rating(policy, quantity, row):
+                step = step_of(row, quantity)
+                most = round_down(bound(policy, quantity, row), step)
+            back[name] = min(value, most)
+        return back
+
+    def _own_levels(self, changes: Mapping[str, Change]) -> dict[str, float | None]:
+        """The three levels as they go back, for people."""
+        return self.shown(self._back({n: c.before for n, c in changes.items()}))
+
+    def changes_due(self, state: UnitState) -> bool:
+        """Never while a shutoff is on record: a write has crashed a load that had tripped (the
+        bench)."""
+        live = state.snapshot.get("channels", {}).get(INPUT, {}).get("live")
+        tripped = tuple(self._reported(flag) for flag in WARNINGS)
+        return (
+            bool(self.changed.due or self._older)
+            and live == "off"
+            and not any(notice.startswith(tripped) for notice in state.notices)
+        )
+
+    # untested: owon-put-back
+    # untested: bk-put-back
+    def put_changes_back(self, ctx: SequenceContext) -> None:
+        try:
+            # A write's sequence begins with the input read off.
+            with self._sequence(ctx, "write"), ctx.optional_io([]):
+                self._put_back(ctx)
+        except (ToolError, Refused, TurnOffFirst) as why:
+            log.info("%s: its shutoffs don't go back yet: %s", self.unit.name, why)
+
+    def _put_back(self, ctx: SequenceContext) -> None:
+        sample = self.read_measurements(ctx)
+        if sample is None or shutoff_problem(sample.trip_flags):
+            return
+        held = self.read_changed(ctx)
+        if self._heard_reply(ctx):
+            self._record(ctx, "unknown")
+        # One reading that's missing or in doubt is enough to leave it all.
+        if None in held.values() or self._last_read(ctx) != "off":
+            return
+        self._own_before(held)
+        back = self._back(self._ours(held))
+        with self._energizing(ctx, "levels", putting_back=True):
+            for name, value in back.items():
+                self.put_setting(ctx, name, value)
+        self.check_set(ctx, "shutoff setting")
+        now = self.read_changed(ctx) if back else held
+        self.changed.due = {
+            name: change
+            for name, change in self.changed.due.items()
+            if name in back
+            and (now[name] is None or not self._same(name, back[name], now[name]))
+        }
+        if not self.changed.due:
+            self._note_left(ctx, None)
+
+    def _note_left(self, ctx: SequenceContext, when: str | None) -> None:
+        """That the load's own shutoffs can't go back yet. None withdraws it."""
+        detail = None
+        if when and (levels := self._own_levels(self.changed.due)):
+            detail = (
+                f" {goes_back_to(levels)} {when}, or when you set them at the panel."
+            )
+        self._notice(ctx, f"{self.unit.name}'s own shutoffs", detail)
 
     # Turning off
 
@@ -1804,11 +1944,16 @@ class LoadDriver(LoadHooks, Driver):
 
     @contextmanager
     def _energizing(
-        self, ctx: SequenceContext, what: Literal["levels", "input"]
+        self,
+        ctx: SequenceContext,
+        what: Literal["levels", "input"],
+        *,
+        putting_back: bool = False,
     ) -> Iterator[None]:
         """Let the family send one of the commands that it otherwise refuses. Only a
-        sequence that has committed gets it."""
-        if ctx.op_id is None:
+        sequence that has committed gets it, and the one that puts the levels back, which
+        a turn-on's intent has on record (``put_changes_back``)."""
+        if ctx.op_id is None and not (putting_back and what == "levels"):
             raise Refused(f"{what} can be sent only after this call's commit")
         self.energizing = what
         try:
@@ -1828,6 +1973,7 @@ class LoadDriver(LoadHooks, Driver):
         setpoint: float,
         levels: Levels,
         timer_s: float | str,
+        changes: Mapping[str, Change],
     ) -> list[str]:
         return input_on_notes(
             self._rated(),
@@ -1842,7 +1988,15 @@ class LoadDriver(LoadHooks, Driver):
             holds=self.holds,
             amps_hold_in=self.amps_hold_in,
             amps_doubt=self.amps_doubt(levels.amps),
+            own_levels=self._own_levels(changes),
         )
+
+    def _changes(
+        self, held: Mapping[str, float | None], levels: Levels
+    ) -> dict[str, Change]:
+        """What a turn-on with these levels changes of the load's own settings."""
+        before, after = self._own_before(held), self.changed_to(levels)
+        return {name: Change(before[name], value) for name, value in after.items()}
 
     def _ready_to_turn_on(self, ctx: SequenceContext, args: InputOnArgs) -> TurnOn:
         """Read everything that the approval depends on, and refuse what it doesn't
@@ -1866,7 +2020,8 @@ class LoadDriver(LoadHooks, Driver):
             raise ToolError(
                 problem, unit=unit, next_step=f"{unit}_preview_input_on proposes one"
             )
-        notes = self._notes_for(args.mode, setpoint, levels, args.timer_s)
+        changes = self._changes(self.read_changed(ctx), levels)
+        notes = self._notes_for(args.mode, setpoint, levels, args.timer_s, changes)
         shown = json.dumps(notes, ensure_ascii=False)
         mismatch = (
             "notes must be these lines, word for word and in this order, which the"
@@ -1890,7 +2045,7 @@ class LoadDriver(LoadHooks, Driver):
             plan = self.timer.plan([INPUT], args.timer_s)
         except TimerStopped:
             raise ToolError(self._timer_problem(), unit=unit) from None
-        return TurnOn(args.mode, setpoint, step, levels, plan)
+        return TurnOn(args.mode, setpoint, step, levels, plan, changes)
 
     def _refuse_not_off(self, live: OutputState | None) -> None:
         if live == "on":
@@ -1920,12 +2075,14 @@ class LoadDriver(LoadHooks, Driver):
             with ctx.optional_io([]):
                 self._write_mode(ctx, on.mode)
                 if self.limits_first:
+                    self.changed.begin(on.changes)
                     self._send_levels(ctx, on.levels)
                     self.check_set(ctx, "shutoff setting")
                 self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
                 if self.limits_first:
                     levels = self._read_back_levels(ctx, on.levels)
                 else:
+                    self.changed.begin(on.changes)
                     levels = self._write_levels(ctx, on.levels)
                 if self.looks_last:
                     self._look_last(ctx, on.levels)
@@ -2117,6 +2274,7 @@ class LoadDriver(LoadHooks, Driver):
                 "mode": on.mode,
                 "setpoint": on.setpoint,
                 "levels": asdict(on.levels),
+                "changes": on.changes,
                 "timer_s": args.timer_s,
                 "serial": self.unit.known_as,
             }
@@ -2222,6 +2380,7 @@ class LoadDriver(LoadHooks, Driver):
         mode: Mode,
         setpoint: Setpoint,
         sample: Measurements,
+        held: Mapping[str, float | None],
         notes: list[str],
         blocked: list[str],
     ) -> InputOnArgs:
@@ -2245,7 +2404,9 @@ class LoadDriver(LoadHooks, Driver):
             max_volts=levels.volts,
             max_amps=levels.amps,
             timer_s=timer_s,
-            notes=self._notes_for(mode, value, levels, timer_s),
+            notes=self._notes_for(
+                mode, value, levels, timer_s, self._changes(held, levels)
+            ),
         )
 
     def _preview(
@@ -2271,6 +2432,7 @@ class LoadDriver(LoadHooks, Driver):
                         setpoint = self.read_setpoint(ctx, mode)
                     problem = self._panel_problem(ctx)
                     sample = self.read_measurements(ctx)
+                    held = self.read_changed(ctx)
                     live, _ = self._ask(ctx)
             except TurnOffFirst:
                 raise ToolError(
@@ -2300,7 +2462,7 @@ class LoadDriver(LoadHooks, Driver):
             return result
         try:
             proposal = self._proposal(
-                call, args, mode, setpoint, sample, result.notes, blocked
+                call, args, mode, setpoint, sample, held, result.notes, blocked
             )
         except ToolError as error:
             blocked.append(_with_way(error))
@@ -2343,7 +2505,7 @@ class LoadDriver(LoadHooks, Driver):
             label=f"{unit}_preview_input_on",
             authority=call.authority,
             writes=False,
-            deadline_s=10,
+            deadline_s=self.call_s,
         )
         if args.grant is not None:  # by now the load has been identified
             result.grant_notes = self._checked_grant(args.grant)

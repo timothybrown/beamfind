@@ -63,6 +63,7 @@ A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-
        "The load itself should shut off at 0.11 A or 5.5 V, or above 0.605 W.",
        "Shutoff can take about half a second.",
        "Current can go higher before then, so limit it at the source.",
+       "The load's own shutoffs go back to 30 V, 2 A and 30 W once the input reads off.",
        "Beamfind tries to turn the input off after 600 s, including setup.",
        "The input can stay on if Beamfind fails, the computer sleeps or USB disconnects."
      ]
@@ -116,6 +117,18 @@ A request past the approved range is refused, and the approval stays. **The inpu
 4. Pass the returned `arguments` to `bench_armed_call` with `load_input_on`.
 
 **Turning the load off [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** When you've finished, and before you touch the wiring, turn the load off and call `bench_release(instruments=["load"], end_approval=true)`, which ends this session's grant. If another session may have a grant too, or you aren't sure, run `bench_safe`: it ends every grant and stops everybody's outputs.
+
+## The load's own shutoffs go back
+
+A turn-on sets the load's shutoffs for that run only. Beamfind reads what they were first, and **sets them back by itself once the input reads off,** a second or so after the stop. So at the panel you find what you had there before, but never more than a limit with a number in the bench file.
+
+- **It takes the panel for that second,** and then hands it back, unless a session holds the load.
+- **What you changed at the panel since is yours.** Beamfind sets back only what still reads as its turn-on left it.
+- **If you take the panel back during a run,** they stay as that turn-on set them until you approve `bench_reclaim`. A notice says what they'd go back to, and you can set them yourself.
+- **After the load has shut itself off,** Beamfind writes nothing to it until you've switched it off and on. They go back behind the next call after that.
+- **If the connection was lost during the run** and the stop had to make a new one, they go back behind the next call.
+- **After a restart of the service or a crash** they go back too: what they were is on disk before the turn-on sends anything.
+- **A turn-on by Beamfind 0.6 or older didn't note what they were.** If the load still has what one of those set, they go to your bench limits, or to the model's rating where there's none, once.
 
 ## If the load shuts itself off
 

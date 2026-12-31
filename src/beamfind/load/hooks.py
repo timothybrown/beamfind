@@ -2,6 +2,8 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import asdict
+from types import MappingProxyType
 from typing import ClassVar, Literal
 
 from beamfind.config import UnitConfig
@@ -9,7 +11,7 @@ from beamfind.instruments.base import OutputState
 from beamfind.limits import ChannelPolicy
 from beamfind.load.approval import Levels
 from beamfind.load.limits import INPUT, limit_warnings
-from beamfind.load.types import MODES, Measurements, Mode
+from beamfind.load.types import MODES, QUANTITIES, Measurements, Mode
 from beamfind.transports.base import Transport
 from beamfind.workers import SequenceContext
 
@@ -41,7 +43,8 @@ class LoadHooks(ABC):
     # How long a status or a change may take in all, in seconds.
     call_s: ClassVar[float] = 10.0
     # What the class is sending that the family otherwise refuses: the trip levels, or
-    # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
+    # the turn-on. Only an approved, committed turn-on sets it, or the putting back of what
+    # one changed (``_energizing``).
     energizing: Literal["levels", "input"] | None = None
 
     def limit_notices(
@@ -107,6 +110,36 @@ class LoadHooks(ABC):
     @abstractmethod
     def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
         """Send one trip level in volts, amps or watts. The caller reads it back."""
+
+    def read_changed(self, ctx: SequenceContext) -> dict[str, float | None]:
+        """Every setting that ``set_level`` and ``set_shutoff`` change: the three trip levels
+        by quantity, and any more by names of the family's own. None is unread."""
+        return self.read_levels(ctx)
+
+    def changed_to(self, levels: Levels) -> dict[str, float]:
+        """What a turn-on with these levels sets each of them to."""
+        return asdict(levels)
+
+    def limited_by(self, name: str) -> str | None:
+        """The bench limit that holds this setting, "volts", "amps" or "watts", if any."""
+        return name
+
+    def shown(self, back: Mapping[str, float]) -> dict[str, float | None]:
+        """The three levels of these settings, as far as they're among them. None is a shutoff
+        that's switched off."""
+        return {quantity: back[quantity] for quantity in QUANTITIES if quantity in back}
+
+    # The highest of each that the family's catalog can send, where a load may hold more.
+    most_sent: ClassVar[Mapping[str, float]] = MappingProxyType({})
+
+    def part_of(self, name: str) -> str:
+        """The setting that this one belongs to, such as a shutoff's level for its switch.
+        Where somebody has changed that one, this one is theirs too."""
+        return name
+
+    def put_setting(self, ctx: SequenceContext, name: str, value: float) -> None:
+        """Send one of them, as it was before a turn-on."""
+        self.set_level(ctx, name, value)
 
     def set_shutoff(self, ctx: SequenceContext, levels: Levels) -> None:
         """Send what the load needs besides its trip levels to shut off or hold at them."""

@@ -204,9 +204,14 @@ async def test_only_a_turn_on_moves_its_limits_and_more_than_one_is_told(
     use_bk(monkeypatch, family=make.family)
     async with load_rig(make, tmp_path) as r:
         r.sim.set_source(5, 2)
+        r.sim.shutoff["on"] = 0
         await r.input_on(max_amps=0.11)
         await r.tool("load_input_off")
-        # Those limits stay in the load, and cap a setting.
+        # An ITECH's went back to that, and nothing more is due.
+        assert r.sim.shutoff["on"] == 0 and not r.driver.changed.due
+        # A limit of the load's own caps a setting, whoever set it.
+        await r.tool("bench_release", instruments=["load"])
+        r.sim.panel_set_level("CURR", 0.11)
         r.mark()
         refused = text(await r.tool("load_configure", mode="cc", setpoint=0.5))
         for part in (
@@ -215,7 +220,7 @@ async def test_only_a_turn_on_moves_its_limits_and_more_than_one_is_told(
             "to load_preview_input_on",
         ):
             assert part in refused, refused
-        assert all(sent.endswith("?") for sent in r.sent), r.sent
+        assert all(s.endswith("?") or s.startswith("X20") for s in r.sent), r.sent
         its = "Only load_input_on" if make is ITECH else "manual has no X"
         for entry, args, why in (
             ("input", {"state": 1}, "Only load_input_on"),
@@ -282,7 +287,7 @@ async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
     use_bk(monkeypatch, confirmed=confirmed, family=ITECHIT8500)
     async with load_rig(ITECH, tmp_path) as r:
         r.sim.set_source(5, 2)
-        call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
+        asked = {"mode": "cr", "setpoint": 10, "max_amps": 0.11}
         for question, answer, says in (
             ("X25?", b"<one>", "limit for amps reads 1 A, not the approved 0.11 A"),
             ("X83?", b"<list>", "delay of its shutoff for amps reads 3 s, not 1 s"),
@@ -302,14 +307,18 @@ async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
                 "error after the shutoff setting change: the load refused",
             ),
         ):
-            r.tap.answers = {question: [answer]}
+            lie, call = {question: [answer, None]}, await r.arguments(**asked)
+            does = lambda sim, lie=lie: r.tap.answers.update(lie)
+            r.tap.after[ITECH.select["cr"]] = does  # behind its commit
             refused = text(await r.tool("load_input_on", **call))
             assert says in refused and ITECH.on not in r.sent, refused
-        r.tap.answers = {}
+            r.tap.answers = {}
+            await r.tool("load_status")
         # One that holds a little more than it was told isn't turned on either. A little
         # less is fine. Where its limit holds the current, the shutoff doesn't act, and
         # that's no trip.
         r.sim.amps_limit_holds = True
+        monkeypatch.setattr(r.driver, "changes_due", lambda state: False)
         for held, name, value, says in (
             (r.sim.settings, "CURR:PROT", 0.1104, "limit for amps reads 0.1104 A"),
             (r.sim.shutoff, "amps", 0.1104, "current shutoff setting reads 0.1104 A"),
@@ -317,6 +326,7 @@ async def test_an_itech_goes_on_only_if_each_limit_reads_as_approved(
         ):
             does = lambda sim, h=held, n=name, v=value: h.update({n: v})
             r.tap.after["X84 1"] = does
+            call = await r.arguments(**asked)
             found = await r.tool("load_input_on", **call)
             assert found.is_error is bool(says) and says in text(found), text(found)
         for holds, trips in ((True, False), (False, True)):
@@ -380,8 +390,9 @@ async def test_the_newest_answer_behind_an_on_counts_and_a_warning_in_any(
     use_bk(monkeypatch)
     async with load_rig(ADAPTER, tmp_path) as r:
         r.sim.set_source(5, 1.2)
+        # Nothing reads it behind these answers.
+        monkeypatch.setattr(r.driver, "changes_due", lambda state: False)
         # From the moment that it goes on, nobody is told that it's off.
-        call = await r.arguments()
         off, clear = [b"<off>"], [None]
         for its, live, says in (
             ({INPUT: [b"<on>"], MEASURE: off}, "off", "reads off after the turn-on"),
@@ -392,7 +403,7 @@ async def test_the_newest_answer_behind_an_on_counts_and_a_warning_in_any(
                 "high temperature at turn",
             ),
         ):
-            told = []
+            told, call = [], await r.arguments()
 
             def does(sim, told=told, its=its):
                 told.append(r.live)

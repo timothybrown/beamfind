@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from functools import partial
+from types import MappingProxyType
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
@@ -370,6 +371,8 @@ class OwonOELFamily(LoadDriver):
         if ctx.op_id is None:
             raise Refused("The input is turned on only after the call's commit.")
         ctx.send("input", {"state": 1})
+
+    most_sent = MappingProxyType({"volts": 600, "amps": 30, "watts": 320})
 
     def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
         ctx.send(_PROTECTION[quantity], {quantity: value})

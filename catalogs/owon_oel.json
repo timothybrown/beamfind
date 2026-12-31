@@ -438,12 +438,12 @@
       "header": "[SOURce:]POWer:PROTection[:LEVel]",
       "page": "29",
       "group": "Power Command",
-      "description": "Power shutoff setting (OPP) in watts.",
+      "description": "Power shutoff setting (OPP) in watts. The manual gives no highest one, and the OEL1520 on the bench came with 320 W.",
       "pattern": "POW:PROT",
       "set": {
         "wire": "POW:PROT",
         "effect": "ENERGIZE",
-        "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 300, "safety": true}],
+        "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 320, "safety": true}],
         "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
       },
       "query": {

@@ -276,6 +276,50 @@ async def test_clean_stop_hands_back_even_while_held(make_worker, health):
         assert rig.transport.sent == []
 
 
+async def test_a_put_back_follows_each_call_once_and_waits_for_the_queue(make_worker):
+    """While it stays due there's no try while idle, and none on a unit set aside."""
+    rig = make_worker(poll=0.01)
+    await settle(rig)
+    order, release = [], threading.Event()
+    rig.driver.hooks["put_back"] = lambda ctx: order.append("put_back")
+
+    def first(ctx):
+        assert release.wait(5)
+
+    begun = asyncio.create_task(run(rig, first))
+    await wait_until(lambda: rig.worker.state.busy == "test")
+    stop = asyncio.create_task(
+        run(
+            rig,
+            lambda ctx: order.append("stop"),
+            authority=SAFE,
+            priority=Priority.SAFE,
+        )
+    )
+    call = asyncio.create_task(run(rig, lambda ctx: order.append("call"), writes=False))
+    await wait_until(lambda: rig.worker.state.queued == 2)
+    release.set()
+    await asyncio.gather(begun, stop, call)
+    await asyncio.sleep(0.1)  # ten polls
+    assert order == ["stop", "call", "put_back"]
+    # Nor behind the start-up of a model that nobody has confirmed, nor while the bench file
+    # is half changed.
+    worker, state = rig.worker, rig.worker.state
+    identity, state.identity = state.identity, SimpleNamespace(unconfirmed=True)
+    worker._maybe_put_back(SimpleNamespace(startup=True))
+    await asyncio.sleep(0.05)
+    state.identity, worker._bench_frozen = identity, lambda: True
+    await run(rig, lambda ctx: None, writes=False)
+    worker._bench_frozen = lambda: False
+
+    def set_aside(ctx):
+        state.health = Health.QUARANTINED
+
+    await run(rig, set_aside, writes=False)
+    await asyncio.sleep(0.05)
+    assert order[3:] == []
+
+
 @pytest.mark.parametrize("write_body", [False, True])
 async def test_framing_is_not_the_callers_write(make_worker, write_body):
     rig = make_worker()

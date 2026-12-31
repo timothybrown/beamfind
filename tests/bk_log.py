@@ -157,9 +157,22 @@ class ITECHLog(BKLog):
     level, its delay of 1 or its "on" counts as setting that. What the load holds there is
     the higher of both levels, or 0 unless the shutoff is on with that delay. The level is
     the one that was sent, whatever the load takes its unit for. Any other delay, or an
-    "off", has no words. Its Max-P is a second ``POW:PROT`` in the same way."""
+    "off", has no words. Its Max-P is a second ``POW:PROT`` in the same way.
+
+    A put-back moves each of them by itself, so there they go by ITECH's own numbers."""
+
+    putting_back = False
+
+    def note(self, kind: str, **detail: Any) -> None:
+        if kind == "call":
+            self.putting_back = detail["label"] == "put-back"
+        super().note(kind, **detail)
 
     def words(self, sent: str) -> str:
+        if self.putting_back and sent.partition(" ")[0] in self.limits(
+            self.sim.settings
+        ):
+            return sent
         if sent in ("X81?", "X83?", "X85?"):
             return "CURR:PROT?"
         if sent.startswith("X03"):
@@ -167,6 +180,27 @@ class ITECHLog(BKLog):
         if sent in ("X82 1", "X84 1"):
             sent = f"X24 {round(self.sim.settings['CURR:PROT'] * 10000)}"
         return in_its_words(sent.replace("X80 ", "X24 ").replace("X02 ", "X26 "))
+
+    def limits(self, settings: dict[str, float]) -> dict[str, tuple]:
+        """Its own limits as it holds them, for the check's ``_own``."""
+        shutoff, sim = self.sim.shutoff, self.sim
+        return {
+            "X22": (Decimal(round(settings["VOLT:PROT"] * 1000)), "volts", 1000),
+            "X24": (Decimal(round(settings["CURR:PROT"] * 10000)), "amps", 10000),
+            "X26": (Decimal(round(settings["POW:PROT"] * 1000)), "watts", 1000),
+            "X02": (
+                Decimal(round(shutoff["watts"] * sim.max_power_steps)),
+                "watts",
+                1000,
+            ),
+            "X80": (Decimal(round(shutoff["amps"] * sim.shutoff_steps)), "amps", 10000),
+            "X82": (Decimal(shutoff["delay_s"]), None, 1),
+            "X84": (Decimal(int(shutoff["on"])), None, 1),
+        }
+
+    def _held(self) -> dict[str, Any]:
+        held = super()._held()
+        return held | {"own": self.limits(held["settings"])}
 
     def state(self) -> dict[str, Any]:
         held, shutoff = super().state(), self.sim.shutoff

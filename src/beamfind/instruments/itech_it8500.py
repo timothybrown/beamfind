@@ -118,6 +118,42 @@ class ITECHIT8500(FramedLoad):
     def holds_now(self, said: State) -> frozenset[str]:
         return super().holds_now(said) | ({"amps"} if said.on else set())
 
+    # What a turn-on changes beside the levels that people see: the two that cap its settings,
+    # and its shutoff's delay and switch.
+    _more = MappingProxyType(
+        {"cap_amps": "amps", "cap_watts": "watts", "delay": None, "state": None}
+    )
+
+    def read_changed(self, ctx: SequenceContext) -> dict[str, float | None]:
+        of = {"volts": "volts", **self.level_settings, "cap_amps": "amps"}
+        found = {
+            n: self._number(ctx, s) for n, s in {**of, "cap_watts": "watts"}.items()
+        }
+        entry = "current.shutoff.{}.read"
+        return found | {n: self._byte(ctx, entry.format(n)) for n in ("delay", "state")}
+
+    def changed_to(self, levels: Levels) -> dict[str, float]:
+        # The shutoff's level goes back last of the three, since it says whose they are.
+        caps = {"cap_amps": levels.amps, "cap_watts": levels.watts}
+        return {"delay": DELAY_S, "state": 1} | super().changed_to(levels) | caps
+
+    def limited_by(self, name: str) -> str | None:
+        return self._more.get(name, name)
+
+    def part_of(self, name: str) -> str:
+        return "amps" if name in ("delay", "state") else name
+
+    def shown(self, back: Mapping[str, float]) -> dict[str, float | None]:
+        off = {"amps": None} if back.get("state") == 0 else {}
+        return super().shown(back) | off
+
+    def put_setting(self, ctx: SequenceContext, name: str, value: float) -> None:
+        if name in ("delay", "state"):
+            self._set(ctx, f"current.shutoff.{name}", name, value)
+        else:
+            setting = self.level_settings.get(name, self._more.get(name, name))
+            self._set_number(ctx, setting, value)
+
     def _byte(self, ctx: SequenceContext, entry: str) -> int | None:
         reply = self._ask_for(ctx, entry)
         return None if reply is None else bytes.fromhex(reply)[0]

@@ -84,7 +84,7 @@ from beamfind.config import (
     usbgpib_link,
 )
 from beamfind.effects import MARKED_EFFECTS, Effect
-from beamfind.journal import public_id
+from beamfind.journal import Journal, public_id
 from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.sim.serial_port import SimLineDevice
@@ -1592,6 +1592,20 @@ class Driver:
         reports a takeover it finds with ``ctx.report_takeover``. A driver with a
         ``local_key`` must implement it. The base has no remote mode: it does
         nothing."""
+
+    def read_journal(self, journal: Journal) -> None:
+        """Before the workers start: what an earlier run of the service left to put back.
+        The base has nothing."""
+
+    def changes_due(self, state: UnitState) -> bool:
+        """Whether something that a turn-on changed on the instrument may go back now, by
+        what was read last. No I/O. The worker asks behind each item."""
+        return False
+
+    def put_changes_back(self, ctx: SequenceContext) -> None:
+        """Put it back: the worker's own item, which claims no lease. It reads for itself
+        that every output is off, and gives way to a waiting turn-off. What can't go now
+        stays due, without an error."""
 
     def identify(self, ctx: SequenceContext) -> Identity:
         """Check that the instrument is the one the bench file names, from

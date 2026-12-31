@@ -494,6 +494,7 @@ class FakeDriver:
     - ``emergency_off`` (which the worker never calls: a test's bench_safe sequence
       does) by default clears the transport, marks every output verified off and
       returns ``"off"``.
+    - ``put_changes_back`` runs its hook ``put_back``, and is due while there is one.
     - ``hand_back`` (remote while held, Task 31; its ``local_key`` is ``"Local"``) by
       default sends ``system.local`` and records the unit's remote mode as local. The
       worker hands back only a unit whose driver has recorded a remote mode, so a
@@ -616,6 +617,13 @@ class FakeDriver:
             return
         ctx.send("system.local")
         ctx.record_remote("local")
+
+    def changes_due(self, state) -> bool:
+        return "put_back" in self.hooks
+
+    def put_changes_back(self, ctx) -> None:
+        self.calls.append("put_back")
+        self.hooks["put_back"](ctx)
 
     def observe_reply(self, ctx, entry_id: str, reply: str) -> None:
         pass
