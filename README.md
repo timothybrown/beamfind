@@ -81,7 +81,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 - **The Rigol and Siglent scopes** can't say whether a recording is new. Beamfind compares the screen before and after, and says when it can't tell.
 - **[INSTRUMENTS.md](INSTRUMENTS.md) has every model,** what exactly was tried and on which firmware, and what isn't supported. Another model or firmware is accepted with a warning.
 
-**Also not tried:** real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.6.0 is a preview.
+**Also not tried:** real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.7.0 is a preview.
 
 > [!TIP]
 > **Not listed? Your own agent can add it,** if it has a serial port, a USB port that speaks USBTMC, or a network port that speaks VXI-11. So can an instrument on GPIB, behind an adapter that speaks VXI-11. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
