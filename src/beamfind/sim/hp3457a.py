@@ -27,6 +27,7 @@ UNKNOWN, BAD, RANGE = 16, 32, 64  # of the error register (p. 4-52)
 MATHS = {"OFF": 0, "DB": 4, "NULL": 9}  # p. 4-77
 FIXED_OHMS = 1e7
 COMMAND_S = 0.02
+GAP_S = 0.01  # between a command and the request behind it
 
 
 class _Refused(Exception):
@@ -111,10 +112,10 @@ class Sim3457A:
             return b"\x12\x34"
         return f"{value:+.7E}\r\n".encode()  # p. 3-29
 
-    def _run(self) -> None:
-        """What it has measured by itself up to now. Each reading takes the one before's
+    def _run(self, later_s: float = 0.0) -> None:
+        """What it has measured by itself up to now, or ``later_s`` from now. Each reading takes the one before's
         place in the output buffer (p. 3-29), or goes to the memory."""
-        now = self._clock()
+        now = self._clock() + later_s
         if (self.trig, self.tarm, self.nrdgs[1]) != (AUTO, AUTO, AUTO):
             self._next = now
             return
@@ -224,7 +225,7 @@ class Sim3457A:
             return None
         if self._out is None:
             self.before("")
-        self._run()
+        self._run(GAP_S)
         now, waits = self._clock(), 0.0
         if self._out is None:
             if self.memory and self.storing:  # it takes one from there (p. 3-37)

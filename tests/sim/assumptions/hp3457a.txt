@@ -19,7 +19,9 @@ between them (OM 4-77, 4-94). Not yet settled on the bench.
 untested: hp3457a-answers
 
 The output buffer: it holds one reading or one answer. A new reading takes the place of the one
-before, and any command empties it (OM 3-29). Not yet settled on the bench.
+before or of an answer, and any command empties it (OM 3-29). Guess: 10 ms pass between a question and
+the request for its answer. Not yet settled on the bench.
+untested: hp3457a-answers-replaced
 
 A request: with that buffer empty and nothing in the memory, a request starts one measurement in SYN
 and gives it (OM 3-42). In AUTO it gets the next one. Guess: a measurement

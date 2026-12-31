@@ -67,15 +67,24 @@ async def test_what_isnt_a_3457a_gets_no_setting(tmp_path, name):
         for tool, asked in (("measure", {"function": "dc_volts"}), ("read", {})):
             assert (await b.call(tool, **asked)).is_error
         assert set(b.meter.received) == {"ID?"}
+        # A reading in the name's place says nothing of another one, so it's asked again.
+        b.meter.name = "HP3457A"
+        assert (await b.call("read")).is_error is not name.startswith("+")
 
 
-FIRST = "INBUF OFF,TRIG HOLD,TARM AUTO,NRDGS 1/AUTO,MEM OFF,OFORMAT ASCII,MATH OFF"
+FIRST = "TRIG HOLD,INBUF OFF,TARM AUTO,NRDGS 1/AUTO,MEM OFF,OFORMAT ASCII,MATH OFF"
 AC = "ACBAND 20"
 FROM_CURRENT = {"range": 0.3, "signal": "current", "lowest_hz": 400}
 # What's asked, what goes out for it behind FIRST, and the value, unit and range.
 ORDERS = [
-    ({"function": "dc_volts"}, "DCV AUTO,DELAY", 1.5, "V", 3),
-    ({"function": "dc_volts", "range": 0.03}, "DCV 0.03,DELAY", 0.012, "V", 0.03),
+    ({"function": "dc_volts"}, "DCV AUTO,NPLC 10,DELAY", 1.5, "V", 3),
+    (
+        {"function": "dc_volts", "range": 0.03},
+        "DCV 0.03,NPLC 10,DELAY",
+        0.012,
+        "V",
+        0.03,
+    ),
     (
         {"function": "dc_volts", "line_periods": 100},
         "DCV AUTO,NPLC 100,DELAY",
@@ -85,30 +94,48 @@ ORDERS = [
     ),
     (
         {"function": "dc_volts", "autozero": False},
-        "DCV AUTO,AZERO OFF,DELAY",
+        "DCV AUTO,NPLC 10,AZERO OFF,DELAY",
         9,
         "V",
         30,
     ),
-    ({"function": "dc_volts", "range": 3}, "DCV 3,DELAY", None, "V", 3),
-    ({"function": "ac_volts", "range": 300}, f"{AC},ACV 300,DELAY", 230, "V", 300),
-    ({"function": "ac_dc_volts"}, f"{AC},ACDCV AUTO,DELAY", 2, "V", 3),
+    ({"function": "dc_volts", "range": 3}, "DCV 3,NPLC 10,DELAY", None, "V", 3),
+    (
+        {"function": "ac_volts", "range": 300},
+        f"{AC},ACV 300,NPLC 10,DELAY",
+        230,
+        "V",
+        300,
+    ),
+    ({"function": "ac_dc_volts"}, f"{AC},ACDCV AUTO,NPLC 10,DELAY", 2, "V", 3),
     (
         {"function": "ohms_2w", "range": 3e9},
-        "FIXEDZ OFF,OHM 3000000000,DELAY",
+        "FIXEDZ OFF,OHM 3000000000,NPLC 10,DELAY",
         1e9,
         "ohm",
         3e9,
     ),
-    ({"function": "ohms_4w"}, "FIXEDZ OFF,OHMF AUTO,DELAY", 99, "ohm", 300),
-    ({"function": "dc_current", "range": 3e-4}, "DCI 0.0003,DELAY", 1e-4, "A", 3e-4),
-    ({"function": "dc_current", "range": 1.5}, "DCI 1.5,DELAY", 1.2, "A", 1.5),
-    ({"function": "ac_current"}, f"{AC},ACI AUTO,DELAY", 0.5, "A", 1),
-    ({"function": "ac_dc_current"}, f"{AC},ACDCI AUTO,DELAY", 0.02, "A", 0.03),
-    ({"function": "frequency"}, f"FSOURCE ACV,{AC},FREQ AUTO,DELAY", 50, "Hz", None),
+    ({"function": "ohms_4w"}, "FIXEDZ OFF,OHMF AUTO,NPLC 10,DELAY", 99, "ohm", 300),
+    (
+        {"function": "dc_current", "range": 3e-4},
+        "DCI 0.0003,NPLC 10,DELAY",
+        1e-4,
+        "A",
+        3e-4,
+    ),
+    ({"function": "dc_current", "range": 1.5}, "DCI 1.5,NPLC 10,DELAY", 1.2, "A", 1.5),
+    ({"function": "ac_current"}, f"{AC},ACI AUTO,NPLC 10,DELAY", 0.5, "A", 1),
+    ({"function": "ac_dc_current"}, f"{AC},ACDCI AUTO,NPLC 10,DELAY", 0.02, "A", 0.03),
+    (
+        {"function": "frequency"},
+        f"FSOURCE ACV,{AC},FREQ AUTO,NPLC 10,DELAY",
+        50,
+        "Hz",
+        None,
+    ),
     (
         {"function": "period"} | FROM_CURRENT,
-        "FSOURCE ACI,ACBAND 400,PER 0.3,DELAY",
+        "FSOURCE ACI,ACBAND 400,PER 0.3,NPLC 10,DELAY",
         *(0.001, "s", None),
     ),
     ({"function": "dc_volts", "range": 10}, None, "has no range of 10", None, None),
@@ -197,7 +224,11 @@ def nulled(meter):
 KEPT = [1.5] * 3
 # What happens, the call, the values that it gives, and what it says.
 EVENTS = [
-    (stored, "measure", V, KEPT, ""),
+    (stored, "measure", V, KEPT, "memory has 3 readings"),
+    # So fast that its readings take the place of its answers
+    (at("TRIG?", 1, has(nplc=0.1)), "measure", V, KEPT, ""),
+    (at("TERM?", 1, has(nplc=0.1)), "read", {}, None, "take the place of its answers"),
+    (at("TERM?", 1, has(nplc=0.1)), "status", {}, None, "take the place of its"),
     (has(format="SINT", buffered=True, trig=EXT, tarm=HOLD), "measure", V, KEPT, ""),
     (has(nrdgs=(5, EXT), delay=9.0), "measure", V, KEPT, ""),
     (
@@ -228,11 +259,13 @@ EVENTS = [
     (has(mute=True), "measure", V, None, "gave no reading within"),
     (at("TRIG AUTO", 1, has(refuses={"TRIG"})), "measure", V, KEPT, "may stand still"),
     # What the meter says
+    (has(errors=1), "measure", V, KEPT, "a hardware error. AUXERR?"),
     (has(errors=512), "measure", V, KEPT, "isn't calibrated"),
     (has(errors=1024 + 16), "read", {}, KEPT, "needs its autocal"),
     (has(terminals=2), "measure", V, KEPT, "its rear terminals"),
     (has(terminals=0), "measure", V, None, "all its terminals switched off"),
     (has(card=44491, scan=4), "measure", V, None, "list of channels to scan"),
+    (has(card=44491, scan=4, trig=EXT), "measure", V, None, "of channels to scan"),
     (has(card=44491), "read", {}, KEPT, "No unit"),
     # ``read`` sends no setting
     (has(), "read", {}, KEPT, "No unit"),
@@ -255,16 +288,19 @@ async def test_no_reading_is_old_or_wrong_and_each_says_what_it_should(
     async with bench(tmp_path) as b:
         event(b.meter)
         b.clock.sleep(20)  # so a reading waits
-        kept = len(b.meter.memory)
+        kept, trigger = len(b.meter.memory), b.meter.trig
         began = b.clock.monotonic()
         result = await b.call(
             tool, **asked, **({} if tool == "status" else {"count": 3})
         )
         assert says in text(result), text(result)
-        assert result.is_error is (values is None and tool != "status"), text(result)
+        assert ("stand still" in text(result)) is ("stand still" in says)
+        assert result.is_error is (values is None and "can't say" not in says), text(
+            result
+        )
         assert len(b.meter.memory) >= kept
         if tool == "measure" and "stand still" not in says and b.meter.received[-1:]:
-            assert b.meter.trig == AUTO or not sets(b.meter)
+            assert b.meter.trig == (trigger if "to scan" in says else AUTO)
         else:
             assert tool == "measure" or sets(b.meter) == []
         if values is None:

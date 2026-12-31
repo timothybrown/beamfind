@@ -53,11 +53,13 @@ class Refusals:
 
 
 def adapter_status(
-    driver: MeterDriver, ctx: SequenceContext, no_unit: str
+    driver: MeterDriver, ctx: SequenceContext, no_unit: str, *, asks: bool = True
 ) -> StatusResult:
     """Check that the adapter is still the one in the bench file, and say what's known.
-    ``no_unit`` is the note for a last reading without a unit."""
-    ctx.query(IDN_ENTRY)  # on a connection from before, the adapter may be gone
+    ``no_unit`` is the note for a last reading without a unit. Without ``asks`` nothing goes
+    out, for a driver whose own questions show that the adapter is there."""
+    if asks:
+        ctx.query(IDN_ENTRY)  # on a connection from before, the adapter may be gone
     unit, identity = driver.unit, ctx.unit.identity
     assert unit.address is not None and unit.link is not None
     locked = getattr(ctx.transport, "locked", None)
