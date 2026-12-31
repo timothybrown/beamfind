@@ -257,16 +257,14 @@ async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
 
 
 @pytest.mark.parametrize(
-    ("name", "tool", "args", "otherwise"),
+    ("name", "tool", "args"),
     [
-        ("afg", "preview_output_on", {}, "none"),
-        ("load", "preview_input_on", {"mode": "cc", "setpoint": 0.1}, 600),
-        ("supply", "preview_output_on", {"channels": ["CH1"]}, "none"),
+        ("afg", "preview_output_on", {}),
+        ("load", "preview_input_on", {"mode": "cc", "setpoint": 0.1}),
+        ("supply", "preview_output_on", {"channels": ["CH1"]}),
     ],
 )
-async def test_a_preview_proposes_the_bench_files_timer(
-    tmp_path, name, tool, args, otherwise
-):
+async def test_a_preview_proposes_the_bench_files_timer(tmp_path, name, tool, args):
     example = {"afg": "generator", "load": "load", "supply": "supply-rigol"}[name]
     [unit] = load_bench(EXAMPLES / f"{example}.toml").units.values()
     clock, proposed = SleepingClock(), []
@@ -292,4 +290,4 @@ async def test_a_preview_proposes_the_bench_files_timer(
                 clock.sleep(2)
             shown = await call(app, session, f"{name}_{tool}", args)
         proposed.append(shown.structured_content["arguments"]["timer_s"])
-    assert proposed == [otherwise, 120]
+    assert proposed == ["none", 120]
