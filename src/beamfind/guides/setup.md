@@ -544,7 +544,8 @@ pages of Fluke's *8845A/8846A Programmers Manual*, Rev. 3). Before the call:
 
 - The cable to it is a null modem (p. 12). In the menu for its port (PORT IF) the user chooses
   RS232 as the port (p. 4), and for it COMPUTER, not TERMINAL (p. 8), no flow control, and an end
-  of line of LF or CR LF (p. 7). The command set has to be the 8845A/8846A's, or a Tektronix's own (p. 17).
+  of line of LF or CR LF (p. 7). The command set, under COMMANDS in the instrument setup, has to be the 8845A/8846A's, or a
+  Tektronix's own (p. 17).
 - Give `baud`, `parity`, `data_bits` and `stop_bits` as in that menu. From the factory they're
   9600, `none`, 8 and 1 (p. 6).
 
@@ -587,7 +588,8 @@ the network or the bus, so ask the user for:
     port see "On a serial port".
   - A Fluke 8845A or 8846A, or a Tektronix DMM4040 or DMM4050, has 1 from the factory. In the
     menu for its port, IEEE488 has to be the port, and the address is there too (pp. 4 and 17).
-    The command set there has to be the 8845A/8846A's, or a Tektronix's own (p. 17).
+    The command set, under COMMANDS in the instrument setup, has to be the 8845A/8846A's, or a
+    Tektronix's own (p. 17).
   - An HP E3631A shows it as it's switched on: 5 from the factory. Under I/O Config it has to say
     HPIB / 488, and there the address can be looked up and changed (*User's Guide*, E3631-90002,
     pp. 66 to 68). For its RS-232 port see "On a serial port".

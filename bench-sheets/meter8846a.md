@@ -18,7 +18,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. Ask where the leads are before every change of function. Leads go on only once the right function is set and read back, and come off before the next one. Never have the Front/Rear switch moved with a signal on either side.
 
-**Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have the person press **LOCAL** if the meter is in remote. **Never send anything to the serial port or the adapter yourself,** from a shell or a script.
+**Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have the person press **LOCAL** if the meter is in remote. LOCAL isn't a key with a name on it: the display shows the word above the first soft key. Over GPIB the meter is in remote after every call. **Never send anything to the serial port or the adapter yourself,** from a shell or a script.
 
 ## Before the first call
 
@@ -26,9 +26,9 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Part 1: no lead on the meter
 
-1. `bench_status()`, then `meter_status()`. **Expect:** the model, a date and time as its firmware, and the function, range and Front/Rear switch that the panel shows. **Write down** which way it's connected, the cable by maker and type, the line settings, and any error it names. <!-- untested: fluke8846-links -->
-2. `meter_measure(function="ohms_2w", range=10, nplc=10, trigger="immediate", count=0)`. **Expect:** `stopped` is null, and 10 Ω at the panel. On an 8845A it's refused. Then `range=1e9`, the same way. <!-- untested: fluke8846-ranges -->
-3. `meter_measure(function="ac_volts", range=1000, count=0)`, on an 8845A or DMM4040 with 750. **Expect:** `stopped` is null, and that range in the result and at the panel. Then `command_query(instrument="meter", command="VOLT:AC:RANG?")`. **Write down** the answer.
+1. `bench_status()`, then `meter_status()`. **Expect:** the model, a date and time as its firmware, and the function, range and Front/Rear switch that the panel shows. **Write down** which way it's connected, the cable or the adapter by maker and type, over RS-232 the line settings, and any error it names. <!-- untested: fluke8846-links -->
+2. `meter_measure(function="ohms_2w", range=10, nplc=10, trigger="immediate", count=0)`. **Expect:** `stopped` is null, and that range in the result and at the panel. Then `range=1e9`, the same way. **On an 8845A** use 100 and 1e8 in place of those two. <!-- untested: fluke8846-ranges -->
+3. `meter_measure(function="ac_volts", range=1000, count=0)`, or `range=750` on an 8845A or DMM4040. **Expect:** `stopped` is null, and that range in the result and at the panel. Then `command_query(instrument="meter", command="VOLT:AC:RANG?")`. **Write down** the answer.
 4. `meter_measure(function="continuity", count=0)`, then `meter_measure(function="dc_volts", range="auto", nplc=10, count=0)` right after. **Expect:** no error -410, and `stopped` null both times. <!-- untested: fluke8846-line -->
 5. Only over GPIB: `command_query(instrument="meter", command="SYST:VERS?")`. **Write down** the answer. <!-- untested: fluke8846-replies -->
 6. Only on an 8846A or DMM4050: `bench_release(instruments=["meter"])`. The person chooses temperature with a 2-wire RTD at the panel. `meter_status()`. **Expect:** `temperature`. Then `command_query(instrument="meter", command="FUNC?")`. **Write down** the answer. The person chooses DC volts again. <!-- untested: fluke8846-replies -->
@@ -38,7 +38,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 8. `meter_measure(function="dc_volts", range=10, count=0)`. Then the leads go on the battery and on HI and LO. `meter_read(mode="settled")`. **Expect:** 1.2 to 1.7 V, and the same at the panel.
 9. `meter_measure(range=0.1)`. **Expect:** `overload`, and no value. If the call fails instead, write down its words. <!-- untested: fluke8846-replies -->
-10. **Null.** `bench_release(instruments=["meter"])`. With the battery on and range 10, the person presses the key for null (Z). `meter_read()`. **Expect:** about 0, and a note that null is on. Then `meter_measure(function="ohms_2w", count=0)`. **Expect:** refused, since null would go on. `bench_release` again, **the battery comes off,** and the person chooses ohms at the panel. **Ask:** "Is null still on?" **Write it down.** Then `command_set(instrument="meter", command="CALC:STAT OFF")`. <!-- untested: fluke8846-null-stays -->
+10. **Null.** `meter_measure(range=10, count=0)`, with the battery still on. Then `bench_release(instruments=["meter"])`, and the person presses the zero key, which sets a null. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `meter_measure(function="ohms_2w", count=0)`. **Expect:** refused, since null would go on. `bench_release` again, **the battery comes off,** and the person chooses ohms at the panel. **Ask:** "Is null still on?" **Write it down.** Then `command_set(instrument="meter", command="CALC:STAT OFF")`. <!-- untested: fluke8846-null-stays -->
 11. `meter_measure(function="ohms_2w", range="auto", count=0)`, then the leads go on the loose resistor. `meter_read(mode="settled")`. **Expect:** about its marked value.
 12. **Resistor off.** `meter_measure(function="diode")` with the leads open. **Expect:** `overload`, and a note that it's open. Then the LED with HI on its longer leg, and `meter_read()`. **Write down** its color and what came.
 

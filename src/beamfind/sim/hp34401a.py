@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from beamfind.sim.keysight34461a import OVERLOAD, _group, _Refused, _short, _shown
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
@@ -83,6 +83,10 @@ class Sim34401A:
     range reads back as."""
 
     by_bus = True  # so any message puts it in remote
+    tops: ClassVar[dict[str, float]] = {
+        "CONT": 1200,
+        "DIOD": 1.2,
+    }  # more is an overload
     ends = "\n"
     settings, functions, errors_kept = SETTINGS, FUNCTIONS, 20
 
@@ -317,7 +321,7 @@ class Sim34401A:
 
     def _measure(self) -> float:
         value, values = self.signal[self.function], self.values
-        if (most := {"CONT": 1200, "DIOD": 1.2}.get(self.function)) is not None:
+        if (most := self.tops.get(self.function)) is not None:
             return OVERLOAD if value > most else value
         if self.function not in ("FREQ", "PER"):
             group = self.function.removesuffix(":RAT")

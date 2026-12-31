@@ -210,6 +210,7 @@ LINEAR = {"CALC_KMAT_STAT": True, "CALC_KMAT_MMF": 2.0}
         ("VOLT:DC", LINEAR, 5.0, None, "mx+b is on"),
         ("TEMP:RTD", {"UNIT_TEMP": "F"}, 77.0, (77.0, "°F"), "the probe set"),
         ("CAP", {}, 1e-7, (1e-7, "F"), ""),
+        ("DIOD", {}, 1.85, (1.85, "V"), ""),
         ("RES", {}, 9.9e37, (None, "ohm"), "beyond the range"),
     ],
 )

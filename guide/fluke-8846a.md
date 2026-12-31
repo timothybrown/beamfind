@@ -14,7 +14,7 @@ The pages here are those of Fluke's *8845A/8846A Programmers Manual* (Rev. 3, 3/
 
 ## Connect it
 
-Only one of its ports works at a time. Choose it at the panel, in the menu for the port (PORT IF, SELECT PORT). The command set has to be the 8845A/8846A's, or a Tektronix's own, not that of the Fluke 45 or 8842A (p. 17). <!-- untested: fluke8846-links -->
+Only one of its ports works at a time. Choose it at the panel: the key for the instrument setup, then PORT IF and SELECT PORT (p. 3). The command set, under COMMANDS there, has to be the 8845A/8846A's, or a Tektronix's own, not that of the Fluke 45 or 8842A (p. 17). <!-- untested: fluke8846-links -->
 
 **RS-232,** through a USB-serial cable:
 
@@ -22,7 +22,7 @@ Only one of its ports works at a time. Choose it at the panel, in the menu for t
 - In the port's menu, choose COMPUTER, not TERMINAL (p. 8), no flow control, and an end of line of LF or CR LF (p. 7). With CR alone Beamfind gets no answer.
 - Give the bench file the same baud rate, parity and stop bits. From the factory it's 9600 baud, 8 data bits, no parity and 1 stop bit (p. 6). Beamfind takes 1200 to 115200 baud. <!-- untested: fluke8846-line -->
 
-**GPIB,** through [an adapter that speaks VXI-11](bench-file.md#an-instrument-behind-a-network-adapter). The address is 1 from the factory (p. 4).
+**GPIB,** through [an adapter that speaks VXI-11](bench-file.md#an-instrument-behind-a-network-adapter). Choose IEEE488 as the port. The address is 1 from the factory, and it's under PORT IF, IEEE488 (pp. 3 and 4).
 
 **Its own network port doesn't work with Beamfind yet.** It's a plain socket (p. 15), which Beamfind has no link for. If you need it, [tell us](https://github.com/timothybrown/beamfind/issues/new/choose).
 
@@ -62,7 +62,7 @@ No range is a permission to go up to them, and your leads may allow less (U pp. 
 **In remote the display stands still between Beamfind's readings, so it can show an old value while the input is live.** Never take it as proof that a circuit is dead.
 
 - **Over RS-232 the panel comes back after each call,** but while a session holds the meter only when the session lets go.
-- **Over GPIB it stays in remote after any call,** until you press LOCAL.
+- **Over GPIB it stays in remote after any call,** until you press LOCAL. That's a soft key: the display shows the word above the first one (p. 75).
 - **Before you use the panel, have Claude call `bench_release`.** Never use it during a call.
 
-**If it doesn't answer:** look at the port, the command set and the port's settings above. If it calls itself a Fluke 45, or answers `+1.0071E+21`, it's set to another meter's commands (pp. 17 and 91). A measurement that waits for a trigger answers nothing until that comes, or until you switch the meter off and on, which resets its settings.
+**If it doesn't answer:** look at the port, the command set and the port's settings above. If it calls itself a Fluke 45, or answers `+1.0071E+21`, it's set to another meter's commands. Change that under COMMANDS in the instrument setup (pp. 17 and 91). A measurement that waits for a trigger answers nothing until that comes, or until you switch the meter off and on, which resets its settings.

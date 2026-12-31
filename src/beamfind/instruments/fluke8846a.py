@@ -145,7 +145,7 @@ class Fluke8846A(HP34401A):
     # untested: fluke8846-line
     line_step = (
         "if somebody pressed LOCAL during the call, call again. If the panel doesn't react,"
-        " its LOCAL key frees it. Otherwise check that the meter is on, and that the cable is"
+        " LOCAL frees it, the first soft key. Otherwise check that the meter is on, and that the cable is"
         " a null modem. At the meter, the port has to be RS232, with COMPUTER, an end of line"
         " of LF or CR LF, no flow control, and the baud rate, parity and stop bits in the"
         " bench file. The command set has to be the 8845A/8846A's. A measurement that waits"
@@ -223,7 +223,8 @@ class Fluke8846A(HP34401A):
                 " to that meter's commands",
                 unit=unit,
                 command=command,
-                next_step="have the user choose its own command set in the port's menu",
+                next_step="have the user choose its own command set at the panel: the key for"
+                " the instrument setup, then COMMANDS",
             )
         if _OLD_READING.fullmatch(said):
             raise NotAName(
@@ -246,8 +247,8 @@ class Fluke8846A(HP34401A):
                 " while it's set to that meter's commands",
                 unit=unit,
                 command=command,
-                next_step="if it's one of those, have the user choose its own command set"
-                " in the port's menu",
+                next_step="if it's one of those, have the user choose its own command set at"
+                " the panel: the key for the instrument setup, then COMMANDS",
             )
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -392,8 +393,8 @@ class Fluke8846A(HP34401A):
         """Read the meter's function, terminals, range, trigger, null, dB and mx+b, and show
         Beamfind's last reading. It starts no measurement.
         Like every call, it puts the meter in remote. Over RS-232 Beamfind gives the panel
-        back as each call ends, but not while a session holds the meter. Over GPIB only the
-        LOCAL key at its panel does.
+        back as each call ends, but not while a session holds the meter. Over GPIB only
+        LOCAL does, the first soft key at its panel.
         In current the range says which amps jack is measured. The meter can't say where the
         leads are. Check the wiring with the user. Null means unknown or not applicable."""
         return await self._passive(call, "status", self._status)
@@ -414,7 +415,8 @@ class Fluke8846A(HP34401A):
         A reading isn't given if the settings changed while it was taken.
         Each measurement gives a pulse at the rear trigger connector, as the panel's own ones
         do.
-        Over GPIB the meter then stays in remote until the user presses its LOCAL key.
+        Over GPIB the meter then stays in remote until the user presses LOCAL, the first
+        soft key.
         Over RS-232 Beamfind gives the panel back, but not while a session holds the meter.
         Check validity, partial, reason and notes before using a value."""
         return await self._take_reading(call, args)

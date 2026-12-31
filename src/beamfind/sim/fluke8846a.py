@@ -45,6 +45,7 @@ class Sim8846A(Sim34401A):
     }
     functions = (*FUNCTIONS, "CAP", "TEMP:RTD", "TEMP:FRTD")
     errors_kept = 16
+    tops: ClassVar[dict[str, float]] = Sim34401A.tops | {"DIOD": 5.0}
     lead, second = "400mA", False
 
     def __init__(
