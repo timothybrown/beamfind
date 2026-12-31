@@ -54,6 +54,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | | [Rigol MHO934, MHO954, MHO984 and MHO98](guide/rigol-mho900.md) | USB or its network port | [Not yet](bench-sheets/scope-mho900.md) |
 | | [Siglent SDS800X HD, SDS1000X HD, SDS2000X HD and SDS2000X Plus](guide/siglent-sds800x-hd.md) | Its network port or USB | [Not yet](bench-sheets/scope-sds800xhd.md) |
 | | [Siglent SDS1104X-E, SDS1204X-E, SDS1202X-E and SDS1104X-U](guide/siglent-sds1000x-e.md) | Its network port or USB, and the SDS1202X-E its network port only | [Not yet](bench-sheets/scope-sds1000xe.md) |
+| | [Keysight InfiniiVision 2000 X, 3000 X and 3000T](guide/keysight-infiniivision.md) | USB, or the network with its LAN/VGA module | [Not yet](bench-sheets/scope-infiniivision.md) |
 | **Meter** | [Tektronix DMM4020, Fluke 8808A and Fluke 45](guide/meter.md) | RS-232 | DMM4020 |
 | | [Keysight 34460A, 34461A, 34465A and 34470A](guide/meter.md#the-keysight-34461a) | USB or its network port. The 34470A by its network port only, so far | [Not yet](bench-sheets/meter34461a.md) |
 | | [HP 34401A](guide/meter.md#the-hp-34401a) | RS-232 or GPIB | [Not yet](bench-sheets/meter34401a.md) |
@@ -175,7 +176,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too. So can the Sync socket at the front of a Keysight 33210A or 33220A, which is on from the factory.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
 - **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
-- **The generator in a Rigol DS1000Z-S Plus, DHO914S, DHO924S, MSO5000, MHO900 or MHO98** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too. An MSO5000's or MHO900's is only switched off if you told setup that it's there.
+- **The generator in a Rigol DS1000Z-S Plus, DHO914S, DHO924S, MSO5000, MHO900 or MHO98, or a Keysight InfiniiVision** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too. An MSO5000's, MHO900's or InfiniiVision's is only switched off if you told setup that it's there.
 - **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps on your instrument's page first. [The table above](#is-my-instrument-supported) links to it.
 
 ## Contributing
