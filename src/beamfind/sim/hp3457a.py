@@ -61,6 +61,7 @@ class Sim3457A:
         self.taken: list[
             tuple[str, float, float]
         ] = []  # each reading: function, value, begin
+        self.long_answers = False  # each answer in a reading's form
         self._out: bytes | None = None
         self._busy_until = 0.0
         self._message = b""
@@ -166,7 +167,8 @@ class Sim3457A:
         if name == "ID":
             return self.name
         if name in ("NRDGS", "MATH"):
-            return "{},{}".format(*(self.nrdgs if name == "NRDGS" else self.math))
+            both = self.nrdgs if name == "NRDGS" else self.math
+            return ",".join(f"{n:+.7E}" if self.long_answers else str(n) for n in both)
         numbers = {
             "RANGE": self.range, "NPLC": self.nplc, "AZERO": self.azero,
             "FIXEDZ": self.fixedz, "OCOMP": self.ocomp, "MCOUNT": len(self.memory),
@@ -176,6 +178,8 @@ class Sim3457A:
         if name not in numbers:
             raise _Refused(UNKNOWN)
         value = numbers[name]
+        if self.long_answers:
+            return f"{value:+.7E}"
         return str(value) if isinstance(value, int) else f"{value:.6E}"
 
     def _set(self, name: str, values: list[str]) -> None:

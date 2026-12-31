@@ -27,7 +27,8 @@ what ``read`` gives has no unit.
 What's left is a function chosen at the panel within one reading.
 
 ``read`` and ``status`` send no setting, so they can't hold the meter. An answer counts only if the
-question can have it, and is asked for again a few times (``_ask``). At its fastest settings the
+question can have it and it doesn't look like a reading, or if this meter's answers all do. It
+is asked for again a few times (``_ask``). At its fastest settings the
 meter answers neither.
 
 **With readings in its memory, a request takes one from there,** and it's gone (p. 3-37). ``measure``
@@ -120,6 +121,8 @@ _READING = re.compile(rb"([ +-]\d\.\d{7}E[+-]\d\d)\r")  # p. 3-29
 # untested: hp3457a-answers
 _NUMBER = re.compile(r"[+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?")
 
+_LIKE_A_READING = re.compile(r"[+-]?\d\.\d{7}E[+-]\d\d")  # stripped
+
 # Builder's numbers: what a reading's wait begins with, and how much later than asked the
 # adapter may give one up, since the meter holds the bus until it has it (p. 3-42).
 # untested: hp3457a-times
@@ -195,6 +198,10 @@ TO_THE_PANEL = "press LOCAL, and then TRIG AUTO"
 STANDS_STILL = (
     "Beamfind couldn't make sure that the meter measures by itself again, so its display may"
     f" stand still. The user can {TO_THE_PANEL}."
+)
+LOST = (
+    "A reading took the place of the meter's answer about its errors, and asking clears them."
+    " So an error, or a warning about its calibration, may have been lost."
 )
 KEPT = (
     "The meter's memory has {} readings, which stay there. If it was still recording, it isn't"
@@ -340,6 +347,10 @@ class HP3457A(adapter.Refusals, Multimeter):
 
     # What's being measured, or None for whatever the meter is set to.
     _order: _Order | None = None
+    _held = False  # whether its trigger is on hold, or on SYN for a request
+    _alike: bool | None = (
+        None  # whether its answers look like readings, once it's known
+    )
     _amps = False  # whether the last function that Beamfind chose was a current
     _calibration = 0  # the bits of that kind that it has reported on this connection
     _reported_on: int | None = None
@@ -368,7 +379,7 @@ class HP3457A(adapter.Refusals, Multimeter):
     @staticmethod
     def _check_form(reply: str, unit: str | None = None) -> None:
         """While it measures by itself, a reading can take the name's place (``_ask``)."""
-        if _READING.fullmatch(reply.strip("\r\n").encode("latin-1") + b"\r"):
+        if _LIKE_A_READING.fullmatch(reply.strip()):
             raise NotAName(
                 f"its answer to ID? was a reading, {reply.strip()}, which had taken the name's"
                 " place",
@@ -393,12 +404,14 @@ class HP3457A(adapter.Refusals, Multimeter):
         """What the meter answers. While it measures by itself, a new reading can take the
         answer's place (p. 3-29). So only what this question can have counts, and it goes out
         again a few times."""
-        for _ in range(TRIES):
+        for tries in range(TRIES):
             reply = ctx.query(entry).strip()
             parts = [part.strip() for part in reply.split(",")]
             if all(map(_NUMBER.fullmatch, parts)):
                 numbers = tuple(map(float, parts))
-                if _ANSWERS[entry](numbers):
+                if self._answers(ctx, entry, parts, numbers):
+                    if tries and entry == "system.error":
+                        ctx.note(LOST, once=True)
                     return numbers
         raise TooFast(
             f"{self.unit.link} answered {reply[:40]!r}, which can't be the answer. The meter"
@@ -408,6 +421,30 @@ class HP3457A(adapter.Refusals, Multimeter):
             next_step=f"use {self.unit.name}_measure, which holds the meter first, or"
             f" {HOLD_IT}. bench_log has the answers",
         )
+
+    def _answers(
+        self,
+        ctx: SequenceContext,
+        entry: str,
+        parts: list[str],
+        numbers: tuple[float, ...],
+    ) -> bool:
+        """Whether this is the question's answer and no reading, which can be 0 or 5 too."""
+        fits = _ANSWERS[entry](numbers)
+        if (
+            len(parts) == 2
+        ):  # no reading has two, so this shows what an answer looks like
+            self._alike = any(map(_LIKE_A_READING.fullmatch, parts))
+        elif self._held:  # no reading comes. What some ranges read back as isn't known
+            return fits or (entry == "range" and numbers[0] > 0)
+        elif fits and _LIKE_A_READING.fullmatch(parts[0]):
+            if entry in ("range", "speed.plc"):  # these may well look like one
+                return numbers[0] != 0
+            if self._alike is None:
+                with suppress(TooFast):
+                    self._ask(ctx, "trigger.readings")
+            return bool(self._alike)
+        return fits
 
     def _errors(self, ctx: SequenceContext) -> int:
         """The error register, which this empties: what's wrong with a command. The rest is
@@ -484,6 +521,8 @@ class HP3457A(adapter.Refusals, Multimeter):
         # untested: hp3457a-range-of-last
         [span], math = self._ask(ctx, "range"), self._math(ctx)
         terminals = int(self._ask(ctx, "input.terminals")[0])
+        if terminals == NOTHING:
+            self._throw_away(ctx, index, OPEN, HANDS_OFF)
         if order is not None and (math or order.range not in (None, span)):
             what = f"math ({' and '.join(math)})" if math else "another range"
             what = f"Somebody chose {what} during the measurement."
@@ -644,6 +683,7 @@ class HP3457A(adapter.Refusals, Multimeter):
             try:
                 # First of all, or a reading could take the place of an answer.
                 ctx.send("trigger.event", {"event": "HOLD"})
+                self._held = True
                 terminals = self._terminals(ctx)
                 self._errors(ctx)  # those from before
                 sends, order = self._ordered(ctx, args, unit, span, terminals)
@@ -674,7 +714,7 @@ class HP3457A(adapter.Refusals, Multimeter):
                 if args.count and not stopped:
                     taken = dict(self._take(ctx, args.count, wall))
             finally:
-                self._order = None
+                self._order, self._held = None, False
                 if ctx.wrote:
                     self._run_again(ctx, event)
         sent = [f"function {args.function}", f"range {shown(args.range)}"]
@@ -780,13 +820,14 @@ class HP3457A(adapter.Refusals, Multimeter):
 
         def ask(ctx: SequenceContext) -> StatusResult:
             known = dict(adapter.adapter_status(self, ctx, NO_UNIT, asks=False))
+            settings = self._settings(ctx)  # if that fails, the errors are still there
             errors = self._errors(ctx)
             if found := [text for bit, text in ERRORS.items() if errors & bit]:
                 ctx.note(f"The meter reported: {'; '.join(found)}.")
             [card] = self._ask(ctx, "input.card")
             return StatusResult(
                 **known,
-                settings=self._settings(ctx),
+                settings=settings,
                 card=f"{card:.0f}A" if card else None,
             )
 

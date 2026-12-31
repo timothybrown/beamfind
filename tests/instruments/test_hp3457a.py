@@ -207,6 +207,19 @@ def at(command, nth, act):
     return prepare
 
 
+def volts(value, then):
+    return lambda meter: (meter.inputs.update(DCV=value), then(meter))
+
+
+def loses_errors(meter):
+    """A reading takes the place of the first answer to ERR?, and not of the next."""
+    meter.errors, meter.nplc = 512, 0.1
+    at("ERR?", 1, has(nplc=10.0))(meter)
+
+
+FAST = has(nplc=0.1)
+
+
 def stored(meter):
     meter.storing, meter.trig = True, HOLD
     meter.memory.extend([b"+9.9999999E+00\r\n"] * 3)
@@ -226,9 +239,15 @@ KEPT = [1.5] * 3
 EVENTS = [
     (stored, "measure", V, KEPT, "memory has 3 readings"),
     # So fast that its readings take the place of its answers
-    (at("TRIG?", 1, has(nplc=0.1)), "measure", V, KEPT, ""),
-    (at("TERM?", 1, has(nplc=0.1)), "read", {}, None, "take the place of its answers"),
-    (at("TERM?", 1, has(nplc=0.1)), "status", {}, None, "take the place of its"),
+    (at("TRIG?", 1, FAST), "measure", V, KEPT, ""),
+    (at("TERM?", 1, FAST), "read", {}, None, "take the place of its answers"),
+    (at("TERM?", 1, FAST), "status", {}, None, "take the place of its"),
+    # Readings that would do for an answer
+    (volts(5.0, at("TRIG?", 1, FAST)), "measure", V, [5.0] * 3, ""),
+    (volts(0.0, at("TERM?", 1, FAST)), "read", {}, None, "take the place of its"),
+    (at("ERR?", 1, loses_errors), "read", {}, KEPT, "may have been lost"),
+    (has(long_answers=True), "read", {}, KEPT, "No unit"),
+    (at("RANGE?", 1, has(fixed_range=3.03)), "measure", V, KEPT, ""),
     (has(format="SINT", buffered=True, trig=EXT, tarm=HOLD), "measure", V, KEPT, ""),
     (has(nrdgs=(5, EXT), delay=9.0), "measure", V, KEPT, ""),
     (
