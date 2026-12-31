@@ -145,7 +145,7 @@ class Fluke8846A(HP34401A):
     # untested: fluke8846-line
     line_step = (
         "if somebody pressed LOCAL during the call, call again. If the panel doesn't react,"
-        " LOCAL frees it, the first soft key. Otherwise check that the meter is on, and that the cable is"
+        " LOCAL frees it, on F1. Otherwise check that the meter is on, and that the cable is"
         " a null modem. At the meter, the port has to be RS232, with COMPUTER, an end of line"
         " of LF or CR LF, no flow control, and the baud rate, parity and stop bits in the"
         " bench file. The command set has to be the 8845A/8846A's. A measurement that waits"
@@ -172,7 +172,10 @@ class Fluke8846A(HP34401A):
         '"REAR"': "rear",
     }
     version_form = re.compile(r"\D*\d{1,4}\.\d{1,2}")
-    reading_form = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d|\+?9\.9\d*E\+37")
+    # As an owner's gave it, as the manual shows it (p. 22), and an overload.
+    reading_form = re.compile(
+        r"[+-]\d\.\d{8}E[+-]\d\d|[+-]\d\.\d{4}E[+-]\d|\+?9\.9\d*E\+37"
+    )
     diode_open = "5 V across the diode test, or 10 V if it's set to that"
     pulse, pulse_from = "5 V", "trigger connector"  # U p. 1-15
     # untested: fluke8846-amps-jacks
@@ -220,11 +223,12 @@ class Fluke8846A(HP34401A):
         if _ERROR_8842A.fullmatch(said):
             raise ToolError(
                 "its answer to *IDN? is an error in the form of a Fluke 8842A's, so it's set"
-                " to that meter's commands",
+                " to that meter's commands. Among those, the * put it back to DC volts and its"
+                " other power-on settings",  # pp. 86 and 87
                 unit=unit,
                 command=command,
-                next_step="have the user choose its own command set at the panel: the key for"
-                " the instrument setup, then COMMANDS",
+                next_step="have the user choose its own command set at the panel: INSTR SETUP,"
+                " then COMMANDS",
             )
         if _OLD_READING.fullmatch(said):
             raise NotAName(
@@ -239,7 +243,9 @@ class Fluke8846A(HP34401A):
                 " terminal",
                 unit=unit,
                 command=command,
-                next_step="have the user choose COMPUTER in the menu of its RS-232 port",
+                # Set to the Fluke 45's commands, it takes no notice of COMPUTER (p. 8).
+                next_step="have the user choose its own command set at the panel (INSTR SETUP,"
+                " then COMMANDS), and then COMPUTER in the menu of its RS-232 port",
             )
         if [*cls.identity_fields(reply), "", ""][:2] == [FLUKE, "45"]:
             raise ToolError(
@@ -248,7 +254,7 @@ class Fluke8846A(HP34401A):
                 unit=unit,
                 command=command,
                 next_step="if it's one of those, have the user choose its own command set at"
-                " the panel: the key for the instrument setup, then COMMANDS",
+                " the panel: INSTR SETUP, then COMMANDS",
             )
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -394,7 +400,7 @@ class Fluke8846A(HP34401A):
         Beamfind's last reading. It starts no measurement.
         Like every call, it puts the meter in remote. Over RS-232 Beamfind gives the panel
         back as each call ends, but not while a session holds the meter. Over GPIB only
-        LOCAL does, the first soft key at its panel.
+        LOCAL does, on F1 at its panel.
         In current the range says which amps jack is measured. The meter can't say where the
         leads are. Check the wiring with the user. Null means unknown or not applicable."""
         return await self._passive(call, "status", self._status)
@@ -415,8 +421,7 @@ class Fluke8846A(HP34401A):
         A reading isn't given if the settings changed while it was taken.
         Each measurement gives a pulse at the rear trigger connector, as the panel's own ones
         do.
-        Over GPIB the meter then stays in remote until the user presses LOCAL, the first
-        soft key.
+        Over GPIB the meter then stays in remote until the user presses LOCAL, on F1.
         Over RS-232 Beamfind gives the panel back, but not while a session holds the meter.
         Check validity, partial, reason and notes before using a value."""
         return await self._take_reading(call, args)

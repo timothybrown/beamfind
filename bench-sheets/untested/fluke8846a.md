@@ -18,8 +18,8 @@
 
 ## fluke8846-replies
 
-- **What we do:** Beamfind takes temperature by three names, an overload with or without its sign, and any number with a point as the SCPI version.
-- **What isn't known:** Which of them a real one gives. The manual shows an open diode without a sign (p. 39), and `FRON` in quotes (p. 51), so Beamfind takes both forms of each.
+- **What we do:** Beamfind takes temperature by three names, a reading with 8 decimals or as in the manual with 4, an overload with or without its sign, and any number with a point as the SCPI version.
+- **What isn't known:** Which of them a real one gives. An owner's 8846A gave 8 decimals, and the manual's example has 4 (p. 22). It shows an open diode without a sign (p. 39), and `FRON` in quotes (p. 51), so Beamfind takes both forms of each.
 - **What settles it:** The sheet, steps 5, 6 and 9.
 - **If it turns out fine:** Keep the ones that were seen in `_own_name`, `reading_form`, `version_form` and `sides`.
 

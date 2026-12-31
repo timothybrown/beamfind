@@ -14,7 +14,7 @@ The pages here are those of Fluke's *8845A/8846A Programmers Manual* (Rev. 3, 3/
 
 ## Connect it
 
-Only one of its ports works at a time. Choose it at the panel: the key for the instrument setup, then PORT IF and SELECT PORT (p. 3). The command set, under COMMANDS there, has to be the 8845A/8846A's, or a Tektronix's own, not that of the Fluke 45 or 8842A (p. 17). <!-- untested: fluke8846-links -->
+Only one of its ports works at a time. Choose it at the panel: INSTR SETUP, then PORT IF and SELECT PORT (p. 3). The command set, under COMMANDS there, has to be the 8845A/8846A's, or a Tektronix's own, not that of the Fluke 45 or 8842A (p. 17). **Look at that before Beamfind first asks the meter who it is.** Among the 8842A's commands, which work over GPIB alone, that question puts the meter back to DC volts and its other power-on settings (p. 86), and can open a circuit in current. <!-- untested: fluke8846-links -->
 
 **RS-232,** through a USB-serial cable:
 
@@ -33,7 +33,7 @@ Claude adds the meter with you, and the entry looks like [an HP 34401A's](bench-
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_measure` with `{"function":"dc_volts","range":"auto"}`. Compare the number with another meter.
 
 - **What it can set:** `function` (`dc_volts`, `ac_volts`, `dc_current`, `ac_current`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range`, `nplc` (0.02, 0.2, 1, 10 or 100) and `trigger`. Period, ratio, capacitance and temperature can be read once you've chosen them at the panel. The last two are on an 8846A or DMM4050 alone.
-- **Current always needs a range,** never `"auto"`: 0.0001, 0.001, 0.01, 0.1 or 0.4 A on the 400 mA jack, or 1, 3 or 10 A on the 10 A jack. An 8845A has no 0.0001 and 0.001 A for AC. With `current_jack = "100mA"` Beamfind doesn't use 0.4 A: above 100 mA, use the 1 A range on the 10 A jack. **The 0.4 A range came with firmware that owners could install,** so a meter with the old label may have it. If the panel shows "OutG SW" 2.0 or later (instrument setup, SYSTEM, VERSIONS + SN, U pp. 3-3 and 3-24), you can enter `"400mA"` for its small jack. On an older one the 0.4 A range stops the call. A change into, within or out of current can open the circuit, and the result says so.
+- **Current always needs a range,** never `"auto"`: 0.0001, 0.001, 0.01, 0.1 or 0.4 A on the 400 mA jack, or 1, 3 or 10 A on the 10 A jack. An 8845A has no 0.0001 and 0.001 A for AC. With `current_jack = "100mA"` Beamfind doesn't use 0.4 A: above 100 mA, use the 1 A range on the 10 A jack. **The 0.4 A range came with firmware that owners could install,** so a meter with the old label may have it. If the panel shows "OutG SW" 2.0 or later (INSTR SETUP, SYSTEM, VERSIONS + SN, U pp. 3-3 and 3-24), you can enter `"400mA"` for its small jack. On an older one the 0.4 A range stops the call. A change into, within or out of current can open the circuit, and the result says so.
 - **If you choose automatic range in current at the panel,** Beamfind reads the meter as it stands. It may then go on from one jack's ranges to the other's by itself. The result says which jack's range it was on at the end. <!-- untested: fluke8846-auto-current -->
 - **AC volts** goes up to 1000 V on an 8846A or DMM4050, and to 750 V on an 8845A or DMM4040 (U p. 4-4). It shows only the AC part.
 - **Ohms:** 10 Ω to 1 GΩ, and 100 Ω to 100 MΩ on an 8845A. <!-- untested: fluke8846-ranges --> **The 10 Ω range passes 5 mA,** the others 1 mA or less, with up to 13 V if the circuit is open (U p. 1-19). Switch the circuit off and discharge it first.
@@ -43,11 +43,11 @@ Claude adds the meter with you, and the entry looks like [an HP 34401A's](bench-
 
 No range is a permission to go up to them, and your leads may allow less (U pp. 1-4, 4-3, 4-4 and 4-11):
 
-- HI to LO, and any terminal to earth: 1000 V. On the mains 600 V AC.
+- HI to LO, and any terminal to earth: 1000 V, and AC at most 1414 V peak (U p. 1-17). On the mains 600 V AC.
 - The sense inputs: 300 V. By the marking at the terminals, sense LO may be at most 1 V away from LO.
 - The small jack: 400 mA, or 100 mA if that's its label. More than 440 mA blows its fuse.
 - The 10 A jack: 10 A. More than 11 A blows its fuse.
-- On AC volts: at most 8 × 10⁷ V·Hz (U p. 1-17).
+- AC volts, and the input for frequency and period: at most 8 × 10⁷ V·Hz (U pp. 1-17 and 1-24). That's 800 V at 100 kHz, and 80 V at 1 MHz.
 
 ## What a reading can and can't say
 
@@ -62,7 +62,7 @@ No range is a permission to go up to them, and your leads may allow less (U pp. 
 **In remote the display stands still between Beamfind's readings, so it can show an old value while the input is live.** Never take it as proof that a circuit is dead.
 
 - **Over RS-232 the panel comes back after each call,** but while a session holds the meter only when the session lets go.
-- **Over GPIB it stays in remote after any call,** until you press LOCAL. That's a soft key: the display shows the word above the first one (p. 75).
+- **Over GPIB it stays in remote after any call,** until you press LOCAL. That's F1: the display shows the word above it (p. 75).
 - **Before you use the panel, have Claude call `bench_release`.** Never use it during a call.
 
-**If it doesn't answer:** look at the port, the command set and the port's settings above. If it calls itself a Fluke 45, or answers `+1.0071E+21`, it's set to another meter's commands. Change that under COMMANDS in the instrument setup (pp. 17 and 91). A measurement that waits for a trigger answers nothing until that comes, or until you switch the meter off and on, which resets its settings.
+**If it doesn't answer:** look at the port, the command set and the port's settings above. If it calls itself a Fluke 45, or answers `+1.0071E+21`, it's set to another meter's commands. Change that at the panel: INSTR SETUP, then COMMANDS (pp. 17 and 91). In the second case its settings are back to those of power-on. A measurement that waits for a trigger answers nothing until that comes, or until you switch the meter off and on, which resets its settings.

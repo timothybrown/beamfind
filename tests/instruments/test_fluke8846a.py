@@ -134,6 +134,8 @@ async def test_the_range_names_the_amps_jack(tmp_path, asked, lead, sent, value,
         done = await call
         assert done.readings[0].value == value and said in notes(done)
         assert "may have opened" in notes(done)
+        if not sent:  # nor may it go unsaid where nothing is read
+            assert said in notes(await configure(rig, function="dc_current", **asked))
         if sent:
             assert settings_sent(rig) == [
                 'FUNCtion "CURR:DC"',
@@ -212,6 +214,7 @@ LINEAR = {"CALC_KMAT_STAT": True, "CALC_KMAT_MMF": 2.0}
         ("CAP", {}, 1e-7, (1e-7, "F"), ""),
         ("DIOD", {}, 1.85, (1.85, "V"), ""),
         ("RES", {}, 9.9e37, (None, "ohm"), "beyond the range"),
+        ("VOLT:DC", {}, 1.2345, (1.2345, "V"), ""),
     ],
 )
 async def test_what_a_number_means(tmp_path, function, panel, signal, value, said):
@@ -230,12 +233,21 @@ async def test_what_a_number_means(tmp_path, function, panel, signal, value, sai
             await rig.set("CALCulate:KMATh:STATe OFF")
             assert (await rig.read()).readings[0].value == signal
             return
-        if signal > 1e37:  # an overload may come without its sign (p. 39)
-            sim.garbled = {"READ": "9.90000000E+37"}
+        # An overload may come without its sign (p. 39), and a reading shorter (p. 22).
+        forms = {9.9e37: "9.90000000E+37", 1.2345: "+1.2345E+0"}
+        if signal in forms:
+            sim.garbled = {"READ": forms[signal]}
         result = await rig.read()
         assert (result.readings[0].value, result.readings[0].unit) == value
         assert said in notes(result)
         assert "Function: unknown" not in (await rig.status()).summary()
+
+
+async def test_capacitance_goes_back_to_an_automatic_range(tmp_path):
+    async with rig_for(tmp_path, initialize=False) as rig:
+        rig.sim.panel(function="CAP", CAP_RANG_AUTO=False)
+        done = await configure(rig, range="auto")
+        assert done.stopped is None and done.after.autorange is True
 
 
 async def test_a_change_of_function_waits_for_null_and_the_second_display(tmp_path):

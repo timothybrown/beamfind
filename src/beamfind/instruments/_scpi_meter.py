@@ -1000,6 +1000,8 @@ class ScpiMultimeter(Multimeter):
             if args.count and not stopped:
                 asked = new_readings(args.count, ctx.remaining_s())
                 taken = dict(self._read(ctx, asked, wall))
+            else:  # no reading comes that would say so
+                self._note_jack(ctx, after)
         notes = [f"An error from before this call: {error}" for error in found]
         taken["notes"] = [*notes, *taken.get("notes", [])]
         return self.measured_type(

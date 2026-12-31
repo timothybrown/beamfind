@@ -513,6 +513,25 @@
             "CAPacitance:RANGe:AUTO?"
           ]
         }
+      },
+      "set": {
+        "wire": "CAPacitance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which reads the setting back",
+        "manual_by_profile": {
+          "fluke8846a": [
+            "CAPacitance:RANGe:AUTO"
+          ]
+        }
       }
     },
     {

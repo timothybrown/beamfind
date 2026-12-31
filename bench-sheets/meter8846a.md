@@ -18,11 +18,11 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. Ask where the leads are before every change of function. Leads go on only once the right function is set and read back, and come off before the next one. Never have the Front/Rear switch moved with a signal on either side.
 
-**Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have the person press **LOCAL** if the meter is in remote. LOCAL isn't a key with a name on it: the display shows the word above the first soft key. Over GPIB the meter is in remote after every call. **Never send anything to the serial port or the adapter yourself,** from a shell or a script.
+**Before every step at the panel, call `bench_release(instruments=["meter"])`,** and then have the person press **LOCAL** if the meter is in remote. LOCAL isn't a key with a name on it: the display shows the word above **F1**. Over GPIB the meter is in remote after every call. **Never send anything to the serial port or the adapter yourself,** from a shell or a script.
 
 ## Before the first call
 
-**Ask the person to check:** no lead on the meter, front and rear, and nothing in either amps jack. Nothing on TRIG I/O at the back that a 5 V pulse could set off. No other program uses the port or the adapter. The panel is in DC volts, with null, mx+b and the second display off. The bench file says `current_jack = "none"`. **Write down** what the small amps jack is labelled, 400 mA or 100 mA, and "OutG SW" from the panel (instrument setup, SYSTEM, VERSIONS + SN). The meter's serial number is on that screen too: leave it out.
+**Ask the person to check:** no lead on the meter, front and rear, and nothing in either amps jack. Nothing on TRIG I/O at the back that a 5 V pulse could set off. No other program uses the port or the adapter. The panel is in DC volts, with null, mx+b and the second display off. The bench file says `current_jack = "none"`. **Write down** what the small amps jack is labelled, 400 mA or 100 mA, and "OutG SW" from the panel (INSTR SETUP, SYSTEM, VERSIONS + SN). The meter's serial number is on that screen too: leave it out.
 
 ## Part 1: no lead on the meter
 
@@ -38,7 +38,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 8. `meter_measure(function="dc_volts", range=10, count=0)`. Then the leads go on the battery and on HI and LO. `meter_read(mode="settled")`. **Expect:** 1.2 to 1.7 V, and the same at the panel.
 9. `meter_measure(range=0.1)`. **Expect:** `overload`, and no value. If the call fails instead, write down its words. <!-- untested: fluke8846-replies -->
-10. **Null.** `meter_measure(range=10, count=0)`, with the battery still on. Then `bench_release(instruments=["meter"])`, and the person presses the zero key, which sets a null. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `meter_measure(function="ohms_2w", count=0)`. **Expect:** refused, since null would go on. `bench_release` again, **the battery comes off,** and the person chooses ohms at the panel. **Ask:** "Is null still on?" **Write it down.** Then `command_set(instrument="meter", command="CALC:STAT OFF")`. <!-- untested: fluke8846-null-stays -->
+10. **Null.** `meter_measure(range=10, count=0)`, with the battery still on. Then `bench_release(instruments=["meter"])`, and the person presses **ZERO**, which sets a null. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `meter_measure(function="ohms_2w", count=0)`. **Expect:** refused, since null would go on. `bench_release` again, **the battery comes off,** and the person chooses ohms at the panel. **Ask:** "Is null still on?" **Write it down.** Then `command_set(instrument="meter", command="CALC:STAT OFF")`. <!-- untested: fluke8846-null-stays -->
 11. `meter_measure(function="ohms_2w", range="auto", count=0)`, then the leads go on the loose resistor. `meter_read(mode="settled")`. **Expect:** about its marked value.
 12. **Resistor off.** `meter_measure(function="diode")` with the leads open. **Expect:** `overload`, and a note that it's open. Then the LED with HI on its longer leg, and `meter_read()`. **Write down** its color and what came.
 
