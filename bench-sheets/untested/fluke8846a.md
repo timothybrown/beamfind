@@ -19,16 +19,23 @@
 ## fluke8846-replies
 
 - **What we do:** Beamfind takes temperature by three names, an overload with or without its sign, and any number with a point as the SCPI version.
-- **What isn't known:** Which of them a real one gives. The manual shows an open diode without a sign (p. 39).
+- **What isn't known:** Which of them a real one gives. The manual shows an open diode without a sign (p. 39), and `FRON` in quotes (p. 51), so Beamfind takes both forms of each.
 - **What settles it:** The sheet, steps 5, 6 and 9.
-- **If it turns out fine:** Keep the ones that were seen in `_own_name`, `reading_form` and `version_form`.
+- **If it turns out fine:** Keep the ones that were seen in `_own_name`, `reading_form`, `version_form` and `sides`.
 
 ## fluke8846-ranges
 
 - **What we do:** An 8845A gets 100 Ω to 100 MΩ, and no 100 µA and 1 mA for AC. The others get all ranges. A range that doesn't read back as asked stops the call.
-- **What isn't known:** Whether that's right for each model. The 8845A's are by an owner's notes on Fluke's specifications. Older meters lack 400 mA (U p. 3-3).
+- **What isn't known:** Whether that's right for each model. The 8845A's are by an owner's notes on Fluke's specifications. Older meters lack 400 mA (U p. 3-3), and their small jack says 100 mA. Whether one with that label and newer firmware takes 400 mA is by an announcement of Fluke's alone.
 - **What settles it:** Steps 2, 3 and 14 of the sheet, for that model.
 - **If it turns out fine:** Correct `_BY_MODEL`, and the page.
+
+## fluke8846-fixed-range
+
+- **What we do:** Before a fixed range Beamfind switches the automatic one off, unless it's off already.
+- **What isn't known:** Whether a fixed range does that by itself, as on the 34401A. The manual doesn't say (p. 44).
+- **What settles it:** No step yet, since Beamfind never sends the one without the other.
+- **If it turns out fine:** Take the `.range.auto` step out of `_range_steps`.
 
 ## fluke8846-auto-current
 

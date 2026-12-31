@@ -87,6 +87,7 @@ async def test_which_names_and_lines_it_takes(tmp_path):
         ("FLUKE, 45, 1234567, 1.0 D1.0", "set to that meter's commands"),
         (f"*IDN?\r{name}", "set for a terminal"),
         ("1>", "set for a terminal"),
+        ("+1.0071E+21", "form of a Fluke 8842A's"),
         ("+1.00000000E+00", "so it's an old one"),
         ("FLUKE,8842A,0,V4.0", "isn't one this driver lists"),
         ("HEWLETT-PACKARD,34401A,0,11-5-2", "isn't one this driver lists"),
@@ -104,8 +105,11 @@ async def test_which_names_and_lines_it_takes(tmp_path):
 @pytest.mark.parametrize(
     ("asked", "lead", "sent", "value", "said"),
     [
-        ({"range": 0.4}, "400mA", 'FUNCtion "CURR:DC"|CURRent:DC:RANGe 0.4', 0.02, ""),
-        ({"range": 1}, "10A", 'FUNCtion "CURR:DC"|CURRent:DC:RANGe 1', 0.02, ""),
+        ({"range": 0.4}, "400mA", "0.4", 0.02, ""),
+        ({"range": 0.1}, "100mA", "0.1", 0.02, ""),
+        ({"range": 0.4}, "100mA", None, None, "0.1 A on 100mA.*use the 1 A range"),
+        ({"range": 1}, "10A", "1", 0.02, ""),
+        ({"range": 3}, "10A", "3", 0.02, ""),
         # The bench file's lead is in the other jack, so there's nothing to measure.
         ({"range": 3}, "400mA", "", 0, "measures on its 10A jack, and by the bench"),
         ({"range": "auto"}, "400mA", None, None, "1, 3 or 10 A on 10A. By the bench"),
@@ -117,7 +121,9 @@ async def test_the_range_names_the_amps_jack(tmp_path, asked, lead, sent, value,
     unit = meter_unit(FAMILY, **on_a_line.entry | {"current_jack": lead})
     async with rig_for(tmp_path, unit=unit) as rig:
         sim, asked = rig.sim, dict(asked)
-        sim.lead, sim.signal["CURR:DC"] = lead, 0.02
+        sim.lead = "10A" if lead == "10A" else "400mA"  # two labels for one jack
+        sim.signal["CURR:DC"] = 0.02
+        sim.garbled = {"ROUT:TERM": '"REAR"' if asked.get("rear") else '"FRON"'}
         sim.rear = asked.pop("rear", False)
         call = configure(rig, 1, function="dc_current", **asked)
         if value is None:
@@ -129,9 +135,14 @@ async def test_the_range_names_the_amps_jack(tmp_path, asked, lead, sent, value,
         assert done.readings[0].value == value and said in notes(done)
         assert "may have opened" in notes(done)
         if sent:
-            assert "|".join(settings_sent(rig)) == sent
-        jack = "10A" if asked["range"] > 0.4 else "400mA"
-        assert done.after.amps_terminals == jack
+            assert settings_sent(rig) == [
+                'FUNCtion "CURR:DC"',
+                "CURRent:DC:RANGe:AUTO OFF",
+                f"CURRent:DC:RANGe {sent}",
+            ]
+        assert done.after.amps_terminals == (lead if sent else "10A")
+        step = {0.1: 1e-7, 0.4: 1e-6, 1: 1e-6, 3: 1e-5}[asked["range"]]
+        assert done.readings[0].resolution == step  # U p. 1-20
 
 
 async def test_an_automatic_range_from_the_panel_may_move_to_the_other_jack(tmp_path):
@@ -145,6 +156,17 @@ async def test_an_automatic_range_from_the_panel_may_move_to_the_other_jack(tmp_
         sim.signal["CURR:DC"] = 2.0
         result = await rig.read()
         assert result.readings[0].value == 2 and "on its 10A jack" in notes(result)
+        # Within a burst it's there and back.
+        came, measure = iter((0.02, 2.0, 2.0, 0.02)), sim._measure
+
+        def moving():
+            sim.signal["CURR:DC"] = next(came)
+            return measure()
+
+        sim._measure = moving
+        burst = await rig.read(mode="burst", count=4)
+        assert [r.range for r in burst.readings] == [0.1, 3, 3, 0.1]
+        assert notes(burst).count("on its 10A jack") == 1
         await rig.status()
         assert rig.worker.takeovers() == 0
 
@@ -200,7 +222,10 @@ async def test_what_a_number_means(tmp_path, function, panel, signal, value, sai
             with pytest.raises(ToolError, match="mx.b is on") as refused:
                 await rig.read()
             assert "CALCulate:KMATh:STATe OFF" in refused.value.next_step
-            assert "READ?" not in rig.lines and said in notes(await rig.status())
+            with pytest.raises(ToolError, match="mx.b is on"):
+                await configure(rig, 1, function="ohms_2w", range=100)
+            assert "READ?" not in rig.lines and settings_sent(rig) == []
+            assert said in notes(await rig.status())
             await rig.set("CALCulate:KMATh:STATe OFF")
             assert (await rig.read()).readings[0].value == signal
             return
@@ -209,6 +234,7 @@ async def test_what_a_number_means(tmp_path, function, panel, signal, value, sai
         result = await rig.read()
         assert (result.readings[0].value, result.readings[0].unit) == value
         assert said in notes(result)
+        assert "Function: unknown" not in (await rig.status()).summary()
 
 
 async def test_a_change_of_function_waits_for_null_and_the_second_display(tmp_path):

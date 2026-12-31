@@ -22,7 +22,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Before the first call
 
-**Ask the person to check:** no lead on the meter, front and rear, and nothing in either amps jack. Nothing on TRIG I/O at the back that a 5 V pulse could set off. No other program uses the port or the adapter. The panel is in DC volts, with null, mx+b and the second display off. The bench file says `current_jack = "none"`, or what's in the jacks once they're empty.
+**Ask the person to check:** no lead on the meter, front and rear, and nothing in either amps jack. Nothing on TRIG I/O at the back that a 5 V pulse could set off. No other program uses the port or the adapter. The panel is in DC volts, with null, mx+b and the second display off. The bench file says `current_jack = "none"`. **Write down** what the small amps jack is labelled, 400 mA or 100 mA, and "OutG SW" from the panel (instrument setup, SYSTEM, VERSIONS + SN). The meter's serial number is on that screen too: leave it out.
 
 ## Part 1: no lead on the meter
 
@@ -48,13 +48,13 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 **Only these three in one loop: the battery, the 1 kΩ resistor and the meter.** Never the battery straight on an amps jack: that's a short circuit.
 
-13. Every lead off. `meter_measure(function="dc_current", range=0.01, count=0)`. **Expect:** a note that this may have opened a circuit, and DC current at the panel. Then a lead goes from the battery's plus through the resistor to the **400 mA** jack, and one from its minus to **LO**. `meter_read(mode="settled")`. **Expect:** about 1.5 mA.
-14. `meter_measure(range=0.4)`. **Expect:** about the same. An older meter may stop here, since it lacks that range. `meter_measure(range=1)`. **Expect:** about 0, since the lead is in the other jack, and `amps_terminals` is `10A`. **The lead moves to 10A.** `meter_read()`. **Expect:** about 1.5 mA. <!-- untested: fluke8846-ranges -->
-15. **Automatic range, at the panel.** **The lead goes back to 400 mA.** `bench_release(instruments=["meter"])`, and the person chooses the mA input and automatic range. `meter_read()`. **Write down** the reading, `range` and `amps_terminals`. Then the person chooses the 10A input, with the lead in 10A, and `meter_read()` again. **Write down** the same. <!-- untested: fluke8846-auto-current --> **Both leads off.**
+13. Every lead off. `meter_measure(function="dc_current", range=0.01, count=0)`. **Expect:** a note that this may have opened a circuit, and DC current at the panel. Then a lead goes from the battery's plus through the resistor to the small amps jack (**400 mA**, or **100 mA** on an older meter), and one from its minus to **LO**. `meter_read(mode="settled")`. **Expect:** about 1.5 mA.
+14. `meter_measure(range=0.4)`. **Expect:** about the same. A meter with "OutG SW" below 2.0 stops here, since it lacks that range. `meter_measure(range=1)`. **Expect:** about 0, since the lead is in the other jack, and `amps_terminals` is `10A`. **The lead moves to 10A.** `meter_read()`. **Expect:** about 1.5 mA. <!-- untested: fluke8846-ranges -->
+15. **Automatic range, at the panel.** **The lead goes back to the small jack.** `bench_release(instruments=["meter"])`, and the person chooses the mA input and automatic range. `meter_read()`. **Write down** the reading, `range` and `amps_terminals`. Then the person chooses the 10A input, with the lead in 10A, and `meter_read()` again. **Write down** the same. <!-- untested: fluke8846-auto-current --> **Both leads off.**
 
 ## Part 4: the amps jacks, only with a second meter
 
-16. `bench_release(instruments=["meter"])`. Every lead off. The second meter measures ohms between the **400 mA** jack and **LO** while the person chooses DC volts, 2-wire ohms and DC current at the panel, one after the other. The same between **10A** and **LO**. **Write down** the six numbers. A few ohms or less each time means that the jack always conducts. An open circuit is just as good a result. <!-- untested: fluke8846-amps-jacks -->
+16. `bench_release(instruments=["meter"])`. Every lead off. The second meter measures ohms between the small amps jack and **LO** while the person chooses DC volts, 2-wire ohms and DC current at the panel, one after the other. The same between **10A** and **LO**. **Write down** the six numbers. A few ohms or less each time means that the jack always conducts. An open circuit is just as good a result. <!-- untested: fluke8846-amps-jacks -->
 
 ## Put it back, and the report
 

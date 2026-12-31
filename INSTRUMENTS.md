@@ -426,7 +426,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 **Not tested yet.** <!-- untested: fluke8846-links --> [Their page](guide/fluke-8846a.md) has the input's limits, too. [Bench sheet](bench-sheets/meter8846a.md).
 
-- **Two amps jacks:** the range chooses which one is measured, so current always needs a range. The 10 A jack is at the front only.
+- **Two amps jacks:** the range chooses which one is measured, so current always needs a range. The 10 A jack is at the front only. The small one is labelled 400 mA, or 100 mA on older meters.
 - **Their network port doesn't work with Beamfind yet.** It's a plain socket.
 - **Their command set has to be their own,** not the Fluke 45's or the 8842A's. It's set at the panel.
 - **While mx+b is on, Beamfind measures nothing,** since it turns each reading into another number.

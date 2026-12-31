@@ -17,8 +17,10 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.instruments.hp_e3631a import HPE3631A
 from beamfind.network_setup import IdentifyNetworkArgs
 from beamfind.setup_tools import network_words
+from beamfind.sim.fluke8846a import Sim8846A
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.hp5335a import Sim5335A
+from beamfind.sim.hp34401a import sim_adapter as scpi_adapter
 from beamfind.sim.hp_e3631a import SimE3631A
 from beamfind.sim.vxi11 import PORTMAPPER_PORT, SimAnswerer
 from beamfind.transports.vxi11 import Vxi11Transport
@@ -335,6 +337,33 @@ async def test_nothing_is_opened_without_the_users_yes_to_these_words(
         b.app.scan_root = None  # a simulation
         assert "running a simulation" in (await b.ask())["reason"]
         assert b.reached == []
+
+
+@pytest.mark.parametrize(
+    ("said", "reason", "step"),
+    [
+        ("+1.0071E+21", "form of a Fluke 8842A's", "choose its own command set"),
+        ("FLUKE, 45, 1234567, 1.0 D1.0", "a Fluke 45", "choose its own command set"),
+        ("+1.23456789E+00", "+1.23456789E+00", "call this again"),
+    ],
+)
+async def test_a_meter_that_is_set_to_anothers_commands_says_what_to_do(
+    tmp_path, monkeypatch, said, reason, step
+):
+    adapter = partial(scpi_adapter, meter=Sim8846A)
+    monkeypatch.setitem(globals(), "sim_adapter", adapter)
+    async with bench(tmp_path, monkeypatch) as b:
+        b.meter.identity = said
+        drivers = edited(await b.client.call_tool("bench_scan"))["supported"]
+        [row] = [
+            each
+            for each in drivers
+            if (each["driver"], each["connects_by"]) == ("fluke8846a", "network")
+        ]
+        shown = {name: row[name] for name in ("sends", "note")}
+        asked = await b.ask(driver="fluke8846a", **shown)
+        assert reason in asked["reason"] and step in str(asked)
+        assert asked["add"] is None and b.meter.received == ["*IDN?"]
 
 
 async def test_one_that_beamfind_has_is_left_alone(tmp_path, monkeypatch):

@@ -176,7 +176,7 @@ class Settings(_Record):
 
     function: str | None  # as FUNC? names it, and in a result by its word
     terminals: Literal["front", "rear"] | None
-    amps_terminals: Literal["3A", "10A", "400mA"] | None = None  # in current only
+    amps_terminals: Literal["3A", "10A", "100mA", "400mA"] | None = None  # in current
     # In the function's unit, or in volts for frequency and period.
     range: float | None = None
     autorange: bool | None = None
@@ -224,7 +224,8 @@ class StatusResult(MeterResult):
         now = self.settings
         kind = (FUNCTIONS | amps((), ())).get(now.function or "")
         parts = [f"Meter {self.model or 'model unknown'} (remote {self.remote})."]
-        parts.append(f"Function: {kind.words if kind else 'unknown'}.")
+        words = kind.words if kind else WORDS.get(now.function, "unknown")
+        parts.append(f"Function: {words}.")
         if now.amps_terminals:
             parts.append(f"Terminals: {now.amps_terminals}.")
         if self._rear:
@@ -309,6 +310,8 @@ class ScpiMultimeter(Multimeter):
     # Each speed it takes, in power line cycles, and its steps there as a part of the range.
     # None is for one whose steps aren't known.
     resolution: Mapping[float, float | None] = _RESOLUTION
+    # Ranges whose last digit is another range's.
+    digits_of: ClassVar[Mapping[float, float]] = {}
     # p. 333. It would round another one. Empty for one that takes any.
     gates: Sequence[float] = (0.01, 0.1, 1)
     rear: ClassVar[bool] = True  # whether it has a Front/Rear switch
@@ -718,6 +721,7 @@ class ScpiMultimeter(Multimeter):
         reach = now.range if ranges and now.scaling in ("off", None) else None
         judged = now.function in _JUDGED and now.scaling == "off"
         part = self.resolution.get(now.nplc or 0) if judged else None
+        full = self.digits_of.get(reach or 0, reach)
         reading = self._reading(
             now,
             match[1],
@@ -729,7 +733,7 @@ class ScpiMultimeter(Multimeter):
             may_be_arbitrarily_old=False,
             sample_index=index,
             # Rounded, or three steps could be a hair more than three times this.
-            resolution=float(f"{part * reach:.6g}") if part and reach else None,
+            resolution=float(f"{part * full:.6g}") if part and full else None,
         )
         return [reading]
 
@@ -780,7 +784,8 @@ class ScpiMultimeter(Multimeter):
         where = f"in the {lead} jack" if lead != "none" else "in no amps jack"
         ctx.note(
             f"The meter measures on its {there} jack, and by the bench file the lead is"
-            f" {where}. Check the leads: a reading of 0 can mean that there's none."
+            f" {where}. Check the leads: a reading of 0 can mean that there's none.",
+            once=True,
         )
 
     def _reading_notes(self, readings: list[Reading], now: Settings) -> list[str]:

@@ -391,10 +391,12 @@ def adapter_contact(
                 identity = cls.found_identity(found.said)
             except NotAName:
                 _refuse(found, said, "That's an old answer, so call this again.")
-            except ToolError:
-                _refuse(
-                    found, f"{said} The {cls.family_label} driver can't use it.", step
-                )
+            except ToolError as error:
+                why = f"The {cls.family_label} driver can't use it"
+                if error.next_step:  # then the driver knows what's wrong
+                    why = f"{error.what[:1].upper()}{error.what[1:]}"
+                    step = error.next_step
+                _refuse(found, f"{said} {why}.", step)
             # Whoever answers has chosen it, and Claude reads it.
             if shown_name(identity.firmware) != identity.firmware:
                 _refuse(found, f"{said} Beamfind can't show its firmware.", step)

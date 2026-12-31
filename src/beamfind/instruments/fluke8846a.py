@@ -7,7 +7,8 @@ form that's expected here.
 
 **There are two amps jacks, and no command says which one is measured.** Up to 0.4 A a range
 is on the 400 mA jack, and 1, 3 and 10 A are on the 10 A jack, at the front only (U pp. 1-20 to
-1-23). So Beamfind sets only fixed ranges for current, and the range names the jack.
+1-23). So Beamfind sets only fixed ranges for current, and the range names the jack. On older
+meters the smaller jack is labelled 100 mA. Firmware 2.0 brought the 0.4 A range (U p. 3-3).
 
 **A second math step, mx+b, turns each reading into another number** (p. 55), beside null, dB
 and dBm. While it's on, nothing is measured.
@@ -57,6 +58,8 @@ from beamfind.workers import SequenceContext
 FLUKE, TEK = "FLUKE", "TEKTRONIX"
 _BAUDS = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)  # p. 6, less 230400
 _FRAMES = ((8, "none"), (7, "even"), (7, "odd"))  # p. 7
+# An error as the 8842A gives it, in that meter's command set (p. 90).
+_ERROR_8842A = re.compile(r"\+1\.00\d\dE\+21")
 _OLD_READING = re.compile(r"[+-]?\d\.\d+E[+-]\d+")
 
 MILLIAMPS = (1e-4, 1e-3, 0.01, 0.1, 0.4)
@@ -98,6 +101,7 @@ class FlukeMeasureArgs(MeasureArgs):
             '"auto", or 0.1, 1, 10, 100 or 1000 V, with 750 V as the highest for AC on an'
             " 8845A or DMM4040, or 10 to 1e9 ohms in decades, 100 to 1e8 on an 8845A. For"
             " current always give one: 1e-4, 0.001, 0.01, 0.1 or 0.4 A on the 400 mA jack,"
+            " without 0.4 if it's labelled 100 mA,"
             ' or 1, 3 or 10 A on the 10 A jack. Frequency takes "auto" alone'
         ),
     )
@@ -149,7 +153,7 @@ class Fluke8846A(HP34401A):
         " resets its settings"
     )
     identity_sequence = IdentitySequence(again_if_silent=True)
-    current_jacks = frozenset({"400mA", "10A", "none"})
+    current_jacks = frozenset({"100mA", "400mA", "10A", "none"})
     functions = _BY_MODEL["8846A"]
     settings_type = FlukeSettings
     # U pp. 1-16, 1-19 and 3-9. In ohms 1 PLC has some noise beside that.
@@ -160,7 +164,13 @@ class Fluke8846A(HP34401A):
         10.0: 1e-6,
         100.0: 1e-6,
     }
+    digits_of: ClassVar[Mapping[float, float]] = {0.4: 1.0, 3.0: 10.0}  # U p. 1-20
     # untested: fluke8846-replies
+    sides: ClassVar[Mapping[str, str]] = {  # with quotes on p. 51
+        **HP34401A.sides,
+        '"FRON"': "front",
+        '"REAR"': "rear",
+    }
     version_form = re.compile(r"\D*\d{1,4}\.\d{1,2}")
     reading_form = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d|\+?9\.9\d*E\+37")
     diode_open = "5 V across the diode test, or 10 V if it's set to that"
@@ -207,6 +217,14 @@ class Fluke8846A(HP34401A):
     @classmethod
     def _check_form(cls, reply: str, unit: str | None = None) -> None:
         said, command = reply.strip(), "*IDN?"
+        if _ERROR_8842A.fullmatch(said):
+            raise ToolError(
+                "its answer to *IDN? is an error in the form of a Fluke 8842A's, so it's set"
+                " to that meter's commands",
+                unit=unit,
+                command=command,
+                next_step="have the user choose its own command set in the port's menu",
+            )
         if _OLD_READING.fullmatch(said):
             raise NotAName(
                 f"its answer to *IDN? was a reading, {said}, so it's an old one",
@@ -236,6 +254,12 @@ class Fluke8846A(HP34401A):
         super().on_connect(ctx)
         assert ctx.unit.identity is not None
         self.functions = _BY_MODEL[ctx.unit.identity.row.idn_model]
+        if self.unit.current_jack == "100mA":
+            self.functions = self.functions | {
+                n: replace(f, takes=tuple(r for r in f.takes if r != MILLIAMPS[-1]))
+                for n, f in self.functions.items()
+                if n in CURRENT
+            }
 
     # What its base asks for
 
@@ -250,8 +274,18 @@ class Fluke8846A(HP34401A):
         now = reads._settings(ctx)
         if now.function not in CURRENT or now.range is None:
             return now
-        jack = "400mA" if now.range < TEN_AMPS[0] else "10A"
+        jack = self._small_jack if now.range < TEN_AMPS[0] else "10A"
         return now.model_copy(update={"amps_terminals": jack})
+
+    @property
+    def _small_jack(self) -> str:
+        return "100mA" if self.unit.current_jack == "100mA" else "400mA"
+
+    def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
+        """In a burst an automatic range may go to the other jack and back."""
+        now = super()._unchanged(ctx, before)
+        self._note_jack(ctx, now)
+        return now
 
     def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
         return {}  # its range says it (``_settings``)
@@ -293,9 +327,13 @@ class Fluke8846A(HP34401A):
     ) -> list[tuple[str, str | float]]:
         now, jack = self._seen, self.unit.current_jack
         assert now is not None
+        steps, same = [], self.functions.get(now.function or "") == kind
+        if isinstance(wanted, float | int) and not (same and now.autorange is False):
+            # untested: fluke8846-fixed-range
+            steps = [(f"{kind.ranges}.range.auto", "OFF")]
         if not (kind.ranges or "").startswith("current."):
-            return super()._range_steps(kind, wanted)
-        if wanted is None and self.functions.get(now.function or "") == kind:
+            return steps + super()._range_steps(kind, wanted)
+        if wanted is None and same:
             return []
         if wanted not in kind.takes:
             low = [f"{r:g}" for r in kind.takes if r <= MILLIAMPS[-1]]
@@ -303,9 +341,12 @@ class Fluke8846A(HP34401A):
             lead = (
                 f" By the bench file the lead is in {jack}." if jack != "none" else ""
             )
+            if jack == "100mA":
+                lead += " Above 100 mA, use the 1 A range, with the lead in 10A."
             raise self._unsent(
                 f"Give a range for {kind.words}, since it chooses the amps jack:"
-                f" {listed(low, 'or')} A on 400mA, or {listed(high, 'or')} A on 10A.{lead}"
+                f" {listed(low, 'or')} A on {self._small_jack}, or"
+                f" {listed(high, 'or')} A on 10A.{lead}"
             )
         assert isinstance(wanted, float | int)
         if wanted > MILLIAMPS[-1] and now.terminals != "front":
@@ -313,13 +354,15 @@ class Fluke8846A(HP34401A):
                 "The 10 A jack is at the front only, and the Front/Rear switch is"
                 f" {now.terminals or 'unknown'}."
             )
-        return super()._range_steps(kind, wanted)
+        return steps + super()._range_steps(kind, wanted)
 
     # untested: fluke8846-null-stays
     def _steps(self, args: MeasureArgs, function: str) -> list[tuple[str, str | float]]:
         """Null stays on over a change of function, with its old value (p. 51)."""
         now = self._seen
         assert now is not None
+        if args.count and now.scaling == "Mx-B":
+            self._check_ready(now)
         chosen = SELECTS[args.function] if args.function else function
         if chosen != function and now.null is not False:
             raise ToolError(
@@ -383,11 +426,12 @@ class Fluke8846A(HP34401A):
         didn't take, the call stops, says why and gives no reading.
         Check the wiring first. Resistance, continuity and diode tests pass up to about 1 mA
         through the circuit, and 5 mA in the 10 ohm range, with up to 13 V if it's open.
-        Before hazardous voltages, go through the input's limits in guide/meter.md with the
-        user. No range is a permission.
-        Current goes through one of two amps jacks, in series: at most 400 mA through mA, or 10 A
-        through 10A, which is at the front only. The range chooses the jack that's measured, so
-        always give one. A lead left there probably shorts what it touches in every function.
+        Before hazardous voltages, go through the input's limits in guide/fluke-8846a.md with
+        the user. No range is a permission.
+        Current goes through one of two amps jacks, in series: through mA at most 100 mA or 400
+        mA, as it's labelled, or 10 A through 10A, which is at the front only. The range chooses
+        the jack that's measured, so always give one. A lead left there probably shorts what it
+        touches in every function.
         A change into, within or out of current can open that circuit. If something is
         connected there, ask the user first.
         Each function keeps its own range and speed. Null stays on over a change of function,

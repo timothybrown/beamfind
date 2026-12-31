@@ -15,6 +15,10 @@ Ranges: 10 ohm to 1 Gohm, 1000 V AC, and current from 100 microamps to 10 A (U p
 A number between two ranges chooses the higher one (p. 44). Not yet settled on the bench.
 untested: fluke8846-ranges
 
+Fixed range: guess: it leaves the automatic range on, and only RANGe:AUTO OFF (p. 44) ends that.
+Not yet settled on the bench.
+untested: fluke8846-fixed-range
+
 Amps jacks: guess: a range up to 0.4 A measures the 400 mA jack and a higher one the 10 A jack
 (U p. 1-20 calls 1 and 3 A part of the 10 A range), and one with no lead in it reads 0. An
 automatic range goes on from one jack to the other. Not yet settled on the bench.

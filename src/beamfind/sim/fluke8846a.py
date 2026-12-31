@@ -66,6 +66,14 @@ class Sim8846A(Sim34401A):
         if function in ("CONT", "DIOD"):
             self.values["CALC:STAT"] = False
 
+    def _store(self, header: str, argument: str) -> None:
+        """A fixed range leaves the automatic one on: the manual doesn't say."""
+        auto = f"{header}:AUTO" if header.endswith("RANG") else ""
+        before = self.values.get(auto)
+        super()._store(header, argument)
+        if before is not None:
+            self.values[auto] = before
+
     def _measure(self) -> float:
         kept = self.signal[self.function]
         jack = "400mA" if self.values.get(f"{self.function}:RANG", 0) <= 0.4 else "10A"
