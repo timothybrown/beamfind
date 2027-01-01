@@ -32,6 +32,7 @@ from beamfind.sim import kernel
 from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.workers import Authority, Health, Refused
 from tests.conftest import FakeClock
+from tests.restart_rule import waits_only_for_beamfinds_own
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
 from tests.test_server import (
@@ -482,11 +483,6 @@ async def connecting_reads_no_more_than_it_needs(r):
     assert answer["idle"], answer
     await settle(r.app)
     assert r.sent[mark:] == [*outputs, a.local]
-    # Without such a reading an off isn't trusted, since a key may have been pressed.
-    busy = r.driver.busy_reasons(r.state, trust_off=False)
-    assert [b.split(", but")[0] for b in busy] == [
-        f"psu {o} last read off" for o in OUTPUTS
-    ]
     assert a.over_rating in " ".join(second.data["notices"])
     r.on("CH1")
     # Setup asks this before it takes the supply out of the bench file.
@@ -1467,13 +1463,15 @@ async def an_output_is_on_only_if_it_reads_on(r):
 async def one_that_was_sent_an_on_may_be_on_until_it_is_read(r):
     a = r.adapter
     r.set_up()
-    # USB goes right after an ON with no timer. Nothing may call that idle.
+    # USB goes right after an ON with no timer. It may be on, and nobody else did it.
     given = await r.propose("CH1", timer_s="none")
     r.lose_link_after(fill(a.on))
     assert (await r.call("psu_output_on", **given)).error and r.live()["CH1"]
     r.undo()
     assert "CH1" in r.state.maybe_on
-    assert not (await daemon.idle_answer(r.app, drain=False))["idle"]
+    await r.call("bench_release", instruments=["psu"])
+    answer = await daemon.idle_answer(r.app, drain=False)
+    assert "Beamfind turned CH1 on at" in str(answer["unreached"])
     r.sim.gone = False
     await r.stop()
     # The answer that would say so never comes.
@@ -1790,6 +1788,31 @@ async def a_promised_timer_turns_its_output_off_whatever_came_before(r):
 
 
 # Changing an output that's on
+
+
+@check
+async def a_restart_waits_only_for_beamfinds_own_output(r):
+    async def press():
+        r.on("CH1")
+
+    async def change_live():
+        given = {"expect_before": {"volts": 5.0, "amps": 0.5}, "amps": 0.4}
+        found = await r.call("psu_set_live", channel="CH1", timer_s="none", **given)
+        assert not found.error, found.text
+
+    async def stop():
+        await r.stop()
+        assert not (await r.call("bench_release", instruments=["psu"])).error
+
+    r.set_up()
+    await waits_only_for_beamfinds_own(
+        r.app,
+        "CH1",
+        press=press,
+        change_live=change_live,
+        turn_on=partial(r.turn_on, "CH1"),
+        stop=stop,
+    )
 
 
 @check(limits=CAPPED)

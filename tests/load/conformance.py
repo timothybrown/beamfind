@@ -36,6 +36,7 @@ from beamfind.workers import (
 )
 from tests.conftest import FakeClock
 from tests.load import turn_on_checks
+from tests.restart_rule import waits_only_for_beamfinds_own
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
 
@@ -979,20 +980,29 @@ async def a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way(r):
     assert a.other_stop in text(result) and a.panel_stop not in text(result)
 
 
-async def busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs(r):
+async def outputs_not_off_names_on_and_unknown_inputs(r):
     a = r.adapter
     assert await r.read() == []
-    assert r.driver.busy_reasons(r.state) == []
-
     a.on_off(r.sim)
     assert await r.read() == ["INPUT reads on"]
-    [reason] = r.driver.busy_reasons(r.state)
-    assert "last read on" in reason and "load_input_off" in reason
-
     r.tap.answers[a.input] = [a.not_off[0]]
     assert await r.read() == ["INPUT reads unknown (not read off)"]
-    [reason] = r.driver.busy_reasons(r.state)
-    assert "last read unknown" in reason and "load_status" in reason
+
+
+async def a_restart_waits_only_for_beamfinds_own_input(r):
+    """A load has no live change of an input that the user turned on."""
+
+    async def press():
+        r.turn_on()
+
+    async def stop():
+        assert not (await r.tool("load_input_off")).is_error
+        assert not (await r.tool("bench_release", instruments=["load"])).is_error
+
+    r.adapter.set_source(r.sim, 5, 0.2)
+    await waits_only_for_beamfinds_own(
+        r.app, "INPUT", press=press, turn_on=r.input_on, stop=stop
+    )
 
 
 async def a_restart_is_a_reconnect_and_explains_one_find_in_local(r):
@@ -1117,8 +1127,8 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert data["levels"] == r.adapter.numbers.levels
     assert data["limits"] == r.driver.limit_lines()[0]
     assert any(
-        f"last read {r.adapter.numbers.levels['amps']} A, above the 2 A bench limit. The next load_input_on sets it. If"
-        " INPUT is on now, use load_input_off first." in n
+        f"last read {r.adapter.numbers.levels['amps']} A, above the 2 A bench limit. The next load_input_on sets it."
+        " INPUT has to be off for this. If it isn't yours, ask the user first." in n
         for n in data["notices"]
     )
     queries = [
@@ -1232,9 +1242,9 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert not result.is_error, text(result)
     assert result.structured_content["input"] == "on"
     assert any(
-        "Beamfind has no record" in n for n in result.structured_content["notices"]
+        "Beamfind didn't turn it on" in n for n in result.structured_content["notices"]
     )
-    assert any("Beamfind has no record" in n for n in r.state.notices)
+    assert any("Beamfind didn't turn it on" in n for n in r.state.notices)
     a.on_off(r.sim)
     r.tap.answers[a.measure] = [a.trip_reply]
     r.tap.answers[a.levels["amps"]] = [a.zero_level]
@@ -1243,7 +1253,7 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     flag, high = a.trip
     assert status["trip_flags"] == dict.fromkeys(a.flags, False) | {flag: True}
     assert status["readings"] == {"volts": 5, "amps": 0.1, "watts": 0.5}
-    assert not any("Beamfind has no record" in n for n in status["notices"])
+    assert not any("Beamfind didn't turn it on" in n for n in status["notices"])
     for notices in (status["notices"], r.state.notices):
         assert any(f"last reported {high} ({flag.upper()})" in n for n in notices)
         assert any(
@@ -2019,7 +2029,10 @@ async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False)
     assert r.sent == expected and r.sim.input_on
     status = await r.status()
     assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
-    assert any("INPUT was found on" in note for note in status["notices"])
+    assert any(
+        "INPUT is on, and Beamfind didn't turn it on." in note
+        for note in status["notices"]
+    )
     said = [note for note in status["notices"] if note.startswith(unconfirmed)]
     assert said == [unconfirmed + r.adapter.panel_stop]
     assert status["observed_at"] == r.state.snapshot_at
@@ -2070,7 +2083,8 @@ CHECKS = {
         a_stop_that_finds_a_takeover_reports_it_and_still_turns_off,
         a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again,
         a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way,
-        busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs,
+        outputs_not_off_names_on_and_unknown_inputs,
+        a_restart_waits_only_for_beamfinds_own_input,
         a_restart_is_a_reconnect_and_explains_one_find_in_local,
         a_stop_finishes_over_a_restart,
         bench_safe_meets_a_restart_on_a_set_aside_load,

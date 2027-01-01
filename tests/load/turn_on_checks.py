@@ -918,7 +918,7 @@ async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
     assert standing == [ops[name] for name in pending]
     by = {} if live == "off" else {"INPUT": data["op_id"]}
     assert r.state.turned_on_by == by and trips(r, says) in " ".join(data["notes"])
-    assert not any("was found on" in notice for notice in r.state.notices)
+    assert not any("didn't turn it on" in notice for notice in r.state.notices)
 
 
 async def _shuts_off(r, change, reads, third_read=None):

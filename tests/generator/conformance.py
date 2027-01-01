@@ -14,6 +14,7 @@ import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,7 @@ from beamfind.workers import (
     UnitUnavailable,
 )
 from tests.conftest import FakeClock, make_unit_config
+from tests.restart_rule import waits_only_for_beamfinds_own
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
 from tests.test_server import (
@@ -622,24 +624,6 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
     assert r.worker.state.health is Health.OK
 
 
-async def busy_reasons_name_on_and_unknown_outputs(r):
-    state = r.worker.state
-    [reason] = [x for x in r.driver.busy_reasons(state) if r.channel in x]
-    assert "unknown" in reason and "wave_status" in reason
-    await r.tool("status")
-    assert r.driver.busy_reasons(state) == []
-    r.adapter.turn_on(r.sim)
-    assert r.driver.busy_reasons(state) == []  # cached: nothing read it on yet
-    await r.tool("status")
-    [reason] = r.driver.busy_reasons(state)
-    assert r.channel in reason and " on" in reason
-    assert "wave_status" in reason and "wave_output_off" in reason
-    r.garble(r.adapter.output)
-    await r.tool("status")
-    [reason] = r.driver.busy_reasons(state)
-    assert "unknown" in reason and "wave_status" in reason
-
-
 async def outputs_not_off_reads_afresh(r):
     await r.tool("status")
     r.adapter.turn_on(r.sim)
@@ -682,7 +666,7 @@ async def a_direct_reading_of_on_is_the_latest_reading(r):
     assert _live(r) == "off"
     r.adapter.turn_on(r.sim)
     await r.direct(r.adapter.output)
-    assert _live(r) == "on" and r.driver.busy_reasons(r.worker.state)
+    assert _live(r) == "on"
 
 
 async def a_failed_output_read_leaves_it_unknown(r):
@@ -1991,6 +1975,31 @@ async def set_live_can_bring_a_found_on_channel_inside_the_limits(r):
     _ok(await _call(r, "wave_configure", {"frequency": 2000}))
 
 
+async def a_restart_waits_only_for_beamfinds_own_output(r):
+    await _ready(r)
+
+    async def press():
+        r.adapter.turn_on(r.sim)
+
+    async def change_live():
+        live = await _live_preview(r, {"amplitude": 0.9}, timer_s="none")
+        _ok(await _call(r, "wave_set_live", live))
+
+    async def stop():
+        _ok(await _call(r, "wave_output_off"))
+        _ok(await _call(r, "bench_release", {"instruments": ["wave"]}))
+
+    _ok(await _call(r, "bench_release", {"instruments": ["wave"]}))
+    await waits_only_for_beamfinds_own(
+        r.app,
+        r.channel,
+        press=press,
+        change_live=change_live,
+        turn_on=partial(_turn_on, r),
+        stop=stop,
+    )
+
+
 async def trigger_is_judged_as_a_live_write(r):
     await _ready(r)
     mark = len(r.tap.received)
@@ -2030,6 +2039,7 @@ _LIVE_CHECKS = (
     set_live_never_sends_on_and_replaces_the_timer_and_cover,
     set_live_refuses_a_stale_before,
     set_live_can_bring_a_found_on_channel_inside_the_limits,
+    a_restart_waits_only_for_beamfinds_own_output,
     trigger_is_judged_as_a_live_write,
 )
 
@@ -2054,7 +2064,6 @@ CHECKS = {
         every_stop_goes_past_leases_and_quarantine_and_lists_fixed_outputs,
         a_turn_off_after_a_lost_reply_clears_the_link_first,
         a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
-        busy_reasons_name_on_and_unknown_outputs,
         outputs_not_off_reads_afresh,
         the_timer_turn_off_gives_the_channels_reading,
         a_bare_channel_name_still_turns_off,

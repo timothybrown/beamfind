@@ -465,6 +465,10 @@ _BACKGROUND_REOPEN = (
 # openers directly, including ones the simulator does not use.
 _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
+_RESTART = (
+    "tests/test_restart_absent.py"
+    "::test_an_output_of_beamfinds_own_holds_a_restart_until_it_reads_off"
+)
 _CAPTURE = "src/beamfind/scope/capture.py"
 _COUNTING = "src/beamfind/scope/counting.py"
 _KEPT = "src/beamfind/scope/kept.py"
@@ -2544,21 +2548,32 @@ MUTANTS = (
         'assert cap(sim, "CH1") == (found, True)',
     ),
     Mutant(
-        "SETUP_IDLE_STALE_OFF",
-        "idle trusts a cached off after the user took the panel back",
+        "SETUP_RESTART_OWN_ON",
+        "a restart doesn't wait for an output that Beamfind turned on",
         None,
         (
             (
-                "src/beamfind/daemon.py",
-                "driver.busy_reasons(state, trust_off=trusted)",
-                "driver.busy_reasons(state, trust_off=True)",
+                "src/beamfind/workers.py",
+                "Ours(at, n in lit) for n in outputs}",
+                "Ours(at, n in lit) for n in outputs & lit}",
             ),
         ),
-        _on_each_layout(
-            "tests/test_remote_hold.py"
-            "::test_idle_after_takeover_names_every_unknown_output[{layout}]"
+        tests=(f"{_RESTART}[turned_on]",),
+        expect='assert not answer["idle"] and not b.app.draining',
+    ),
+    Mutant(
+        "SETUP_RESTART_OWN_LIVE",
+        "a restart doesn't wait for an output that was on and that Beamfind changed",
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                "Ours(at, n in lit) for n in outputs}",
+                "Ours(at, n in lit) for n in outputs - lit}",
+            ),
         ),
-        'assert not answer["idle"] and not app.draining',
+        tests=(f"{_RESTART}[changed_live]",),
+        expect='assert not answer["idle"] and not b.app.draining',
     ),
     Mutant(
         "SCOPE_RESET_SEEN",
