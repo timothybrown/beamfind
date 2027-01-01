@@ -147,6 +147,7 @@ On the AFG2021, direct settings require CH1 to read off. Use `afg_configure` for
 - **An agent with a shell on the lab machine,** or control of your computer. It could open the device nodes itself, edit the bench file or answer the prompt. Beamfind prevents accidents through its own tools; it isn't a security boundary against a determined agent. Keep Claude Code's shell permissions for the lab machine tight, and answer approval prompts yourself.
 - **Drivers and the bench file are trusted code and configuration.** A drop-in driver runs with full access to the instruments.
 - **Faults in the instrument, the wiring or the load.** That's what fuses, current limits and the stop action are for.
+- **Any program of yours can look through [the door](door.md) and stop everything.** It can't turn anything on.
 - **Known narrow gaps.** Review found a few timing races and double faults that need a coincidence to matter, such as a lost reply, or a Menu press inside a window of milliseconds to seconds. They're deferred. Use hardware protection, request caps where appropriate and set a timer.
 
 ## Bench safety rules
@@ -182,6 +183,7 @@ These are the rules the project is developed under. Adapt them to your bench.
 - **Ask for a timer if the job needs one.** Beamfind sets none by itself. A Keithley supply runs its own timer. Anything else stops on time only if the service is running, the computer awake and the link up. Approve `"none"` only when you'll be there to turn the output off.
 - **Start a stimulus, confirm it's running, then capture or measure.** Never launch them in parallel: a capture can land before the stimulus starts and suggest a fault that isn't there.
 - **When something looks wrong, stop first.** Use `bench_safe` from Claude, `beamfind safe` on the lab machine or the stop action at the panel, as at the top of this list. Both software stops skip meters and relay switches and leave Trigger Out live. Check the summary and isolate the circuit from its sources yourself.
+- **A Stop on a page or in a program is an extra.** Know the stop at the panel.
 - **On the 2230, REM means software has control.** Press Menu to take the panel back; Beamfind then refuses writes until you approve `bench_reclaim`.
 
 ## Limitations
