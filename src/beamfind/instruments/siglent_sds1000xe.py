@@ -20,7 +20,7 @@ from typing import Any
 
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.instruments.base import Identity, IdentitySequence, ToolError
 from beamfind.scope.bitmap import png_of
 from beamfind.scope.driver import (
     PanelLock,
@@ -128,6 +128,7 @@ FORCED = (
     "To end the wait, Beamfind set the trigger mode to auto. If the trigger came after all"
     " in that moment, this can be its recording."
 )
+TAKE_THE_MODULE = ("SDS1104X-E", "SDS1204X-E")  # data sheet EN04D, p. 1
 NO_RECORDING = "the scope has no recording of it"
 
 
@@ -231,6 +232,7 @@ class SiglentSDS1000XE(UncountedScope):
     # untested: sds1000xe-usb-reads
     slow_link_s = 120.0
     says_if_locked = False
+    _takes_module = True  # until it has said which model it is
     zoom_matters = False  # the points are those of the whole recording
     says_its_next_points = True
     # untested: sds1000xe-stopped
@@ -302,6 +304,15 @@ class SiglentSDS1000XE(UncountedScope):
                 )
 
     # Session
+
+    def check_identity(self, reply: str) -> Identity:
+        found = super().check_identity(reply)
+        self._takes_module = found.row.idn_model in TAKE_THE_MODULE
+        return found
+
+    @classmethod
+    def found_identity(cls, reply: str) -> Identity:
+        return super().found_identity(reply)
 
     def on_connect(self, ctx: SequenceContext) -> None:
         """Nothing goes out: its answers are read in each form that they can have."""
@@ -793,6 +804,9 @@ class SiglentSDS1000XE(UncountedScope):
 
     def outputs_inventory(self) -> list[str]:
         return [CALIBRATOR, TRIGGER_OUT, GENERATOR]
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        return {"USB generator module": GENERATOR} if self._takes_module else {}
 
 
 def _number(text: str) -> float | None:

@@ -8,9 +8,11 @@ from scope_bench import scope_bench, scope_unit
 from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.capture_tools import _load_waveform
+from beamfind.instruments import siglent_sds1000xe as older
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.siglent_sds import TIMES, WAVEGEN, SiglentSDS
+from beamfind.instruments.siglent_sds import GENERATOR, TIMES, WAVEGEN, SiglentSDS
 from beamfind.scope.uncounted import BY_TRIGGER, IN_AUTO, LEFT_STOPPED, RAN_ON
+from beamfind.sim import siglent_sds1000xe as older_sim
 from beamfind.sim._scope_records import Signal
 from beamfind.sim.siglent_sds import Answers, SimSiglentSDS
 
@@ -22,12 +24,16 @@ SINE = Signal("sine", 2.5, -1.0, hz=330, noise=2)
 @pytest.fixture(name="bench")
 def siglent_bench(tmp_path, unit_config, monkeypatch):
     def start(model="SDS824X HD", **answers):
-        answers = Answers(**({"recovers_by": "reopen"} | answers))
+        driver, sim, says = SiglentSDS, SimSiglentSDS, Answers
+        if model.endswith("X-E"):
+            driver, sim = older.SiglentSDS1000XE, older_sim.SimSiglentSDS1000XE
+            says = older_sim.Answers
+        answers = says(**({"recovers_by": "reopen"} | answers))
         return scope_bench(
             tmp_path,
-            scope_unit(unit_config, SiglentSDS),
-            SiglentSDS,
-            lambda clock: SimSiglentSDS(model, clock=clock, answers=answers),
+            scope_unit(unit_config, driver),
+            driver,
+            lambda clock: sim(model, clock=clock, answers=answers),
             monkeypatch,
         )
 
@@ -383,18 +389,31 @@ async def test_50_ohms_go_on_for_a_voltage_that_they_take(bench):
 
 
 @pytest.mark.parametrize(
-    "model,has_one", [("SDS2354X HD", True), ("SDS824X HD", False)]
+    "model,generators",
+    [
+        ("SDS2354X HD", [WAVEGEN, GENERATOR]),
+        ("SDS2104X Plus", [WAVEGEN]),
+        ("SDS824X HD", [GENERATOR]),
+        ("SDS1204X-E", [older.GENERATOR]),
+        ("SDS1202X-E", []),
+    ],
 )
-async def test_a_stop_of_everything_names_the_scopes_own_generator(
-    bench, model, has_one
+async def test_a_stop_of_everything_names_the_scopes_generators(
+    bench, unit_config, model, generators
 ):
-    """And sends it nothing: one without that option may not answer."""
+    """And sends them nothing: one without that option may not answer. A scope that hasn't
+    said yet which model it is may have the module."""
+    for driver in (SiglentSDS, older.SiglentSDS1000XE):
+        unheard = driver(scope_unit(unit_config, driver)).fixed_outputs()
+        assert "USB generator module" in unheard
     async with bench(model) as (call, _, tap, _, _):
         out = await call("bench_safe")  # before any call of the scope's own
         named = {name: unit["cannot_switch"] for name, unit in out["units"].items()}
-        assert named == ({"scope": [WAVEGEN]} if has_one else {})
+        assert named == ({"scope": generators} if generators else {})
         assert not out["all_off"]
-        assert (WAVEGEN in (await call("scope_status"))["outputs"]) is has_one
+        outputs = (await call("scope_status"))["outputs"]
+        assert set(generators) <= set(outputs)
+        assert (WAVEGEN in outputs) is (WAVEGEN in generators)
         assert not any("OUTP" in message for message in tap.received)
 
 

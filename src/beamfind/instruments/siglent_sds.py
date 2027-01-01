@@ -159,6 +159,9 @@ class _Series:
     fastest_s: float = 1e-9  # a division, by its data sheet
     impedance: bool = False
     wavegen: bool = False
+    # Whether it takes the USB generator module. The 2000X HD does beside its own generator
+    # (its user manual EN01A, p. 36). The 2000X Plus's data sheet and manual have none.
+    takes_module: bool = True
     eight_bits: bool = False
 
 
@@ -171,7 +174,14 @@ _SERIES = {
     "sds1000xhd": _Series("1.1.0.2", None, _BY_10, impedance=True),
     "sds2000xhd": _Series("1.2.0.2", None, _BY_2, impedance=True, wavegen=True),
     "sds2000xplus": _Series(
-        "1.3.5R3", "1011", _BY_2, 5e-10, impedance=True, wavegen=True, eight_bits=True
+        "1.3.5R3",
+        "1011",
+        _BY_2,
+        5e-10,
+        impedance=True,
+        wavegen=True,
+        takes_module=False,
+        eight_bits=True,
     ),
 }
 
@@ -318,6 +328,7 @@ class SiglentSDS(UncountedScope):
 
     lengths_listed = True
     _wavegen = False  # until it has said which model it is
+    _takes_module = True  # and so is this
     _unlocks = (
         False  # whether a read may have locked the panel, and nothing has undone it
     )
@@ -345,7 +356,8 @@ class SiglentSDS(UncountedScope):
 
     def check_identity(self, reply: str) -> Identity:
         found = super().check_identity(reply)
-        self._wavegen = _SERIES[found.row.profile].wavegen  # refused or not
+        series = _SERIES[found.row.profile]  # refused or not
+        self._wavegen, self._takes_module = series.wavegen, series.takes_module
         return _new_enough(found, self.unit.name)
 
     @classmethod
@@ -858,10 +870,11 @@ class SiglentSDS(UncountedScope):
         return TimedScreenImage(png, {}, True, running, "unknown", taken)
 
     def outputs_inventory(self) -> list[str]:
-        return [CALIBRATOR, AUXILIARY_OUT, WAVEGEN if self._wavegen else GENERATOR]
+        return [CALIBRATOR, AUXILIARY_OUT, *self.fixed_outputs().values()]
 
     def fixed_outputs(self) -> Mapping[str, str]:
-        return {"WaveGen": WAVEGEN} if self._wavegen else {}
+        own = {"WaveGen": WAVEGEN} if self._wavegen else {}
+        return own | ({"USB generator module": GENERATOR} if self._takes_module else {})
 
 
 def _block(reply: bytes, points: int | None = None, each: int = 2) -> bytes:
