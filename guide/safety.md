@@ -147,7 +147,7 @@ On the AFG2021, direct settings require CH1 to read off. Use `afg_configure` for
 - **An agent with a shell on the lab machine,** or control of your computer. It could open the device nodes itself, edit the bench file or answer the prompt. Beamfind prevents accidents through its own tools; it isn't a security boundary against a determined agent. Keep Claude Code's shell permissions for the lab machine tight, and answer approval prompts yourself.
 - **Drivers and the bench file are trusted code and configuration.** A drop-in driver runs with full access to the instruments.
 - **Faults in the instrument, the wiring or the load.** That's what fuses, current limits and the stop action are for.
-- **Any program of yours can look through [the door](door.md) and stop everything.** It can't turn anything on.
+- **Any program of yours can look through [the door](door.md) and stop everything.** It can't turn anything on. With [benchtop](../benchtop/README.md) listening on `0.0.0.0`, everybody on every network that this computer is on can do that too.
 - **Known narrow gaps.** Review found a few timing races and double faults that need a coincidence to matter, such as a lost reply, or a Menu press inside a window of milliseconds to seconds. They're deferred. Use hardware protection, request caps where appropriate and set a timer.
 
 ## Bench safety rules
