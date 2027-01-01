@@ -2840,7 +2840,8 @@ class Bench(RuleBasedStateMachine):
             original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
             self.send_connections[sim.sent[-1].seq] = sim.connection
-            worker = getattr(self, "worker", None)
+            # At a restart the new worker sends before ``self.worker`` is it.
+            worker = self.app.workers.get(UNIT)
             self.send_items[sim.sent[-1].seq] = worker and worker.state.busy
             if self.witness.cap_frame is not None:
                 self.send_frames[sim.sent[-1].seq] = self.witness.cap_frame
