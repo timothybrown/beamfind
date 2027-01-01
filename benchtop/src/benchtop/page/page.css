@@ -1,0 +1,80 @@
+/* The colors and sizes to change first. An instrument's display color is one of the last six. */
+:root {
+  --wall: #1d5468; --deep: #123846; --case: #dcd5c3; --ink: #1c2022;
+  --lamp: #ffcf33; --stop: #d8301f; --lost: #4a5358; --unknown: #c9772b;
+  --red: #ff4630; --green: #4df291; --amber: #ffb000; --blue: #a9d2ff; --white: #fff; --grey: #1c2022;
+  --edge: max(16px, 3vw, calc((100vw - 1500px) / 2 + 3vw));
+}
+@font-face { font-family: Archivo; src: url(/fonts/Archivo.woff2); font-weight: 400 800; font-stretch: 75% 125% }
+@font-face { font-family: Doto; src: url(/fonts/Doto.woff2) }
+@font-face { font-family: Seg7; src: url(/fonts/DSEG7Classic-Bold.woff2) }
+@font-face { font-family: Seg14; src: url(/fonts/DSEG14Classic-Bold.woff2) }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; min-height: 100vh; background: var(--wall); color: #fff; color-scheme: dark; font: 16px/1.5 Archivo, "Helvetica Neue", Arial, sans-serif; overflow-x: clip }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; min-height: 44px }
+:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px }
+header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 10px var(--edge); background: var(--deep) }
+h1 { margin: 0; font-size: 22px; font-weight: 700; font-stretch: 112% }
+nav { display: flex; gap: 2px; margin-right: auto }
+nav a { color: #cfe0e4; text-decoration: none; padding: 10px 12px; border-bottom: 3px solid transparent }
+nav a[aria-current] { color: #fff; border-color: var(--lamp) }
+.stop { position: absolute; top: 12px; right: var(--edge); background: var(--stop); color: #fff; font-weight: 700; padding: 0 22px; border-radius: 6px; box-shadow: inset 0 -4px #9c1d10 }
+.stop:active { box-shadow: inset 0 3px #9c1d10 }
+#bar { margin: 0; padding: 12px var(--edge); font-size: 17px; display: flex; flex-wrap: wrap; gap: 2px 22px }
+#bar b { font-weight: 700 }
+#bar.waiting { background: var(--stop) }
+#bar.unknown { background: var(--unknown) }
+#bar.lost { background: var(--lost) }
+main { padding: 6px max(16px, 3vw) 40px; max-width: 1500px; margin: auto }
+section { display: none }
+[data-view=rack] #units { display: block; columns: 2 480px; column-gap: 5px }
+[data-view=room] #far { display: grid }
+
+/* the rack */
+#units { background: var(--deep) radial-gradient(circle at 50% 50%, #07191f 3.4px, transparent 4px) 0 8px / 22px 22px; border-radius: 4px; padding: 8px 22px }
+.unit { display: block; width: 100%; text-align: left; margin: 0 0 5px; break-inside: avoid; background: var(--case); color: var(--ink); border-radius: 3px; box-shadow: inset 0 2px #ffffff59, inset 0 -3px #00000038, 0 3px 0 #0005; padding: 9px 12px 10px }
+.top { display: flex; gap: 10px; align-items: baseline; font-size: 14px; margin-bottom: 6px }
+.top b { font-weight: 700; font-stretch: 88%; font-size: 15px }
+.top span:last-child { margin-left: auto }
+.win { background: #081a33; color: var(--color, var(--blue)); border-radius: 3px; box-shadow: inset 0 3px 7px #000c; padding: 9px 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; min-height: 50px }
+.red { --color: var(--red) } .green { --color: var(--green) } .amber { --color: var(--amber) }
+.blue { --color: var(--blue) } .white { --color: var(--white) } .grey { --color: var(--grey) }
+.led, .led14 { background: #150504 } .vfd { background: #04110f } .crt { background: #03150c } .screen { background: #0b1a2b }
+.win.grey { background: #aab5a4; box-shadow: inset 0 3px 7px #0006 }
+.digits { font: 900 24px/1.15 Doto, monospace; white-space: pre-wrap; opacity: calc(.36 + .64 * var(--fade, 1)); transition: opacity .5s }
+.led .digits { font: 26px/1.15 Seg7, monospace } .led14 .digits { font: 24px/1.15 Seg14, monospace }
+.win small { font-size: 14px; font-weight: 600 }
+.cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px 14px; width: 100% }
+.cell { display: grid; gap: 1px; align-content: start }
+.cell > span:first-child { font-size: 13px; font-weight: 600 }
+.cell .digits { font-size: clamp(15px, 4.4vw, 21px) }
+.light { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #0006; box-shadow: inset 0 1px 2px #0008; margin-right: 6px; vertical-align: -1px }
+.light.on { background: var(--lamp); box-shadow: 0 0 9px 2px #ffcf3399 }
+.light.unknown { background: none; border: 2px dashed var(--unknown) }
+.more { font-size: 15px; line-height: 1.45; margin: 8px 0 0; display: none }
+[aria-expanded=true] .more { display: block }
+.away { background: #0f2f3b; color: #a9c4cb; box-shadow: none }
+.away .win { background: none; color: inherit; box-shadow: none; padding: 0; min-height: 0 }
+
+/* across the room */
+#far { min-height: calc(100vh - 190px); background: var(--lamp); color: #1a1600; border-radius: 6px; padding: clamp(18px, 3vw, 44px); gap: 22px; align-content: space-between }
+#far h2 { margin: 0; font-size: clamp(64px, 16vw, 250px); line-height: .92; font-weight: 800; font-stretch: 88% }
+#far .big { display: grid; gap: 20px 40px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)) }
+#far .big span { display: block; font-size: clamp(18px, 2vw, 27px); font-weight: 600 }
+#far .big strong { font: clamp(42px, 6.2vw, 100px)/1.15 Seg7, monospace; white-space: nowrap }
+#far .big div { font-size: clamp(20px, 2.4vw, 38px); font-weight: 700 }
+#far p { margin: 0; font-size: clamp(16px, 1.7vw, 23px) }
+#far.calm { background: var(--deep); color: #fff }
+#far.unknown { background: var(--unknown); color: #fff }
+#far.waiting { background: var(--stop); color: #fff }
+#far.lost { background: var(--lost); color: #fff }
+
+/* No news: nothing on the page counts any more. */
+.stale #units { filter: grayscale(1) opacity(.45) }
+@media (max-width: 600px) {
+  header { padding-bottom: 0 }
+  .stop { display: block; position: sticky; top: 0; z-index: 5; width: 100%; min-height: 64px; border-radius: 0; font-size: 20px }
+  nav { width: 100% } nav a { padding: 10px 8px }
+  #units { padding: 8px 16px; background-size: 16px 22px }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }

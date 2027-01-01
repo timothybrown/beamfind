@@ -1,0 +1,15 @@
+# benchtop's settings. All are optional. After a change:
+#   systemctl --user restart benchtop
+
+# Who can open the page. "127.0.0.1" is this computer alone. "0.0.0.0" is everybody on every
+# network this computer is on. They can see the bench and stop it, and nothing more.
+listen = "127.0.0.1"
+port = 8137
+
+# Names that you open the page by, beside this computer's own. Plain addresses always work.
+names = []
+
+# An instrument's display, by its name in Beamfind's bench file: led, led14, vfd, lcd, screen
+# or crt, and red, green, amber, blue, white or grey.
+[looks]
+# dvm = "led red"

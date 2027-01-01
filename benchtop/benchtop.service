@@ -1,0 +1,22 @@
+[Unit]
+Description=benchtop, the bench's web page
+
+[Service]
+ExecStart=%h/.local/share/benchtop/venv/bin/benchtop
+Restart=on-failure
+RestartSec=2
+# A Stop that it took goes out first, for up to two minutes.
+TimeoutStopSec=130
+KillMode=mixed
+# It needs Beamfind's door, and systemd to start Beamfind for a Stop. So these keep it from the
+# socket that Claude Code uses, from the instruments and from your files. They work only where
+# the system lets an ordinary account's service have namespaces: Ubuntu 26.04 doesn't. There
+# systemd ignores them, but for PrivateDevices, which install.sh then leaves out.
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+InaccessiblePaths=-%t/beamfind
+
+[Install]
+WantedBy=default.target

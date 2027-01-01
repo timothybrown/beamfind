@@ -1,0 +1,28 @@
+[project]
+name = "benchtop"
+version = "0.1.0"
+description = "A web page for a bench that Beamfind runs: each instrument's last reading, and a Stop"
+readme = "README.md"
+license = "Apache-2.0 AND OFL-1.1"
+requires-python = ">=3.14"
+dependencies = ["starlette>=1", "uvicorn>=0.50"]
+
+[project.scripts]
+benchtop = "benchtop.web:main"
+
+[dependency-groups]
+dev = ["httpx2", "pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/benchtop"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# Its own, so that a check from the folder above sorts imports the same way.
+[tool.ruff]
+src = ["src"]

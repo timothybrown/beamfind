@@ -1,0 +1,57 @@
+# benchtop
+
+A web page for your bench. It shows what each instrument last read, in a display like its own, and has a Stop for everything. It's for a screen beside the bench, a tablet or a phone.
+
+benchtop is an extra for [Beamfind](../README.md), which it needs on the same computer. It looks at the bench through [Beamfind's door](../guide/door.md), so it can look and stop, and can't turn anything on.
+
+**Its Stop is an extra.** [Know the stop at the panel](../guide/safety.md#bench-safety-rules) before you turn anything on.
+
+## Install it
+
+On the lab machine, in the Beamfind folder, once Beamfind runs:
+
+```sh
+sh benchtop/install.sh
+```
+
+Then open <http://localhost:8137>. To update benchtop, run the same line again after `git pull`. `sh benchtop/install.sh --remove` takes it away.
+
+**On some systems, such as Ubuntu 26.04, the page's process isn't closed off.** It could then reach Beamfind's main socket, so a fault in it could do more than look and stop. `install.sh` says so if yours is one.
+
+To see what it finds, run `~/.local/share/benchtop/venv/bin/benchtop --check`.
+
+## Open it from a phone
+
+At first only the lab machine itself can open the page. To change that, edit `~/.config/benchtop/benchtop.toml`:
+
+```toml
+listen = "0.0.0.0"
+names = ["bench.example.net"]   # only for a name that the page says it doesn't know
+```
+
+Then run `systemctl --user restart benchtop`, and open `http://` with the lab machine's name or address and `:8137`.
+
+**With `0.0.0.0`, everybody on every network that this computer is on can see the bench and stop it.** There's no login. Nobody there can turn anything on.
+
+## What it shows
+
+- **It asks no instrument anything.** It shows what Claude last read, and how long ago. A value goes as soon as anything changes on its instrument, so after a restart of Beamfind the rack is nearly empty until Claude reads again.
+- **"Was off"** means that it read off. It never says just "off", since somebody may have used the panel since, and benchtop doesn't notice that.
+- **"Not counted, may be live"** names outputs that Beamfind can't read or switch off, such as a generator's Trigger Out. Stop doesn't reach them either.
+- **Tap an instrument** for what it's wired to, who turned it on, and how to stop it at its panel.
+- **Across the room** is the same in big letters. It's yellow while something is on.
+- **When it's grey,** the page has lost its server or Beamfind, and nothing on it counts.
+
+## What Stop does
+
+It does what `bench_safe` does: it sends every output that can be switched a stop, and ends every session's approvals. If Beamfind isn't running, it's started first. benchtop sends the stop again until Beamfind has answered, for up to two minutes, and shows every output as unknown until then. Afterwards the bar says what didn't read off.
+
+Stop holds nothing. Claude can still ask you to turn things on again.
+
+## Change the look
+
+- **The colors and sizes** are at the top of [`page.css`](src/benchtop/page/page.css).
+- **One instrument's display:** `[looks]` in `benchtop.toml`.
+- **The words** are in [`words.py`](src/benchtop/words.py), with their tests in `tests/test_words.py`. Run them with `cd benchtop && uv run pytest`.
+
+The fonts are [DSEG](https://github.com/keshikan/DSEG), [Archivo](https://github.com/Omnibus-Type/Archivo) and [Doto](https://github.com/oliverlalan/Doto), all under the SIL Open Font License, with their licenses beside them.
