@@ -8,6 +8,9 @@ RestartSec=2
 # A Stop that it took goes out first, for up to two minutes.
 TimeoutStopSec=130
 KillMode=mixed
+# The whiteboard: the socket for Claude's tool, and the sheets.
+RuntimeDirectory=benchtop
+StateDirectory=benchtop
 # It needs Beamfind's door, and systemd to start Beamfind for a Stop. So these keep it from the
 # socket that Claude Code uses, from the instruments and from your files. They work only where
 # the system lets an ordinary account's service have namespaces: Ubuntu 26.04 doesn't. There

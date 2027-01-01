@@ -32,6 +32,10 @@ def test_a_post_from_another_page_is_refused(client, origin):
     assert client.bench.stop is None
     assert client.post("/stop", headers={"Origin": ADDRESS}).status_code == 202
     assert client.bench.stop["state"] == "waiting"
+    # An upload may come from no page at all, but not from another one.
+    assert client.put("/stop", headers=headers).status_code == 403
+    wanted = 404 if origin is None else 403
+    assert client.put("/board/x", headers=headers).status_code == wanted
 
 
 def test_a_name_that_is_not_listed_is_refused_with_what_to_add(client):

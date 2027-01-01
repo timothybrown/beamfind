@@ -10,6 +10,7 @@ ages and countdowns are words too.
 import math
 import time
 from typing import Any
+from urllib.parse import quote
 
 WAS_S = 60.0  # older than this, it "was" on
 FADES_S = (10.0, 300.0)  # a value fades from the first age on, over the second
@@ -53,20 +54,24 @@ def clock(epoch: float, *, seconds: bool = False) -> str:
     return time.strftime("%H:%M:%S" if seconds else "%H:%M", time.localtime(epoch))
 
 
+def symbol(unit: str | None) -> str:
+    return {"ohm": "Ω", "unknown": "", None: ""}.get(unit, unit or "")
+
+
 def number(
     value: float, unit: str | None, step: float | None = None
 ) -> tuple[str, str]:
     """The digits and the unit: 9831.5 ohm is 9.8315 kΩ. ``step`` is that of the last digit,
     if it's known: then all of them show, as on the instrument."""
-    symbol = {"ohm": "Ω", None: ""}.get(unit, unit or "")
+    sign = symbol(unit)
     power = 0
-    if symbol and value and not 0.1 <= abs(value) < 1000 and "pp" not in symbol:
+    if sign and value and not 0.1 <= abs(value) < 1000 and "pp" not in sign:
         power = max(-9, min(9, math.floor(math.log10(abs(value)) / 3) * 3))
     digits = f"{value / 10**power:.7g}"
     if step:
         places = max(0, math.ceil(power - math.log10(step) - 1e-9))
         digits = f"{value / 10**power:.{places}f}"
-    return digits, PREFIXES[power] + symbol
+    return digits, PREFIXES[power] + sign
 
 
 def state_word(state: str, age: float | None) -> str:
@@ -186,10 +191,11 @@ def _tile(
             label = r["name"] if unit["kind"] in ("switch", "scope") else what
             values.append({"digits": digits, "unit": f"{symbol} {label}".strip()})
     away = name in view["bench"]["not_reached"]
-    note = ""
+    note = picture = ""
     if away:
         note = "Can't be reached. Mostly that means it's switched off."
-    elif unit["picture_at"] and not values:
+    elif unit["picture_at"]:
+        picture = f"/picture/{quote(name)}?{unit['picture_at']}"
         note = f"Claude took a picture of its screen {ago(now - unit['picture_at'])}."
     elif not cells and not values and not lost:
         note = "No reading yet"
@@ -206,6 +212,7 @@ def _tile(
         "cells": cells,
         "values": values,
         "note": note,
+        "picture": picture,
         "more": _more(unit, view["bench"]),
     }
 
@@ -293,6 +300,43 @@ def stop_words(
     if view is None and (live := _named(stop["report"].get("cannot_switch", []))):
         said.append(f"Stop doesn't reach: {live}.")
     return f"A stop was sent at {at}.", [*said, STOPPED]
+
+
+def day(epoch: float) -> str:
+    """1 Jan 14:02."""
+    when = time.localtime(epoch)
+    return f"{when.tm_mday} {time.strftime('%b %H:%M', when)}"
+
+
+def listed(names: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
+def source(of: Words, put_up: float) -> str:
+    """Where a sheet is from, and when. A recording is "saved", since its trigger can have
+    come long before."""
+    if of["kind"] == "upload":
+        return f"Made by Claude, put up {day(put_up)}. Beamfind didn't check it."
+    if of["kind"] == "screen":
+        return f"{of['instrument']}'s screen, taken {day(of['taken_at'])}."
+    said = f"{of['instrument']} {listed(of['channels'])}"
+    if of["triggered_between"]:
+        first, last = of["triggered_between"]
+        when = (
+            day(last) if last - first < 60 else f"between {day(first)} and {day(last)}"
+        )
+        said += f", triggered {when}"
+    said += f", saved {day(of['taken_at'])}."
+    return said + (" Nobody knows how much older it is." if of["may_be_older"] else "")
+
+
+def put_up(title: str, watching: int, address: str) -> str:
+    """What Claude hears of a sheet that's up."""
+    if not watching:
+        open_by = f"Nobody has the page open. It's at {address}/#board."
+    else:
+        open_by = f"{watching} {'has' if watching == 1 else 'have'} the page open."
+    return f'On the whiteboard: "{title}". {open_by}'
 
 
 def rows(

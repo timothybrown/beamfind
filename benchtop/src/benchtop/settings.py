@@ -16,6 +16,7 @@ class Settings:
     listen: str = "127.0.0.1"
     port: int = 8137
     names: list[str] = field(default_factory=list)
+    address: str = ""
     looks: dict[str, str] = field(default_factory=dict)
 
 

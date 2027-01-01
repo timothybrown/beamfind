@@ -13,7 +13,8 @@ case "${1:-}" in
         systemctl --user disable --now benchtop.service 2>/dev/null || :
         rm -rf "$units/benchtop.service" "$base"
         systemctl --user daemon-reload
-        echo "benchtop is gone. Your settings are still in $settings."
+        echo "benchtop is gone. Your settings are still in $settings, and your whiteboard is in"
+        echo "~/.local/state/benchtop. If Claude used it: claude mcp remove --scope user benchtop"
         exit ;;
     *) echo "usage: sh benchtop/install.sh [--remove]" >&2; exit 2 ;;
 esac
@@ -43,3 +44,6 @@ if ! systemctl --user is-active --quiet benchtop.service; then
 fi
 "$base/venv/bin/benchtop" --check || :
 echo "Settings: $settings"
+echo "To let Claude use the whiteboard, run this where Claude Code is:"
+echo "  claude mcp add --scope user benchtop -- \"$base/venv/bin/benchtop-mcp\""
+echo "On another computer, see benchtop/README.md."

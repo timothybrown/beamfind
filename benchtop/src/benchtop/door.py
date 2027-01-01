@@ -16,6 +16,10 @@ class NoAnswer(Exception):
     """The door didn't give a whole answer."""
 
 
+class Refused(NoAnswer):
+    """The door says why not."""
+
+
 class OtherVersion(Exception):
     """The door is of a version that this page doesn't know."""
 
@@ -25,7 +29,13 @@ def door_path() -> Path | None:
     return Path(runtime) / "beamfind-door" / "door.sock" if runtime else None
 
 
-async def ask(path: Path, what: str, timeout: float) -> dict:
+def board_socket() -> Path | None:
+    """Benchtop's own socket, where Claude's tool asks for a sheet."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime) / "benchtop" / "board.sock" if runtime else None
+
+
+async def ask(path: Path, what: str, timeout: float, **more) -> dict:
     try:
         async with asyncio.timeout(timeout):
             try:
@@ -35,7 +45,7 @@ async def ask(path: Path, what: str, timeout: float) -> dict:
             except (FileNotFoundError, ConnectionRefusedError) as e:
                 raise NoDoor from e
             try:
-                writer.write(json.dumps({"ask": what}).encode() + b"\n")
+                writer.write(json.dumps({"ask": what} | more).encode() + b"\n")
                 await writer.drain()
                 line = await reader.readuntil(b"\n")
             finally:
@@ -48,5 +58,5 @@ async def ask(path: Path, what: str, timeout: float) -> dict:
     if answer.get("door") != VERSION:
         raise OtherVersion(str(answer.get("door")))
     if "error" in answer:
-        raise NoAnswer(str(answer["error"]))
+        raise Refused(str(answer["error"]))
     return answer

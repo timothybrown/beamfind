@@ -2,12 +2,17 @@
 #   systemctl --user restart benchtop
 
 # Who can open the page. "127.0.0.1" is this computer alone. "0.0.0.0" is everybody on every
-# network this computer is on. They can see the bench and stop it, and nothing more.
+# network this computer is on. They can see the bench and the whiteboard, and
+# stop the bench, and nothing more.
 listen = "127.0.0.1"
 port = 8137
 
 # Names that you open the page by, beside this computer's own. Plain addresses always work.
 names = []
+
+# How Claude's computer reaches this page, to send it a plot or a picture. Mostly benchtop finds
+# that out. Set it if Claude says that an upload doesn't get through.
+# address = "http://bench.example.net:8137"
 
 # An instrument's display, by its name in Beamfind's bench file: led, led14, vfd, lcd, screen
 # or crt, and red, green, amber, blue, white or grey.

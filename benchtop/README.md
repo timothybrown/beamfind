@@ -1,6 +1,6 @@
 # benchtop
 
-A web page for your bench. It shows what each instrument last read, in a display like its own, and has a Stop for everything. It's for a screen beside the bench, a tablet or a phone.
+A web page for your bench. It shows what each instrument last read, in a display like its own, and has a Stop for everything. Claude can put plots and pictures on its whiteboard. It's for a screen beside the bench, a tablet or a phone.
 
 benchtop is an extra for [Beamfind](../README.md), which it needs on the same computer. It looks at the bench through [Beamfind's door](../guide/door.md), so it can look and stop, and can't turn anything on.
 
@@ -31,7 +31,28 @@ names = ["bench.example.net"]   # only for a name that the page says it doesn't 
 
 Then run `systemctl --user restart benchtop`, and open `http://` with the lab machine's name or address and `:8137`.
 
-**With `0.0.0.0`, everybody on every network that this computer is on can see the bench and stop it.** There's no login. Nobody there can turn anything on.
+**With `0.0.0.0`, everybody on every network that this computer is on can see the bench and the whiteboard, and stop the bench.** There's no login. Nobody there can turn anything on.
+
+## Let Claude use the whiteboard
+
+Claude needs one more line for that. With Claude Code on the lab machine:
+
+```sh
+claude mcp add --scope user benchtop -- "$HOME/.local/share/benchtop/venv/bin/benchtop-mcp"
+```
+
+With Claude Code on another computer, with the lab machine's name from your ssh settings in place of `lab-host`:
+
+```sh
+claude mcp add --scope user benchtop -- ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host .local/share/benchtop/venv/bin/benchtop-mcp
+```
+
+Then ask Claude to show you its last capture.
+
+- **Recordings and scope pictures** come from Beamfind, and the page says when they were taken. They always work.
+- **Plots and pictures that Claude made** come straight from Claude's computer, and nobody has checked them. The page says so. If that's another computer, the page must listen on `0.0.0.0`, as for a phone.
+- **Each sheet keeps its own copy,** so it's still there when Beamfind has deleted the recording. The newest 50 stay, in `~/.local/state/benchtop`.
+- **Claude can't see the page,** or anything that you do on it.
 
 ## What it shows
 

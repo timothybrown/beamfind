@@ -3,6 +3,9 @@
   --wall: #1d5468; --deep: #123846; --case: #dcd5c3; --ink: #1c2022;
   --lamp: #ffcf33; --stop: #d8301f; --lost: #4a5358; --unknown: #c9772b;
   --red: #ff4630; --green: #4df291; --amber: #ffb000; --blue: #a9d2ff; --white: #fff; --grey: #1c2022;
+  --board: #fbfbf7; --grid: #dcdfdc; --label: #4c5659;
+  --line-1: #257de0; --line-2: #f47230; --line-3: #00b894; --line-4: #f2a600;
+  --line-5: #ee7fac; --line-6: #008a17; --line-7: #6a4ce2; --line-8: #ec4647;
   --edge: max(16px, 3vw, calc((100vw - 1500px) / 2 + 3vw));
 }
 @font-face { font-family: Archivo; src: url(/fonts/Archivo.woff2); font-weight: 400 800; font-stretch: 75% 125% }
@@ -29,6 +32,7 @@ main { padding: 6px max(16px, 3vw) 40px; max-width: 1500px; margin: auto }
 section { display: none }
 [data-view=rack] #units { display: block; columns: 2 480px; column-gap: 5px }
 [data-view=room] #far { display: grid }
+[data-view=board] #board { display: block }
 
 /* the rack */
 #units { background: var(--deep) radial-gradient(circle at 50% 50%, #07191f 3.4px, transparent 4px) 0 8px / 22px 22px; border-radius: 4px; padding: 8px 22px }
@@ -43,6 +47,8 @@ section { display: none }
 .win.grey { background: #aab5a4; box-shadow: inset 0 3px 7px #0006 }
 .digits { font: 900 24px/1.15 Doto, monospace; white-space: pre-wrap; opacity: calc(.36 + .64 * var(--fade, 1)); transition: opacity .5s }
 .led .digits { font: 26px/1.15 Seg7, monospace } .led14 .digits { font: 24px/1.15 Seg14, monospace }
+.win img { width: 100%; max-height: 130px; object-fit: contain; object-position: left; border-radius: 2px }
+[aria-expanded=true] .win img { max-height: none }
 .win small { font-size: 14px; font-weight: 600 }
 .cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px 14px; width: 100% }
 .cell { display: grid; gap: 1px; align-content: start }
@@ -55,6 +61,31 @@ section { display: none }
 [aria-expanded=true] .more { display: block }
 .away { background: #0f2f3b; color: #a9c4cb; box-shadow: none }
 .away .win { background: none; color: inherit; box-shadow: none; padding: 0; min-height: 0 }
+
+/* the whiteboard */
+#board { background: var(--board); color: var(--ink); border: 9px solid #c9ced0; border-bottom-width: 20px; border-radius: 4px; box-shadow: 0 5px 0 #0005; padding: 18px clamp(14px, 2vw, 26px) 16px }
+#sheet h2 { margin: 0; font-size: clamp(22px, 2.4vw, 31px); line-height: 1.1 }
+#sheet p { margin: 8px 0 12px; max-width: 66ch; font-size: 17px; overflow-wrap: anywhere }
+#sheet .from { color: #5a6468; font-size: 14px; margin: 0 0 12px }
+#sheet .note { font-size: 14px; margin: 6px 0; padding-left: 10px; border-left: 3px solid #c9ced0 }
+#sheet figure { margin: 0 0 10px }
+#sheet canvas { display: block; width: 100%; height: clamp(230px, 32vw, 400px) }
+#sheet .lanes canvas { height: clamp(150px, 20vw, 260px) }
+#sheet > img { display: block; max-width: 100%; margin: 0 auto 10px; border-radius: 4px }
+figcaption { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 14px }
+figcaption i { display: inline-block; width: 16px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: 3px }
+#strip { display: flex; gap: 10px; overflow-x: auto; padding: 14px 4px 8px; border-top: 1px solid #cfd4d3 }
+#strip:empty { display: none }
+#strip button { flex: 0 0 148px; text-align: left; font-size: 14px; line-height: 1.3; padding: 8px 10px; border-radius: 4px; background: #e9ece8; display: grid; gap: 5px; align-content: start; overflow-wrap: anywhere }
+#strip button[aria-pressed=true] { background: #174e9e; color: #fff }
+#strip canvas, #strip img { height: 58px; width: 100%; object-fit: cover; border-radius: 2px; background: #fff }
+@media (min-width: 1080px) { /* beside it the rack folds to names and numbers */
+  [data-view=board] main { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 22px; align-items: start }
+  [data-view=board] #units { display: block; padding: 8px 20px }
+  [data-view=board] .more, [data-view=board] .top span:nth-child(2) { display: none !important }
+  [data-view=board] .unit { padding: 6px 9px 7px } [data-view=board] .win { padding: 5px 9px; min-height: 0 }
+  [data-view=board] .digits { font-size: 18px }
+}
 
 /* across the room */
 #far { min-height: calc(100vh - 190px); background: var(--lamp); color: #1a1600; border-radius: 6px; padding: clamp(18px, 3vw, 44px); gap: 22px; align-content: space-between }
