@@ -176,7 +176,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **A meter or a relay switch:** `bench_safe` skips both. A meter's power switch may not open a current path, and a relay stays as it is, so isolate the circuit from its sources.
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off. The sockets on the back of a Siglent SDG or a Rigol DG1000Z, DG800 or DG900 can stay live too. So can the Sync socket at the front of a Keysight 33210A or 33220A, which is on from the factory.
 - **CH3 of a Siglent SPD3303X** can't be read. `bench_safe` sends it an OFF, so look at its key.
-- **The WaveGen output of a Siglent SDS2000X HD or Plus** isn't switched off by Beamfind or `bench_safe`, which names it. Switch it off at the scope.
+- **The WaveGen output of a Siglent SDS2000X HD or Plus, and Siglent's USB generator module,** aren't switched off by Beamfind or `bench_safe`, which names them. Switch them off at the scope.
 - **The generator in a Rigol DS1000Z-S Plus, DHO914S, DHO924S, MSO5000, MHO900 or MHO98, or a Keysight InfiniiVision** is switched off by `bench_safe`, but nobody has tried that on a real scope. Look at the scope too. An MSO5000's, MHO900's or InfiniiVision's is only switched off if you told setup that it's there.
 - **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps on your instrument's page first. [The table above](#is-my-instrument-supported) links to it.
 

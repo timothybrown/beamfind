@@ -62,7 +62,7 @@ You choose that at the scope, and Beamfind reads what it's set to. It never chan
 - **Compare the first numbers with the scope's screen,** its scales and the probe's ratio above all.
 - **A signal that leaves the screen** counts as cut off, since we don't know how far beyond it the scope's points are right. <!-- untested: sds800-cut-off --> If `clipped` isn't 0, the highest and lowest volts, the mean and the rest leave those points out. Take a larger scale and record again.
 - **Stop the scope before you read what's on its screen,** if you want to compare channels. While it runs, each channel can come from another moment, and the result says so. **Setting a trigger mode lets a stopped scope run again,** and the recording that it held is gone.
-- **Beamfind doesn't switch these outputs:** the 1 kHz test signal, Auxiliary Out on the back, which can pulse, and a USB generator module if one is plugged in, or a 2000X's own generator.
+- **Beamfind doesn't switch these outputs:** the 1 kHz test signal, Auxiliary Out on the back, which can pulse, a USB generator module if one is plugged in, and a 2000X's own generator.
 
 ## A first look
 
