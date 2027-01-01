@@ -389,6 +389,9 @@ VOLTAGE_LEFT = re.compile(
     r" discharging, or something else may be driving it\."
 )
 VOLTAGE_UNREAD = re.compile(r"\b(CH\d) is off\. Its voltage wasn't read\.")
+# bench_status's two words for an output that read on: the second from before the panel
+# could be used.
+LIT = ("on", "last_read_on")
 # What bench_status and the stops report covers every channel at once; the other
 # results are named by the channel, as rule 10 names them.
 WHOLE_REPORTS = ("bench_safe", "supply_output_off", "bench_status")
@@ -4273,7 +4276,7 @@ class Oracle:
             if state == "off" and name in live:
                 problems.append(f"bench_status reports {name} off, but it is live")
             # b. Found on, unless the server turned it on on this connection.
-            if name in live and name not in self.server_on and state == "on":
+            if name in live and name not in self.server_on and state in LIT:
                 if name in status.found_on:
                     self.note("bench_status: a live output found on, reported so")
                 else:
@@ -4299,7 +4302,7 @@ class Oracle:
         pair = status.untimed_pair
         if (
             pair in COMBINED_RATINGS
-            and status.outputs.get(CARRIER) == "on"
+            and status.outputs.get(CARRIER) in LIT
             and (pair not in status.no_timer or CARRIER not in status.no_timer)
         ):
             problems.append(
@@ -4309,7 +4312,8 @@ class Oracle:
             source = name
             if name in COMBINED_RATINGS:
                 if name != pair or any(
-                    status.outputs.get(n) != "on" or status.timers.get(n) is not False
+                    status.outputs.get(n) not in LIT
+                    or status.timers.get(n) is not False
                     for n in (name, CARRIER)
                 ):
                     problems.append(

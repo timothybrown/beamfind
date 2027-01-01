@@ -533,7 +533,7 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
         assert found["CH1"] == whole | lost
         assert found["CH2"]["output"] == "off"
         live = (await r.bench())["outputs"]
-        assert live["CH1"] == found["CH1"]["output"]
+        assert live["CH1"].removeprefix("last_read_") == found["CH1"]["output"]
         r.answer(None, None)
     # What read on still counts if the link goes before the last output is read.
     await r.stop()
@@ -644,7 +644,8 @@ async def only_an_output_that_reads_off_is_set(r):
         assert found.error and "psu_output_off" in found.text, found.text
         assert ("psu_set_live" in found.text) is (state == "on"), found.text
         assert not r.of_settings(found.sent)
-        assert (await r.bench())["outputs"]["CH1"] == state
+        said = (await r.bench())["outputs"]["CH1"]
+        assert said.removeprefix("last_read_") == state
     # One that's on doesn't matter to another.
     found = await r.call("psu_configure", channel="ch2", volts=1.0, amps=1.0)
     assert not found.error, found.text
@@ -733,7 +734,7 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         live = {o: "on" if on else "off" for o, on in r.live().items()}
         assert found.data["outputs"] == live, found.text
         assert live["CH1"] == ("off" if lost == 1 else "on")
-        last = {o: "last_read_off" if s == "off" else s for o, s in live.items()}
+        last = {o: f"last_read_{s}" for o, s in live.items()}
         assert (await r.bench())["outputs"] == last
         # It says that it went further than asked, and what to do if that didn't help.
         assert "CH1 didn't read off after the first OFF" in found.text
@@ -1277,7 +1278,7 @@ async def only_what_was_approved_goes_on(r):
             else:
                 assert said in found.text, found.text
             assert r.live()["CH1"] is (name == "its key")
-            last = "on" if reads_on else "last_read_off"
+            last = "last_read_on" if reads_on else "last_read_off"
             assert (await r.bench())["outputs"]["CH1"] == last, (name, late)
     await r.stop()
     given = await r.propose("CH1")
@@ -1379,7 +1380,8 @@ async def a_turn_on_that_worked_says_what_it_read(r):
     assert found.data["measured"]["CH1"]["regulation"] == "CV"
     assert not found.data["notes"] and r.outcome() == "done" and r.timed() == ["CH1"]
     psu = await r.bench()
-    assert psu["outputs"]["CH1"] == "on" and not psu["found_on"] + psu["no_timer"]
+    assert psu["outputs"]["CH1"] == "last_read_on"
+    assert not psu["found_on"] + psu["no_timer"]
     await r.stop()
     found = await r.turn_on("CH1", timer_s="none")
     assert found.data["deadline"] is None and not r.timed(), found.text

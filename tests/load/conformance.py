@@ -2028,7 +2028,8 @@ async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False)
     expected = [r.adapter.input, r.adapter.identify] if held else [r.adapter.identify]
     assert r.sent == expected and r.sim.input_on
     status = await r.status()
-    assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
+    assert status["outputs"] == {"INPUT": "on" if held else "last_read_on"}
+    assert status["found_on"] == ["INPUT"]
     assert any(
         "INPUT is on, and Beamfind didn't turn it on." in note
         for note in status["notices"]
