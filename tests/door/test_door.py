@@ -2,6 +2,7 @@
 bench with an instrument of every class."""
 
 import asyncio
+import base64
 import json
 import os
 import threading
@@ -161,7 +162,7 @@ async def test_what_may_have_gone_off_or_changed_is_unknown_without_a_reading(
     assert {r["output"] for r in view["readings"]} <= left
 
 
-TIMES = ("time", "started", "version", "until", "at")
+TIMES = ("time", "started", "version", "until", "at", "triggered_between")
 
 
 def masked(value, key=""):
@@ -186,6 +187,14 @@ async def test_the_samples_are_what_it_answers_and_have_no_serial_number(
     await rack.call("scope", "screenshot")
     answers = {"view": await door({"ask": "view"}), "stop": await door({"ask": "stop"})}
     answers["refused"] = await door({"ask": "turn on"})
+    answers["picture"] = await door({"ask": "picture", "instrument": "scope"})
+    png = base64.b64decode(answers["picture"]["png"])
+    assert png == rack.app.kept.picture("scope").png
+    taken = await rack.call(
+        "scope", "capture", channels=["CH1"], timeout_s=0, if_no_trigger="force"
+    )
+    ask = {"ask": "capture", "id": taken["capture_id"], "channel": "CH1"}
+    answers["capture"] = await door(ask | {"start_s": 0, "stop_s": 2e-5})
     units = rack.app.config.units.values()
     numbers = ("instrument_serial", "usb_serial", "gateway_serial")
     serials = {getattr(unit, number) for unit in units for number in numbers} - {
@@ -223,6 +232,9 @@ async def test_looking_sends_nothing_and_leaves_the_notes_for_claude(rack, door)
         {"beamfind_control": {"op": "drain_if_idle"}},
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x"}},
         {"ask": "stop", "tool": "supply_output_on"},
+        {"ask": "capture", "id": "c-20270101-000000-0000"},
+        {"ask": "picture", "instrument": "scope", "path": "/tmp/x"},
+        ["view"],
     ],
 )
 async def test_the_door_refuses_everything_but_its_own_questions(rack, door, line):

@@ -1,6 +1,6 @@
 # The door: let another program look at the bench
 
-Beside the socket that Claude Code uses, Beamfind has a second one, the door. A program of yours can look at the bench through it and stop everything, and nothing else. It can't turn anything on or change a setting, and nothing that comes through it approves anything.
+Beside the socket that Claude Code uses, Beamfind has a second one, the door. A program of yours can look at the bench through it, get the recordings and pictures that Claude took, and stop everything, and nothing else. It can't turn anything on or change a setting, and nothing that comes through it approves anything.
 
 To see what it gives, run this on the lab machine:
 
@@ -20,6 +20,8 @@ Send one line of JSON. One line comes back, and the connection closes.
 |---|---|
 | `{"ask": "view"}` | The bench as it is now |
 | `{"ask": "stop"}` | Everything is sent a stop, as by `bench_safe`, and you get what each output then read |
+| `{"ask": "capture", "id": "c-20270101-140212-3fa9", "channel": "CH1"}` | A recording that Beamfind saved, ready to draw |
+| `{"ask": "picture", "instrument": "scope"}` | The last picture that Claude took of a scope's screen |
 
 Anything else gets an `error`. Every answer has `"door": 1`. That number moves only when a field is renamed or removed, so check it. New fields can come at any time. There are whole answers in [`tests/door/samples/`](../tests/door/samples).
 
@@ -49,7 +51,7 @@ All times are Unix times by the lab machine's clock. Compare them with the answe
 | `panel_stop` | How to stop it at its panel. Empty if Beamfind has no words for it |
 | `outputs` | See below |
 | `readings` | What the last reading gave, each with its unit, the step of its last digit (`resolution`, if the meter's driver knows it), when it was read (`read_at`), and whether it `may_be_older`: a meter's latest reading can be from long before. It's empty once anything has changed since. An output that's `unknown` has none |
-| `picture_at` | When Claude last took a picture of a scope's screen |
+| `picture_at` | When Claude last took a picture of a scope's screen. Ask for it with `picture` |
 
 An output's `state` is one of these:
 
@@ -66,3 +68,23 @@ An output's `state` is one of these:
 - An output that isn't `off` may be on. `panel_stop` says what to do at the instrument.
 
 **A stop in a program is an extra.** [Know the stop at the panel](safety.md#bench-safety-rules) before you turn anything on.
+
+## A recording
+
+`id` is the recording's ID, as Claude gets it from a capture. `channel` is one of its channels, or `digital` for its digital lines. Add `start_s` and `stop_s` for a part of it, in seconds. Time 0 is the trigger, if there was one. Without them you get the whole recording.
+
+- `instrument` and `taken_at` say which scope it's from, and when Beamfind read it there. If `may_be_older` is true, it was on the scope's screen already, and nobody knows since when.
+- `trigger` says how it came about: `triggered`, `forced` (Beamfind didn't wait for a trigger), `new` (nobody knows by what) or `reused` (it was there already). With the other three, time 0 may not be a trigger.
+- **The trigger can have come hours before `taken_at`,** if Claude armed the scope and fetched the recording later. `triggered_between` has the two times that it came between, or null if Beamfind has no such times.
+- `unit` is the unit of its values: usually V, and `unknown` if the scope didn't say.
+- **Up to 2,000 points** come as they are, in `times_s` and `values`. **More than that** come as up to 1,000 columns: `low` and `high` are the lowest and the highest value in each, and `low_times_s` and `high_times_s` say when. So a spike of a single point still shows.
+- **A null is a gap.** The scope had no value there, or the signal went past the edge of its range. Leave it empty, and don't draw a line across it or a zero. A column with some values and some gaps has its `low` and `high`, and true in `gaps`.
+- `from_s` and `to_s` are the times that the answer covers. Draw the time axis from one to the other, also if the values begin later or end earlier.
+- **Show the `notes` beside the plot.** They say what's in doubt, such as a signal that was cut off or a channel that the scope inverted. `recording_notes` has what Beamfind noted when it took the recording, for all its channels. Show those too: one may say that the recording isn't whole.
+- For `digital`, `lines` names the lines. `words` has their levels at each time in `times_s`, with D0 as the lowest bit. Each word holds until the next. At most 2,000 changes come. `shown_to_s` says how far they go, so draw no further. `cut` is true if there are more after that.
+
+Beamfind deletes recordings after 7 days, or sooner when they pass 2 GiB in total. Keep what you want to show for longer.
+
+## A picture
+
+`png` is the picture in base64, and `taken_at` says when Claude took it. Beamfind keeps the last one of each scope until it restarts. It doesn't look inside: if the scope's screen showed its serial number, so does the picture.

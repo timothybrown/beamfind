@@ -3,26 +3,33 @@ it, and do nothing else. ``guide/door.md`` describes it.
 
 One line of JSON comes in, one goes out, and the connection closes. ``{"ask": "view"}`` gives
 ``bench_view``, and ``{"ask": "stop"}`` stops everything as ``bench_safe`` does, for nobody's
-session. Anything else is refused: a session's hello, a tool call and a control request too.
-So nothing that comes through it can turn anything on or approve anything.
+session. ``capture`` gives a saved recording (``recording.py``), and ``picture`` a scope's last
+screen picture. Anything else is refused: a session's hello, a tool call and a control request
+too. So nothing that comes through it can turn anything on or approve anything.
 
 The service binds it beside its main socket, and answers on it until it has drained. Each
 peer has a task of its own and ``PEER_S`` for its line and for taking the answer, so a slow
-one holds up nobody. A door that fails stops nothing else.
+one holds up nobody. Recordings are read one at a time in a thread of the door's own, so a
+slow disk holds up neither a stop nor Claude's reads. A door that fails stops nothing else.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
 import socket
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
+
+import anyio.to_thread
+from pydantic import Field, FiniteFloat, TypeAdapter, ValidationError
 
 from beamfind.app import App
 from beamfind.bench_tools import BenchSafeResult, stop_everything
-from beamfind.instruments.base import SafeReport
+from beamfind.instruments.base import SafeReport, ToolInput
+from beamfind.recording import Unanswered, recording
 from beamfind.view import always_live, bench_view
 from beamfind.workers import DOOR
 
@@ -32,7 +39,32 @@ log = logging.getLogger(__name__)
 DOOR_VERSION = 1
 PEER_S = 2.0
 LINE_MAX = 4096
-REFUSED = 'ask with one line, {"ask": "view"} or {"ask": "stop"}'
+REFUSED = (
+    'ask with one line: {"ask": "view"}, {"ask": "stop"}, {"ask": "capture", "id": …,'
+    ' "channel": …} or {"ask": "picture", "instrument": …}'
+)
+
+
+class Simple(ToolInput):
+    ask: Literal["view", "stop"]
+
+
+class CaptureAsk(ToolInput):
+    ask: Literal["capture"]
+    id: str
+    channel: str
+    start_s: FiniteFloat | None = None
+    stop_s: FiniteFloat | None = None
+
+
+class PictureAsk(ToolInput):
+    ask: Literal["picture"]
+    instrument: str
+
+
+_ASKED = TypeAdapter(
+    Annotated[Simple | CaptureAsk | PictureAsk, Field(discriminator="ask")]
+)
 
 
 def door_path(environment: Mapping[str, str] = os.environ) -> Path | None:
@@ -43,17 +75,23 @@ def door_path(environment: Mapping[str, str] = os.environ) -> Path | None:
 
 async def serve_door(listener: socket.socket, app: App, started: float) -> None:
     """Answer on ``listener`` until this is cancelled. ``app`` must have started."""
+    reading = anyio.CapacityLimiter(1)
 
     async def peer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             async with asyncio.timeout(PEER_S):
                 line = await reader.readuntil(b"\n")
-            answer = {"door": DOOR_VERSION, **await _answer(app, line, started)}
+            answer = {
+                "door": DOOR_VERSION,
+                **await _answer(app, line, started, reading),
+            }
             writer.write(json.dumps(answer, allow_nan=False).encode() + b"\n")
             async with asyncio.timeout(PEER_S):
                 await writer.drain()
-        except TimeoutError, asyncio.IncompleteReadError, OSError:
-            pass  # gone, or too slow
+        except TimeoutError:
+            writer.transport.abort()  # else what it didn't take keeps the connection open
+        except asyncio.IncompleteReadError, OSError:
+            pass  # gone
         except asyncio.LimitOverrunError:
             log.warning("the door got a line that's too long")
         except Exception:
@@ -72,17 +110,44 @@ async def serve_door(listener: socket.socket, app: App, started: float) -> None:
         log.exception("the door failed: nobody can look through it until a restart")
 
 
-async def _answer(app: App, line: bytes, started: float) -> dict[str, Any]:
+async def _answer(
+    app: App, line: bytes, started: float, reading: anyio.CapacityLimiter
+) -> dict[str, Any]:
     try:
-        asked = json.loads(line)
-    except ValueError, RecursionError:
-        asked = None
-    if asked == {"ask": "view"}:
+        asked = _ASKED.validate_json(line)
+    except ValidationError:
+        return {"error": REFUSED}
+    try:
+        if isinstance(asked, CaptureAsk):
+            return await anyio.to_thread.run_sync(
+                recording,
+                app.capture_store,
+                asked.id,
+                asked.channel,
+                asked.start_s,
+                asked.stop_s,
+                limiter=reading,
+                abandon_on_cancel=True,  # the service can end while a disk hangs
+            )
+        if isinstance(asked, PictureAsk):
+            return _picture(app, asked.instrument)
+    except Unanswered as e:
+        return {"error": str(e)}
+    if asked.ask == "view":
         return bench_view(app, started)
-    if asked == {"ask": "stop"}:
-        sent_at = app.wall()
-        return {"sent_at": sent_at, **_report(app, await stop_everything(app, DOOR))}
-    return {"error": REFUSED}
+    sent_at = app.wall()
+    return {"sent_at": sent_at, **_report(app, await stop_everything(app, DOOR))}
+
+
+def _picture(app: App, name: str) -> dict[str, Any]:
+    if name not in app.drivers:
+        raise Unanswered(f"there's no instrument {name!r} in the bench file")
+    if (picture := app.kept.picture(name)) is None:
+        raise Unanswered(
+            f"there's no picture of {name}'s screen since Beamfind started"
+        )
+    png = base64.b64encode(picture.png).decode()
+    return {"instrument": name, "taken_at": picture.taken, "png": png}
 
 
 def _report(app: App, result: BenchSafeResult) -> dict[str, Any]:

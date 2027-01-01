@@ -54,6 +54,10 @@ class CaptureRefused(StoreRefused):
     """A capture cannot be saved or read."""
 
 
+class CaptureGone(CaptureRefused):
+    """There's no capture of that ID, or not any more."""
+
+
 @dataclass(frozen=True)
 class DigitalLines:
     asked: tuple[str, ...]
@@ -468,7 +472,7 @@ class CaptureStore:
             or path.is_symlink()
             or not path.is_dir()
         ):
-            raise CaptureRefused(f"unknown capture {capture_id!r}")
+            raise CaptureGone(f"unknown capture {capture_id!r}")
         try:
             manifest = path / MANIFEST
             if manifest.is_symlink() or not manifest.is_file():

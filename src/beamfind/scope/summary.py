@@ -112,12 +112,14 @@ class ChannelSummary:
 
 @dataclass(frozen=True)
 class Preview:
-    """Extrema and their zero-based indices. An all-invalid bucket has nulls."""
+    """Extrema and their zero-based indices. An all-invalid bucket has nulls. ``gaps`` says
+    whether a bucket has any sample that's invalid."""
 
     min: list[float | None]
     max: list[float | None]
     min_index: list[int | None]
     max_index: list[int | None]
+    gaps: list[bool]
 
 
 def empty_codes(wf: Waveform):
@@ -181,12 +183,13 @@ def preview(wf: Waveform, buckets: int = 100) -> Preview:
         raise ValueError("preview buckets must be a positive integer")
     volts = wf.volts()
     valid = wf.valid & ~clipped_codes(wf)
-    result = Preview(min=[], max=[], min_index=[], max_index=[])
+    result = Preview(min=[], max=[], min_index=[], max_index=[], gaps=[])
     count = min(buckets, volts.size)
     for bucket in range(count):
         start = bucket * volts.size // count
         stop = (bucket + 1) * volts.size // count
         indices = start + np.flatnonzero(valid[start:stop])
+        result.gaps.append(indices.size < stop - start)
         if indices.size:
             values = volts[indices]
             low = int(indices[values.argmin()])

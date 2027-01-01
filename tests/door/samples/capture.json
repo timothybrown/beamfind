@@ -1,0 +1,34 @@
+{
+ "door": 1,
+ "instrument": "scope",
+ "taken_at": 1800001065.637,
+ "may_be_older": false,
+ "trigger": "triggered",
+ "triggered_between": null,
+ "channel": "CH1",
+ "from_s": 0.0,
+ "to_s": 2e-05,
+ "unit": "V",
+ "times_s": [
+  0.0,
+  3.2e-06,
+  6.4e-06,
+  9.6e-06,
+  1.28e-05,
+  1.6e-05,
+  1.92e-05
+ ],
+ "values": [
+  0.02,
+  0.0,
+  0.0,
+  0.0,
+  -0.02,
+  0.0,
+  -0.02
+ ],
+ "notes": [],
+ "recording_notes": [
+  "The scope's panel stays live: a Force Trig pressed there during the capture, or a Single that completed while a channel was being transferred, would look the same as this trigger."
+ ]
+}

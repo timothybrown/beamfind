@@ -48,6 +48,10 @@ _DEFAULT_WINDOW_POINTS = (30_000 - 1_024) // (2 * 26)
 # Keep a minimum tolerance even near zero, where the endpoint ULP is tiny.
 _SAMPLE_TOLERANCE_DIGITS = 6
 _SAMPLE_TOLERANCE = Fraction(1, 10**_SAMPLE_TOLERANCE_DIGITS)
+CHANGES_CUT = (
+    "Changes after the first {} are not shown."
+    " The file path is on the machine running Beamfind."
+)
 
 
 class ListArgs(ToolInput):
@@ -186,6 +190,8 @@ class CaptureWindowResult(ToolResult):
     clipped: int | MISSING = MISSING
     digital: DigitalWindow | MISSING = MISSING
     _unusual: tuple[str, ...] = PrivateAttr(default=())
+    # For the door: the buckets with gaps.
+    _gaps: list[bool] = PrivateAttr(default=[])
 
     def summary(self) -> str:
         if self.digital is not MISSING:
@@ -412,10 +418,7 @@ def _digital_window(
     if window.change_count > args.max_points:
         paths = store.digital_paths(args.capture_id, digital)
         window.path_on_beamfind = paths.changes or paths.samples
-        result.notes.append(
-            f"Changes after the first {args.max_points} are not shown."
-            " The file path is on the machine running Beamfind."
-        )
+        result.notes.append(CHANGES_CUT.format(args.max_points))
     return result
 
 
@@ -510,6 +513,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
         ),
         **edge,
     )
+    result._gaps = extrema.gaps
     return _described(result, channel.settings, record)
 
 
