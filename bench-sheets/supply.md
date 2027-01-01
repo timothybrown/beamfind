@@ -89,7 +89,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 ## Part 3: the first turn-on
 
-**6. Turn CH1 on. Prompt.** `supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 1.0, "amps": 0.1}}, timer_s=300, notes=…)`. The notes are the `approval_notes` of `supply_preview_output_on(channels=["CH1"], timer_s=300)`.
+**6. Turn CH1 on. Prompt.** `supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 1.0, "amps": 0.1}}, timer_s=300, notes=<the notes>)`. The notes are the `approval_notes` of `supply_preview_output_on(channels=["CH1"], timer_s=300)`.
 - **Before the call, ask:** "Read the whole prompt before you approve. It should name CH1 only, at 1 V and 0.1 A, with a timer of 300 seconds, and say what CH1's timer goes back to. Is anything unclear in it?"
 - **Expect:** `live` shows CH1 `on`. `measured` is about 1.0 V and about 0 A. CH1's timer is on, at 300 s.
 - **Ask:** nothing yet. Go straight to step 7.
