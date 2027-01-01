@@ -812,6 +812,7 @@ async def test_device_gone_after_commit(make_rig):
 async def test_device_gone_during_a_sequence_is_reported(make_rig):
     rig = make_rig()
     await rig.initialize()
+    rig.worker.state.maybe_on = frozenset({"CH1"})  # so it's no ordinary absence
     rig.device.gone = True
     with pytest.raises(DeviceGone) as raised:
         await rig.run(query("source.voltage"))
@@ -830,6 +831,7 @@ async def test_device_gone_during_a_sequence_is_reported(make_rig):
 async def test_an_absent_device_is_reported_at_open(make_rig):
     rig = make_rig()
     await rig.initialize()
+    rig.worker.state.maybe_on = frozenset({"CH1"})  # so it's no ordinary absence
     rig.device.gone = True
     with pytest.raises(DeviceGone):
         await rig.run(query("source.voltage"))
@@ -1436,6 +1438,7 @@ async def test_a_delegated_write_needs_an_accepted_identity(make_rig):
 async def test_bench_safe_reopens_only_once_and_reports_a_device_still_gone(make_rig):
     rig = make_rig()
     await rig.initialize()
+    rig.worker.state.maybe_on = frozenset({"CH1"})  # so it's no ordinary absence
     rig.device.gone = True  # unplugged, and not back
     opened = len(rig.transports)
     with pytest.raises(DeviceGone) as raised:
@@ -1478,6 +1481,7 @@ async def test_a_failed_reopen_reports_the_command_the_stale_connection_lost(
     report still names the command in flight when the stale connection failed."""
     rig = make_rig()
     await rig.initialize()
+    rig.worker.state.maybe_on = frozenset({"CH1"})  # so it's no ordinary absence
     rig.device.gone = True  # unplugged, and not back
     with pytest.raises(DeviceGone) as raised:
         await rig.safe(turning_off)
@@ -2288,11 +2292,11 @@ async def test_commit_refuses_while_the_unit_isnt_ok(make_rig):
 async def test_the_start_up_item_logs_its_failure(make_rig, caplog):
     rig = make_rig()
     rig.device.gone = True
-    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+    with caplog.at_level(logging.INFO, logger="beamfind.workers"):
         rig.worker.initialize()
         # Logged as the item is handed over, just after the worker stops being busy.
         await wait_until(lambda: "start-up failed: DeviceGone" in caplog.text)
-    assert "next step:" in caplog.text  # the fault report, from the error's notes
+    assert "next step:" in caplog.text  # the fault report
 
 
 # The untested notice and the notes for a connection's first result
@@ -2425,13 +2429,12 @@ async def test_connection_notes_are_dropped_with_their_connection(make_rig):
     with pytest.raises(DeviceGone) as gone:
         await rig.run(query("source.voltage"))
     # Dropped as the connection closed, before the error was handed over.
-    assert UNTESTED not in gone.value.__notes__
-    assert note(1) not in gone.value.__notes__
+    assert not {UNTESTED, note(1)} & {*getattr(gone.value, "__notes__", ())}
     assert state.connection_notes == []
     rig.device.gone = False
     result = await rig.run(lambda ctx: Noted())
     assert state.generation == 2
-    assert result.notes == [UNTESTED, note(2)]
+    assert [n for n in result.notes if " is back, " not in n] == [UNTESTED, note(2)]
 
 
 async def test_take_connection_notes_takes_them_once(make_rig):

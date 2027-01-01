@@ -140,7 +140,7 @@ async def test_combined_rows_report_off_only_when_both_members_are(bench):
         assert off["V1+V2"] == off["I1+I2"] == "last_read_off"
         panel_on(sim, "CH2")
         live = await outputs()
-        assert live["CH2"] == "on"
+        assert live["CH2"] == "last_read_on"
         assert live["V1+V2"] == live["I1+I2"] == "unknown"
 
 

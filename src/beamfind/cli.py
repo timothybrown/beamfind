@@ -1018,15 +1018,25 @@ def _unit_lines(unit: dict) -> list[str]:
         health += f" ({unit['health_reason']})"
     connected = "connected" if unit.get("connected") else "not connected"
     lines = [f"{unit['name']} ({unit['driver']}): {health}; {connected}"]
+    if unit.get("said"):
+        lines.append(f"  {unit['said']}")
     outputs = unit.get("outputs") or {}
     if outputs:
         read = unit.get("observed_at")
         when = f"as read at {clock_or_date(read)}" if read is not None else "never read"
-        stale = [name for name, state in outputs.items() if state == "last_read_off"]
-        states = [f"{name} {s}" for name, s in outputs.items() if name not in stale]
+        history = unit.get("last_read") or {}
+        states = [
+            f"{name} {state}"
+            for name, state in outputs.items()
+            if not state.startswith("last_read_") and name not in history
+        ]
         said = [f"{', '.join(states)} ({when})"] if states else []
-        if stale:
-            said.append(f"{', '.join(stale)} last read off at {clock_or_date(read)}")
+        for live in ("on", "off"):
+            if old := [n for n, s in outputs.items() if s == f"last_read_{live}"]:
+                said.append(
+                    f"{', '.join(old)} last read {live} at {clock_or_date(read)}"
+                )
+        said += [f"{name} unknown (last read {was})" for name, was in history.items()]
         lines.append(f"  outputs: {'; '.join(said)}")
     lines += [f"  {line}" for line in (unit.get("voltages") or {}).values()]
     for name in unit.get("no_timer") or []:
@@ -1086,8 +1096,8 @@ def _operation(op: dict) -> str:
 
 def render_safe(result: dict) -> str:
     """bench_safe's report on each instrument's switchable and fixed outputs, then
-    what else it found."""
-    lines: list[str] = []
+    what else it found. What it comes to goes first."""
+    lines: list[str] = [result["said"]] if result.get("said") else []
     for name, report in sorted(result["units"].items()):
         lines.append(f"{name}:")
         details = dict(report.get("details") or {})

@@ -234,7 +234,7 @@ async def test_kill_after_output_on_before_readback(
             after = await settled(client, read, "the supply read after start-up")
             unit = supply(after)
             assert unit["outputs"] == {
-                "CH1": "on",
+                "CH1": "last_read_on",
                 "CH2": "last_read_off",
                 "CH3": "last_read_off",
                 "V1+V2": "unknown",

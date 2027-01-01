@@ -210,6 +210,7 @@ from beamfind.transports.discovery import (
     serial_on,
     usbgpib_problem,
     usbtmc_on,
+    with_vid,
 )
 from beamfind.transports.open import Ar488, UsbGpib, kind_for, kind_of, kinds_of
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
@@ -617,10 +618,30 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
     )
 
 
-def found_not_set_up(app: App) -> str | None:
+def _on_usb(app: App, nodes: Sequence[ScannedNode]) -> dict[str, bool]:
+    """Whether each of the bench file's USBTMC instruments is among ``nodes``, matched as
+    its opener does. One behind a cable or an adapter of its own isn't named."""
+    there = {}
+    for name, worker in app.workers.items():
+        cls = type(app.drivers[name])
+        if kind_of(worker.unit, cls) != "usbtmc" or cls.vid is None:
+            continue
+        ids = {with_vid(cls.vid, pid) for pid in (*cls.pids(), *cls.other_ids)}
+        there[name] = any(
+            with_vid(node.vid, node.pid) in ids
+            # One whose serial number wasn't read may be it.
+            and serial_matches(node.usb_serial or None, worker.unit.usb_serial)
+            or not node.usb_serial
+            for node in nodes
+        )
+    return there
+
+
+def found_not_set_up(app: App, on_usb: dict[str, bool] | None = None) -> str | None:
     """bench_status's line on the instruments plugged in by USB that setup could add:
     those ``_may_be_asked`` lets through. It reads sysfs and nothing else, so it names
-    one that isn't asked again too."""
+    one that isn't asked again too. If all of them could be read, ``on_usb`` says which
+    of the bench file's own are there (``_on_usb``)."""
     if app.scan_root is None:
         return None
     found = []
@@ -640,6 +661,8 @@ def found_not_set_up(app: App) -> str | None:
             row.idn_model for cls in drivers for row in cls.rows_for_pid(node.pid)
         ]
         found.append(f"{_usb_name(node, models)} (USB path {node.usb_path})")
+    if on_usb is not None and not unread:
+        on_usb |= _on_usb(app, nodes)
     parts = []
     if found:
         more = [f"{len(found) - 3} more"] if len(found) > 3 else []

@@ -383,7 +383,7 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
             ):
                 assert (words in str(said)) is so, words
             [unit] = edited(await b.call("bench_status"))["units"]
-            last = ["last_read_off" if state == "off" else state for state in read]
+            last = [s if s == "unknown" else f"last_read_{s}" for s in read]
             assert list(unit["outputs"].values()) == last
             assert (unit["health"] == "ok") is (read == OFF_OFF)
         assert b.sim.cleared == cleared and not recovered

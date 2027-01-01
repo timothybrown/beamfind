@@ -271,7 +271,9 @@ async def test_the_scopes_own_calls_leave_the_outputs_readings(bench, monkeypatc
         await call("scope_capture", record="on_screen")
         marked.assert_not_called()
         [unit] = (await call("bench_status"))["units"]
-        assert unit["outputs"]["GEN1"] == "on" and unit["found_on"] == ["GEN1"]
+        assert unit["outputs"]["GEN1"] == "last_read_on" and unit["found_on"] == [
+            "GEN1"
+        ]
         assert not {"CH1", "CH2"} & unit["outputs"].keys()
         assert unit["snapshot"]["scope"]["enabled_channels"]["CH1"]
         # It stopped the scope since, so what it did before isn't shown.

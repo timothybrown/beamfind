@@ -86,7 +86,7 @@ async def test_a_set_that_never_left_is_not_called_uncertain(network):
     server.locked_by_another.clear()
     server.reachable = False
     server.hang_up()
-    with pytest.raises(Exception, match="no VXI-11 connection") as gone:
+    with pytest.raises(Exception, match="didn't answer at") as gone:
         await ask(bench, report, writes=True)
     for error in (refused.value, gone.value):
         assert "Delivery uncertain" not in "\n".join(getattr(error, "__notes__", ()))

@@ -4,12 +4,13 @@ A reading that isn't exactly "on" or "off" is unknown. The snapshot and ``turned
 are replaced, never changed, so a reader on another thread never sees half a change.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 
 from beamfind.instruments.base import OutputState, ToolError, live_in
 from beamfind.service_timer import TimerBook
 from beamfind.words import clock_or_date, listed
-from beamfind.workers import UnitState
+from beamfind.workers import InstrumentWorker, UnitState
 
 
 def store(
@@ -90,6 +91,61 @@ def ours(state: UnitState, output: str) -> str | None:
             said += ", before its last restart, and it hasn't read off since"
         return f"{said}."
     return None
+
+
+def adapter_absence(worker: InstrumentWorker) -> str:
+    at, behind = worker.state.no_answer_at, worker.behind_adapter()
+    return (
+        f"The GPIB adapter at {worker.unit.address} didn't answer at {clock_or_date(at)}, so"
+        f" nothing behind it can be reached: {', '.join(behind)}. It may be switched off or"
+        " unplugged."
+    )
+
+
+def was_on(worker: InstrumentWorker) -> tuple[list[str], str]:
+    """The outputs that may still be on, those with a timer too, and when each was."""
+    state = worker.state
+    timed = re.findall(r"(\S+) \(due at ", worker.standing_timers())
+    names = sorted({*state.maybe_on, *state.left_on})
+    said = [
+        f" {name} was on at {clock_or_date(state.on_at[name])}."
+        if name in state.on_at
+        else f" {ours(state, name)}"
+        for name in names
+        if name in state.on_at or ours(state, name)
+    ]
+    return sorted({*names, *timed}), "".join(said)
+
+
+def absence(worker: InstrumentWorker, *, there: bool = False) -> str:
+    """What's said of an instrument that doesn't answer (``UnitState.no_answer_at``). That's
+    normal, unless an output of it was on or a timer stands. ``there``: it's on USB now, so
+    it may have come back since."""
+    state, name = worker.state, worker.unit.name
+    at = clock_or_date(state.no_answer_at)
+    names, was = was_on(worker)
+    on = listed(names)
+    adapter = adapter_absence(worker) if state.adapter_silent else ""
+    if not on and there:
+        return f"{name} didn't answer at {at}. The next call tries again."
+    if not on:
+        unknown = " Its outputs are unknown, not off." if worker._output_bearing else ""
+        return adapter or (
+            f"{name} didn't answer at {at}. It's switched off or unplugged, which is normal"
+            f" if the user isn't using it.{unknown} Ask the user if you need it. The next"
+            " call tries again."
+        )
+    one = len(names) == 1
+    still = (
+        f"{on} may still be on, and Beamfind can't turn {'it' if one else 'them'} off"
+    )
+    if adapter:
+        return f"{adapter}{was} {still}. Ask the user to look."
+    return (
+        f"{name} stopped answering at {at}.{was} If its power is off, so"
+        f" {'is' if one else 'are'} {on}. If only its cable is out, {still}. Ask the user"
+        " to look."
+    )
 
 
 def whose(state: UnitState, on: Iterable[str]) -> list[str]:

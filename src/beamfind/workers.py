@@ -95,7 +95,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   ``quarantine_next_step``. One that nobody has confirmed is absent after a lost reply
   instead, and its next call opens it again (``_set_aside``).
 - **Switched off.** People switch on only what they use. Where a new connection found
-  nobody to take its first question (``_nobody_there``), the unit is absent, with outputs
+  nobody to take its first question (``_no_answer``), the unit is absent, with outputs
   or without, and the next call asks again.
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
@@ -193,6 +193,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.discovery import DiscoveryError, UsbAccess, hub_path
 from beamfind.transports.usbtmc import format_block
+from beamfind.words import clock_or_date
 
 if TYPE_CHECKING:
     from beamfind.instruments.base import Driver, Identity
@@ -483,6 +484,12 @@ class UnitState:
     on_at: Mapping[str, float] = field(default_factory=dict)
     # Whether it was set aside because nothing came back, and nothing has since.
     silent: bool = False
+    # When it last answered, wall time. An adapter's own answer isn't one.
+    last_answered: float | None = None
+    # When it last didn't answer as one that's switched off doesn't (``_no_answer``), until
+    # it's identified again or fails another way. And whether that was its adapter.
+    no_answer_at: float | None = None
+    adapter_silent: bool = False
     # The bench file lost this unit without its outputs read off (``App.retire_if``). Set
     # under the worker's lock: no turn-on commits after it, and no restart waits for it.
     left_unread: bool = False
@@ -847,6 +854,7 @@ class SequenceContext:
         # Where the item is: start, open, identify, on_connect, sequence, errors or
         # recover.
         self._stage = "start"
+        self._reopening: str | None = None  # the note that says so
         self._in_flight: str | None = None  # the command being sent or read
         self._last_sent: str | None = None  # the last command sent (``poison``)
         self._ambiguous: AmbiguousIO | None = None  # the first ambiguous I/O
@@ -1474,6 +1482,7 @@ class SequenceContext:
         self._sends_returned += 1
         self._in_flight = None
         self._audit(LISTENED, heard, [])
+        self.unit.last_answered = self._worker._wall()
         if not named:
             self._query_reply(IDN_ENTRY, heard)
         return heard
@@ -2200,6 +2209,8 @@ class SequenceContext:
         try:
             reply = transport.receive(contract, deadline)
             self.unit.silent = False
+            if text != IDENTITY or not getattr(transport, "asks_adapter", False):
+                self.unit.last_answered = self._worker._wall()
         except InstrumentRefused as e:
             self._in_flight = None
             self._audit(text, None, [_describe(e)])
@@ -2355,8 +2366,11 @@ class InstrumentWorker:
         device_lock: Callable[
             [str | None], AbstractContextManager[None]
         ] = lambda usb_path: nullcontext(),
+        # Every instrument behind the same network adapter, this one too.
+        behind_adapter: Callable[[], list[str]] = list,
     ) -> None:
         self.unit = unit
+        self.behind_adapter = behind_adapter
         self.state = UnitState(name=unit.name)
         self.draining = False
         self._marks = 0  # how many results it has marked (``_mark``)
@@ -3674,6 +3688,7 @@ class InstrumentWorker:
         )
         log.warning("%s", message)
         ctx.note(message)
+        ctx._reopening = message
         # In the audit log too: a healthy unit never passes through ABSENT here, so
         # no health change records the replug.
         try:
@@ -4533,10 +4548,18 @@ class InstrumentWorker:
                 if self.state.health is Health.OK:
                     self._apply_health(Health.OK, f"identified again after {reason}")
         generation = self.state.generation
+        away, self.state.no_answer_at = self.state.no_answer_at, None
         if self._notes_queued == generation:
             return
-        self._notes_queued = generation
+        again, self._notes_queued = self._notes_queued is not None, generation
         notes = [] if notice is None else [notice]
+        if away is not None and again:
+            since = self.state.health_since
+            notes.append(
+                f"{self.unit.name} is back, after being off or unplugged since"
+                f" {clock_or_date(since if self.state.unreachable else away)}. Its settings"
+                " may be its power-on ones, and approvals for it have ended."
+            )
         notes += self._driver.connection_notes(identity)
         with self._lock:
             self.state.connection_notes = notes
@@ -4597,7 +4620,14 @@ class InstrumentWorker:
         transport = self._transport
         tried: str | None = None
         command = ctx._in_flight
-        off = self._nobody_there(ctx, error, stage)
+        lost = self._no_answer(ctx, error, stage)
+        # With an output that it knows to be on, it says so, and nothing is taken for off.
+        off = lost and not (self.state.maybe_on or self.standing_timers())
+        silent = lost and self._plainly_off(ctx, error)
+        calm = silent and off and not self.state.left_on
+        said = self._note_silence(error) if silent else ""
+        if error is not None and stage in ("open", "identify") and not silent:
+            self.state.no_answer_at = None
         why = None if error is None else _describe(error)
         if off:
             why = (
@@ -4661,7 +4691,13 @@ class InstrumentWorker:
             # invalidate readings and give the operator its stop instructions.
             failed = getattr(self._driver, "on_link_failure", None)
             if failed is not None:
-                failed(ctx)
+                failed(ctx, calm=calm)
+            elif (
+                silent
+                and not calm
+                and (stop := getattr(self._driver, "panel_stop", str)())
+            ):
+                ctx.note(stop)
         if stands:
             self.state.identity, self._identified = ctx._proven, True
             self._accepted(ctx._proven)
@@ -4680,11 +4716,21 @@ class InstrumentWorker:
         else:
             fault = self._fault(ctx, command, tried, where)
             label = getattr(self._driver, "instrument_label", "instrument")
-            ctx._notes.extend(fault.lines(instrument=label))
-            if error is not None:
-                _attach(error, fault)
-            elif ctx._link_failed is not None:
-                ctx._link_failed()
+            lines = fault.lines(instrument=label)
+            if calm:  # nothing's wrong, so that's for the log only
+                log.info("%s: %s", self.unit.name, "\n".join([str(why), *lines]))
+                ctx._notes = [n for n in ctx._notes if n != ctx._reopening]
+                if self._on_a_shared_bus and isinstance(error, AmbiguousIO):
+                    ctx.note(str(error))  # the bus may have been busy
+                if self.unit.address and not self.unit.link:  # which may have moved
+                    look = OWN_PORT_STEP.format(self.unit.address)
+                    ctx.note(f"next step: {look}")
+            else:
+                ctx._notes.extend(lines)
+                if error is not None:
+                    _attach(error, fault)
+                elif ctx._link_failed is not None:
+                    ctx._link_failed()
         with self._lock:
             still_wedged = self.state.health is Health.WEDGED
             text = self._unavailable_text()
@@ -4701,6 +4747,8 @@ class InstrumentWorker:
             if fault is not None:
                 _attach(unavailable, fault)
             error = unavailable
+        elif silent and isinstance(error, TransportError):
+            error.args = (said,)  # what it was is in the log and the health's reason
         if error is not None and stage in ("open", "identify"):
             # A caller deciding when to retry may already have heard of a
             # newer connection by the time it receives this error.
@@ -4738,22 +4786,43 @@ class InstrumentWorker:
                 f" {item.label} while quarantined; it stays quarantined{until}"
             )
             return "closed the transport; it stays quarantined"
+        state.no_answer_at, state.adapter_silent = self._wall(), False
         self._set_health(
             Health.ABSENT,
             f"the device went away during {item.label}: {_describe(error)}",
         )
         return "closed the transport; the next call opens it again"
 
-    def _nobody_there(
+    def _note_silence(self, error: BaseException | None) -> str:
+        """Keep when it didn't answer, and say so."""
+        from beamfind.output.readings import absence  # it imports this module
+
+        self.state.no_answer_at = self._wall()
+        self.state.adapter_silent = getattr(error, "adapter", False)
+        return absence(self)
+
+    @property
+    def _on_a_shared_bus(self) -> bool:
+        """Whether it's behind a network adapter, where others may be too."""
+        return bool(self.unit.address and self.unit.link)
+
+    def _plainly_off(self, ctx: SequenceContext, error: BaseException | None) -> bool:
+        """Whether ``_no_answer`` may be said as "it's switched off": not where it's as
+        likely something else, such as one in local that wasn't sent the command for
+        remote, an adapter that gives another reason, or an address that was changed."""
+        if not isinstance(error, AmbiguousIO):
+            return not getattr(error, "elsewhere", False)
+        if error.phase == "read":
+            return self._remote is None or ctx.asked_for
+        return error.silent or not self._on_a_shared_bus
+
+    def _no_answer(
         self, ctx: SequenceContext, error: BaseException | None, stage: str
     ) -> bool:
         """Whether opening it, or its first question on a new connection, failed as with
         an instrument that's switched off: there's no such device, a GPIB adapter found
         nobody to take the question, or a serial cable stayed silent, which can't say
-        whether anybody is at its end. One that took the question and kept silent is on,
-        and one whose output was on may still be."""
-        if self.state.maybe_on or self.standing_timers():
-            return False
+        whether anybody is at its end. One that took the question and kept silent is on."""
         if stage == "open":
             return isinstance(error, DeviceGone) or getattr(error, "nobody", False)
         if stage != "identify" or not isinstance(error, AmbiguousIO) or ctx._proven:

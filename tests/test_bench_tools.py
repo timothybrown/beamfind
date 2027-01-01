@@ -319,6 +319,7 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
     async with running(built, session):
         await settle(built)
         panel_on(psb, "CH1")
+        built.workers["psa"].state.maybe_on = frozenset({"CH1"})  # no ordinary absence
         psa.gone = True
         try:
             async with Client(server=build_server(built), mode="legacy") as c:
@@ -2106,6 +2107,7 @@ COMPACT_ORDER = [
     "incomplete",
     "grants",
     "leases",
+    "said",
     "journal_diagnostics",
     "notes",
     "unit_notices",
@@ -2591,6 +2593,7 @@ def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
 
 def bench_status_of(units: list[UnitStatus], notes: list[str]) -> BenchStatus:
     return BenchStatus(
+        now=0.0,
         units=units,
         leases=[],
         grants=[],
@@ -2732,9 +2735,11 @@ def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
     Only notes too long even then are cut, after everything else that matters."""
     long_notices = [f"notice {n}: " + "x" * 400 for n in range(3)]
     units = [unit_status_of(name, long_notices) for name in ("psa", "psb")]
+    units[1].outputs = ALL_OFF | {"CH1": "last_read_on"}
     notes = ["psa and psb: a note for the connection"]
     summary = json.loads(bench_status_of(units, notes).summary())
     assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
+    assert [u["name"] for u in summary["units"]] == ["psb", "psa"]  # it's on
     assert summary["unit_notices"] == {"psa": 3, "psb": 3}
     assert summary["notes"] == notes
     cut = bench_status_of(units, ["psa: " + "y" * 2500]).summary()
@@ -3002,7 +3007,7 @@ async def test_incomplete_intent_and_found_on_reported_at_start(
     assert incomplete["from_earlier_run"] is True
     assert incomplete["session_id"] == public_id("old-token")
     unit = unit_status(status)
-    assert unit["outputs"]["CH1"] == "on"
+    assert unit["outputs"]["CH1"] == "last_read_on"
     assert unit["found_on"] == ["CH1"]
     # Nothing was replayed: initialization read the supply and installed the caps
     # of the channels that were off, and changed nothing that delivers energy but
@@ -3077,6 +3082,7 @@ async def test_bench_status_reports_a_journal_it_cant_read(app, session, monkeyp
 def test_bench_status_summary_is_bounded():
     notices = ["a standing notice"]
     status = BenchStatus(
+        now=0.0,
         units=[unit_status_of("supply", notices)],
         leases=[],
         grants=[],

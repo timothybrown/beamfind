@@ -10,6 +10,7 @@ from beamfind.instruments.rigol_dp800 import RigolDP800, fitted_options
 from beamfind.setup_tools import _check_accepted
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
+from tests.safety_oracle import LIT
 from tests.supply.conformance import (
     CHECKS,
     Adapter,
@@ -546,7 +547,7 @@ async def test_a_new_service_never_takes_an_old_reply_for_an_outputs_state(
     async with supply_rig(ADAPTER, tmp_path, monkeypatch, after=r) as r:
         for tool in ("bench_status", "psu_status", "psu_status"):
             await r.call(tool)
-            assert (await r.bench())["outputs"]["CH2"] in ("on", "unknown")
+            assert (await r.bench())["outputs"]["CH2"] in (*LIT, "unknown")
             assert (
                 live_in(r.state.snapshot, "CH2") != "off"
             )  # what an idle check trusts

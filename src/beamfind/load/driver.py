@@ -774,10 +774,13 @@ class LoadDriver(LoadHooks, Driver):
         """How the notice begins that gives the panel's own stop."""
         return f"Beamfind can't confirm that {self.unit.name} {INPUT} is off"
 
-    def on_link_failure(self, ctx: SequenceContext) -> None:
-        """The worker couldn't establish or recover the connection."""
+    def on_link_failure(self, ctx: SequenceContext, *, calm: bool = False) -> None:
+        """The worker couldn't establish or recover the connection. ``calm``: it's just
+        switched off, as far as anybody knows."""
         self._record(ctx, "unknown")
         ctx.unit.off_verified = False
+        if calm:
+            return
         start = self._unconfirmed()
         detail = (
             ". It can't be reached to send or verify a turn-off, and stays unknown"

@@ -8,9 +8,9 @@ offers, beside each unit's own tools.
   label, never by token. A unit's outputs come from its last snapshot, whose
   ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
   Task 15, with the channels of its layout):
-  an off from before the panel could be used is ``last_read_off``, with a notice of
-  when it was read. An instrument with no ``local_key`` has a panel that can always be
-  used. During a takeover every output is unknown. ``voltages`` takes the snapshot's own
+  an off from before the panel could be used is ``last_read_off``, an on is
+  ``last_read_on``, and ``said`` gives the age. An instrument with no ``local_key`` has a
+  panel that can always be used. During a takeover every output is unknown. ``voltages`` takes the snapshot's own
   ``voltage_lines``, on the voltage left on an output that reads off, and adds when
   they were read. "Found on" is each output last read on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
@@ -46,6 +46,8 @@ offers, beside each unit's own tools.
   away doesn't stop it, and each unit's outcome is caught on its own: one unit's
   failure never hides another's report, and an unreachable unit is reported with
   every switchable output unknown and the fault's report (Design 13).
+  ``said`` says it in words, what's on or unknown first, and ``not_reached`` names those
+  that didn't answer. ``all_off`` is false then, as for any other unknown.
   Nothing is reported off without a reading, nor once the instrument has stopped
   answering after it (``stopped_answering``).
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
@@ -128,10 +130,17 @@ from beamfind.leases import (
     UNUSABLE_FILE_CAUSE,
     LeaseHeld,
 )
-from beamfind.output.readings import MAY_BE_THEIRS, ours, whose
+from beamfind.output.readings import (
+    MAY_BE_THEIRS,
+    absence,
+    adapter_absence,
+    ours,
+    was_on,
+    whose,
+)
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
-from beamfind.words import UNTIL_SESSION_ENDS, clock_or_date, listed
+from beamfind.words import UNTIL_SESSION_ENDS, ago, clock_or_date, listed
 from beamfind.workers import (
     APPROVED_WAIT_S,
     NO_GRANT,
@@ -144,6 +153,7 @@ from beamfind.workers import (
     Refused,
     SequenceContext,
     TransportFault,
+    UnitState,
     UnitUnavailable,
     _reported,
 )
@@ -374,9 +384,9 @@ class IncompleteOperation(Operation):
     )
 
 
-# An output in bench_status. ``last_read_off`` claims only what was read: the panel could
-# turn the output on since.
-LastState = OutputState | Literal["last_read_off"]
+# An output in bench_status. ``last_read_off`` and ``last_read_on`` claim only what was
+# read: the panel could be used since.
+LastState = OutputState | Literal["last_read_on", "last_read_off"]
 
 
 class UnitStatus(BaseModel):
@@ -391,6 +401,12 @@ class UnitStatus(BaseModel):
         " (null if the instrument isn't identified on this connection)"
     )
     connected: bool
+    last_answered: float | None = Field(default=None, description="Unix time")
+    said: str | None = Field(
+        default=None,
+        exclude_if=lambda line: line is None,
+        description="How old all this is, in words. Say so when you rely on it",
+    )
     health: Health
     health_reason: str | None
     health_since: float | None = Field(description="Unix time")
@@ -409,8 +425,13 @@ class UnitStatus(BaseModel):
     outputs: dict[str, LastState] = Field(
         description="off: it read off while Beamfind kept the user from the panel. A"
         " press of the panel's local key since then shows only at the next call to the"
-        " instrument. last_read_off: it read off at observed_at, and the panel could be"
-        " used since. All unknown during a takeover."
+        " instrument. last_read_on and last_read_off: it read so at observed_at, and the"
+        " panel could be used since. All unknown during a takeover."
+    )
+    last_read: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description="What each unknown output last read, and when. It may have changed",
     )
     voltages: dict[str, str] = Field(
         default_factory=dict,
@@ -479,6 +500,7 @@ class StatusArgs(ToolInput):
 
 
 class BenchStatus(ToolResult):
+    now: float = Field(description="Unix time")
     units: list[UnitStatus]
     leases: list[LeaseInfo]
     grants: list[GrantInfo]
@@ -527,7 +549,8 @@ class BenchStatus(ToolResult):
 
     def _compact(self, *, notice_texts: bool, show_identities: bool = False) -> dict:
         """In priority order, so a cut at SUMMARY_MAX takes the least: each unit's
-        bounded fields; the incomplete operations, grants and leases; the count of
+        bounded fields; the incomplete operations, grants and leases; how old each
+        unit's state is, in words; the count of
         the journal's problems; the notes, such as a connection's one-time notes;
         each unit's notices, as text or counts; the service's own notice count;
         then each identified unit's model and firmware if they fit."""
@@ -549,7 +572,8 @@ class BenchStatus(ToolResult):
                     "remote": u.remote,
                 }
                 | ({"limit_lines": u.limit_lines} if u.limit_lines else {})
-                for u in self.units
+                # Those with an output on first, since a cut may take the last ones.
+                for u in sorted(self.units, key=lambda u: not _lit(u))
             ],
             "incomplete": [op.op_id for op in self.incomplete],
             "grants": [
@@ -561,6 +585,8 @@ class BenchStatus(ToolResult):
                 {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
                 for e in self.leases
             ],
+            # Behind every unit's outputs, which a cut mustn't take.
+            "said": {u.name: u.said for u in self.units if u.said},
             "journal_diagnostics": len(self.journal_diagnostics),
             "notes": self.notes,
             "unit_notices": {
@@ -682,6 +708,14 @@ class BenchSafeResult(ToolResult):
             " cannot_switch for outputs that can still drive the circuit."
         )
     )
+    said: str = Field(
+        default="",
+        description="What's on or unknown first. Tell the user this",
+    )
+    not_reached: list[str] = Field(
+        default_factory=list,
+        description="The instruments that didn't answer: their outputs are unknown",
+    )
     units: dict[str, SafeReport]
 
     def summary(self) -> str:
@@ -693,6 +727,7 @@ class BenchSafeResult(ToolResult):
         return _summary(
             self,
             lambda: {
+                **({"said": self.said} if self.said else {}),
                 "all_off": self.all_off,
                 "outputs": {name: r.outputs for name, r in self.units.items()},
                 **({"cannot_switch": fixed} if fixed else {}),
@@ -829,20 +864,23 @@ async def _read[T](
     return None
 
 
-async def _not_set_up(app: App) -> str | None:
+async def _not_set_up(app: App, on_usb: dict[str, bool]) -> str | None:
     """The line on what's plugged in and not set up, that it couldn't be read, or that
-    the bench file has no instrument yet."""
+    the bench file has no instrument yet. ``on_usb`` says which of the bench file's own
+    are there."""
     from beamfind.setup_tools import found_not_set_up  # it imports this module
 
     problems: list[str] = []
+    seen: dict[str, bool] = {}  # its own, since a read that's given up goes on
     line = await _read(
-        lambda: found_not_set_up(app),
+        lambda: found_not_set_up(app, seen),
         "the list of USB instruments",
         problems,
         FOUND_READ_S,
     )
     if problems:
         return f"Beamfind can't tell what else is plugged in by USB: {problems[0]}."
+    on_usb |= seen
     # An instrument taken out of the file runs until the restart.
     if line is None and not app.file_config.units and not app.workers:
         return "No instruments are set up yet. /mcp__beamfind__setup adds them."
@@ -895,6 +933,8 @@ def _unit_status(
     name: str,
     leases: dict[str, LeaseInfo],
     taken_back: dict[str, dict] | None,
+    *,
+    unplugged: bool = False,
 ) -> UnitStatus:
     """One unit, from its cached state alone, read without the worker's lock. The
     generation is read before the snapshot and again after it: a new connection
@@ -902,7 +942,8 @@ def _unit_status(
     so the snapshot shown is never from a connection before the generation shown,
     and a generation that hasn't moved by the second read means it isn't from one
     after it either. If it moved, the unit is read again, up to STATUS_READS times;
-    if it never settles, the unit is shown as reconnecting, its outputs unknown."""
+    if it never settles, the unit is shown as reconnecting, its outputs unknown. One that's
+    ``unplugged`` is shown as its next call will find it."""
     state = app.workers[name].state
     driver = app.drivers[name]
     for _ in range(STATUS_READS):
@@ -936,6 +977,9 @@ def _unit_status(
             f"{name} is reconnecting: its connection changed at each of"
             f" {STATUS_READS} reads, so its outputs are unknown here; call again"
         )
+    if unplugged:
+        connected, health = False, Health.ABSENT
+        health_reason = health_since = snapshot = snapshot_at = None
     model, firmware = status_identity(identity)
     remote, remote_since = _remote(app, name, taken_back)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
@@ -958,6 +1002,7 @@ def _unit_status(
         model=model,
         firmware=firmware,
         connected=connected,
+        last_answered=state.last_answered,
         health=health,
         health_reason=health_reason,
         health_since=health_since,
@@ -968,6 +1013,11 @@ def _unit_status(
         snapshot=snapshot,
         observed_at=observed,
         outputs=outputs,
+        last_read={
+            name: last
+            for name, live in outputs.items()
+            if live == "unknown" and (last := _history(state, name))
+        },
         voltages={name: f"{line} Read at {read}." for name, line in left.items()},
         found_on=found_on,
         no_timer=[
@@ -982,6 +1032,17 @@ def _unit_status(
         remote=remote,
         remote_since=remote_since,
     )
+
+
+def _history(state: UnitState, output: str) -> str | None:
+    """What an output last read, "on at 10:02:11", unless Beamfind turned it on since."""
+    # Off first: one call that read both read it on before its OFF.
+    times = {"off": state.off_at.get(output, 0), "on": state.on_at.get(output, 0)}
+    live, at = max(times.items(), key=itemgetter(1))
+    turned = state.own_on.get(output)
+    if not at or (turned and live == "off"):
+        return None
+    return f"{live} at {clock_or_date(at)}"
 
 
 def _limits(driver: Driver) -> dict[str, dict[str, float | str | bool]]:
@@ -1030,19 +1091,28 @@ def held_since_read(
     )
 
 
-def _panel_outputs(unit: UnitStatus, *, locked: bool, takeover_known: bool) -> None:
+def _panel_outputs(
+    unit: UnitStatus,
+    *,
+    locked: bool,
+    takeover_known: bool,
+    old_on: LastState = "last_read_on",
+) -> None:
     """Label what was read before the panel could be used, even when the driver stored
     its snapshot just after returning to local. ``locked``: Beamfind's remote mode
-    keeps the user from this panel. A put-back takes it for a moment right behind a stop."""
+    keeps the user from this panel. A put-back takes it for a moment right behind a stop.
+    ``old_on`` is the word for an old on. The door's readers know it as ``on``, with the
+    time it was read."""
     putting_back = unit.remote == "unknown" and unit.busy == PUT_BACK.label
     returned = unit.remote == "local" or putting_back
     usable = not locked or (takeover_known and returned)
     if usable and unit.observed_at is not None:
         unit.panel_handed_back_since_read = True
+        old = {"on": old_on, "off": "last_read_off"}
         for name, live in unit.outputs.items():
-            if live == "off":
-                unit.outputs[name] = "last_read_off"
-                unit.snapshot["channels"][name]["live"] = "last_read_off"
+            if live in old:
+                unit.outputs[name] = old[live]
+                unit.snapshot["channels"][name]["live"] = old[live]
         return
     if takeover_known and held_since_read(
         unit.remote, unit.remote_since, unit.observed_at
@@ -1058,24 +1128,54 @@ def _panel_outputs(unit: UnitStatus, *, locked: bool, takeover_known: bool) -> N
             unit.snapshot["channels"][name]["live"] = "unknown"
 
 
-def _panel_notice(unit: UnitStatus) -> str:
-    """What was read before the panel could be used, and when."""
-    assert unit.observed_at is not None
-    said = []
-    for live, words in (("on", "on"), ("last_read_off", "off")):
-        if names := [name for name, state in unit.outputs.items() if state == live]:
-            said.append(f"{listed(names)} read {words}")
-    return (
-        f"{unit.name}'s panel could be used after its last reading"
-        f"{': ' if said else ''}{'; '.join(said)}, at {clock_or_date(unit.observed_at)}."
-        f" Use {unit.name}_status for a fresh reading."
-    )
+def _idle_since(state: UnitState, began: float) -> bool:
+    """Whether nothing has run on it that could have taken it off USB or found it back."""
+    quiet = state.health is Health.OK and state.busy is None and not state.queued
+    return quiet and (state.last_answered or 0) < began
+
+
+def _silent_adapters(app: App, absent: dict[str, InstrumentWorker]) -> list[str]:
+    """Each adapter that didn't answer, once, unless something behind it has since."""
+    lines = {}
+    for worker in absent.values():
+        since = worker.state.no_answer_at
+        answered = (
+            app.workers[name].state.last_answered or 0
+            for name in worker.behind_adapter()
+            if name in app.workers
+        )
+        if worker.state.adapter_silent and max(answered, default=0) < since:
+            lines[worker.unit.address] = adapter_absence(worker)
+    return list(lines.values())
+
+
+def _lit(unit: UnitStatus) -> list[str]:
+    return [n for n, live in unit.outputs.items() if live in ("on", "last_read_on")]
+
+
+def _age(unit: UnitStatus, now: float) -> str | None:
+    """How long ago it answered, and what was on then."""
+    if unit.last_answered is None:
+        return None
+    age = now - unit.last_answered
+    said = f"{'Answered' if age < 60 else 'Last answered'} {ago(age)}"
+    on = _lit(unit)
+    if on:
+        was = f"{listed(on)} {'was' if len(on) == 1 else 'were'} on"
+        read = unit.observed_at or unit.last_answered
+        then = unit.last_answered - read < 5  # in the same call
+        said += f": {was} then" if then else f". {was} at {clock_or_date(read)}"
+    asked = age < 60 or unit.busy or unit.health is not Health.OK
+    return f"{said}." if asked else f"{said}. Nobody has asked since."
 
 
 async def _bench_status(call: CallContext, args: StatusArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
-    not_set_up = await _not_set_up(app)  # first, so what follows is no older for it
+    on_usb: dict[str, bool] = {}
+    began = app.wall()
+    # First, so what follows is no older for it.
+    not_set_up = await _not_set_up(app, on_usb)
     notices = list(app.notices)
     frozen = app.frozen_notice()
     if frozen is not None:
@@ -1093,16 +1193,43 @@ async def _bench_status(call: CallContext, args: StatusArgs) -> BenchStatus:
     taken_back = await _read(
         app.leases.taken_back_snapshot, "the takeover records", notices
     )
+    now = app.wall()
+    unplugged = {
+        name
+        for name, there in on_usb.items()
+        if not there and _idle_since(app.workers[name].state, began)
+    }
     units = [
-        _unit_status(app, name, by_unit, taken_back) for name in sorted(app.workers)
+        _unit_status(app, name, by_unit, taken_back, unplugged=name in unplugged)
+        for name in sorted(app.workers)
     ]
     for unit in units:
         driver = app.drivers[unit.name]
         locked = driver.local_key is not None
         if locked or driver.output_bearing:
             _panel_outputs(unit, locked=locked, takeover_known=taken_back is not None)
-            if unit.panel_handed_back_since_read:
-                notices.append(_panel_notice(unit))
+    absent = {
+        unit.name: app.workers[unit.name]
+        for unit in units
+        if unit.health is Health.ABSENT
+        and app.workers[unit.name].state.no_answer_at is not None
+    }
+    for unit in units:
+        worker = absent.get(unit.name)
+        if unit.name in unplugged:
+            unknown = " Its outputs are unknown." if unit.outputs else ""
+            was = was_on(app.workers[unit.name])[1]
+            unit.said = (
+                f"{unit.name} isn't on USB now, so it's switched off or unplugged."
+                f"{unknown}{was}"
+            )
+        elif worker and (was_on(worker)[0] or not worker.state.adapter_silent):
+            unit.said = absence(worker, there=on_usb.get(unit.name, False))
+        else:
+            unit.said = _age(unit, now)
+            if unit.health is not Health.OK and not _lit(unit):
+                was = was_on(app.workers[unit.name])[1]
+                unit.said = f"{unit.said or ''}{was}".strip() or None
     grants = [GrantInfo.model_validate(grant) for grant in app.arming.snapshot()]
     diagnostics: list[str] = []
     journal = app.journal
@@ -1150,7 +1277,8 @@ async def _bench_status(call: CallContext, args: StatusArgs) -> BenchStatus:
         for note in app.workers[name].take_connection_notes()
     )
     return BenchStatus(
-        notes=notes,
+        notes=[*_silent_adapters(app, absent), *notes],
+        now=now,
         units=units,
         leases=leases,
         grants=grants,
@@ -1544,6 +1672,39 @@ def _all_off(report: SafeReport) -> bool:
     )
 
 
+def _stop_said(app: App, reports: dict[str, SafeReport]) -> tuple[list[str], str]:
+    """The instruments that a stop didn't reach, and its result in words."""
+    silent, found = [], {"on": "", "unknown": ""}
+    unreached = ""
+    for name in sorted(reports):
+        outputs = reports[name].outputs
+        state = app.workers[name].state
+        if state.gone and not _all_off(reports[name]):
+            silent.append(name)
+            unused = app.drivers[name].unused_outputs(state.snapshot)
+            lost = [o for o, live in outputs.items() if live != "off"]
+            lost = [o for o in lost if o not in unused] or lost
+            verb = "is" if len(lost) == 1 else "are"
+            if state.no_answer_at is None and not state.silent:
+                # Its port is another program's, say. Its error says so.
+                why = reports[name].details.get("error", "").partition("\n")[0]
+                unreached += (
+                    f" Beamfind could not confirm that {name} {listed(lost)} {verb} off."
+                    f" {why}"
+                ).rstrip()
+                continue
+            unreached += f" {name} didn't answer: {listed(lost)} {verb} unknown."
+            continue
+        for live in found:
+            if names := [o for o, now in outputs.items() if now == live]:
+                verb = "is" if len(names) == 1 else "are"
+                found[live] += f" {name}: {listed(names)} {verb} {live}."
+    said = found["on"] + found["unknown"]
+    if not said and len(silent) < len(reports):
+        said = " Every output Beamfind could reach read off."
+    return silent, (said + unreached).strip()
+
+
 async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
     authority = Authority(call.session.token, call.session.label, "safe")
     return await stop_everything(call.app, authority)
@@ -1591,12 +1752,15 @@ async def stop_everything(app: App, authority: Authority) -> BenchSafeResult:
         # Nothing was turned off or read, so nothing says "all off".
         notes.append(NO_OUTPUTS)
     all_off = bool(units) and all(_all_off(report) for report in units.values())
+    not_reached, said = _stop_said(app, units)
     # One that a stop skips can have an output of its own, such as a scope's generator.
     for name in sorted(app.workers.keys() - units.keys()):
         if fixed := list(app.drivers[name].fixed_outputs().values()):
             units[name] = SafeReport(unit=name, outputs={}, cannot_switch=fixed)
     return BenchSafeResult(
         all_off=all_off,
+        said=said,
+        not_reached=not_reached,
         units=units,
         notes=notes,
     )
@@ -2094,8 +2258,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " For each instrument, check its connection,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
-            " each output on, off, last_read_off or unknown. last_read_off isn't off: the"
-            " panel could be used after that reading at observed_at. During a"
+            " each output on, off, last_read_on, last_read_off or unknown. last_read_off"
+            " isn't off, nor last_read_on on: the panel could be used after that reading"
+            " at observed_at. During a"
             " takeover every output is unknown. Use the instrument's status tool for"
             " fresh readings. Also shows outputs last found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"

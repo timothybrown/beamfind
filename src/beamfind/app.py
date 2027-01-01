@@ -1388,7 +1388,13 @@ class App:
             frozen_limit_units=lambda: self._frozen_limit_units.get(name),
             frozen_notice=self.frozen_notice,
             device_lock=partial(self._device_lock, name, usb),
+            behind_adapter=partial(self.behind_adapter, unit),
         )
+
+    def behind_adapter(self, unit: UnitConfig) -> list[str]:
+        """The instruments behind ``unit``'s network adapter, itself included."""
+        units = self.config.units.values()
+        return sorted(u.name for u in units if u.link and u.address == unit.address)
 
     def _device_lock(
         self, unit: str, usb: UsbAccess | None, usb_path: str | None

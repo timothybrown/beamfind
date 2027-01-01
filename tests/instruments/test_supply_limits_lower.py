@@ -28,6 +28,7 @@ from tests.instruments.test_supply_limits_raise import (
     with_a_turn_off_waiting,
 )
 from tests.output_audit import check_off, check_stop
+from tests.safety_oracle import LIT
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text, wait_for
@@ -888,9 +889,10 @@ async def test_partial_limits_read_replaces_the_old_off_snapshot(
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
         assert all(c["live"] == "off" for c in old["channels"].values())
+        assert (live := unit["outputs"]["CH1"]) in LIT
         assert unit["outputs"] == dict.fromkeys(
             (*sim.channel_names, "V1+V2", "I1+I2"), "unknown"
-        ) | {"CH1": "on"}
+        ) | {"CH1": live}
         assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
         answer = await daemon.idle_answer(app, drain=False)
         assert answer["idle"] and "CH1 and CH2 are on" in str(answer["left"]), answer
@@ -929,9 +931,10 @@ async def test_interrupted_cap_read_keeps_the_new_output(bench, monkeypatch, ste
         assert "turn-off" in text(result)
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
+        assert (live := unit["outputs"]["CH1"]) in LIT
         assert unit["outputs"] == dict.fromkeys(
             (*sim.channel_names, "V1+V2", "I1+I2"), "unknown"
-        ) | {"CH1": "on"}
+        ) | {"CH1": live}
 
 
 async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatch):
@@ -972,13 +975,13 @@ async def test_lower_reports_the_latest_state_to_bench_status(bench):
         result = await lower(client)
         assert not result.is_error, text(result)
         status = await client.call_tool("bench_status", {})
-        assert status.structured_content["units"][0]["outputs"]["CH1"] == "on"
+        assert status.structured_content["units"][0]["outputs"]["CH1"] in LIT
 
 
 async def assert_live_without_timer(client, channel):
     status = await client.call_tool("bench_status", {})
     [unit] = status.structured_content["units"]
-    assert unit["outputs"][channel] == "on"
+    assert unit["outputs"][channel] in LIT
     assert channel in unit["found_on"]
     assert channel in unit["no_timer"]
 
@@ -1101,7 +1104,7 @@ async def test_lower_preserves_earlier_changed_channels_in_status(bench):
         assert sim.live() == {"CH1"}
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
-        assert unit["outputs"]["CH1"] == "on"
+        assert unit["outputs"]["CH1"] in LIT
         assert "CH1" in unit["found_on"] and "CH1" in unit["no_timer"]
         assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
         assert unit["outputs"]["CH2"] == "off"

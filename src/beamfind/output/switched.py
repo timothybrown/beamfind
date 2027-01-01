@@ -150,10 +150,13 @@ class SwitchedOutputs(OutputHooks, Driver):
             f" {listed(channels)} {stay} unknown until read. {self.panel_stop()}"
         )
 
-    def on_link_failure(self, ctx: SequenceContext) -> None:
-        """The worker couldn't establish or recover the connection."""
+    def on_link_failure(self, ctx: SequenceContext, *, calm: bool = False) -> None:
+        """The worker couldn't establish or recover the connection. ``calm``: it's just
+        switched off, as far as anybody knows."""
         self._record(ctx, {}, whole=True)
         ctx.unit.off_verified = False
+        if calm:
+            return
         self._stand_panel_notice(ctx)
         ctx.note(self._panel_notice(self.switched))
 

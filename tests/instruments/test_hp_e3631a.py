@@ -276,6 +276,9 @@ async def test_remote_goes_out_before_the_name_only_after_silence(
 async def test_one_in_local_is_not_as_if_switched_off(tmp_path, monkeypatch):
     """It doesn't answer there either, and what Beamfind turned on is still on."""
     async with hp_e3631a_rig(tmp_path, monkeypatch, LINE) as r:
+        # As at the start, when nobody has asked for it to be put in remote.
+        [unit] = (await r.call("bench_status")).data["units"]
+        assert unit["health"] == "absent" and "said" not in unit
         await r.set_up(**LEVELS)
         await r.turn_on("none")
         await r.call("bench_release", instruments=["psu"])

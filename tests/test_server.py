@@ -2303,7 +2303,7 @@ async def test_one_sim_per_unit_survives_reopen(mode, app, session):
         status = await c.call_tool("supply_status")
     assert not configured.is_error
     assert gone.is_error
-    assert "instrument: supply" in text(gone)  # the fault report (Design 13)
+    assert "supply didn't answer at" in text(gone)
     assert INTERNAL not in text(gone)
     assert not status.is_error
     assert status.structured_content["channels"]["CH2"]["volts_set"] == 3.3

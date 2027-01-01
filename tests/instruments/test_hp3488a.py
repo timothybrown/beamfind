@@ -261,8 +261,9 @@ async def test_open_all_opens_relay_cards_alone_and_finds_one_that_sticks(
 async def test_status_reads_every_position_again(tmp_path, board):
     async with bench(tmp_path, off=True, board=board) as b:
         absent = await b.call("status")
-        # Only on a bus with others does it have to be asked again by hand.
-        assert absent.is_error and ("bench_identify" in text(absent)) is (not board)
+        assert absent.is_error and "The next call tries again." in text(absent)
+        # With others on the bus it can't be told from one that's in use.
+        assert ("the bus was busy or" in text(absent)) is (not board), text(absent)
         assert "switched off" in b.app.workers["switch"].state.health_reason
         b.unit.off = False  # and the next call works
         if board:  # also after one that got no answer, since it's alone there

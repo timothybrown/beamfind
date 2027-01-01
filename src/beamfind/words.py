@@ -13,6 +13,14 @@ def time_left(seconds: float | None) -> str:
     return UNTIL_SESSION_ENDS if seconds is None else f"{seconds:.0f} s left"
 
 
+def ago(seconds: float) -> str:
+    """How long ago, in the largest unit that still says something: "63 min ago"."""
+    for length, name in ((86400, "days"), (3600, "h"), (60, "min")):
+        if seconds >= 2 * length or name == "min" and seconds >= length:
+            return f"{seconds // length:.0f} {name} ago"
+    return f"{max(seconds, 0):.0f} s ago"
+
+
 def listed(names: Iterable[str], join: str = "and") -> str:
     """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""
     names = list(names)

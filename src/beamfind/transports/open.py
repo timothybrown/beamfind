@@ -295,7 +295,8 @@ class UsbGpib:
         if node is None:
             hint = ". It's only there while its instrument is on"
             there = discovery.list_usbtmc(Path("/sys"))
-            if any((each.vid, each.pid) == USBGPIB_IDS for each in there):
+            other = any((each.vid, each.pid) == USBGPIB_IDS for each in there)
+            if other:
                 hint += (
                     ". Another UsbGpib is. If it's the same one, its instrument has another"
                     " address now, or its AutoID is on"
@@ -303,7 +304,7 @@ class UsbGpib:
             gone = TransportError(
                 f"no UsbGpib with serial {unit.usb_serial!r} is plugged in{hint}"
             )
-            gone.nobody = True
+            gone.nobody, gone.elsewhere = True, other
             raise gone
         return self.at(node, unit.link, lambda: check_usbgpib(node))
 

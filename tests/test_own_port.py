@@ -149,7 +149,7 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
         else:
             assert status.is_error and not b.meter.heard, said
             tells = "in use" if meanwhile == "locked" else f"menu shows {ADDRESS}"
-            assert tells in said and "ncertain" not in said, said
+            assert tells in said and "ncertain" not in said and "GPIB" not in said, said
         if meanwhile == "locked":  # nor does Beamfind by itself disturb the other one
             b.server.locked_by_another.clear()
             b.app.request_hand_backs()

@@ -473,6 +473,7 @@ class Vxi11Transport(Transport):
         failed.nobody = isinstance(error, TimeoutError) or (
             getattr(error, "errno", None) in _NOBODY_THERE
         )
+        failed.adapter = failed.nobody and not self.own_port
         return failed
 
     def close(self) -> None:
@@ -524,6 +525,11 @@ class Vxi11Transport(Transport):
     def asks_behind(self) -> bool:
         """Whether ``*IDN?`` goes past the adapter, to whatever has the link's address."""
         return self._door != self.link and self._asked == self.link
+
+    @property
+    def asks_adapter(self) -> bool:
+        """Whether the adapter answers ``*IDN?``, since the instrument can't."""
+        return self._door != self.link and not self.asks_behind
 
     @property
     def adapter_due(self) -> bool:

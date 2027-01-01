@@ -200,7 +200,9 @@ async def rack(tmp_path):
         def current(unit):
             return app.kept.current(unit, app.workers[unit].state)
 
-        yield SimpleNamespace(app=app, call=call, current=current, clock=clock)
+        yield SimpleNamespace(
+            app=app, call=call, current=current, clock=clock, client=client
+        )
 
 
 async def test_what_every_class_reads_is_kept(rack):

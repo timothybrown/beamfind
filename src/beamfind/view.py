@@ -66,7 +66,8 @@ def bench_view(app: App, started: float) -> dict[str, Any]:
                 unit.outputs[output] = "unknown"
         locked = driver.local_key is not None
         if locked or driver.output_bearing:
-            _panel_outputs(unit, locked=locked, takeover_known=taken_back is not None)
+            known = taken_back is not None
+            _panel_outputs(unit, locked=locked, takeover_known=known, old_on="on")
         for output, live in unit.outputs.items():
             if live == "off":
                 unit.outputs[output] = "last_read_off"
