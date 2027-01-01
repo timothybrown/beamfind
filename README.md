@@ -144,7 +144,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file, may restart Beamfind to load the supply, and turns nothing on. Claude Code also asks its ordinary permission for each new tool, such as `bench_scan` and `supply_status`. Those turn nothing on, so allow them. Say no to every other request in [the list below](#before-you-turn-anything-on) for now.
 - **When Claude offers to allow `bench_safe` and `supply_output_off` for good, say yes.** Then a turn-off doesn't wait for a prompt.
 
-**4. Let Claude restart the service,** if it hasn't yet, so that it loads the supply. If Beamfind refuses, it says why. If it names an output that's on or unknown, or a missing instrument, check at the instrument first ([more](guide/install.md#updating)). Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
+**4. Let Claude restart the service,** if it hasn't yet, so that it loads the supply. If Beamfind refuses, it says what it's still doing ([more](guide/install.md#updating)). An output that you turned on stays on, and an instrument that's switched off is no problem. Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
 
 **5. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
