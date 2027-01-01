@@ -14,6 +14,7 @@ Beamfind is an MCP server that lets Claude Code drive power supplies, oscillosco
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). The loads' own links are in `transports/` (`owon_oel.py`, and `bk_8500.py` for messages in frames).
 - `src/beamfind/switch/`: the class of relay switches (`SwitchDriver`), whose relays connect other instruments. The bench file names their parts.
 - `src/beamfind/service_timer.py` and `limit_changes.py`: the timer Beamfind runs and the steps of a limits change, for generators, loads and every supply but the Keithley. `cover.py`: a session's approval to make live changes on a generator or a load.
+- `src/beamfind/kept.py`: the newest result of each tool that reads, and whether it still counts.
 - `src/beamfind/transports/`: which links lead to an instrument (`open.py`), USBTMC through the kernel driver, a serial line through a USB cable (`line.py`, and `serial.py` for the Fluke 45 family), VXI-11 over a network (`vxi11.py`), an AR488 on USB (`ar488.py`), a UsbGpib on USB (`usbgpib.py`), and finding devices and cables in sysfs.
 - `src/beamfind/sim/` holds the simulated kernel driver and a simulator for each family, those on GPIB behind a pretend VXI-11 adapter. What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
