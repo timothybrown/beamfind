@@ -5913,7 +5913,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     def changes_due(self, state: UnitState) -> bool:
         return bool(self.changed.due) and state.snapshot.get("master") is False
 
-    # untested: keithley-timers-back
     def put_changes_back(self, ctx: SequenceContext) -> None:
         were_due = dict(self.changed.due)
         try:

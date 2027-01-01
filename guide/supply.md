@@ -93,7 +93,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 A turn-on sets a timer only if you ask for a time, from 1 to 60,000 s, or the bench file has `timer_default_s`. Without one it switches the timer of each channel it turns on off. **The supply runs this timer itself,** so it counts even if Beamfind stops. **It's for that run only.** Once every output reads off, Beamfind sets it back: on with its old time if it was on before, else off. Your prompt says which. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule.
 
-- **It goes back a second or so after the stop,** and takes the panel for that moment. <!-- untested: keithley-timers-back -->
+- **It goes back a second or so after the stop,** and takes the panel for that moment.
 - **If the timer itself ends the run,** Beamfind notices only at the next call to the supply, and sets it back behind that. Until then a channel that you turn on with the **Output** key is timed too.
 - **A timer that you change at the panel meanwhile is yours.** Beamfind leaves it alone.
 - **If you take the panel back during a run,** it goes back only after you approve `bench_reclaim`. A notice says so.

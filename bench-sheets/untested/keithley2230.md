@@ -16,13 +16,6 @@
 - **What settles it:** No step yet. It takes a turn-on without a timer, a live change with one, and a clock.
 - **If it turns out fine:** If it counts from the same moment then, `_live_timer` can always count from there. The second way of counting goes, with `_timer_off_reason` and the page's sentence. If it counts from the live change, the refusal can go.
 
-## keithley-timers-back
-
-- **What we do:** Once every output reads off, Beamfind sets each channel's own timer back to what it was before the run. It reads that the main switch is off before each write, sends the delay and then the state without a pause, and reads both back.
-- **What isn't known:** Whether the supply takes both right after each other with its outputs off, and right after a stop. A turn-on sends the same two, also with the outputs off.
-- **What settles it:** The sheet, step 8, and the settings at its end.
-- **If it turns out fine:** Take the tag out.
-
 ## keithley-clear-live
 
 - **What we do:** After a lost reply Beamfind may clear the USB connection with an output on. On any other model or firmware than ours, the result then says that nobody has checked what that does to the output.

@@ -104,7 +104,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 - **Expect:** every output reads `off`, at once.
 - **Ask:** "Does every channel show OFF?"
 - **If not:** **Stop**. Write down any voltage it reported.
-- **Then:** `supply_status()`. **Expect:** CH1's `timer_on` is what it was in step 2, and so is `timer_s` if it was on. <!-- untested: keithley-timers-back --> **If not:** **Note it,** with the replies from `bench_log`.
+- **Then:** `supply_status()`. **Expect:** CH1's `timer_on` is what it was in step 2, and so is `timer_s` if it was on. **If not:** **Note it,** with the replies from `bench_log`.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
 
