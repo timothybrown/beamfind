@@ -20,7 +20,13 @@ import xdist
 from xdist.scheduler import LoadGroupScheduling
 
 from beamfind.config import BenchConfig, UnitConfig, load_bench
-from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
+from beamfind.instruments.base import (
+    Driver,
+    Identity,
+    ModelRow,
+    ToolError,
+    untested_notice,
+)
 from beamfind.instruments.keithley2230 import timer_notes
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -555,6 +561,8 @@ class FakeDriver:
         self.calls: list[str] = []
         self.recovered: list[BaseException] = []
         self.hooks: dict[str, Callable] = {}
+
+    driven_with = Driver.driven_with
 
     def collect_errors(self, ctx) -> list[str]:
         self.calls.append("collect_errors")

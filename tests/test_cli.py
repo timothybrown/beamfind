@@ -78,6 +78,7 @@ WAIT_S = 10.0  # real seconds a test waits for the CLI or the fake service
 QUICK_S = 0.3  # a shortened wait, for an answer that never comes
 # The service's line for an instrument that can't be reached.
 UNREACHED = "supply: couldn't be reached. Its outputs are unknown and may be on"
+LEFT = "supply: CH1 is on and isn't Beamfind's. The restart leaves it as it is."
 SERVICE_UNIT = (
     "[Service]\nExecStart=%h/.local/share/beamfind/current/.venv/bin/beamfindd\n"
 )
@@ -352,7 +353,7 @@ class FakeService:
                 if self.drain_silently:
                     return None
             if self.unreached:
-                return {"idle": True, "unreached": self.unreached}
+                return {"idle": True, "unreached": self.unreached, "left": [LEFT]}
             return {"idle": True}
         if op == "undrain":
             if not self.draining:
@@ -560,7 +561,7 @@ def test_idle_uses_the_non_draining_op(laptop, fake, capsys):
     fake.unreached = [UNREACHED]
     code, out, err = run(capsys, "status", "--idle", "--socket", str(fake.path))
     assert code == 0
-    assert "idle" in out and UNREACHED in out
+    assert "idle" in out and UNREACHED in out and LEFT in out
     fake.reasons = [
         "supply: CH1 on",
         "supply: a call by bridge (0123abcd4567) holds it",
@@ -927,7 +928,7 @@ def test_restart_switches_only_after_drain(laptop, fake, capsys, busy):
         assert laptop.calls() == [["is-enabled", "beamfind.socket"]]
         for reason in fake.reasons:
             assert reason in text
-        assert "switched off or unplugged" in text
+        assert "An output that you turned on" in text
         assert "--force" in text
     else:
         assert code == 0, text

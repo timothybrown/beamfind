@@ -50,9 +50,9 @@ sequence would be refused too, with the first already done.
    `end_write(ctx)` for remote mode and cleanup. Cleanup must handle partial entry. It is skipped
    on a closed or poisoned transport. If the panel has a `local_key` such as Menu, implement
    `hand_back(ctx)` too.
-3. Use `snapshot(ctx)` for current state, `collect_errors(ctx)` for queued errors and
-   `busy_reasons(state)` for idle checks from cached state. For outputs, follow
-   `Keithley2230._store`. The output summary in `bench_status` reads the cached
+3. Use `snapshot(ctx)` for current state and `collect_errors(ctx)` for queued errors. If a restart
+   has to wait for something else of the driver's own, name it in `busy_reasons(state)`, from cached
+   state. For outputs, follow `Keithley2230._store`. The output summary in `bench_status` reads the cached
    `ctx.unit.snapshot["channels"][name]["live"]`.
 4. After ambiguous I/O, send no more commands on that descriptor until cleared or reopened. The
    base `recover(ctx, error)` quarantines without I/O. Keep it until the bench establishes a safe

@@ -152,7 +152,10 @@ class Bench(Rig):
 
     def found_on(self):
         """Whether people are told that Beamfind didn't turn the input on."""
-        return any("INPUT was found on" in notice for notice in self.state.notices)
+        return any(
+            "INPUT is on, and Beamfind didn't" in notice
+            for notice in self.state.notices
+        )
 
     async def ends(self):
         await wait_for(lambda: self.pending is None)
@@ -301,8 +304,8 @@ async def test_a_load_gets_a_timer_book_and_a_generator_keeps_its_own(
         shown = r.state.snapshot["channels"]["INPUT"]
         assert shown == {"live": "on", "timer_on": True}
         assert r.state.turned_on_by == {"INPUT": op_id}
-        [on, timer] = r.driver.busy_reasons(r.state)
-        assert "last read on" in on
+        [timer] = r.driver.busy_reasons(r.state)
+        assert r.state.own_on.keys() == {"INPUT"}
         assert "timer is pending until" in timer and "load_input_off" in timer
         assert afg.pending_op("CH1") is None and not afg.busy_reasons()
 

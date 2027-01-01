@@ -215,6 +215,7 @@ class LineTransport(Transport):
         if not data or self._clock() > end:
             lost = self._lost(f"only {got + len(data)} bytes by the deadline")
             lost.nobody = not self._heard
+            lost.silent = not (got or data)
             raise lost
         return data
 

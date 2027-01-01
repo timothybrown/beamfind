@@ -49,7 +49,8 @@ Until a stop is confirmed it retries every ``RETRY_S`` and at each new connectio
 than a call waits, stands here from the moment it's asked for (``stop_asked``). If it's
 still there when the call is over, Beamfind goes on with it as with a timer that's due,
 until the output reads off after an OFF. Meanwhile the instrument takes no turn-on and no
-live change, so an old stop never undoes a newer one. A restart forgets it.
+live change, so an old stop never undoes a newer one. A restart forgets it, and so
+waits for it if something was on there (``Driver.busy_reasons``).
 
 **When the service stops** the App turns off each instrument that has a timer
 pending and whose driver gives a ``clean_stop`` (a load's does), before its
@@ -715,8 +716,8 @@ class TimerBook:
             self._changed()
             return [
                 f"Beamfind goes on trying to turn off {names}, every {RETRY_S:.0f} s, until"
-                " it reads off. Until then nothing can be turned on or changed live there. A"
-                " restart of Beamfind ends that."
+                " it reads off. Until then nothing can be turned on or changed live there. If"
+                " something was on there, a restart of Beamfind waits for that."
                 for names in filter(None, [" and ".join(self.stopping())])
             ]
 
@@ -782,11 +783,23 @@ class TimerBook:
             "overdue": found.deadline <= now,
         }
 
-    def busy_reasons(self) -> list[str]:
-        """Why the unit isn't idle, for the timer: each channel with an
-        obligation, and each that may have one the journal couldn't show."""
+    def busy_reasons(self, *, stops: bool = True) -> list[str]:
+        """Why the unit isn't idle, for the timer: each channel with an obligation, and
+        each that may have one the journal couldn't show; a stop that Beamfind goes on
+        with (``stops``); and an end that isn't on disk yet, or the next start would
+        switch off what the user has turned on since."""
         now = self.clock()
-        lines = []
+        lines = [
+            f"Beamfind is still trying to turn off {self.unit} {name}, until it reads off."
+            f" If {self.unit} is switched off, switch it on once, or have Claude remove it."
+            for name in (self.stopping() if stops else ())
+        ]
+        if self._dirty:
+            lines.append(
+                f"Beamfind confirmed a stop on {self.unit} but hasn't saved that yet, and"
+                " without it the next start would send another one. If this stays, check"
+                " the disk."
+            )
         with self._lock:
             for name, channel in sorted(self._channels.items()):
                 found = self._earliest(channel.obligations)
@@ -809,7 +822,9 @@ class TimerBook:
                     )
                 else:
                     lines.append(
-                        f"{self.unit} {name}'s timer is pending until {at}. {off}"
+                        f"{self.unit} {name}'s timer is pending until {at}, when Beamfind"
+                        f" turns it off. Wait, or ask the user whether {self.off_tool} may"
+                        " do that now."
                     )
         return lines
 

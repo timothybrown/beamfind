@@ -15,7 +15,6 @@ def test_a_reading_that_is_not_on_or_off_is_unknown_everywhere():
     readings.store(state, odd, odd, None, 1.0)
     shown = state.snapshot["channels"]
     assert {name: entry["live"] for name, entry in shown.items()} == unknown
-    assert readings.not_idle(state, odd, trust_off=True) == unknown
     assert readings.not_off(odd) == [
         f"{name} reads unknown (not read off)" for name in odd
     ]
@@ -32,7 +31,6 @@ def test_reading_one_output_leaves_another_and_what_a_reader_holds_as_they_were(
     state.read_outputs({"CH1": "on"})  # its turn-on has begun, so it may be on
     readings.store(state, both, {"CH2": "off"}, None, 2.0)
     assert state.read_off == {"CH2"}  # CH1's reading of off is an old one
-    assert readings.not_idle(state, both, trust_off=True) == {}
     assert state.turned_on_by == {}
     assert held == as_read
 

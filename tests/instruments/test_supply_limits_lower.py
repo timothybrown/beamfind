@@ -892,7 +892,8 @@ async def test_partial_limits_read_replaces_the_old_off_snapshot(
             (*sim.channel_names, "V1+V2", "I1+I2"), "unknown"
         ) | {"CH1": "on"}
         assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
-        assert not (await daemon.idle_answer(app, drain=False))["idle"]
+        answer = await daemon.idle_answer(app, drain=False)
+        assert answer["idle"] and "CH1 and CH2 are on" in str(answer["left"]), answer
 
 
 @pytest.mark.parametrize("step", ["_tighten_caps", "_read_caps"])

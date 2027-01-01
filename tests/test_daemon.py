@@ -1328,9 +1328,8 @@ async def test_an_earlier_instances_incomplete_intent_is_still_idle(
         assert await control(short_socket_path, "drain_if_idle") == {"idle": True}
 
 
-async def test_an_output_left_on_is_busy(tmp_path, clock, short_socket_path):
-    """An output found on (left by an earlier instance, or the front panel) is the
-    driver's busy reason."""
+async def test_an_output_found_on_is_left_on(tmp_path, clock, short_socket_path):
+    """It may be the user's. The answer names it, and nothing else about the supply."""
     sim = sim_on(clock)
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
@@ -1345,9 +1344,13 @@ async def test_an_output_left_on_is_busy(tmp_path, clock, short_socket_path):
     async with serving(app, short_socket_path):
         await settle(app)
         answer = await control(short_socket_path, "drain_if_idle")
-        assert answer["idle"] is False
-        assert "supply: CH1 on" in answer["reasons"]
-        assert not app.draining
+        assert answer == {
+            "idle": True,
+            "left": [
+                "supply: CH1 is on and isn't Beamfind's. The restart leaves it as it is."
+            ],
+        }
+        assert app.draining and sim.live() == {"CH1"}
 
 
 async def test_an_earlier_runs_unfinished_turn_on_is_unknown_not_busy(
@@ -1602,42 +1605,6 @@ async def test_tools_list_answers_while_a_unit_initializes(
         held.set()
 
 
-async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
-    """Without a fresh idle read, only a continuous hold protects an off
-    reading. No idle poll runs while the test sets the record."""
-    app = App(
-        srv.example(tmp_path),
-        simulate=True,
-        sims={"supply": sim_on(clock)},
-        monotonic=clock.monotonic,
-        boot=clock.monotonic,
-        sleep=clock.sleep,
-        hand_back_poll_s=None,
-    )
-    async with srv.running(app):
-        await settle(app)
-        state = app.workers["supply"].state
-        unknown = [
-            f"supply: {name} unknown"
-            for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
-        ]
-        assert daemon.busy_reasons(app, []) == unknown
-        app.on_taken_back("supply", "the user pressed Menu (the test)")
-        assert app.leases.taken_back("supply") is not None
-        assert app.leases.snapshot() == []
-        assert daemon.busy_reasons(app, []) == unknown
-        state.remote = "held"  # a takeover stands, whatever the worker last knew
-        assert daemon.busy_reasons(app, []) == unknown
-        assert app.leases.reclaim(["supply"]) == ["supply"]
-        state.remote = "unknown"
-        assert daemon.busy_reasons(app, []) == unknown
-        state.remote = "held"
-        assert daemon.busy_reasons(app, []) == []
-        assert state.health is Health.OK
-        outputs = {name: c["live"] for name, c in state.snapshot["channels"].items()}
-        assert set(outputs.values()) == {"off"}, outputs
-
-
 async def test_a_quarantined_unit_is_busy(bench_app, short_socket_path):
     app = bench_app
     async with serving(app, short_socket_path):
@@ -1657,7 +1624,7 @@ async def test_a_driver_that_cant_say_is_busy(bench_app, short_socket_path, capl
     service log has why."""
     app = bench_app
 
-    def broken(state, *, trust_off):
+    def broken(state):
         raise RuntimeError("no idea")
 
     async with serving(app, short_socket_path):

@@ -164,7 +164,8 @@ def test_a_stop_stands_until_it_is_read_off(tmp_path):
     assert book.write_end_record() is None
     assert json.loads(book.path.read_text())["ended"][0]["op_id"] == "op-1"
     book.stop_asked(["CH1"])(["CH1"])
-    assert book.notices() and not book.busy_reasons()  # a dead one blocks no restart
+    # A restart would forget it, and the output would stay on.
+    assert book.notices() and "still trying to turn off" in str(book.busy_reasons())
     book.stop_over("CH1")
     book.stopped()  # then nothing would go on with one
     assert book.stop_asked(["CH1"])(["CH1"]) == []

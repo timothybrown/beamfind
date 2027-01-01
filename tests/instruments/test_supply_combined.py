@@ -1017,6 +1017,8 @@ async def test_v1v2_turns_on_through_the_commit_with_its_own_row(bench, rows):
         ch1 = sim.channels["CH1"]
         assert ch1.enabled and ch1.timer_on and ch1.timer_delay == 600
         assert sim.combine == "SERIES" and sim.master
+        # Each of the pair's two names is Beamfind's, whichever is asked about later.
+        assert app.workers["supply"].state.own_on.keys() == {"V1+V2", "CH1"}
 
 
 async def test_ch1_means_v1v2_while_combined(bench, rows):

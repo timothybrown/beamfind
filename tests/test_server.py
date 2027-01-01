@@ -566,10 +566,10 @@ class Unwritten(Driver):
 
 
 def test_neutral_instructions_within_budget():
-    """The instrument-neutral text keeps to its budget of 1,575 characters, which
+    """The instrument-neutral text keeps to its budget of 1,580 characters, which
     leaves room beside it for four families' paragraphs at their full length, or for
     the five the package ships, which are shorter."""
-    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1575
+    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1580
     assert len(INSTRUCTIONS) <= INSTRUCTIONS_NEUTRAL_LIMIT
 
 
@@ -611,7 +611,7 @@ def test_four_full_length_paragraphs_fit():
     """The neutral text and four families' paragraphs, each at the full 600
     characters and each different, joined as the server joins them, stay under
     Claude Code's cut; so does the budget itself, with the neutral text at its full
-    1,575. A fifth at full length wouldn't fit. The package ships six families,
+    1,580. A fifth at full length wouldn't fit. The package ships six families,
     whose own paragraphs together do
     (test_instructions_join_driver_paragraphs_under_budget)."""
     families = [
@@ -777,7 +777,7 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
     assert "output_off" in generator
     assert "bench_safe lists Trigger Out in cannot_switch" in generator
-    assert "still drive 3.5 V with CH1 off" in generator
+    assert "it can drive 3.5 V with CH1 off" in generator
     assert (
         "Live _configure changes and _trigger need this session's approved range"
         in generator
@@ -790,16 +790,6 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
         assert cue in generator
     assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096
-
-
-def test_instructions_route_limit_changes_through_the_tools():
-    lines = INSTRUCTIONS.splitlines()
-    start = next(i for i, line in enumerate(lines) if "bench_file_edit" in line)
-    assert lines[start : start + 3] == [
-        "- Change bench.toml only with bench_file_edit or limits tools.",
-        "- Restart only with its restart or bench_restart. Report file errors.",
-        "- With no instruments, offer /mcp__beamfind__setup.",
-    ]
 
 
 async def test_setup_prompt_is_listed(app, session):
@@ -919,26 +909,19 @@ def test_instructions_cover_the_working_rules():
     (test_supply_detail_moved_to_tools)."""
     supply_bench = instructions_for([Keithley2230])
     for words in (
-        "bench_reserve",
-        "Confirm",
         "preview_output_on",
         "_output_on",
-        "command_search",
         "bench_safe",
-        "arming",
         "never",
     ):
         assert words in supply_bench, words
-    for words in ("bench_reserve", "Confirm", "command_search", "bench_safe", "never"):
-        assert words in INSTRUCTIONS, words
     # Every rule that binds every call is in the neutral text (Task 13b).
     flat = " ".join(INSTRUCTIONS.split())
     for words in (
         "Each has tools <instrument>_<tool>.",
         # Approval: only the prompt for a marked tool, or a grant approved in it.
         "Claude Code asks the user before every call of a marked tool",
-        "The only other approval is an arming grant",
-        "bench_arm, itself prompted, sets bounds for the session or up to 1 h",
+        "The only other approval is a grant: bench_arm, itself prompted, sets its bounds",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
         "Never ask for typed approval.",
@@ -946,22 +929,20 @@ def test_instructions_cover_the_working_rules():
         "Before a test, work out everything it will turn on and ask for it all at once",
         "with bench_arm, while the user is there.",
         "Name any prompt that will still come later, and when.",
-        "Give the approval up when the whole test is over, or before the user rewires",
+        "Give it up when the test is over or before the user rewires",
         "(bench_release with end_approval).",
+        # The bench is the user's (the owner's words, 2027-01-01).
+        "an instrument that doesn't answer is normal, not a fault. Ask if you need it.",
+        "An output you didn't turn on may be theirs: report it, and turn it off only if",
+        "Wiring in the bench file is a dated note: confirm it, correct it with",
         # bench_safe.
-        "If anything looks wrong, call bench_safe before any status check.",
-        "It tries to stop all switchable outputs at once without asking.",
-        "Success doesn't isolate the circuit. Check cannot_switch in the summary.",
-        # Unknown is not off.
-        "Otherwise, unknown isn't off. Check the status tool.",
-        # Reserve.
-        "Use bench_reserve before multi-step work to block other sessions' changes",
-        "then bench_release.",
-        # Confirm a stimulus.
-        "Confirm a stimulus with its status tool before capturing or measuring.",
-        # Direct commands.
-        # Every direct command, command_live's too (Task 13b's fix round 3).
-        "Run command_search before any direct command.",
+        "If something may be on and may do harm, or the user says stop, call bench_safe",
+        "before any status check, also after a turn-on with no clear answer.",
+        "It tries to stop all switchable outputs without asking, the user's too.",
+        "Success doesn't isolate the circuit. Check cannot_switch.",
+        # Unknown is not off, and a state has an age.
+        "bench_status is what Beamfind last heard. Say how old it is. Unknown isn't off.",
+        "Change bench.toml and restart only with Beamfind's tools. Report file errors.",
     ):
         assert words in flat, words
 
@@ -1006,10 +987,8 @@ def test_the_takeover_rule_is_instrument_neutral():
     for text in (INSTRUCTIONS, instructions_for([Unwritten])):
         flat = " ".join(text.split())
         for words in (
-            "- Panel takeover or lost lease records end the lease.",
-            "Writes need user approval of bench_reclaim.",
-            "Stops still work.",
-            "Don't reserve or reclaim to bypass this.",
+            "- After a panel takeover, only the user's bench_reclaim allows writes.",
+            "Stops still work. Never reclaim unasked.",
         ):
             assert words in flat, words
 

@@ -163,6 +163,7 @@ SPOILT = {
     "read fails, says it ended": ("read", lambda a: _results(a, 17, 4, 0), "I/O error"),
     "write says nothing": ("write", lambda a: None, "timed out"),
     "write fails": ("write", lambda a: _results(a, 17, 6), "I/O error"),
+    "its link is gone": ("write", lambda a: _results(a, 4, 0), "after 0 of 6"),
     "writes a part": ("write", lambda a: _results(a, 0, 3), "3 of 6"),
     # A lock taken between the question and its answer, and one that came too late.
     "locked before the answer": ("read", lambda a: _results(a, 11, 0, 0), "locked"),
@@ -192,6 +193,7 @@ def test_a_call_that_may_have_failed_ends_the_connection(what):
         else:
             transport.send("*IDN?", start + 2)
     assert (caught.value.phase, caught.value.command) == (phase, "*IDN?")
+    assert not caught.value.silent  # somebody is there
     assert clock.monotonic() <= start + 2
     # A reset drops what this side hasn't sent yet, so it can't arrive later. It comes
     # with the error: whoever is told of the failure may take their time.

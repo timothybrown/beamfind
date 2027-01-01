@@ -2592,6 +2592,11 @@ class EditResult(ToolResult):
         description="Each instrument Beamfind couldn't reach before it restarted, and"
         " whether its outputs may be on. Tell the user",
     )
+    left: list[str] | None = Field(
+        None,
+        description="Each output that's on or unknown and isn't Beamfind's. The restart"
+        " leaves it as it is",
+    )
     action: Literal["add", "change", "remove"]
     unit: str
     changes: list[str] = Field(
@@ -2615,7 +2620,7 @@ class EditResult(ToolResult):
         that Claude reads them first and a cut summary keeps them. Without one, those
         fields are left out."""
         whole = handler(self)
-        names = ("saved", "restarting", "reasons", "unreached")
+        names = ("saved", "restarting", "reasons", "unreached", "left")
         first = {name: whole.pop(name) for name in names}
         if self.saved is None:
             return whole
@@ -3817,6 +3822,7 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     if done.restarting:
         done.saved = f"{saved}, and Beamfind is restarting to apply it.{unread}"
         done.unreached = answer.get("unreached", [])
+        done.left = answer.get("left", [])
         done.next = RESTART_NEXT
         return
     done.saved = (
@@ -3900,6 +3906,10 @@ class RestartResult(ToolResult):
         description="Each instrument Beamfind couldn't reach, and whether its outputs"
         " may be on. Tell the user"
     )
+    left: list[str] = Field(
+        description="Each output that's on or unknown and isn't Beamfind's. The restart"
+        " leaves it as it is"
+    )
     next: str
 
 
@@ -3914,6 +3924,7 @@ async def _bench_restart(call: CallContext, args: NoArgs) -> RestartResult:
     return RestartResult(
         applies=list(app.waiting_for_restart),
         unreached=answer.get("unreached", []),
+        left=answer.get("left", []),
         next=RESTART_NEXT,
     )
 
@@ -4122,13 +4133,14 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="Restart Beamfind",
             description=(
                 "Restart Beamfind to load the new instrument list and settings."
-                " Beamfind restarts only when every switchable output it can read is off,"
-                " no other call is running, no session holds an instrument, no arming"
-                " grant is active and no timer is pending. An instrument it can't reach"
-                " stops the restart only if an output there last read on, or Beamfind began"
-                " to turn it on or change it since. The result names each one. Checking"
-                " takes the panel of a load that nobody holds for"
-                " under a second, which can cancel an edit there. Use bench_release to"
+                " A restart waits for what Beamfind itself is doing: a call that runs, a"
+                " reservation, an arming grant, a timer, a stop under way, an instrument"
+                " set aside after a fault, and an output that Beamfind turned on or changed"
+                " live. An output that the user turned on stays as it is, and an instrument"
+                " that's switched off holds nothing up. The result names both. Never turn"
+                " off the user's output for a restart. Checking and restarting"
+                " take the panel of a load or a Keithley supply that nobody holds for a"
+                " moment, which can cancel an entry there. Use bench_release to"
                 " give back any instrument this session holds, and with end_approval to"
                 " end its arming grant, but only once its whole test is over: during a"
                 " test, tell the user first. The service stops and"

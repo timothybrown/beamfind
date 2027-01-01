@@ -1597,7 +1597,6 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "make_safe",
         "emergency_off",
         "snapshot",
-        "busy_reasons",
         "collect_errors",
         "begin_write",
         "end_write",

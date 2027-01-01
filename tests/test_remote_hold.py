@@ -33,6 +33,7 @@ from beamfind.config import ChannelLimit
 from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
 from beamfind.leases import LEASES_FILE, UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.words import listed
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
 
 pytestmark = pytest.mark.anyio
@@ -261,29 +262,6 @@ async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
         assert unit["outputs"] == expected
         channels = unit["snapshot"]["channels"]
         assert {name: row["live"] for name, row in channels.items()} == expected
-        assert daemon.busy_reasons(app, []) == [
-            f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
-        ]
-
-
-@pytest.mark.parametrize("output", PAIR_UNKNOWN)
-async def test_an_unknown_combined_output_alone_blocks_a_drain(
-    panel, monkeypatch, output
-):
-    app, _, sim = panel
-    state = app.workers["supply"].state
-    # Synthetic observation under a continuous hold. Every other row is off.
-    snapshot = state.snapshot
-    channels = snapshot["channels"] | {output: {"live": "unknown"}}
-    mark = len(sim.received)
-    with monkeypatch.context() as patch:
-        patch.setattr(state, "remote", "held")
-        patch.setattr(state, "remote_since", state.snapshot_at)
-        patch.setattr(state, "snapshot", snapshot | {"channels": channels})
-        answer = await daemon.idle_answer(app, drain=True)
-        assert answer == {"idle": False, "reasons": [f"supply: {output} unknown"]}
-        assert not app.draining
-        assert sim.received[mark:] == []
 
 
 async def test_idle_after_takeover_names_every_unknown_output(panel):
@@ -295,22 +273,13 @@ async def test_idle_after_takeover_names_every_unknown_output(panel):
     assert sim.live() == set(sim.channels)
     mark = len(sim.received)
     answer = await daemon.idle_answer(app, drain=True)
-    assert not answer["idle"] and not app.draining
-    assert answer["reasons"] == [
-        f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
+    assert answer["idle"] and app.draining
+    assert answer["left"] == [
+        (
+            f"supply: {listed([*sim.channels])} are unknown and aren't Beamfind's. The"
+            " restart leaves them as they are."
+        )
     ]
-    assert sim.received[mark:] == []
-
-
-async def test_idle_keeps_on_read_after_takeover(panel):
-    app, client, sim = panel
-    await take_back(app, client, sim)
-    sim.panel_enable("CH1", True)
-    sim.panel_press_output()
-    await ok(client, "supply_status")
-    mark = len(sim.received)
-    answer = await daemon.idle_answer(app, drain=False)
-    assert not answer["idle"] and "supply: CH1 on" in answer["reasons"]
     assert sim.received[mark:] == []
 
 
@@ -321,11 +290,20 @@ async def test_idle_sees_a_panel_turn_on_after_status(panel):
     sim.panel_press_output()
     assert sim.live() == {"CH2"}
     answer = await daemon.idle_answer(app, drain=True)
-    assert answer == {
-        "idle": False,
-        "reasons": ["supply: CH2 on", "supply: V1+V2 unknown", "supply: I1+I2 unknown"],
-    }
-    assert not app.draining and not sim.remote
+    assert answer["idle"] and [
+        "supply: CH2 is on and isn't Beamfind's. The restart"
+    ] == [line.partition(" leaves")[0] for line in answer["left"]]
+    assert app.draining and not sim.remote and sim.live() == {"CH2"}
+
+
+async def test_a_pair_that_was_separated_since_holds_no_restart(panel):
+    app, _, sim = panel
+    app.workers["supply"].state.begin(["V1+V2", "CH1"], 0.0)
+    sim.panel_enable("CH1", False)
+    sim.panel_enable("CH2", True)
+    sim.panel_press_output()
+    answer = await daemon.idle_answer(app, drain=False)
+    assert answer["idle"] and "CH2 is on and isn't Beamfind's" in str(answer), answer
 
 
 async def test_idle_reads_each_output_before_draining(panel):
@@ -392,8 +370,7 @@ async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
     else:
         sim.error_on_next("*CLS", -200, "Execution error")
     answer = await daemon.idle_answer(app, drain=True)
-    assert not answer["idle"] and not app.draining
-    assert "supply: CH1 unknown" in answer["reasons"]
+    assert "CH1" in str(answer["left"]) and "unknown" in str(answer["left"])
 
 
 async def test_bench_status_shows_every_output_unknown_during_takeover(panel):

@@ -36,30 +36,16 @@ async def refusal(r, stop):
     return text(result)
 
 
-async def test_a_panel_turn_on_since_the_last_read_blocks_a_restart(tmp_path):
+async def test_the_users_input_stays_on_through_a_restart(tmp_path):
     async with restartable(tmp_path) as (r, stop):
         r.turn_on()
-        assert "load INPUT last read on" in await refusal(r, stop)
+        restarted = await r.tool("bench_restart")
+        assert not restarted.is_error, text(restarted)
+        said = "load: INPUT is on and isn't Beamfind's. The restart leaves it as it is."
+        assert restarted.structured_content["left"] == [said] and stop.is_set()
         # One read, and the panel is handed straight back with the input as it was.
         assert r.sent == [ADAPTER.remote, ADAPTER.input, ADAPTER.local]
         assert r.sim.input_on and not ADAPTER.is_remote(r.sim)
-
-
-async def test_a_restart_with_the_input_on_is_refused_as_busy_with_the_way_out(
-    tmp_path,
-):
-    async with restartable(tmp_path) as (r, stop):
-        r.turn_on()
-        [_, reason] = (await refusal(r, stop)).split("can't restart now: ")
-        assert (
-            reason.startswith("load: load INPUT last read on")
-            and "load_input_off" in reason
-        )
-        # What it says to do works on an input turned on at the panel.
-        assert not (await r.tool("load_input_off")).is_error and not r.sim.input_on
-        restarted = await r.tool("bench_restart")
-        assert not restarted.is_error, text(restarted)
-        assert r.app.draining and stop.is_set()
 
 
 async def user_has_the_panel(r, patcher):
@@ -84,46 +70,22 @@ async def not_supported(r, patcher):
     assert not (await r.tool("load_status")).is_error
 
 
-async def read_on(r):
-    r.turn_on()
-    assert not (await r.tool("load_status")).is_error and r.live == "on"
-
-
-async def switched_off_when_on(r, patcher):
-    await read_on(r)
-    ADAPTER.switch_off(r.sim)
-
-
-async def unplugged_when_on(r, patcher):
-    await read_on(r)
-    r.sim.gone = True
-
-
 @pytest.mark.parametrize(
-    ("arrange", "sent", "way_out"),
-    [
-        (user_has_the_panel, [], "after bench_reclaim"),
-        (a_stop_waits, [], "load_status"),
-        (set_aside, [], "load_input_off or bench_safe turns it off"),
-        (not_supported, [], "at the panel, the user can run beamfind restart --force"),
-        (
-            switched_off_when_on,
-            [ADAPTER.remote, ADAPTER.input, ADAPTER.identify],
-            "last read on",
-        ),
-        (unplugged_when_on, [], "last read on"),
-    ],
+    "arrange", [user_has_the_panel, a_stop_waits, set_aside, not_supported]
 )
-async def test_an_input_that_cannot_be_read_blocks_a_restart(
-    tmp_path, monkeypatch, arrange, sent, way_out
+async def test_an_input_that_cannot_be_read_blocks_a_restart_if_beamfind_turned_it_on(
+    tmp_path, monkeypatch, arrange
 ):
+    """Without that only a load that's set aside does."""
     async with restartable(tmp_path) as (r, stop):
         await arrange(r, monkeypatch)
         r.mark()
-        started = r.clock.monotonic()
-        for _ in range(2):  # the second time, an absent load isn't asked again
-            said = await refusal(r, stop)
-            assert "INPUT" in said and "unknown" in said and way_out in said
-            assert r.sent == sent
-        assert r.clock.monotonic() - started < 10
+        answer = await daemon.idle_answer(r.app, drain=False)
+        aside = "load_input_off or bench_safe ends that" in str(answer)
+        assert aside is not answer["idle"] and aside is (arrange is set_aside)
+        assert aside or "INPUT is unknown" in str(answer["left"])
+        r.state.begin(["INPUT"], r.clock.wall())
+        said = await refusal(r, stop)
+        assert "Beamfind turned INPUT on at" in said and "Ask the user" in said
+        assert r.sent == []
         monkeypatch.undo()

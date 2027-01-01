@@ -128,6 +128,7 @@ from beamfind.leases import (
     UNUSABLE_FILE_CAUSE,
     LeaseHeld,
 )
+from beamfind.output.readings import MAY_BE_THEIRS, ours, whose
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import UNTIL_SESSION_ENDS, clock_or_date, listed
@@ -420,7 +421,8 @@ class UnitStatus(BaseModel):
         ),
     )
     found_on: list[str] = Field(
-        description="Outputs last read on that this service didn't turn on since it started"
+        description="Outputs last read on that this service didn't turn on since it"
+        f" started. The notices say what's known of each. {MAY_BE_THEIRS}"
     )
     no_timer: list[str] = Field(
         default_factory=list,
@@ -937,6 +939,12 @@ def _unit_status(
     model, firmware = status_identity(identity)
     remote, remote_since = _remote(app, name, taken_back)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
+    found_on = [
+        n for n, live in outputs.items() if live == "on" and n not in turned_on_by
+    ]
+    said = whose(state, found_on)
+    said += [ours(state, name) for name in state.left_on if name not in found_on]
+    notices += [line for line in said if line not in notices]
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
         observed = snapshot_at
@@ -961,11 +969,7 @@ def _unit_status(
         observed_at=observed,
         outputs=outputs,
         voltages={name: f"{line} Read at {read}." for name, line in left.items()},
-        found_on=[
-            channel
-            for channel, live in outputs.items()
-            if live == "on" and channel not in turned_on_by
-        ],
+        found_on=found_on,
         no_timer=[
             channel
             for channel, live in outputs.items()
@@ -2190,7 +2194,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " worker refuses instrument writes from calls received before the stop."
             " Reports each switchable output as off, on or unknown, with the readings behind"
             " it. Unknown is never reported as off. Check every reported output."
-            " Use it whenever something looks wrong.",
+            " Call it before any status check if something may be on and may do harm, or the"
+            " user says stop, also after a turn-on with no clear answer.",
             _bench_safe,
             NoArgs,
             BenchSafeResult,

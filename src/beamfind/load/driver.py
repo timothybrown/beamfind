@@ -253,6 +253,7 @@ class LoadDriver(LoadHooks, Driver):
     _link: Transport | None = None
     # Whether a turn-on went out and the input hasn't read off since.
     _left_on = False
+    _said_whose: Sequence[str] = ()  # what the notices say of an input found on
     _off_in: SequenceContext | None = None  # the sequence that read it off
     # Whether a connection since then, whose identity wasn't accepted, showed a restart.
     _restart_seen = False
@@ -606,13 +607,12 @@ class LoadDriver(LoadHooks, Driver):
         self._found_on_notice(ctx, live)
 
     def _found_on_notice(self, ctx: SequenceContext, live: OutputState) -> None:
-        self._notice(
-            ctx,
-            f"{self.unit.name} {INPUT} was found on",
-            ". Beamfind has no record of turning it on since it last connected."
-            if live == "on" and INPUT not in ctx.unit.turned_on_by
-            else None,
-        )
+        found = live == "on" and INPUT not in ctx.unit.turned_on_by
+        for said in self._said_whose:
+            self._notice(ctx, said, None)
+        self._said_whose = output_readings.whose(ctx.unit, [INPUT] if found else [])
+        for said in self._said_whose:
+            self._notice(ctx, said, "")
 
     def _ask(self, ctx: SequenceContext) -> tuple[OutputState, bool]:
         """Read the input afresh: its state, and whether the load answered as it
@@ -733,39 +733,6 @@ class LoadDriver(LoadHooks, Driver):
         A user at the panel then can lose an edit, which is accepted. One who took the
         panel back keeps it (``_read_now``)."""
         return None if ctx.turn_off_waiting else self.snapshot(ctx)
-
-    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
-        """The input unless it is off, with the way out. Without ``trust_off``
-        (``idle_read``) an off counts as unknown."""
-        unit = self.unit.name
-        reasons = [] if state.unreachable else super().busy_reasons(state)
-        live = output_readings.not_idle(state, [INPUT], trust_off=trust_off).get(INPUT)
-        found = f"last read {live}" if live else None
-        if live == "off":
-            found = (
-                "unknown, since its panel could have turned it on after the last read"
-            )
-        if found is not None and (problem := self.read_problem()):
-            reasons.append(
-                f"{unit} {INPUT} {found}. {problem} Once the input is off at the panel,"
-                " the user can run beamfind restart --force on the lab machine"
-            )
-        elif found is not None and state.health in (Health.QUARANTINED, Health.WEDGED):
-            reasons.append(
-                f"{unit} {INPUT} {found}: the load is set aside after a fault, and"
-                f" {unit}_input_off or bench_safe turns it off and reads it again"
-            )
-        elif found is not None:
-            when = ""
-            if not trust_off:
-                when = " (after bench_reclaim, if the user has the panel)"
-            reasons.append(
-                f"{unit} {INPUT} {found}: {unit}_status reads it again{when}, and"
-                f" {unit}_input_off turns it off"
-            )
-        if self.timer is not None:
-            reasons.extend(self.timer.busy_reasons())
-        return reasons
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         messages, extra = self.read_messages(ctx)

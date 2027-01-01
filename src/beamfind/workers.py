@@ -163,9 +163,10 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
 from functools import partial
+from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -425,6 +426,14 @@ class Approval:
     at: float
 
 
+@dataclass(frozen=True)
+class Ours:
+    """That Beamfind turned an output on, or with ``live`` changed one that was on."""
+
+    at: float  # when that was committed, wall time
+    live: bool = False
+
+
 @dataclass
 class UnitState:
     """What the service knows about one unit. The worker thread changes it; anything
@@ -459,11 +468,21 @@ class UnitState:
     # begun and no reading since. Unlike the snapshot it outlasts the connection: the
     # check before a restart goes by it while the unit can't be reached.
     maybe_on: frozenset[str] = frozenset()
-    # The outputs the running item has read off: they leave maybe_on as it ends.
+    # Those of them that Beamfind turned on or changed live in this run. They outlast the
+    # connection too, and only these keep a restart waiting (``daemon``).
+    own_on: Mapping[str, Ours] = field(default_factory=dict)
+    # Those that an earlier run left that way, from the journal (``Journal.left_on``).
+    left_on: Mapping[str, Ours] = field(default_factory=dict)
+    # The outputs the running item has read off: they leave those three as it ends. And
+    # those that it has read on.
     read_off: frozenset[str] = frozenset()
-    # When each output last read off, wall time. It outlasts the connection too, for the
-    # removal of an instrument that can't be read (``setup_tools._unread_words``).
+    read_on: frozenset[str] = frozenset()
+    # When each output last read off or on, wall time. It outlasts the connection too, for
+    # what's said of an instrument that can't be read.
     off_at: Mapping[str, float] = field(default_factory=dict)
+    on_at: Mapping[str, float] = field(default_factory=dict)
+    # Whether it was set aside because nothing came back, and nothing has since.
+    silent: bool = False
     # The bench file lost this unit without its outputs read off (``App.retire_if``). Set
     # under the worker's lock: no turn-on commits after it, and no restart waits for it.
     left_unread: bool = False
@@ -498,6 +517,32 @@ class UnitState:
         known."""
         return self.health is Health.ABSENT and self.health_since is not None
 
+    @property
+    def gone(self) -> bool:
+        """Whether it's as if switched off: unreachable, or set aside for its silence."""
+        quiet = self.health is Health.QUARANTINED and self.silent
+        return self.unreachable or quiet
+
+    def begin(self, outputs: Iterable[str], at: float) -> None:
+        """A commit's outputs count as on, and as Beamfind's, until a reading after it."""
+        outputs, lit = frozenset(outputs), self.maybe_on - self.read_off
+        before = {n: o for n, o in self.own_on.items() if n not in self.read_off}
+        self.own_on = {**{n: Ours(at, n in lit) for n in outputs}, **before}
+        self.maybe_on |= outputs
+        self.read_off -= outputs
+        self.on_at = {n: at for n, at in self.on_at.items() if n not in outputs}
+
+    def end_item(self, began: float) -> None:
+        """What the item read off is off as it ends. Its readings are no older than its
+        start, ``began``."""
+        off = self.read_off
+        self.maybe_on -= off
+        self.own_on = {n: ours for n, ours in self.own_on.items() if n not in off}
+        self.left_on = {n: ours for n, ours in self.left_on.items() if n not in off}
+        self.off_at = {**self.off_at, **dict.fromkeys(off, began)}
+        self.on_at = {**self.on_at, **dict.fromkeys(self.read_on, began)}
+        self.read_off = self.read_on = frozenset()
+
     def read_outputs(self, readings: Mapping[str, str]) -> None:
         """A driver's fresh readings of its outputs, for ``maybe_on``: on counts at
         once, and off as the item ends, unless the driver has called it unknown by
@@ -505,6 +550,7 @@ class UnitState:
         on = {name for name, live in readings.items() if live == "on"}
         off = {name for name, live in readings.items() if live == "off"}
         self.maybe_on |= on
+        self.read_on |= on
         self.read_off = self.read_off.difference(readings) | off
 
     @property
@@ -753,6 +799,10 @@ class SequenceContext:
         # How many of its writes had gone out at its commit (not a raise's, which
         # changes the bench file), and whether a stop refused the next one.
         self._writes_at_commit: int | None = None
+        # How many writes may have gone out, and at the commit that, with what was
+        # Beamfind's own before it.
+        self._sets = 0
+        self._own_before: tuple[int, Mapping[str, Ours]] | None = None
         self._first_refused = False
         # On the worker's wall clock: when the last counted write's send began, the
         # call's stimulus (``finished``), None until one counts; and when the send of
@@ -2149,6 +2199,7 @@ class SequenceContext:
             return None
         try:
             reply = transport.receive(contract, deadline)
+            self.unit.silent = False
         except InstrumentRefused as e:
             self._in_flight = None
             self._audit(text, None, [_describe(e)])
@@ -2207,6 +2258,7 @@ class SequenceContext:
         preparation writes and that write comes before it."""
         if kind == "set" and not (self._worker_io or self._framing):
             self._wrote = True
+            self._sets += 1
             self._write_wall = self._send_wall
             if not uncertain:
                 self._writes.append(text)
@@ -2317,6 +2369,7 @@ class InstrumentWorker:
         self._device_lock = device_lock
         self._catalog = catalog
         self._journal = journal
+        self._left_noted: dict[str, dict] = {}  # what the newest ``left_on`` mark says
         self._admit = admit
         self._authorize = authorize
         self._authorize_limits = (
@@ -3393,11 +3446,10 @@ class InstrumentWorker:
                     self.state.remote = ctx._remote_at_start
         finally:
             ctx._closed = True
-            self.state.maybe_on -= self.state.read_off
-            # No later than the reading was: a key may have been pressed since.
-            off_now = dict.fromkeys(self.state.read_off, began)
-            self.state.off_at = {**self.state.off_at, **off_now}
-            self.state.read_off = frozenset()
+            if ctx._own_before and ctx._own_before[0] == ctx._sets:
+                self.state.own_on = ctx._own_before[1]  # nothing went out after all
+            self.state.end_item(began)
+            self._note_left_on()
             if item.startup:
                 try:
                     self._startup_ended(error)
@@ -4787,6 +4839,10 @@ class InstrumentWorker:
         that's probably switched ``off``. Returns what was done."""
         self._close()
         state = self.state
+        # One that answers only in remote may be silent because Local was pressed.
+        asks = getattr(self._driver, "identity_sequence", None)
+        in_local = self._by_cable and asks is not None and asks.remote is not None
+        state.silent = error.silent and not in_local
         state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
@@ -5176,7 +5232,9 @@ class InstrumentWorker:
                 op_id: Approval(who.label, who.route, self._wall())
             }
             self.state.off_verified = False
-            self.state.read_outputs(dict.fromkeys(begun, "on"))
+            ctx._own_before = ctx._sets, self.state.own_on
+            alike = [self._driver.driven_with(output) for output in begun]
+            self.state.begin(chain(*alike), self._wall())
 
     def _at_commit_point(
         self, ctx: SequenceContext, generation: int, nothing: str
@@ -5209,6 +5267,27 @@ class InstrumentWorker:
         retires it for want of one. Brief and in memory, as ``begin_safe`` is."""
         with self._lock:
             yield
+
+    def take_left_on(self, last: Mapping[str, Any]) -> None:
+        """What the last run left on (``_note_left_on``), if it's this instrument's."""
+        if last["serial"] == self.unit.known_as:
+            left = last["outputs"]
+            self.state.left_on = {name: Ours(**ours) for name, ours in left.items()}
+            self._left_noted = left
+
+    def _note_left_on(self) -> None:
+        """Keep on disk which outputs Beamfind turned on and hasn't read off since, so that
+        the next run doesn't take them for the user's. Each item that changes them does so
+        as it ends, after all that it sends, since a run can die without a stop."""
+        state = self.state
+        left = {n: asdict(o) for n, o in {**state.left_on, **state.own_on}.items()}
+        if left == self._left_noted:
+            return
+        try:
+            self._journal.left_on(self.unit.name, self.unit.known_as, left)
+            self._left_noted = left
+        except JournalError:
+            log.exception("%s: couldn't note what stays on", self.unit.name)
 
     def _write_intent(
         self,

@@ -490,7 +490,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     waveform_length = (2, 131072)
     instructions_paragraph = (
         "Check generator wiring and load with the user. bench_safe lists Trigger "
-        "Out in cannot_switch. It can still drive 3.5 V with CH1 off. Read "
+        "Out in cannot_switch: it can drive 3.5 V with CH1 off. Read "
         "_status. Configure while off. Copy _preview_output_on or "
         "_preview_set_live arguments to the matching call. Live _configure "
         "changes and _trigger need this session's approved range. Empty "

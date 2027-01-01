@@ -77,6 +77,7 @@ def test_a_reply_ends_as_its_contract_says_or_is_none(kind, most, answer, expect
             link.receive(contract(kind, most), clock.now + 9)
         # Only silence looks like an instrument that's switched off.
         assert getattr(lost.value, "nobody", False) is (answer == b"")
+        assert lost.value.silent is (answer == b"")
     # One that wasn't read to its end leaves nothing for the next question.
     assert link.poisoned is (expected is AmbiguousIO)
     if link.poisoned:

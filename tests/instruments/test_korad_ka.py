@@ -20,6 +20,7 @@ from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.discovery import UsbDevice
 from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineSettings
+from beamfind.workers import Health
 from tests.conftest import FakeClock
 from tests.instruments.korad_play import BATTERY, Player, any_supply
 from tests.instruments.korad_rig import BENCH, korad_rig
@@ -381,8 +382,34 @@ async def test_one_that_is_off_as_beamfind_starts_works_once_it_is_on(
         if stopped:
             await r.call("psu_output_off")
             assert await health() == ("quarantined", False)
+            # That stop goes on, and a restart doesn't wait for it: nothing was on.
+            assert (await daemon.idle_answer(r.app, drain=False))["idle"]
         r.sim.switch_on()
         if stopped:
             await r.call("psu_output_off")
         again = await r.call("psu_status")
         assert not again.error, again.text
+
+
+async def test_one_switched_off_while_beamfind_had_it_on_holds_no_restart(
+    tmp_path, monkeypatch
+):
+    """It's set aside as it falls silent. Once it has answered, only a stop ends that."""
+    async with korad_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r)
+        await r.call("bench_release", instruments=["psu"])
+        r.sim.switch_off()
+        assert (await r.call("psu_status")).error
+        assert r.app.workers["psu"].state.health is Health.QUARANTINED
+        answer = await daemon.idle_answer(r.app, drain=False)
+        assert answer["idle"] and "Beamfind turned CH1 on at" in str(answer)
+        r.sim.switch_on()
+        await r.wait(10)  # until its keys work
+        assert r.sim.panel_output() and r.sim.on
+        r.clean, r.lose = False, ["OUT0"] * 9
+        await r.call("psu_output_off")
+        answer = await daemon.idle_answer(r.app, drain=False)
+        assert not answer["idle"] and "bench_safe ends that" in str(answer), answer
+        r.lose = []
+        await r.call("psu_output_off")
+        assert (await daemon.idle_answer(r.app, drain=False))["idle"]

@@ -32,7 +32,7 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `bench_identify_network` | ENERGIZE, marked | Connect to an instrument or an adapter on your network that you name, and ask it who it is. For an adapter, then ask the instrument behind it once, or only listen if it can't say. Turns nothing on. Each call needs approval, even under a grant. |
 | `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
 | `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is, and so is a serial one's until `bench_identify_port` has had its answer, and one's on your network until `bench_identify_network` has heard it. With `restart: true`, Beamfind then restarts if the bench is idle. |
-| `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
+| `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. It [waits for what Beamfind itself is doing](install.md#updating). Names each instrument it couldn't reach, and each output that you turned on, which it leaves as it is. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_report` | PASSIVE | Put together the report of a [bench sheet](../bench-sheets/README.md), with the serial numbers and names it knows blanked, and a link to the form on GitHub. Sends nothing |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |

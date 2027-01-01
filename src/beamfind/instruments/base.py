@@ -1915,17 +1915,20 @@ class Driver:
         return []
 
     def busy_reasons(self, state: UnitState) -> list[str]:
-        """Why the unit isn't idle, from its cached state alone (Design 6), such as
-        "CH1 on". The base gives its health when it isn't OK, except ABSENT for a
-        driver that isn't output-bearing: an unplugged unit with no outputs leaves
-        nothing on that a restart could strand. An output-bearing driver that
-        reports its outputs' readings (``state.read_outputs``) says nothing of one that
-        is ``state.unreachable``: the idle check goes by ``state.maybe_on`` then."""
-        if state.health is Health.OK:
-            return []
-        if state.health is Health.ABSENT and not self.output_bearing:
-            return []
-        return [f"health {state.health}"]
+        """What of the driver's own keeps a restart waiting, from memory alone: its health,
+        unless it's only absent, and its service timer, but no stop of one that's as good as
+        switched off and had nothing on. The outputs that Beamfind turned on
+        are the daemon's to name (``UnitState.own_on``)."""
+        timer = getattr(self, "timer", None)
+        stops = bool(not state.gone or state.maybe_on or state.left_on)
+        reasons = [] if timer is None else timer.busy_reasons(stops=stops)
+        if state.health in (Health.OK, Health.ABSENT):
+            return reasons
+        return [f"health {state.health}", *reasons]
+
+    def driven_with(self, output: str) -> Collection[str]:
+        """This output, and any other name that it goes by."""
+        return [output]
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         """Each output not read off on a fresh read, one line naming it and why:
@@ -1945,12 +1948,7 @@ class Driver:
         """The sequence that reads the outputs afresh for the check before a restart,
         so that one turned on at the panel since the last read is seen. The service
         runs it on a unit in good health that nobody holds. It returns the unit's
-        stored snapshot, or None if it didn't read, such as with a turn-off waiting.
-
-        A driver with one takes ``trust_off`` in ``busy_reasons``: False means that
-        neither such a read nor a continuous hold vouches for the snapshot, so an
-        output it has as off counts as unknown. A supply, a generator and a load have
-        one. The base has none: the check goes by the snapshot as it is."""
+        stored snapshot, or None if it didn't read, such as with a turn-off waiting."""
         return None
 
     def service_timer(self) -> TimerHooks | None:
@@ -3016,7 +3014,6 @@ _OUTPUT_HOOKS = (
     "make_safe",
     "emergency_off",
     "snapshot",
-    "busy_reasons",
     "collect_errors",
     "begin_write",
     "end_write",

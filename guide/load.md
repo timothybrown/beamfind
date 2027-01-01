@@ -185,10 +185,10 @@ Insulate each of the other wires, red, brown and green on that cable.
 
 Follow the first line that fits what Beamfind reports. If another problem shows up, come back to this list.
 
-- **Not answering:** this blocks a restart only if the input last read on, was being turned on or changed, or has a timer pending. Check whether the load is switched on. If it's off, switch it on and call `load_status`. If it's on, treat its input as on and [stop it at the panel](#read-this-first).
+- **Not answering:** this blocks a restart only if a timer is pending or a stop is under way. Check whether the load is switched on. If it's off, switch it on and call `load_status`. If it's on, treat its input as on and [stop it at the panel](#read-this-first).
 - **Set aside after a fault:** call `load_input_off` and verify off.
 - **The panel has control or was taken back:** approve `bench_reclaim` when you're ready to give control back. A power cycle can look the same to Beamfind.
-- **On, or a timer pending:** call `load_input_off` and verify off.
+- **Turned on by Beamfind, or a timer pending:** once it may go off, call `load_input_off` and verify off. An input that you turned on yourself doesn't block a restart.
 
 Then call `bench_release` and try `bench_restart` again. If the load is gone for good, have Claude remove it, and it blocks nothing any more. If it only has to stay off, do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
 

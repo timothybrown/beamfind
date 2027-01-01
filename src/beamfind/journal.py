@@ -15,7 +15,8 @@ Three append-only JSON Lines files in the state directory:
   of a USB device (a scope's recovery after a hang) are recorded the same way, by their
   start and their end. A start with no end (``reauthorize_pending``) was left by a run
   that died between the two, so possibly with the device deauthorized, and the next
-  start-up authorizes it again. ``put_back`` says what's still due to go back after a run.
+  start-up authorizes it again. ``put_back`` says what's still due to go back after a run,
+  and ``left_on`` which outputs Beamfind turned on and hasn't read off.
 
 Session tokens are never written: records carry ``public_id(token)`` instead.
 """
@@ -95,6 +96,12 @@ _MARK_RECORDS = {
         "unit": _TEXT,
         "op_id": _OPTIONAL_TEXT,
         "due": (dict,),
+    },
+    "left_on": {
+        "wall_time": _NUMBER,
+        "unit": _TEXT,
+        "serial": _TEXT,
+        "outputs": (dict,),
     },
     "reauthorize_started": {
         "wall_time": _NUMBER,
@@ -446,6 +453,20 @@ class Journal:
     def put_back_last(self, unit: str) -> dict | None:
         """``unit``'s newest ``put_back`` record, read as ``busy_until`` reads."""
         return self._unended(unit, "put_back", "")
+
+    def left_on(self, unit: str, serial: str, outputs: dict) -> None:
+        """Record, durably, the ``outputs`` that Beamfind turned on and hasn't read off, each
+        with when. Any failure raises JournalError."""
+        self._mark("left_on", unit, serial=serial, outputs=outputs)
+
+    def left_on_last(self) -> dict[str, dict]:
+        """Each unit's newest ``left_on`` record, from one pass over all the marks."""
+        found: dict[str, dict] = {}
+        with self._lock, closing(self._from_end(self._marks)) as records:
+            for record in records:
+                if record["type"] == "left_on":
+                    found.setdefault(record["unit"], record)
+        return found
 
     def reauthorize_started(
         self,

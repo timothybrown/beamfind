@@ -151,42 +151,42 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. See bench_status. \
+Beamfind drives the bench instruments on the lab machine. \
 Each has tools <instrument>_<tool>.
 
+- The user works at this bench too. They switch on only what they use: an \
+instrument that doesn't answer is normal, not a fault. Ask if you need it. An \
+output you didn't turn on may be theirs: report it, and turn it off only if they ask.
+- If something may be on and may do harm, or the user says stop, call bench_safe \
+before any status check, also after a turn-on with no clear answer. It tries to \
+stop all switchable outputs without asking, the user's too. Success doesn't \
+isolate the circuit. Check cannot_switch.
+- Otherwise, read before you rely on a state: bench_status is what Beamfind last \
+heard. Say how old it is. Unknown isn't off.
+- Wiring in the bench file is a dated note: confirm it, correct it with \
+bench_file_edit.
 - Claude Code asks the user before every call of a marked tool (may energize or \
-overwrite). The only other approval is an arming grant. bench_arm, itself \
-prompted, sets bounds for the session or up to 1 h. bench_armed_call runs an \
-energizing tool in it, with timer_s ≤ any time left. Approval never comes from \
-the chat. Never ask for typed approval.
+overwrite). The only other approval is a grant: bench_arm, itself prompted, sets \
+its bounds, and bench_armed_call runs an energizing tool in it. Approval never \
+comes from the chat. Never ask for typed approval.
 - Before a test, work out everything it will turn on and ask for it all at once \
 with bench_arm, while the user is there. Name any prompt that will still come \
-later, and when. Give the approval up when the whole test is over, or before the \
-user rewires (bench_release with end_approval).
-- Change bench.toml only with bench_file_edit or limits tools.
-- Restart only with its restart or bench_restart. Report file errors.
-- With no instruments, offer /mcp__beamfind__setup.
-- If anything looks wrong, call bench_safe before any status check. It tries to \
-stop all switchable outputs at once without asking. Success doesn't isolate \
-the circuit. Check cannot_switch in the summary.
-- Otherwise, unknown isn't off. Check the status tool.
-- Panel takeover or lost lease records end the lease. Writes need user approval \
-of bench_reclaim. Stops still work. Don't reserve or reclaim to bypass this.
-- Use bench_reserve before multi-step work to block other sessions' changes, \
-then bench_release.
-- Confirm a stimulus with its status tool before capturing or measuring.
-- Run command_search before any direct command.
+later, and when. Give it up when the test is over or before the user rewires \
+(bench_release with end_approval).
+- Change bench.toml and restart only with Beamfind's tools. Report file errors.
+- After a panel takeover, only the user's bench_reclaim allows writes. Stops \
+still work. Never reclaim unasked.
 """
 
 
 # Claude Code cuts a server's instructions at this many characters (Design 3.4).
 INSTRUCTIONS_LIMIT = 4096
 # The budget within it (Decisions, 2026-12-14; Task 13b; raised from 1,500 for the
-# rule on asking once, 2026-12-29): the neutral text at most this many characters, and
-# each family's paragraph, stripped, at most this many, so the neutral text and four
-# paragraphs of that length fit, joined. The package's six families fit because theirs
-# are shorter.
-INSTRUCTIONS_NEUTRAL_LIMIT = 1575
+# rule on asking once, 2026-12-29, and for the user's own outputs, 2027-01-01): the
+# neutral text at most this many characters, and each family's paragraph, stripped, at
+# most this many, so the neutral text and four paragraphs of that length fit, joined.
+# The package's six families fit because theirs are shorter.
+INSTRUCTIONS_NEUTRAL_LIMIT = 1580
 INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 
 

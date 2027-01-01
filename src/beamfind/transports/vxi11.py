@@ -576,6 +576,7 @@ class Vxi11Transport(Transport):
                 detail += f", after {start + written} of {len(message)} bytes"
                 failed = self._ambiguous("write", detail)
                 failed.nobody = start + written == 0
+                failed.silent = failed.nobody and error == _TIMED_OUT
                 raise failed
 
     def receive(self, contract: ReplyContract, deadline: float) -> bytes:

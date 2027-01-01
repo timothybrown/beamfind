@@ -308,6 +308,7 @@ def limit_warnings(
                 warnings.append(
                     f"{shutoff_last_read(name, field)} {_exact(level)} {symbol}, above the"
                     f" {_exact(ceiling)} {symbol} bench limit. The next {name}_input_on"
-                    f" sets it. If {INPUT} is on now, use {name}_input_off first."
+                    f" sets it. {INPUT} has to be off for this. If it isn't yours, ask the"
+                    " user first."
                 )
     return warnings

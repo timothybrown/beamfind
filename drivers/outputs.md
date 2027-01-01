@@ -24,7 +24,7 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 - Cover combined outputs too. If the Keithley pair might be joined, a stop targeting either member
   uses the master. An unreadable channel or mode must never block a stop. A refused turn-off must
   point to `bench_safe`. Set `ctx.unit.off_verified` only after verifying every switchable output off.
-- Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
+- Output-bearing drivers must also implement both write hooks, `snapshot` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
 - Give the driver its own turn-off: a CONFIGURE tool named by `turn_off_suffix`, which is `output_off`
@@ -57,23 +57,18 @@ See [how setup checks removals](../DEVELOPMENT.md#bench-file-edits).
 
 If someone can turn an output on at the panel between calls, implement `idle_read()`. It returns
 the sequence that reads the outputs afresh before a restart. That sequence returns the stored
-snapshot, or `None` if it didn't read, for instance because a turn-off is waiting. A driver with
-`idle_read` must also take `trust_off` in `busy_reasons(state, *, trust_off=True)`. When it's
-false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
-as off as unknown.
+snapshot, or `None` if it didn't read, for instance because a turn-off is waiting.
 
-The snapshot goes when the instrument can't be reached. Without more, a driver with outputs then
-keeps the bench busy. To let a restart go ahead, do both of these:
+**A restart waits for an output that Beamfind turned on or changed live,** until it reads off, and
+not for one that the user turned on. The worker keeps that by itself (`state.own_on`) from two things:
 
-- Give `ctx.unit.read_outputs({name: "on" | "off" | "unknown"})` each fresh reading of an output as
-  you store it. A reading of on counts at once. A reading of off counts when the call ends, unless
-  you have reported that output unknown by then, so report one whose reply is in doubt as unknown.
-  Report a reading of on that you don't store too. A commit that can energize counts as on by itself.
-- While `state.unreachable`, leave the outputs and the health out of `busy_reasons`. Keep the timer's
-  reasons.
-
-The idle check then refuses for each output in `state.maybe_on`, and otherwise says that the
-instrument's outputs are unknown.
+- A commit that can energize. If one output has two names, give both in
+  `driven_with(output)`.
+- `ctx.unit.read_outputs({name: "on" | "off" | "unknown"})`. **Give it each fresh reading of an output
+  as you store it, or a restart waits for good after the first turn-on.** A reading of on counts at
+  once. A reading of off counts when the call ends, unless you have reported that output unknown by
+  then, so report one whose reply is in doubt as unknown. Report a reading of on that you don't store
+  too.
 
 ## Commit before an energizing write
 
@@ -91,7 +86,7 @@ Use these modules for a new class with outputs, as the generator and load classe
 - **`src/beamfind/output/readings.py`** keeps what each output last read, on the instrument's
   `UnitState`. Pass `store` the fresh readings after every read, with `whole=True` if one that isn't
   among them is no longer known, and always on the first read after someone may have used the panel.
-  `not_off` and `not_idle` answer the checks before a removal and a restart.
+  `not_off` answers the check before a removal, and `whose` says who turned an output on.
 - **`src/beamfind/output/switched.py`** reads outputs, switches them off and tries again by the service
   timer. Generators and a scope's own generator are on its `SwitchedOutputs`. A family names its outputs
   and says how to read one and how to send its OFF.

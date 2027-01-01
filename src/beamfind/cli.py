@@ -33,7 +33,8 @@
   3. It sends the control request ``drain_if_idle``; connecting may start the
      service through its socket, which then takes stock of the instruments. Not
      idle is exit 3 with the reasons; no answer is exit 4. An instrument that can't
-     be reached doesn't by itself keep the bench busy: an idle answer names it.
+     be reached doesn't by itself keep the bench busy, nor does an output that isn't
+     Beamfind's: an idle answer names both.
      ``--force`` goes on regardless, and says so. If start-up is all that keeps the
      bench from idle (``starting_up``: the socket was started just before, so the
      service is taking stock of the instruments), it says so in one line and asks
@@ -197,9 +198,10 @@ UNREAD = " unknown"
 NO_ANSWER_HINT = "outputs may be on: check the bench, then use --force"
 SAFE_HINT = "outputs may be on: check the bench"
 BUSY_HINT = (
-    "Run `beamfind restart` again once the bench is idle. If the reason is an"
-    " instrument that's switched off or unplugged, check at it that its outputs are"
-    " off, then run `beamfind restart --force`."
+    "Run `beamfind restart` again once that's over. An output that you turned on and an"
+    " instrument that's switched off don't keep it waiting by themselves. If a reason"
+    " stays, and you've checked at the bench that nothing is on that shouldn't be,"
+    " `beamfind restart --force` skips this check."
 )
 CLOSED = (
     "the service closed the connection before answering (it closes a connection"
@@ -847,7 +849,7 @@ def ask_line(path: str, asked: dict, timeout: float) -> dict:
 def idle_reasons(answer: dict) -> list[str]:
     """Why the bench isn't idle, from the idle check's answer; empty when it is.
     Anything but the service's two answers is NoAnswer: never taken as idle."""
-    if answer.get("idle") is True and set(answer) <= {"idle", "unreached"}:
+    if answer.get("idle") is True and set(answer) <= {"idle", "unreached", "left"}:
         return []
     reasons = answer.get("reasons")
     if (
@@ -861,8 +863,9 @@ def idle_reasons(answer: dict) -> list[str]:
 
 
 def _note_unreached(answer: dict) -> None:
-    """What an idle answer says of each instrument that couldn't be reached."""
-    for line in answer.get("unreached", []):
+    """What an idle answer says of each instrument that couldn't be reached, and of each
+    output that the restart leaves on."""
+    for line in answer.get("unreached", []) + answer.get("left", []):
         _note(line)
 
 

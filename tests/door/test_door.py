@@ -17,7 +17,7 @@ from beamfind.instruments.base import SafeReport
 from beamfind.meter.types import Reading, ReadResult
 from beamfind.scope.analog import ReadingOut, Value
 from beamfind.view import timer_of
-from beamfind.workers import Health
+from beamfind.workers import Health, Ours
 from tests import test_kept
 
 pytestmark = pytest.mark.anyio
@@ -71,6 +71,7 @@ async def read_all(rack) -> None:
 
 QUIET = {
     "was on": ("load", {"maybe_on": frozenset({"INPUT"})}, "unknown", []),
+    "left on by the last run": ("load", {"left_on": {"INPUT": Ours(0)}}, "unknown", []),
     "not tried": ("load", {"health_since": None}, "unknown", []),
     "switched off": ("load", {}, "answering_off", ["load"]),
     "without outputs": ("meter", {}, "last_read_off", ["meter"]),

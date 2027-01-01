@@ -8,7 +8,7 @@ from collections.abc import Iterable, Mapping
 
 from beamfind.instruments.base import OutputState, ToolError, live_in
 from beamfind.service_timer import TimerBook
-from beamfind.words import listed
+from beamfind.words import clock_or_date, listed
 from beamfind.workers import UnitState
 
 
@@ -72,14 +72,33 @@ def not_off(readings: Mapping[str, OutputState]) -> list[str]:
     ]
 
 
-def not_idle(
-    state: UnitState, outputs: Iterable[str], *, trust_off: bool
-) -> dict[str, OutputState]:
-    """What each output that keeps the instrument busy last read: on, unknown, or an off
-    that isn't trusted. While it is unreachable the idle check goes by ``maybe_on``."""
-    snapshot = state.snapshot if isinstance(state.snapshot, dict) else None
-    last = {} if state.unreachable else {n: live_in(snapshot, n) for n in outputs}
-    return {n: live for n, live in last.items() if live != "off" or not trust_off}
+# What to do about an output that's on and that Beamfind didn't turn on.
+MAY_BE_THEIRS = (
+    "It may be the user's own. Tell them, and turn it off only if they ask or it may do"
+    " harm."
+)
+
+
+def ours(state: UnitState, output: str) -> str | None:
+    """That Beamfind turned this output on or changed it live and hasn't read it off since."""
+    if found := state.own_on.get(output) or state.left_on.get(output):
+        at = clock_or_date(found.at)
+        said = f"Beamfind turned {output} on at {at}"
+        if found.live:
+            said = f"{output} was on already when Beamfind changed it live at {at}"
+        if output not in state.own_on:
+            said += ", before its last restart, and it hasn't read off since"
+        return f"{said}."
+    return None
+
+
+def whose(state: UnitState, on: Iterable[str]) -> list[str]:
+    """Who turned on each of these, which are on."""
+    return [
+        ours(state, output)
+        or f"{output} is on, and Beamfind didn't turn it on. {MAY_BE_THEIRS}"
+        for output in on
+    ]
 
 
 def went_first(timer: TimerBook | None, outputs: Iterable[str]) -> str:

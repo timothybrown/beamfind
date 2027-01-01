@@ -189,7 +189,9 @@ from beamfind.limits import (
     ChannelPolicy,
     LimitsError,
 )
+from beamfind.output import readings as output_readings
 from beamfind.output.put_back import Change, PutBack
+from beamfind.output.readings import MAY_BE_THEIRS
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.supply.combine import (
     PARALLEL_I1I2,
@@ -627,7 +629,8 @@ class ChannelStatus(BaseModel):
     timer_on: bool | None
     timer_s: float | None
     found_on: bool = Field(
-        description="On, but not turned on by this service since it started"
+        description="On, but not turned on by this service since it started."
+        f" {MAY_BE_THEIRS}"
     )
     no_timer: bool = Field(
         description=("On with its output timer off: it stays on until it is turned off")
@@ -3955,35 +3958,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             return None
         return self.snapshot(ctx, paired_off=True)
 
-    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
-        """Name each physical or combined output that is on or unknown, and
-        the health when it isn't OK. Without a snapshot all outputs are unknown.
-        With panel access, only an on read after the last change of control
-        still counts. An off needs the idle check's own successful read or a
-        continuous hold. While the supply can't be reached, the idle check goes by
-        ``maybe_on`` instead."""
-        if state.unreachable:
-            return []
-        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
-        if not trust_off and (
-            state.remote_since is None
-            or state.snapshot_at is None
-            or state.snapshot_at <= state.remote_since
-        ):
-            snapshot = {}
-        channels = snapshot.get("channels") or {}
-        reasons = []
-        for name in (*self.layout.channels, *self.layout.combined_outputs):
-            entry = channels.get(name)
-            live = entry.get("live") if isinstance(entry, dict) else None
-            if live == "on":
-                reasons.append(f"{name} on")
-            elif live != "off" or not trust_off:
-                reasons.append(f"{name} unknown")
-        if state.health is not Health.OK:
-            reasons.append(f"health {state.health}")
-        return reasons
-
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """After ambiguous I/O, clear only with every output verified off in this
         sequence's framing, before it returned to local (final review F5: after
@@ -4470,6 +4444,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     def _combination(self, mode: str | None = None) -> Combination | None:
         """The combination ``mode`` (default: the last read mode) makes active."""
         return combination_for(self.layout, self._combine if mode is None else mode)
+
+    def driven_with(self, output: str) -> Collection[str]:
+        return {output, self._carrier(output)}
 
     def _carrier(self, name: str) -> str:
         """The physical channel ``name`` is driven through."""
@@ -6092,6 +6069,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     )
                     self._check_notes(snap, channels, timer_s, notes)
                     changes = self._timer_changes(snap, carriers, timer_s)
+                    off = {name: c["live"] for name, c in snap["channels"].items()}
+                    off |= {p.output: live for p, live in self._combined_states(snap)}
+                    ctx.unit.read_outputs(off)  # so what comes on now is Beamfind's
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -7164,14 +7144,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             )
         untimed = [
             f"{name} on, no timer: it stays on until it is turned off"
-            f" ({self.unit.name}_output_off, bench_safe)"
             for name, c in channels.items()
             if c.no_timer
         ]
+        found_on = [name for name, c in channels.items() if c.found_on]
         notices = [*ctx.unit.notices, *self.limit_notices()]
         frozen = ctx.frozen_notice
         if frozen is not None:
             notices.append(frozen)
+        notices += output_readings.whose(ctx.unit, found_on)
         if not found:
             # What on_connect found in the error queue has been reported, and the
             # queue is drained now.

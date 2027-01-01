@@ -3,6 +3,7 @@ user sees in the prompt, and doesn't hold up the restart."""
 
 import asyncio
 import re
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -240,10 +241,11 @@ async def test_a_turn_on_under_way_isnt_sent_once_its_instrument_is_removed(
 
 @pytest.mark.parametrize("unread", [True, False])
 async def test_a_removed_one_holds_the_restart_only_while_it_reads_on(bench, unread):
-    """Read off as it was removed, it may be gone since, with a timer that stood."""
+    """Read off as it was removed, one that's on since is the user's."""
     async with bench.serving() as b:
         await a_timer(b, "afg")
         if unread:
+            b.app.workers["afg"].state.begin(["CH1"], time.time())
             await b.lose("afg")
         done = edited(await remove(b, "afg", await words(b, "afg")))
         assert ("A timer goes on if" in str(done["notes"])) is not unread
@@ -252,7 +254,8 @@ async def test_a_removed_one_holds_the_restart_only_while_it_reads_on(bench, unr
         for health in (Health.QUARANTINED, Health.OK):  # set aside since, or not
             b.app.workers["afg"]._set_health(health, "a test")
             answer = await daemon.idle_answer(b.app, drain=True)
-            assert "CH1" in str(answer["reasons"]) and "afg_output_off" in str(answer)
+            assert ("Beamfind turned CH1 on" in str(answer.get("reasons"))) is unread
+            b.app.draining = False
         # Another one on its cable answers, or nobody does.
         refused = Mock(side_effect=ToolError("another generator is on this cable"))
         b.app.drivers["afg"].idle_read = lambda: refused

@@ -17,7 +17,7 @@ from beamfind.output import readings as output_readings
 from beamfind.service_timer import TimerBook, TimerHooks
 from beamfind.transports.base import DeviceGone
 from beamfind.words import listed
-from beamfind.workers import Health, SequenceContext, UnitState
+from beamfind.workers import SequenceContext, UnitState
 
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
@@ -141,34 +141,6 @@ class SwitchedOutputs(OutputHooks, Driver):
             return None if ctx.turn_off_waiting else self.snapshot(ctx)
         finally:
             ctx.skip_error_collection()
-
-    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
-        """Each output unless it is off, with the way out. Without ``trust_off``
-        (``idle_read``) an off counts as unknown."""
-        unit = self.unit.name
-        stop_tool = f"{unit}_{self.turn_off_suffix}"
-        reasons = [] if state.unreachable else super().busy_reasons(state)
-        way = f"{unit}_status reads it again"
-        if not trust_off:
-            way += " (after bench_reclaim, if its panel was taken back)"
-        busy = output_readings.not_idle(state, self.switched, trust_off=trust_off)
-        for ch, live in busy.items():
-            found = f"last read {live}"
-            if live == "off":
-                found = (
-                    "unknown, since it could have been turned on after the last read"
-                )
-            if state.health is Health.QUARANTINED:
-                stop = "the generator is set aside after a fault, and"
-                stop += f" {stop_tool} or bench_safe turns it off and reads it again"
-            elif live == "on":
-                stop = f"{way}, and {stop_tool} requests a stop"
-            else:
-                stop = way
-            reasons.append(f"{unit} {ch} {found}: {stop}")
-        if self.timer is not None:
-            reasons.extend(self.timer.busy_reasons())
-        return reasons
 
     def _panel_notice(self, channels: Iterable[str]) -> str:
         channels = list(channels)

@@ -11,8 +11,8 @@ Claude. What it can't tell at once is unknown.
   (all that could be read was last read off, but an instrument with outputs can't be
   reached), ``last_read_off``. One that can't be reached, and that Beamfind doesn't know to
   have been on, is named in ``not_reached`` and doesn't count as unknown, since it's mostly
-  just switched off. One that nothing has tried yet, or that went quiet with an output on,
-  is unknown.
+  just switched off. One that nothing has tried yet, or that Beamfind left on or that
+  went quiet with an output on, is unknown.
 - Each field is chosen here by name, and none is an instrument's serial number. Texts that
   may quote one, such as why an identity check failed, are left out.
 """
@@ -54,7 +54,7 @@ def bench_view(app: App, started: float) -> dict[str, Any]:
         driver, state = app.drivers[name], app.workers[name].state
         quiet = (
             state.unreachable
-            and not state.maybe_on
+            and not (state.maybe_on or state.left_on)
             and not ((book := app.timer_book(name)) and book.busy_reasons())
         )
         unit = _unit_status(app, name, leases, taken_back)

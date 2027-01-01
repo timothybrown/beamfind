@@ -564,6 +564,7 @@ class App:
             timers = await self._restore_timers()
             for driver in self.drivers.values():
                 await anyio.to_thread.run_sync(driver.read_journal, self.journal)
+            await anyio.to_thread.run_sync(self._read_left_on)
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).
@@ -587,6 +588,16 @@ class App:
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
+
+    def _read_left_on(self) -> None:
+        """What the last run turned on and hadn't read off (``UnitState.left_on``)."""
+        assert self.journal is not None
+        try:
+            for name, last in self.journal.left_on_last().items():
+                if name in self.workers:
+                    self.workers[name].take_left_on(last)
+        except JournalError, TypeError:
+            log.exception("couldn't read what was left on")
 
     async def _supervise_timers(
         self, timers: list[tuple[TimerHooks, TimerBook, Wakeup]]

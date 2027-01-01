@@ -236,8 +236,9 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     }
     assert book.busy_reasons() == [
         (
-            f"afg CH1's timer is pending until {clock_text(clock.wall() + 600)}."
-            " Use afg_output_off or bench_safe and check that CH1 reads off."
+            f"afg CH1's timer is pending until {clock_text(clock.wall() + 600)}, when"
+            " Beamfind turns it off. Wait, or ask the user whether afg_output_off may do"
+            " that now."
         )
     ]
     assert book.next_wake() == clock.monotonic() + 600
@@ -1105,7 +1106,7 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
     assert kinds == ["started", "OFF", "read", "stimulus", "end record"]
     assert log.events[3] == ("stimulus", "afg", "service timer", sent)
     assert clock.wall() == sent + 2
-    assert seen == [[]]
+    assert len(seen) == 1 and "hasn't saved that yet" in str(seen)
     restarted = make_book(tmp_path, clock)
     journal = Journal(tmp_path)
     journal_op(journal, make_book(tmp_path, clock), "op-1", 60, "done")
@@ -1158,8 +1159,10 @@ async def test_an_end_record_that_cant_be_written_is_written_later(tmp_path):
     again = make_book(tmp_path, clock)
     again.restore(journal.operations())
     assert standing(again) == ["op-9"]
+    [reason] = book.busy_reasons()  # so no restart comes before it's saved
+    assert "hasn't saved that" in reason
     book._write = t.write_json_atomic
-    assert book.write_end_record() is None
+    assert book.write_end_record() is None and not book.busy_reasons()
     again = make_book(tmp_path, clock)
     again.restore(journal.operations())
     assert standing(again) == []

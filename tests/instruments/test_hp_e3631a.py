@@ -7,6 +7,7 @@ from collections import deque
 
 import pytest
 
+from beamfind import daemon
 from beamfind.sim.hp_e3631a import IDENTITY, NAMES
 from tests.instruments import hp_e3631a_rig as rig
 from tests.instruments.hp66xx_rig import LINK
@@ -266,6 +267,18 @@ async def test_remote_goes_out_before_the_name_only_after_silence(
         r.sim.local()  # and each write takes the panel again, long before its ON
         found = await r.call("psu_set_live", **NOW, timer_s=60.0, amps=0.4)
         assert found.data["outputs"] == all_are("on"), found.text
+
+
+async def test_one_in_local_is_not_as_if_switched_off(tmp_path, monkeypatch):
+    """It doesn't answer there either, and what Beamfind turned on is still on."""
+    async with hp_e3631a_rig(tmp_path, monkeypatch, LINE) as r:
+        await r.set_up(**LEVELS)
+        await r.turn_on("none")
+        await r.call("bench_release", instruments=["psu"])
+        r.sim.local()
+        answer = await daemon.idle_answer(r.app, drain=False)
+        assert r.sim.now.output and not answer["idle"], answer
+        assert "Beamfind turned P6V on at" in str(answer["reasons"])
 
 
 async def test_a_stop_that_goes_on_ends_by_itself(tmp_path, monkeypatch):

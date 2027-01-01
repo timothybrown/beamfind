@@ -130,7 +130,7 @@ async def due_timer(b):
 
 async def restart_check(b):
     answer = await idle_answer(b.app, drain=False)
-    assert "acme CH1 last read on" in str(answer["reasons"])
+    assert answer["idle"] and "acme: CH1 and" in str(answer["left"]), answer
     b.sim.output_on = b.sim.second_on = False
     assert (await idle_answer(b.app, drain=False))["idle"]
     return [*OUTPUTS, *OUTPUTS]

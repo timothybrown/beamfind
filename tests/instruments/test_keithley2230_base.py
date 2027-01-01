@@ -192,7 +192,17 @@ class Rig:
         return self.worker.state
 
     def busy(self) -> list[str]:
-        return self.driver.busy_reasons(self.state)
+        """Each output that the snapshot doesn't have as off, and the driver's reasons."""
+        layout, known = (
+            self.driver.layout,
+            (self.state.snapshot or {}).get("channels", {}),
+        )
+        live = {
+            name: known.get(name, {}).get("live", "unknown")
+            for name in (*layout.channels, *layout.combined_outputs)
+        }
+        lit = [f"{name} {state}" for name, state in live.items() if state != "off"]
+        return lit + self.driver.busy_reasons(self.state)
 
     async def initialize(self) -> None:
         """Start-up (open, identify, on_connect, snapshot), and wait for it."""
@@ -3631,19 +3641,6 @@ async def test_writes_refresh_the_snapshot(make_rig):
     rig.sim.panel_press_output()
     await rig.call("status")
     assert "CH2 on" in rig.busy()
-
-
-def test_busy_reasons_without_a_snapshot(unit_config):
-    driver = Keithley2230(unit_config())
-    state = UnitState("supply", health=Health.OK)
-    assert driver.busy_reasons(state) == [
-        "CH1 unknown",
-        "CH2 unknown",
-        "CH3 unknown",
-        *PAIR_REASONS,
-    ]
-    state.health = Health.QUARANTINED
-    assert driver.busy_reasons(state)[-1] == "health quarantined"
 
 
 # Turning off is never blocked by a condition that doesn't threaten safety (ruling

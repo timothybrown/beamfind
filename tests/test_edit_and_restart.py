@@ -2,6 +2,7 @@
 what the result says. That it does restart is tests/e2e/test_restart.py's."""
 
 import asyncio
+import time
 
 import pytest
 
@@ -37,7 +38,7 @@ SAVED = (
         ("its own hold", "supply: held by the tests' sweep"),
         ("a grant", "for a grant for the tests"),
         ("its own grant", "for a grant for the tests"),
-        ("an output on", "supply: CH1 on"),
+        ("an output on", "supply: Beamfind turned CH1 on at"),
         ("a timer", "afg CH1's timer is pending until"),
         ("another call", "a supply_status call is in progress"),
         ("another edit", "a bench_file_edit call is in progress"),
@@ -69,6 +70,9 @@ async def test_an_edit_on_a_busy_bench_is_saved_and_says_what_to_finish(
             raise RuntimeError("a bug in the check")
 
         whole = await table(client, "supply")
+        if busy in ("a hold", "an output on"):
+            bench.press_on("supply")
+            app.workers["supply"].state.begin(["CH1"], time.time())
         if busy == "a hold":
             await call_as(other, theirs, "bench_reserve", RESERVE, results, busy)
         elif busy == "its own hold":
@@ -78,7 +82,7 @@ async def test_an_edit_on_a_busy_bench_is_saved_and_says_what_to_finish(
         elif busy == "its own grant":
             await call_as(me, client, "bench_arm", ARM, results, busy)
         elif busy == "an output on":
-            bench.press_on("supply")
+            pass
         elif busy == "a timer":
             start_timer(app.drivers["afg"].timer, "start", 600)
         elif busy in ("another call", "another edit"):

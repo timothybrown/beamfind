@@ -893,7 +893,8 @@ async def test_restart_refused_while_busy(tmp_path, busy):
             await quarantine(app, client)
             reason = "supply: health quarantined"
         else:
-            reason = "supply: CH1 on"
+            app.workers["supply"].state.begin(["CH1"], time.time())
+            reason = "supply: CH1 was on already when Beamfind changed it live at"
         if "busy" in results:
             assert not results["busy"].is_error, text(results["busy"])
         await call_as(me, client, "bench_restart", {}, results, "restart")

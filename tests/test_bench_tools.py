@@ -56,7 +56,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import SUMMARY_MAX, SafeReport
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal, JournalError, public_id
-from beamfind.server import INSTRUCTIONS, build_server
+from beamfind.server import build_server
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.words import UNTIL_SESSION_ENDS
 from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
@@ -1379,10 +1379,9 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
     assert not on.is_error, text(on)
 
 
-async def test_bench_arm_and_the_instructions_say_a_grant_bounds_the_timer(app):
+async def test_bench_arm_says_a_grant_bounds_the_timer(app):
     spec = app.registry.get("bench_arm")
     assert "timer_s" in spec.description and "seconds it has left" in spec.description
-    assert "timer_s ≤ any time left" in INSTRUCTIONS
 
 
 async def test_an_approval_until_the_session_ends_lasts_until_it_is_given_up(

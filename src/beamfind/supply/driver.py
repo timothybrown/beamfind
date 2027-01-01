@@ -574,22 +574,6 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         self._give_back(ctx)
         return snapshot
 
-    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
-        """Each output unless it is off, with the way out. Without ``trust_off``
-        (``idle_read``) an off counts as unknown."""
-        unit = self.unit.name
-        reasons = [] if state.unreachable else super().busy_reasons(state)
-        way = f"{unit}_output_off or bench_safe turns it off and reads it again"
-        busy = output_readings.not_idle(state, self.unit.limits, trust_off=trust_off)
-        for output, live in busy.items():
-            found = f"last read {live}"
-            if live == "off":
-                found += ", but its key may have been pressed since"
-            reasons.append(f"{unit} {output} {found}: {way}")
-        if self.timer is not None:
-            reasons.extend(self.timer.busy_reasons())
-        return reasons
-
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
