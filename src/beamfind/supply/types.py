@@ -1,11 +1,11 @@
 """A supply's tool arguments, and its readings."""
 
 from dataclasses import dataclass
-from typing import Annotated, Literal, NamedTuple
+from typing import Annotated, Literal, NamedTuple, Protocol
 
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
-from beamfind.instruments.base import OutputState, ToolInput, ToolResult
+from beamfind.instruments.base import OutputState, Shown, ToolInput, ToolResult
 from beamfind.service_timer import MAX_TIMER_S
 
 type Quantity = Literal["volts", "amps"]
@@ -68,6 +68,26 @@ class OutputStatus(BaseModel):
     )
 
 
+class Supplies(Protocol):
+    volts: float | None
+    amps: float | None
+    volts_set: float | None
+    amps_set: float | None
+    regulation: str | None
+
+
+def shown_output(name: str, output: Supplies) -> list[Shown]:
+    """What an output gives and is set to, and how it regulates."""
+    numbers = {"volts": "V", "amps": "A", "volts_set": "V", "amps_set": "A"}
+    found = [
+        Shown(what, getattr(output, what), unit, output=name)
+        for what, unit in numbers.items()
+    ]
+    if output.regulation:
+        found.append(Shown("regulation", text=output.regulation, output=name))
+    return [one for one in found if one.value is not None or one.text]
+
+
 class SupplyStatus(ToolResult):
     model: str
     firmware: str
@@ -83,6 +103,11 @@ class SupplyStatus(ToolResult):
     )
     setup: list[str] | None = Field(description="The options and power-on setting")
     errors: list[str]
+
+    def to_show(self) -> list[Shown]:
+        return [
+            one for name, o in self.outputs.items() for one in shown_output(name, o)
+        ]
 
 
 class ConfigureArgs(ToolInput):

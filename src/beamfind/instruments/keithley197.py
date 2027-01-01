@@ -185,6 +185,7 @@ class Keithley197(KeithleyX):
     models = (_row("197", 6, waits_s=0.5), _row("175", 5))
     catalog_file = "keithley197.json"
     family_label = "Keithley 197/175"
+    display = "lcd grey"
     bench_sheet = "meter-keithley"
     checked_text = "one 197A, whose firmware is not reported"
     untested_sentence = (

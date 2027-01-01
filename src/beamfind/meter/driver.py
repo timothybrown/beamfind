@@ -58,6 +58,7 @@ class MeterDriver(Driver, metaclass=ABCMeta):
     instrument_label = "meter"
     output_bearing = False
     sets_and_reads = frozenset({"measure"})
+    kind, display = "meter", "vfd green"
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
@@ -254,3 +255,4 @@ class Counter(MeterDriver, metaclass=ABCMeta):
     """A frequency counter: a meter whose readings are frequencies, times and counts."""
 
     instrument_label = "counter"
+    kind, display = "counter", "led red"

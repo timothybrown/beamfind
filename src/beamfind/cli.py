@@ -140,6 +140,7 @@ from beamfind.client import UnixSocketTransport
 from beamfind.config import ConfigError
 from beamfind.connection import CONTROL_KEY, MAX_LINE
 from beamfind.daemon import ACCESS, DEFAULT_CONFIG, DRAIN_HOLD_S, DRIVERS_FOLDER
+from beamfind.door import door_path
 from beamfind.words import clock_or_date, time_left
 
 PROG = "beamfind"
@@ -351,6 +352,20 @@ def _parser() -> argparse.ArgumentParser:
     )
     shown.add_argument("--json", action="store_true", help="print the whole result")
     status.set_defaults(run=_status)
+
+    view = commands.add_parser(
+        "view",
+        help="print the bench as other programs see it through the door",
+        description="Print what the service gives through its door, as JSON: each output"
+        " as last read, and each instrument's last readings. It asks no instrument anything and"
+        " never starts the service.",
+    )
+    view.add_argument(
+        "--door",
+        metavar="PATH",
+        help="the door's socket (default: $XDG_RUNTIME_DIR/beamfind-door/door.sock)",
+    )
+    view.set_defaults(run=_view)
 
     safe = commands.add_parser(
         "safe",
@@ -598,6 +613,25 @@ def _status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _view(args: argparse.Namespace) -> int:
+    path = args.door or door_path()
+    if path is None:
+        raise Failed("no door: give --door, or set XDG_RUNTIME_DIR", EXIT_NO_ANSWER)
+    if not os.path.lexists(path):
+        raise Failed(
+            f"Beamfind isn't running, or has no door: there's nothing at {path}",
+            EXIT_NO_ANSWER,
+        )
+    try:
+        view = ask_line(str(path), {"ask": "view"}, ANSWER_S)
+    except NoAnswer as e:
+        raise Failed(f"couldn't look at the bench: {e}", EXIT_NO_ANSWER) from None
+    if "error" in view:
+        raise Failed(f"the door refused: {view['error']}", EXIT_NO_ANSWER)
+    _out(json.dumps(view, indent=2, ensure_ascii=False))
+    return EXIT_OK
+
+
 def _idle(args: argparse.Namespace) -> int:
     if not os.path.lexists(deploy_dir() / "current"):
         _note("idle: no release is current yet (a first install), so nothing runs")
@@ -766,7 +800,17 @@ def control(path: str, op: str, timeout: float) -> dict:
     """One control request (Task 22) on a connection of its own, and its one-line
     answer, a JSON object. Raises NoAnswer if there's none within ``timeout``, and
     for an answer that refuses the request."""
-    line = json.dumps({CONTROL_KEY: {"op": op}}).encode() + b"\n"
+    answer = ask_line(path, {CONTROL_KEY: {"op": op}}, timeout)
+    if set(answer) == {"error"}:
+        error = str(answer["error"])
+        kind = UnknownRequest if "where <op> is one of" in error else NoAnswer
+        raise kind(f"the service refused the request: {error}")
+    return answer
+
+
+def ask_line(path: str, asked: dict, timeout: float) -> dict:
+    """One line out and one back, a JSON object, on a connection of its own."""
+    line = json.dumps(asked).encode() + b"\n"
     deadline = time.monotonic() + timeout
     data = bytearray()
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -797,10 +841,6 @@ def control(path: str, op: str, timeout: float) -> dict:
         raise NoAnswer("the service's answer isn't JSON") from None
     if not isinstance(answer, dict):
         raise NoAnswer("the service's answer isn't a JSON object")
-    if set(answer) == {"error"}:
-        error = str(answer["error"])
-        kind = UnknownRequest if "where <op> is one of" in error else NoAnswer
-        raise kind(f"the service refused the request: {error}")
     return answer
 
 

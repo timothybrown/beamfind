@@ -144,7 +144,14 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
@@ -168,6 +175,7 @@ from beamfind.instruments.base import (
     ModelRow,
     OutputState,
     SafeReport,
+    Shown,
     ToolError,
     ToolInput,
     ToolResult,
@@ -204,7 +212,7 @@ from beamfind.supply.limits import QUANTITIES as _QUANTITIES
 from beamfind.supply.limits import SUPPLY_LIMITS as _SHARED_LIMITS
 from beamfind.supply.limits import above_rating, resolved, unlimited
 from beamfind.supply.main_switch import MainSwitchSupply
-from beamfind.supply.types import DEFAULT_TIMER_S
+from beamfind.supply.types import DEFAULT_TIMER_S, shown_output
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
@@ -656,6 +664,11 @@ class SupplyStatus(ToolResult):
         " (null if the supply isn't identified on this connection)"
     )
     notices: list[str]
+
+    def to_show(self) -> list[Shown]:
+        return [
+            one for name, c in self.channels.items() for one in shown_output(name, c)
+        ]
 
 
 class ConfigureResult(ToolResult):
@@ -2538,6 +2551,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 state = "unknown"
             yield pair, state
 
+    def unused_outputs(self, snapshot: dict | None) -> Collection[str]:
+        """Each pair that isn't combined, and the members of the one that is."""
+        combine = (snapshot or {}).get("combine")
+        if combine is None:  # unread: each of them may be in use
+            return ()
+        active = combination_for(self.layout, combine)
+        pairs = {p.output for p in self.layout.combinations if p != active}
+        return pairs | ({*active.members} if active else set())
+
     def _output_reading(self, snap: dict, name: str) -> dict:
         """A combined output has its carrier's settings and the pair's verdict."""
         pair = combination_named(self.layout, name)
@@ -2572,9 +2594,10 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         for pair, live in self._combined_states(snap):
             combined[pair.output] = {"live": live}
             if live == "on":
-                combined[pair.output]["timer_on"] = snap["channels"][pair.carrier][
-                    "timer_on"
-                ]
+                carrier = snap["channels"][pair.carrier]
+                combined[pair.output] |= {
+                    name: carrier[name] for name in ("timer_on", "timer_s")
+                }
         ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
         ctx.unit.read_outputs(

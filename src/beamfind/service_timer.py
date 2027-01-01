@@ -744,6 +744,10 @@ class TimerBook:
             found = self._channels.get(channel)
             return [] if found is None else list(found.obligations)
 
+    @property
+    def channels(self) -> list[str]:
+        return list(self._channels)
+
     def earliest(self, channel: str) -> Obligation | None:
         """The channel's obligation that fires first."""
         with self._lock:

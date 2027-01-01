@@ -1,0 +1,620 @@
+{
+ "door": 1,
+ "time": 1800001054.612,
+ "version": "0.7.0",
+ "started": 1800001024.81,
+ "holders_known": true,
+ "bench": {
+  "word": "on",
+  "on": [
+   [
+    "supply",
+    "CH1"
+   ]
+  ],
+  "unknown": [],
+  "not_reached": [],
+  "cannot_switch": [
+   [
+    "afg",
+    "TRIGGER_OUT",
+    "Trigger Out (to scope CH3) is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode."
+   ],
+   [
+    "scope",
+    null,
+    "PROBE COMP: a 1 kHz square wave between 0 V and 5 V, always on; no command changes it (User p. 38)"
+   ]
+  ],
+  "voltage_left": []
+ },
+ "instruments": [
+  {
+   "name": "afg",
+   "kind": "generator",
+   "model": "AFG2021",
+   "display": "lcd blue",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "Press Cancel twice if locked. Press Channel On/Off only if it shows on. If unsure, switch off the generator.",
+   "outputs": [
+    {
+     "name": "CH1",
+     "state": "last_read_off",
+     "read_at": 1800001029.32,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "scope CH1"
+    }
+   ],
+   "readings": [
+    {
+     "name": "shape",
+     "output": "CH1",
+     "value": null,
+     "unit": null,
+     "resolution": null,
+     "text": "sine",
+     "read_at": 1800001028.67,
+     "may_be_older": false
+    },
+    {
+     "name": "frequency",
+     "output": "CH1",
+     "value": 1000000.0,
+     "unit": "Hz",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001028.67,
+     "may_be_older": false
+    },
+    {
+     "name": "amplitude",
+     "output": "CH1",
+     "value": 1.0,
+     "unit": "Vpp",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001028.67,
+     "may_be_older": false
+    },
+    {
+     "name": "offset",
+     "output": "CH1",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001028.67,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "counter",
+   "kind": "counter",
+   "model": "5335A",
+   "display": "led red",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [],
+   "picture_at": null
+  },
+  {
+   "name": "crt",
+   "kind": "scope",
+   "model": "2465B",
+   "display": "crt green",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [],
+   "picture_at": null
+  },
+  {
+   "name": "dvm",
+   "kind": "meter",
+   "model": "3456A",
+   "display": "led red",
+   "health": "ok",
+   "running": null,
+   "holder": {
+    "by": "session A",
+    "until": 1800001229.672
+   },
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [
+    {
+     "name": "dc_volts",
+     "output": null,
+     "value": 1.234567,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001049.672,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "load",
+   "kind": "load",
+   "model": "OEL1520",
+   "display": "lcd blue",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "If the lock icon shows, press SHIFT, then On/Off. Then press On/Off once if the screen shows ON. If unsure, disconnect the source.",
+   "outputs": [
+    {
+     "name": "INPUT",
+     "state": "last_read_off",
+     "read_at": 1800001029.61,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "supply CH1"
+    }
+   ],
+   "readings": [
+    {
+     "name": "volts",
+     "output": "INPUT",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.35,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "INPUT",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.35,
+     "may_be_older": false
+    },
+    {
+     "name": "watts",
+     "output": "INPUT",
+     "value": 0.0,
+     "unit": "W",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.35,
+     "may_be_older": false
+    },
+    {
+     "name": "set",
+     "output": "INPUT",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": "cc",
+     "read_at": 1800001029.35,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "meter",
+   "kind": "meter",
+   "model": "DMM4020",
+   "display": "vfd green",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [
+    {
+     "name": "dc_volts",
+     "output": null,
+     "value": 0.0,
+     "unit": "V",
+     "resolution": 1e-06,
+     "text": null,
+     "read_at": 1800001047.18,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "psu",
+   "kind": "supply",
+   "model": "DP832",
+   "display": "lcd blue",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "Use the power switch if you aren't sure what's on. Otherwise press the On/Off key of each output that's on, and only of those: it toggles.",
+   "outputs": [
+    {
+     "name": "CH1",
+     "state": "last_read_off",
+     "read_at": 1800001033.77,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "nothing"
+    },
+    {
+     "name": "CH2",
+     "state": "last_read_off",
+     "read_at": 1800001033.77,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "nothing"
+    },
+    {
+     "name": "CH3",
+     "state": "last_read_off",
+     "read_at": 1800001033.77,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "nothing"
+    }
+   ],
+   "readings": [
+    {
+     "name": "volts",
+     "output": "CH1",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH1",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH1",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH1",
+     "value": 3.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "volts",
+     "output": "CH2",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH2",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH2",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH2",
+     "value": 3.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "volts",
+     "output": "CH3",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH3",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH3",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH3",
+     "value": 3.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001029.99,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "scope",
+   "kind": "scope",
+   "model": "MSO2024B",
+   "display": "screen",
+   "health": "ok",
+   "running": null,
+   "holder": {
+    "by": "session A",
+    "until": 1800001234.612
+   },
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [],
+   "picture_at": 1800001052.902
+  },
+  {
+   "name": "supply",
+   "kind": "supply",
+   "model": "2230-30-1",
+   "display": "lcd blue",
+   "health": "ok",
+   "running": null,
+   "holder": {
+    "by": "session A",
+    "until": 1800001207.33
+   },
+   "panel_stop": "",
+   "outputs": [
+    {
+     "name": "CH1",
+     "state": "on",
+     "read_at": 1800001028.67,
+     "timer": {
+      "off_at": 1800001625.49,
+      "overdue": false,
+      "by": "instrument"
+     },
+     "no_timer": false,
+     "approved_by": {
+      "by": "session A",
+      "route": "prompt",
+      "at": 1800001025.49
+     },
+     "may_turn_on": [],
+     "wired_to": "10 \u03a9 load through the DMM's A input; DMM V across the load"
+    },
+    {
+     "name": "CH2",
+     "state": "last_read_off",
+     "read_at": 1800001028.67,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "nothing"
+    },
+    {
+     "name": "CH3",
+     "state": "last_read_off",
+     "read_at": 1800001028.67,
+     "timer": null,
+     "no_timer": false,
+     "approved_by": null,
+     "may_turn_on": [],
+     "wired_to": "nothing"
+    }
+   ],
+   "readings": [
+    {
+     "name": "volts",
+     "output": "CH1",
+     "value": 3.3,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH1",
+     "value": 0.33,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH1",
+     "value": 3.3,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH1",
+     "value": 0.5,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "regulation",
+     "output": "CH1",
+     "value": null,
+     "unit": null,
+     "resolution": null,
+     "text": "CV",
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "volts",
+     "output": "CH2",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH2",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH2",
+     "value": 1.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH2",
+     "value": 0.1,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "volts",
+     "output": "CH3",
+     "value": 0.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps",
+     "output": "CH3",
+     "value": 0.0,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "volts_set",
+     "output": "CH3",
+     "value": 1.0,
+     "unit": "V",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    },
+    {
+     "name": "amps_set",
+     "output": "CH3",
+     "value": 0.1,
+     "unit": "A",
+     "resolution": null,
+     "text": null,
+     "read_at": 1800001027.33,
+     "may_be_older": false
+    }
+   ],
+   "picture_at": null
+  },
+  {
+   "name": "switch",
+   "kind": "switch",
+   "model": "3488A",
+   "display": "led14 red",
+   "health": "ok",
+   "running": null,
+   "holder": null,
+   "panel_stop": "",
+   "outputs": [],
+   "readings": [],
+   "picture_at": null
+  }
+ ]
+}

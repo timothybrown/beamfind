@@ -599,6 +599,15 @@ class LeaseManager:
         finally:
             self._lock.release()
 
+    def try_taken_back_snapshot(self) -> dict[str, dict] | None:
+        """``taken_back_snapshot``, or None at once as ``try_snapshot`` gives it."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return {unit: dict(record) for unit, record in self._taken_back.items()}
+        finally:
+            self._lock.release()
+
     # Under the lock
 
     def _snapshot(self) -> list[dict]:

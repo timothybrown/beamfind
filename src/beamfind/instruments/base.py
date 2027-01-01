@@ -45,7 +45,14 @@ import re
 import time
 import typing
 from annotationlib import Format
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as field_of
@@ -259,6 +266,21 @@ class TurnOffArgs(ToolInput):
         return [value] if isinstance(value, str) else value
 
 
+@dataclass(frozen=True)
+class Shown:
+    """A reading as the door gives it: a number with its unit, or a ``text``. Without
+    ``read_at`` it's as old as the start of its call."""
+
+    name: str
+    value: float | None = None
+    unit: str | None = None
+    text: str | None = None
+    output: str | None = None
+    read_at: float | None = None
+    may_be_older: bool = False
+    resolution: float | None = None  # the step of its last digit, in the same unit
+
+
 class ToolResult(BaseModel):
     """What a tool returns: every tool's output model subclasses it. The worker adds
     its notes, such as the instrument's errors, to ``notes``.
@@ -272,6 +294,11 @@ class ToolResult(BaseModel):
     _images: tuple[ImageContent, ...] = PrivateAttr(default=())
     # Set by the worker as it hands the result back, for ``Kept``.
     _mark: ReadMark | None = PrivateAttr(default=None)
+
+    def to_show(self) -> list[Shown]:
+        """The readings in this result for a page or a lamp to show (``view.py``). None
+        by default."""
+        return []
 
     def attach_image(self, data: bytes, mime_type: Literal["image/png"]) -> None:
         """Attach an image, given as its bytes, after any attached before. Raises
@@ -1035,6 +1062,11 @@ class Driver:
     # The tools, by their own names, that change settings and give readings taken with
     # them: their results are kept like a PASSIVE tool's (``Kept``).
     sets_and_reads: ClassVar[frozenset[str]] = frozenset()
+    # What it is, for a page that draws it.
+    kind: ClassVar[str] = "instrument"
+    # What the instrument's own display is, for a page that draws it: led, led14, vfd, lcd,
+    # screen (it sends a picture) or crt, and for all but a screen its color.
+    display: ClassVar[str] = "lcd blue"
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
     # The bench sheet for the family, by its file's name in bench-sheets/ without .md.
@@ -1365,6 +1397,11 @@ class Driver:
         bench_safe lists even for an instrument it couldn't reach. The base has
         none."""
         return {}
+
+    def unused_outputs(self, snapshot: dict | None) -> Collection[str]:
+        """The outputs that aren't there by themselves in the mode that ``snapshot`` has
+        read, such as a pair that isn't combined. The base has none."""
+        return ()
 
     def panel_stop(self) -> str:
         """How to stop the instrument without Beamfind, which bench_safe says when it

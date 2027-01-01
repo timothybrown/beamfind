@@ -1,0 +1,4 @@
+{
+ "door": 1,
+ "error": "ask with one line, {\"ask\": \"view\"} or {\"ask\": \"stop\"}"
+}

@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field, GetPydanticSchema, StrictFloat, StrictInt
 
 from beamfind.config import ChannelLimit
-from beamfind.instruments.base import OutputState, ToolInput, ToolResult
+from beamfind.instruments.base import OutputState, Shown, ToolInput, ToolResult
 from beamfind.load.limits import LoadModelRow
 from beamfind.service_timer import MAX_TIMER_S
 
@@ -14,6 +14,7 @@ type Mode = Literal["cc", "cv", "cr", "cp"]
 MODES: tuple[Mode, ...] = ("cc", "cv", "cr", "cp")
 QUANTITIES = ("volts", "amps", "watts")
 TRIPS = ("ovp", "ocp", "opp")
+SETPOINT_UNITS = {"cc": "A", "cv": "V", "cr": "ohm", "cp": "W"}
 LimitTables = dict[str, dict[str, StrictInt | StrictFloat | Literal["none"]]]
 Setpoint = StrictFloat | StrictInt | str
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -68,6 +69,16 @@ class LoadStatus(ToolResult):
         description="This session's approval to change the setting without asking:"
         " its mode, how far, and the load's own limits as they were then",
     )
+
+    def to_show(self) -> list[Shown]:
+        found = [
+            Shown(what, self.readings.get(what), unit, output="INPUT")
+            for what, unit in (("volts", "V"), ("amps", "A"), ("watts", "W"))
+        ]
+        if self.mode:
+            value, unit = self.setpoints.get(self.mode), SETPOINT_UNITS[self.mode]
+            found.append(Shown("set", value, unit, text=self.mode, output="INPUT"))
+        return [one for one in found if one.value is not None or one.text]
 
 
 class ConfigureArgs(ToolInput):

@@ -130,7 +130,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
     """A family owns its instrument operations. All generators share these gates."""
 
     models: ClassVar[tuple[GeneratorModelRow, ...]]
-    instrument_label = "generator"
+    instrument_label = kind = "generator"
     output_bearing = True
     quarantine_exit = "safe"
     over_network = True  # shown by tests/test_behind_adapter.py

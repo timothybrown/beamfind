@@ -170,6 +170,10 @@ async def rack(tmp_path):
     there = {"inst0": SimAnswerer(says), crt.link: scope}
     sims["crt"] = SimGateway(there, **time)
     config = every_family(tmp_path)
+    supply = config.units["supply"]  # with a pair that may be used
+    pair = {"V1+V2": dict.fromkeys(("volts", "amps"), 1) | {"volts": 10}}
+    supply = supply.model_copy(update={"limits": supply.limits | pair})
+    config = config.model_copy(update={"units": config.units | {"supply": supply}})
     # Those two take time over their answers.
     serial = config.units["scope"].instrument_serial
     sims["scope"] = SimMSO2000(serial=serial, clock=clock.monotonic)
@@ -196,7 +200,7 @@ async def rack(tmp_path):
         def current(unit):
             return app.kept.current(unit, app.workers[unit].state)
 
-        yield SimpleNamespace(app=app, call=call, current=current)
+        yield SimpleNamespace(app=app, call=call, current=current, clock=clock)
 
 
 async def test_what_every_class_reads_is_kept(rack):

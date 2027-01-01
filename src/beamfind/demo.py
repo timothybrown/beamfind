@@ -53,6 +53,7 @@ log = logging.getLogger(__name__)
 
 PREFIX = "beamfind-demo-"
 SOCKET = "mcp.sock"
+DOOR = "door.sock"
 MARKER = ".made-by-beamfind-demo"
 # A Unix socket's path on macOS: 104 bytes with its closing zero.
 SOCKET_PATH_MAX = 103
@@ -186,7 +187,7 @@ def run() -> int:
 def _place() -> Path:
     """The temporary folder, or /tmp where a socket's path would be too long."""
     place = Path(tempfile.gettempdir())
-    longest = place / f"{PREFIX}{'x' * 8}" / SOCKET
+    longest = place / f"{PREFIX}{'x' * 8}" / DOOR
     return place if len(os.fsencode(longest)) <= SOCKET_PATH_MAX else Path("/tmp")
 
 
@@ -219,17 +220,20 @@ def _serve(folder: Path, caught: list[int]) -> int:
     app = daemon.build_app(bench, drivers_dir=folder / "instruments", simulate=True)
     app.restart = _no_restart
     listener = daemon.bind_socket(folder / SOCKET)
+    door = daemon.bind_socket(folder / DOOR)
     try:
         threading.Thread(target=_Wires(app).run, daemon=True).start()
         threading.Thread(target=_relay, args=(folder / SOCKET,), daemon=True).start()
+        release = daemon.read_release()
         code = anyio.run(
-            daemon._service, app, listener, DRAIN_S, caught, daemon.read_release()
+            daemon._service, app, listener, DRAIN_S, caught, release, False, door
         )
         log.info("the demo ended, and its simulated bench with it: nothing real was on")
         # An output left on, or a start-up cut short, is no fault here.
         return daemon.EXIT_OK if app.unfinished else code
     finally:
         listener.close()
+        door.close()
 
 
 def _relay(path: Path) -> None:

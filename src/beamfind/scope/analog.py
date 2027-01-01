@@ -20,7 +20,7 @@ result says is from one moment.
 """
 
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 import anyio
@@ -30,6 +30,7 @@ from beamfind.catalog.model import Form
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
+    Shown,
     ToolError,
     ToolInput,
     ToolResult,
@@ -63,6 +64,15 @@ class Value(BaseModel):
         description="null if what the number is in isn't known. Then ask the user"
     )
     problem: str | None = Field(default=None, description="Why there's no value")
+
+
+def _shown(values: Iterable[Value | None]) -> list[Shown]:
+    """Why there's no value can quote the scope's answer, so it's left out."""
+    return [
+        Shown(v.name, v.value, v.unit, text="no reading" if v.value is None else None)
+        for v in values
+        if v
+    ]
 
 
 class AnalogChannel(BaseModel):
@@ -154,6 +164,9 @@ class ReadingOut(ToolResult):
     cursors: Cursors | None = None
     counter: Value | None = None
 
+    def to_show(self) -> list[Shown]:
+        return _shown([self.counter, self.cursors and self.cursors.reading])
+
 
 class MeasureArgs(ToolInput):
     what: What
@@ -183,6 +196,9 @@ class MeasureOut(ToolResult):
         " or couldn't be read"
     )
     left: list[Left] = Field(default_factory=list)
+
+    def to_show(self) -> list[Shown]:
+        return _shown(self.values)
 
 
 class CursorsArgs(ToolInput):
@@ -288,6 +304,7 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
 
     instrument_label = "scope"
     sets_and_reads = frozenset({"measure"})
+    display = "crt green"
     suggested_name = "scope"
 
     @classmethod

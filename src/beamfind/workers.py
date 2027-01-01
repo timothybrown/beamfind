@@ -385,6 +385,8 @@ IDENTIFY = Authority(None, "identify", "none")
 HAND_BACK = Authority(None, "hand-back", "none")
 # The worker's own item that puts back what a turn-on changed for one run.
 PUT_BACK = Authority(None, "put-back", "none")
+# A stop that came through the door (``door.py``), which no session sent.
+DOOR = Authority(None, "the door", "safe")
 # The worker's own recurring items (``schedule_background``).
 BACKGROUND = Authority(None, "background", "none")
 # A quarantine incident's probe of a reset link (``HangRecovery``).
@@ -412,6 +414,15 @@ class ReadMark:
             and state.changed == self.changed
             and state.snapshot is self.snapshot
         )
+
+
+@dataclass(frozen=True)
+class Approval:
+    """Who approved an operation, how, and when it was committed (wall time)."""
+
+    label: str
+    route: Route
+    at: float
 
 
 @dataclass
@@ -464,6 +475,8 @@ class UnitState:
     # channel -> the op ID of this instance's output-on that turned it on; cleared
     # when the channel is seen off, and at every new connection.
     turned_on_by: dict[str, str] = field(default_factory=dict)
+    # By op ID: the newest commit's, and those in ``turned_on_by``. Replaced, never changed.
+    approvals: Mapping[str, Approval] = field(default_factory=dict)
     # Connect-time changes and other reports for status and bench_status.
     notices: list[str] = field(default_factory=list)
     # Notes for the first result delivered on this connection, such as the untested
@@ -2697,6 +2710,11 @@ class InstrumentWorker:
         self._pending.add(item)
         self.state.queued += 1
         self._queue.put((item.priority, self._seq, item))
+
+    @property
+    def stopped(self) -> bool:
+        """Whether it takes nothing any more, a stop included: the service is ending."""
+        return self._stopped
 
     def schedule_background(
         self,
@@ -5152,6 +5170,11 @@ class InstrumentWorker:
             item.state = _ItemState.COMMITTED
             item.op_id = op_id
             ctx.op_id = op_id
+            owners, known = {*self.state.turned_on_by.values()}, self.state.approvals
+            who = item.authority
+            self.state.approvals = {op: known[op] for op in owners & known.keys()} | {
+                op_id: Approval(who.label, who.route, self._wall())
+            }
             self.state.off_verified = False
             self.state.read_outputs(dict.fromkeys(begun, "on"))
 

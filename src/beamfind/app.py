@@ -231,6 +231,7 @@ from beamfind.transports.usbtmc import (
 )
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
+    DOOR,
     HAND_BACK_POLL_S,
     IDN_ENTRY,
     NO_GRANT,
@@ -1556,6 +1557,8 @@ class App:
         if authority.session is not None:
             with self._writes_lock:
                 self._running[(_session_hash(authority.session), unit)] = label
+        elif authority is DOOR:
+            self.sessionless_started(unit, label=label)
 
     def authorize(
         self,
@@ -1768,6 +1771,8 @@ class App:
         finally:
             if authority.session is not None:
                 self._ended(authority.session, unit, stimulus_wall, label)
+            elif authority is DOOR:
+                self.record_stimulus(unit, label=label, stimulus_wall=stimulus_wall)
 
     def _ended(
         self, session: str, unit: str, stimulus_wall: float | None, label: str

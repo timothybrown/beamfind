@@ -333,6 +333,7 @@ class HP3457A(adapter.Refusals, Multimeter):
     identity_sequence = IdentitySequence(question="ID?")
     catalog_file = "hp3457a.json"
     family_label = "HP 3457A"
+    display = "lcd grey"
     suggested_name = "dmm"
     bench_sheet = "meter3457a"
     checked_text = None

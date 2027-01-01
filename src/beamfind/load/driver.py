@@ -225,7 +225,7 @@ class LoadDriver(LoadHooks, Driver):
     else (``begin_write``)."""
 
     models: ClassVar[tuple[LoadModelRow, ...]]
-    instrument_label = "load"
+    instrument_label = kind = "load"
     output_bearing = True
     turn_off_suffix = "input_off"
     quarantine_exit = "safe"

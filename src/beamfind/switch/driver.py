@@ -38,6 +38,7 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     ModelRow,
+    Shown,
     ToolError,
     ToolInput,
     ToolResult,
@@ -159,6 +160,11 @@ class SwitchStatus(ToolResult):
     )
     notice: str | None
 
+    def to_show(self) -> list[Shown]:
+        return [
+            Shown(part.part, text=part.position or "unknown") for part in self.parts
+        ]
+
     def summary(self) -> str:
         at = [f"{p.part}: {p.position or f'unknown ({p.why})'}" for p in self.parts]
         parts = [f"{'; '.join(at) or 'The bench file names no parts'}."]
@@ -179,6 +185,9 @@ class SelectResult(ToolResult):
         " closed, or at none, that all are open. If not, this is what it was told to do"
     )
     waited_s: float
+
+    def to_show(self) -> list[Shown]:
+        return [Shown(self.part, text=self.position)]
 
     def summary(self) -> str:
         how = "checked by the contact" if self.checked else "as the switch says"
@@ -247,6 +256,8 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     models: tuple[SwitchModelRow, ...]
 
     instrument_label = "relay switch"
+    kind, display = "switch", "led14 red"
+    sets_and_reads = frozenset({"select"})  # it reads where the relays are
     output_bearing = False
     takes_parts = True
     # Nobody would notice another switch in its place, and it might move that one's relays.

@@ -1,0 +1,48 @@
+{
+ "door": 1,
+ "sent_at": 1800001054.612,
+ "all_off": true,
+ "again": false,
+ "cannot_switch": [
+  [
+   "afg",
+   "TRIGGER_OUT",
+   "Trigger Out (to scope CH3) is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode."
+  ],
+  [
+   "scope",
+   null,
+   "PROBE COMP: a 1 kHz square wave between 0 V and 5 V, always on; no command changes it (User p. 38)"
+  ]
+ ],
+ "instruments": {
+  "afg": {
+   "outputs": {
+    "CH1": "off"
+   },
+   "panel_stop": "Press Cancel twice if locked. Press Channel On/Off only if it shows on. If unsure, switch off the generator."
+  },
+  "load": {
+   "outputs": {
+    "INPUT": "off"
+   },
+   "panel_stop": "If the lock icon shows, press SHIFT, then On/Off. Then press On/Off once if the screen shows ON. If unsure, disconnect the source."
+  },
+  "psu": {
+   "outputs": {
+    "CH1": "off",
+    "CH2": "off",
+    "CH3": "off"
+   },
+   "panel_stop": "Use the power switch if you aren't sure what's on. Otherwise press the On/Off key of each output that's on, and only of those: it toggles."
+  },
+  "supply": {
+   "outputs": {
+    "CH1": "off",
+    "CH2": "off",
+    "CH3": "off"
+   },
+   "panel_stop": ""
+  }
+ }
+}

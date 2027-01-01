@@ -11,7 +11,13 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from beamfind.instruments.base import SUMMARY_MAX, ModelRow, ToolInput, ToolResult
+from beamfind.instruments.base import (
+    SUMMARY_MAX,
+    ModelRow,
+    Shown,
+    ToolInput,
+    ToolResult,
+)
 
 # What every multimeter calls its functions and its units, whatever the meter's own names.
 # ``ohms`` is for when the number of wires isn't known.
@@ -159,6 +165,28 @@ class ReadResult(MeterResult):
     tolerance: float | None
     statistics: dict[Display, Statistics]
     readings: list[Reading]
+
+    def to_show(self) -> list[Shown]:
+        """The last reading of each display."""
+        last = {reading.display: reading for reading in self.readings}
+        return [
+            Shown(
+                reading.function or "reading",
+                None if reading.not_the_input else reading.value,
+                reading.unit,
+                text=(
+                    "not the input's own value"
+                    if reading.not_the_input
+                    else None
+                    if reading.validity == "ok"
+                    else reading.validity
+                ),
+                read_at=reading.read_at,
+                may_be_older=reading.may_be_arbitrarily_old,
+                resolution=reading.resolution,
+            )
+            for reading in last.values()
+        ]
 
     def summary(self) -> str:
         noun = "sample" if self.samples == 1 else "samples"

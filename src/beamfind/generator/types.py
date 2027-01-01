@@ -24,7 +24,13 @@ from beamfind.generator.levels import (
     at_load,
     contains,
 )
-from beamfind.instruments.base import OutputState, ToolInput, ToolResult, TurnOffArgs
+from beamfind.instruments.base import (
+    OutputState,
+    Shown,
+    ToolInput,
+    ToolResult,
+    TurnOffArgs,
+)
 from beamfind.service_timer import MAX_TIMER_S, MIN_TIMER_S
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -254,6 +260,22 @@ class GeneratorStatus(ToolResult):
     power_on: str | None
     errors: list[str]
     channels: dict[str, ChannelStatus]
+
+    def to_show(self) -> list[Shown]:
+        units = {"frequency": "Hz", "amplitude": "Vpp", "offset": "V"}
+        found = []
+        for name, channel in self.channels.items():
+            settings = channel.settings
+            if shape := settings.get("shape"):
+                found.append(Shown("shape", text=str(shape), output=name))
+            found += [
+                Shown(what, float(value), unit, output=name)
+                for what, unit in units.items()
+                if (value := settings.get(what)) is not None
+                # An amplitude in Vrms or dBm is another number.
+                and (what != "amplitude" or settings.get("unit") == unit)
+            ]
+        return found
 
 
 class ConfigureResult(ToolResult):

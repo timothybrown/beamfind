@@ -148,6 +148,7 @@ from beamfind.bench_tools import held_since_read, outputs_of
 from beamfind.benchfile import RESTART, BenchFile, describe_error
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
+from beamfind.door import door_path, serve_door
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
@@ -265,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             owned = (path, st.st_dev, st.st_ino)
             where = str(path)
+        door = None
         try:
             _configure_logging()
             release = read_release()
@@ -279,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                 ", simulated" if args.simulate else "",
                 where,
             )
+            door = _bind_door(args)
             return anyio.run(
                 _service,
                 app,
@@ -287,11 +290,15 @@ def main(argv: list[str] | None = None) -> int:
                 caught,
                 release,
                 adopted is not None,  # systemd starts it again: restartable
+                door and door[0],
             )
         finally:
             # Nothing stops the clean-up now.
             for signum in previous:
                 signal.signal(signum, signal.SIG_IGN)
+            if door is not None:
+                door[0].close()
+                _remove_socket(*door[1])
             listener.close()  # this process's descriptor only: never a shutdown
             if owned is not None:
                 _remove_socket(*owned)
@@ -340,6 +347,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="without socket activation: listen at PATH (default: the bench file's"
         " socket_path)",
+    )
+    parser.add_argument(
+        "--door",
+        type=Path,
+        metavar="PATH",
+        help="where programs look at the bench and stop it (default:"
+        " $XDG_RUNTIME_DIR/beamfind-door/door.sock, and none for a simulated bench)",
     )
     parser.add_argument(
         "--drain-s",
@@ -599,6 +613,7 @@ async def _service(
     caught: list[int],
     release: str,
     restartable: bool = False,
+    door: socket.socket | None = None,
 ) -> int:
     """The event loop's part: signals, then ``serve_until_stopped``."""
     with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
@@ -615,6 +630,7 @@ async def _service(
                 stop,
                 release=release,
                 restartable=restartable,
+                door=door,
             )
             tg.cancel_scope.cancel()
     return code
@@ -631,6 +647,7 @@ async def serve_until_stopped(
     *,
     release: str | None = None,
     restartable: bool = False,
+    door: socket.socket | None = None,
 ) -> int:
     """Start ``app``, serve connections on ``listener`` until ``stop`` is set (the
     daemon sets it on SIGTERM), then stop as the module docstring says. The exit
@@ -672,6 +689,8 @@ async def serve_until_stopped(
     async with anyio.create_task_group() as tg:
         control = Control(app, release, stop, tg)
         tg.start_soon(serving, control)
+        if door is not None:
+            tg.start_soon(serve_door, door, app, app.wall())
         log.info("started: instruments initializing; serving connections")
         await stop.wait()
         control.stopping()  # a drain_if_idle hold ends: this drain is for good
@@ -1234,6 +1253,24 @@ def bind_socket(path: Path) -> socket.socket:
             f"{path}: can't listen there{in_use}: {e.strerror or e}"
         ) from e
     return sock
+
+
+def _bind_door(
+    args: argparse.Namespace,
+) -> tuple[socket.socket, tuple[Path, int, int]] | None:
+    """The door's socket (``door.py``), and what ``_remove_socket`` takes. One that can't
+    be bound is logged: the service runs without it."""
+    path = args.door or (None if args.simulate else door_path())
+    if path is None:
+        return None
+    try:
+        path = _absolute(path)
+        listener = bind_socket(path)
+        st = path.lstat()
+    except (StartError, ConfigError, OSError) as e:
+        log.warning("nobody can look through the door: %s", e)
+        return None
+    return listener, (path, st.st_dev, st.st_ino)
 
 
 def _clear_stale(path: Path) -> None:

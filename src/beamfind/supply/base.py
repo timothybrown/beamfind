@@ -30,6 +30,7 @@ TOOLS: Final = {
 class SupplyDriver(Driver):
     """The base of both types. It has no sequence and does no I/O."""
 
+    kind = "supply"
     output_bearing = True
     quarantine_exit = "safe"
     # How the outputs are switched, which each type says.

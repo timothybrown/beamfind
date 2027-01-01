@@ -1513,7 +1513,7 @@ async def _turn_off(app: App, name: str, authority: Authority) -> SafeReport:
 
 
 def _record_safe(
-    journal: Journal, session: str, reports: dict[str, SafeReport]
+    journal: Journal, session: str | None, reports: dict[str, SafeReport]
 ) -> list[str]:
     """One audit event per unit; returns what couldn't be recorded."""
     problems = []
@@ -1541,7 +1541,12 @@ def _all_off(report: SafeReport) -> bool:
 
 
 async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
-    app = call.app
+    authority = Authority(call.session.token, call.session.label, "safe")
+    return await stop_everything(call.app, authority)
+
+
+async def stop_everything(app: App, authority: Authority) -> BenchSafeResult:
+    """``bench_safe``, for a session or for the door (``DOOR``)."""
     assert app.journal is not None
     notes: list[str] = []
     # Every unit's epoch moves at once, first: before a grant ends, so an armed call
@@ -1557,7 +1562,6 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
             f"the arming grants couldn't be ended: {INTERNAL_ERROR}; bench_status"
             " shows any still in force"
         )
-    authority = Authority(call.session.token, call.session.label, "safe")
     names = [name for name in sorted(app.workers) if app.drivers[name].output_bearing]
     reports: dict[str, SafeReport] = {}
 
@@ -1573,7 +1577,7 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
                 tg.start_soon(turn_off, name)
         try:
             notes += await anyio.to_thread.run_sync(
-                _record_safe, journal, call.session.token, reports
+                _record_safe, journal, authority.session, reports
             )
         except Exception:
             log.exception("bench_safe: couldn't record it in the audit log")
