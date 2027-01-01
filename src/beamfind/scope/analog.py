@@ -287,6 +287,7 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
     """See the module docstring."""
 
     instrument_label = "scope"
+    sets_and_reads = frozenset({"measure"})
     suggested_name = "scope"
 
     @classmethod

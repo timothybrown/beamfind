@@ -391,6 +391,29 @@ BACKGROUND = Authority(None, "background", "none")
 PROBE = Authority(None, "the probe of its reset USB link", "none")
 
 
+@dataclass(frozen=True)
+class ReadMark:
+    """What held for a unit as the worker handed a result back (``ToolResult``), so that
+    ``Kept`` can tell whether its readings still count."""
+
+    number: int  # grows with each result of this unit's worker
+    began: float  # wall time at the start of its item: no reading is older
+    generation: int
+    changed: int
+    snapshot: dict | None
+
+    def current(self, state: UnitState) -> bool:
+        """Whether nothing has changed since and nobody has read the outputs again. It errs
+        one way only, too early."""
+        return (
+            state.connected
+            and state.health is Health.OK
+            and state.generation == self.generation
+            and state.changed == self.changed
+            and state.snapshot is self.snapshot
+        )
+
+
 @dataclass
 class UnitState:
     """What the service knows about one unit. The worker thread changes it; anything
@@ -415,6 +438,12 @@ class UnitState:
     last_error: str | None = None
     snapshot: dict | None = None  # the last state the driver read
     snapshot_at: float | None = None  # wall time
+    # Moves before each setting of a call's own or a put-back goes out, before a
+    # connection's set-up, wherever the snapshot is dropped, as a recovery starts, and when
+    # the watch of an armed scope sees its trigger. On
+    # a unit with outputs each call moves it, since it may find them otherwise and say so
+    # only in an error. What was read before counts no more.
+    changed: int = 0
     # The outputs that may be on: each last read on, or with a turn-on or live change
     # begun and no reading since. Unlike the snapshot it outlasts the connection: the
     # check before a restart goes by it while the unit can't be reached.
@@ -739,6 +768,9 @@ class SequenceContext:
         # which saves the leases) once the item has answered (R73, M1).
         self._deferred_takeover: str | None = None
         self._sent = False  # whether anything was sent to the instrument
+        # How often this item's own settings moved the unit's ``changed``, and what was
+        # left of that count as its sequence began.
+        self._own_changes = self._others_changes = 0
         # _sent is set before a send. The reopen rule counts only sends that return,
         # even when a query's reply is lost.
         self._sends_returned: int = 0
@@ -1126,6 +1158,7 @@ class SequenceContext:
         self._worker._unidentify()
         self._worker._reidentify_after = reason
         state = self.unit
+        state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
@@ -2055,6 +2088,12 @@ class SequenceContext:
             contract = replace(contract, deadline_s=deadline_s)
         if contract is not None and contract.kind is ReplyKind.PROMPT:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
+        if kind == "set" and not (
+            # The hand-back only gives the panel back.
+            self._worker_io or self._framing or self.authority is HAND_BACK
+        ):
+            self.unit.changed += 1
+            self._own_changes += 1
         self._sent, skipped = True, self._skip_errors
         self._skip_errors = False
         # One that never leaves mustn't hide the command that was lost before it on this
@@ -2255,6 +2294,7 @@ class InstrumentWorker:
         self.unit = unit
         self.state = UnitState(name=unit.name)
         self.draining = False
+        self._marks = 0  # how many results it has marked (``_mark``)
         self._driver = driver
         self._by_cable = getattr(driver, "known_by_its_cable", False)
         sequence = getattr(driver, "identity_sequence", None)
@@ -3391,6 +3431,8 @@ class InstrumentWorker:
                     self.state.busy = f"{item.label}: recording the takeover"
                 if error is not None and not isinstance(error, Cancelled):
                     self.state.last_error = f"{item.label}: {_describe(error)}"
+            if error is None:
+                self._mark(result, ctx, began)
             self._deliver(item, result, error, ctx._notes, cancelled)
             if deferred is not None:
                 # A bench_safe item's takeover, once it has answered (R73, M1):
@@ -3401,6 +3443,24 @@ class InstrumentWorker:
                     with self._lock:
                         self.state.busy = None
                         self.state.busy_since = None
+
+    def _mark(self, result: Any, ctx: SequenceContext, began: float) -> None:
+        """Mark a tool's result, unless something but the call's own settings changed the
+        unit since its sequence began, such as a power cycle or a recovery. What a call
+        puts back after its readings doesn't make them untrue."""
+        state = self.state
+        if (
+            hasattr(result, "_mark")
+            and state.changed - ctx._own_changes == ctx._others_changes
+        ):
+            self._marks += 1
+            result._mark = ReadMark(
+                self._marks,
+                began,
+                state.generation,
+                state.changed,
+                state.snapshot,
+            )
 
     def _attempt(
         self, item: _Item, ctx: SequenceContext
@@ -3458,6 +3518,9 @@ class InstrumentWorker:
             if refusal := self._frozen_refusal(item) or self._waited_too_long(item):
                 raise refusal
             ran = True
+            if self._output_bearing and not item.follows and item.background is None:
+                self.state.changed += 1
+            ctx._others_changes = self.state.changed - ctx._own_changes
             return item.fn(ctx), None, ran
         except BaseException as e:  # noqa: BLE001 - handed to the caller
             return None, e, ran
@@ -3523,6 +3586,7 @@ class InstrumentWorker:
         """
         self._close()
         state = self.state
+        state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
@@ -4041,6 +4105,7 @@ class InstrumentWorker:
         caller stops the item as usual.
         """
         ctx._stage = "on_connect"
+        self.state.changed += 1  # it may install caps, also once the user reclaimed it
         try:
             with ctx._as_worker():
                 self._driver.on_connect(ctx)
@@ -4138,6 +4203,7 @@ class InstrumentWorker:
         # Replaced, not cleared, so a reader never sees it change. Dropped before
         # the generation moves, so bench_status, which reads the generation first
         # and without the lock, never pairs the new one with the old snapshot.
+        state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
@@ -4584,6 +4650,7 @@ class InstrumentWorker:
         attempt go ahead, so it ends with that attempt."""
         self._close()
         state = self.state
+        state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
@@ -4630,6 +4697,7 @@ class InstrumentWorker:
         """Run the driver's recover, the only I/O after ambiguous I/O, with a deadline
         of its own; its answer sets the health. Returns what was tried. Nothing goes to
         an instrument that has to be opened again first (``_reopens``)."""
+        self.state.changed += 1
         if self._reopens:
             if ctx.out_of_step is not None:  # and no second try put that right
                 ctx.note(f"Take every output as unknown. {self._by_hand()}")
@@ -4701,6 +4769,7 @@ class InstrumentWorker:
         that's probably switched ``off``. Returns what was done."""
         self._close()
         state = self.state
+        state.changed += 1
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False

@@ -57,6 +57,7 @@ class MeterDriver(Driver, metaclass=ABCMeta):
 
     instrument_label = "meter"
     output_bearing = False
+    sets_and_reads = frozenset({"measure"})
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep

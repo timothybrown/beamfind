@@ -406,6 +406,10 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
         # Beamfind's own store (read_only False).
         attempt.writes = spec.effect is not Effect.PASSIVE
         out = await spec.handler(call, args)
+        if spec.unit is not None:
+            app.kept.offer(
+                spec.unit, name.removeprefix(f"{spec.unit}_"), out, reads=spec.reads
+            )
         return CallToolResult(
             content=[TextContent(text=out.summary()), *out.extra_content()],
             structured_content=out.model_dump(mode="json"),

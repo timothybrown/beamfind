@@ -247,6 +247,7 @@ def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
         if watch.first_triggered_wall is None:
             watch.first_triggered_wall = answered if state == "triggered" else read
         watch.done_wall = read
+        ctx.unit.changed += 1  # a status from before doesn't count any more
     elif state == "ready":
         if watch.first_triggered_wall is None:
             watch.last_ready_wall = asked
@@ -255,6 +256,7 @@ def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
     elif state == "triggered":
         if watch.first_triggered_wall is None:
             watch.first_triggered_wall = answered
+            ctx.unit.changed += 1
     elif state == "armed":
         _unexplained(watch, REARMED.format(state="ARMED"))
     elif state == "auto":

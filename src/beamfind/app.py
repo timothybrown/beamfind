@@ -175,6 +175,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
+from beamfind.kept import Kept
 from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
@@ -378,6 +379,7 @@ class App:
         self.arming = Arming(monotonic, boot)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        self.kept = Kept()  # the newest results of the tools that read
         # Each timed instrument's service timer book, by name, made at start-up
         # (``_restore_timers``).
         self._timer_books: dict[str, TimerBook] = {}

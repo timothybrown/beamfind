@@ -173,7 +173,10 @@ async def test_watch_records_the_bracket(bench):
         watch = r.driver.pending_arm.watch
         assert watch.first_triggered_wall is None and watch.done_wall is None
         assert watch.last_ready_wall > data["armed_wall"] + 2.5
+        state = r.app.workers["scope"].state
+        waiting = state.changed
         await triggered(r)
+        assert state.changed > waiting  # so a status that says "waiting" is out
         lower, upper = watch.bracket
         assert lower == watch.last_ready_wall
         assert 0 < upper - lower <= 0.25 + 0.1

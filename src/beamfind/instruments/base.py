@@ -127,6 +127,7 @@ from beamfind.workers import (
     Authority,
     Health,
     Priority,
+    ReadMark,
     SequenceContext,
     UnitState,
 )
@@ -269,6 +270,8 @@ class ToolResult(BaseModel):
 
     notes: list[str] = []
     _images: tuple[ImageContent, ...] = PrivateAttr(default=())
+    # Set by the worker as it hands the result back, for ``Kept``.
+    _mark: ReadMark | None = PrivateAttr(default=None)
 
     def attach_image(self, data: bytes, mime_type: Literal["image/png"]) -> None:
         """Attach an image, given as its bytes, after any attached before. Raises
@@ -713,6 +716,7 @@ class ToolSpec:
     targets: Callable[[BaseModel], list[str]]
     on_invalid: Callable[[SessionInfo, dict], str | None] | None = None
     armable: bool = False
+    reads: bool = False  # whether ``Kept`` keeps its results
 
     def __post_init__(self) -> None:
         name = self.name
@@ -1028,6 +1032,9 @@ class Driver:
     turns_on: ClassVar[bool] = True  # or only reads its outputs and switches them off
     turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
+    # The tools, by their own names, that change settings and give readings taken with
+    # them: their results are kept like a PASSIVE tool's (``Kept``).
+    sets_and_reads: ClassVar[frozenset[str]] = frozenset()
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
     # The bench sheet for the family, by its file's name in bench-sheets/ without .md.
@@ -3159,6 +3166,8 @@ def _spec(found: _Tool, unit_name: str, driver: Driver | None) -> ToolSpec:
         unit=unit_name,
         targets=_writes_nothing if passive else _writes(unit_name),
         armable=armable,
+        reads=passive
+        or (driver is not None and declared.name in driver.sets_and_reads),
     )
 
 

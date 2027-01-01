@@ -67,6 +67,9 @@ sequence would be refused too, with the first already done.
 `before_direct`, `around_direct`, `direct_snapshot` and `observe_reply`, and the attributes `instrument_label`, `suggested_name`,
 `idn_padding`, `wiring_keys`, `direct_sequence_s` and `quarantine_next_step`.
 
+If a tool changes settings and gives readings taken with them, name it in `sets_and_reads`, so that Beamfind
+keeps its result like a PASSIVE tool's. Meters do that for `measure` already.
+
 ## 4. Classify each tool and command form
 
 Choose the effect once, from what the operation can do. Never change it at run time. See
