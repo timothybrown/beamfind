@@ -703,7 +703,7 @@ def test_busy_marker_record_fields(tmp_path):
     journal = Journal(tmp_path)
     journal.busy("scope", UNTIL, "the transfer of CH1")
     journal.busy_cleared("scope")
-    busy, cleared = lines(tmp_path / "audit.jsonl")
+    busy, cleared = lines(tmp_path / "marks.jsonl")
     assert busy == {
         "type": "busy",
         "wall_time": busy["wall_time"],
@@ -724,13 +724,13 @@ def test_busy_marker_is_synced(tmp_path, monkeypatch):
     it marks still leaves it; its clearing is synced too, so a crash after the
     operation doesn't leave a marker the next start-up would wait out."""
     journal = Journal(tmp_path)
-    seen = lines_at_each_fsync(tmp_path / "audit.jsonl", monkeypatch)
+    seen = lines_at_each_fsync(tmp_path / "marks.jsonl", monkeypatch)
     journal.audit(None, "scope", "DATA:SOURCE?", b"CH1\n", [])
     assert seen == []  # a command's record isn't synced
     journal.busy("scope", UNTIL, "the transfer of CH1")
-    assert seen == [2]  # once, after its line was written and flushed
+    assert seen == [1]  # once, after its line was written and flushed
     journal.busy_cleared("scope")
-    assert seen == [2, 3]
+    assert seen == [1, 2]
 
 
 def test_busy_marker_fsync_failure_raises(tmp_path, monkeypatch):
@@ -749,7 +749,7 @@ def test_a_torn_busy_marker_is_no_marker(tmp_path):
     journal.busy("scope", UNTIL, "the transfer of CH1")
     journal.busy_cleared("scope")
     torn = b'{"type":"busy","wall_time":1800000000.0,"unit":"scope","until_wa'
-    with (tmp_path / "audit.jsonl").open("ab") as f:
+    with (tmp_path / "marks.jsonl").open("ab") as f:
         f.write(torn)
     reopened = Journal(tmp_path)
     assert reopened.busy_until("scope") is None
@@ -757,32 +757,14 @@ def test_a_torn_busy_marker_is_no_marker(tmp_path):
     assert f"line 3: skipped {len(torn)} bytes" in diagnostic
     # A bad line doesn't hide an older marker that stands.
     reopened.busy("supply", UNTIL, "a transfer")
-    with (tmp_path / "audit.jsonl").open("ab") as f:
+    with (tmp_path / "marks.jsonl").open("ab") as f:
         f.write(b'{"type":"busy_cleared","unit":"supply"}\n')  # no wall_time
     assert reopened.busy_until("supply") == UNTIL
 
 
-def test_busy_until_reads_back_only_to_the_newest_marker(tmp_path, monkeypatch):
-    journal = Journal(tmp_path)
-    journal.audit(None, "scope", "CMD0", None, [])
-    path = tmp_path / "audit.jsonl"
-    template = lines(path)[0]
-    with path.open("ab") as f:
-        for n in range(1, 20000):
-            f.write(json.dumps(template | {"command": f"CMD{n}"}).encode() + b"\n")
-    journal.busy("scope", UNTIL, "the transfer of CH1")
-    for n in range(100):
-        journal.audit(None, "scope", f"LATER{n}", None, [])
-    size = path.stat().st_size
-
-    reads = ReadCounter(monkeypatch)
-    assert journal.busy_until("scope") == UNTIL
-    assert reads.bytes < size / 10
-
-
 def test_busy_until_of_a_missing_or_unreadable_log(tmp_path):
     assert Journal(tmp_path).busy_until("scope") is None
-    (tmp_path / "audit.jsonl").mkdir()  # can't be read as a file
+    (tmp_path / "marks.jsonl").mkdir()  # can't be read as a file
     with pytest.raises(JournalError, match="can't read it"):
         Journal(tmp_path).busy_until("scope")
 
@@ -836,7 +818,7 @@ def test_reauthorization_round_trip(tmp_path):
 
 def test_reauthorization_records_are_synced(tmp_path, monkeypatch):
     journal = Journal(tmp_path)
-    seen = lines_at_each_fsync(tmp_path / "audit.jsonl", monkeypatch)
+    seen = lines_at_each_fsync(tmp_path / "marks.jsonl", monkeypatch)
     journal.reauthorize_started("scope", **STARTED)
     journal.reauthorize_finished("scope", "authorized again")
     assert seen == [1, 2]
@@ -871,6 +853,6 @@ def test_a_reauthorization_record_the_readers_would_skip_is_not_written(
 
 def test_reauthorize_pending_of_a_missing_or_unreadable_log(tmp_path):
     assert Journal(tmp_path).reauthorize_pending("scope") is None
-    (tmp_path / "audit.jsonl").mkdir()
+    (tmp_path / "marks.jsonl").mkdir()
     with pytest.raises(JournalError, match="can't read it"):
         Journal(tmp_path).reauthorize_pending("scope")

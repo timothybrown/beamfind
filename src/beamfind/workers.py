@@ -4274,7 +4274,7 @@ class InstrumentWorker:
         """The marker's wall expiry and a single monotonic deadline for the
         whole wait, or None if no live marker stands. Log and journal it once.
 
-        An audit log that can't be read is logged and not waited on: it is no sign
+        A file that can't be read is logged and not waited on: it is no sign
         that a marker stands, and the wait would hold up every item on the unit, a
         turn-off included, for up to ``BUSY_WAIT_MAX_S``. At worst the first query
         then meets a unit still busy, and its fault goes to recovery as any does."""

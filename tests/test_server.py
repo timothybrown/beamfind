@@ -44,6 +44,7 @@ from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
 from meter.conformance import meter_unit
 from pydantic import BaseModel, ConfigDict, model_validator
+from scope.conformance import scope_unit
 
 from beamfind import __version__, command_tools, daemon
 from beamfind.app import App, SessionInfo
@@ -68,6 +69,7 @@ from beamfind.instruments.keithley2230 import (
 )
 from beamfind.instruments.loader import DROP_IN_PREFIX, load_drivers
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
@@ -83,6 +85,7 @@ from beamfind.server import (
 )
 from beamfind.service_timer import TIMER_AUTHORITY
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
+from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.transports.open import Usbtmc
@@ -2468,6 +2471,37 @@ async def test_a_journal_line_nested_too_deeply_still_starts(tmp_path, session, 
         assert "couldn't read the journal's incomplete intents" in notice
         assert "nests too deeply" in notice
         assert built.workers["supply"].state.health is Health.OK
+
+
+async def test_a_start_reads_nothing_back_from_the_audit_log(
+    tmp_path, clock, monkeypatch
+):
+    """Searching months of commands takes seconds, and every other instrument's first
+    line waits for that, until its time is up."""
+    (tmp_path / "audit.jsonl").write_text("")
+    config = example(tmp_path)
+    scope = scope_unit(TekMSO2000Family)
+    built = App(
+        config.model_copy(update={"units": config.units | {"scope": scope}}),
+        simulate=True,
+        sims={
+            "supply": sim_on(clock),
+            "scope": SimMSO2000(serial=scope.instrument_serial, clock=clock.monotonic),
+        },
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    read, real = set(), Path.open
+
+    def noted(path, mode="r", *args, **kwargs):
+        if "r" in mode:
+            read.add(path.name)
+        return real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", noted)
+    async with running(built):
+        await settle(built)
+    assert "marks.jsonl" in read and "audit.jsonl" not in read
 
 
 async def test_fake_time_reaches_the_stack(session, tmp_path):

@@ -164,7 +164,8 @@ class Observer:
         def logged(path, kind, *args, **kwargs):
             before = len(seen)
             append(path, kind, *args, **kwargs)
-            if kind in ("busy", "busy_cleared", "reauthorize_started"):
+            marks = path == journal._marks  # the audit log's copy isn't synced
+            if marks and kind in ("busy", "busy_cleared", "reauthorize_started"):
                 assert len(seen) > before
                 self.syncs.append((kind, *seen[-1]))
 
