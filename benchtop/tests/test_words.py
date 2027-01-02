@@ -102,3 +102,21 @@ def test_a_stop_that_did_not_read_all_off_names_what_is_left(state):
     )
     assert report["instruments"]["load"]["panel_stop"] in said
     assert "everything" not in said.lower() and "stopped" not in said.lower()
+
+
+def test_an_output_that_is_on_shows_its_setting_until_it_is_measured():
+    view = with_states("on", "on")
+    [load] = [unit for unit in view["instruments"] if unit["name"] == "load"]
+    [setting] = [r for r in load["readings"] if r["name"] == "set"]
+    setting["value"] = 1.5
+    view["bench"]["on"] = [["load", "INPUT"]]
+    for readings, line, big in (
+        (load["readings"], "0.000 V", "0.000 V"),
+        ([setting], "set 1.5 A", "1.5 A set"),
+    ):
+        load["readings"] = readings
+        page = shown(view)
+        [tile] = [tile for tile in page["tiles"] if tile["name"] == "load"]
+        assert tile["cells"][0]["lines"][0] == line
+        far = [n for n in page["room"]["numbers"] if n["label"].startswith("load")]
+        assert [f"{n['digits']} {n['unit']}" for n in far] == [big]

@@ -214,7 +214,7 @@ from beamfind.supply.limits import QUANTITIES as _QUANTITIES
 from beamfind.supply.limits import SUPPLY_LIMITS as _SHARED_LIMITS
 from beamfind.supply.limits import above_rating, resolved, unlimited
 from beamfind.supply.main_switch import MainSwitchSupply
-from beamfind.supply.types import DEFAULT_TIMER_S, shown_output
+from beamfind.supply.types import DEFAULT_TIMER_S, shown_output, shown_set
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
@@ -678,6 +678,13 @@ class ConfigureResult(ToolResult):
     combine: str | None
     before: dict[ChannelName, ChannelSettings]
     after: dict[ChannelName, ChannelSettings]
+
+    def to_show(self) -> list[Shown]:
+        return [
+            one
+            for name, c in self.after.items()
+            for one in shown_set(name, c.volts_set, c.amps_set)
+        ]
 
 
 # How long a channel stays on before the 2230's own timer turns it off: a subset of
@@ -6271,7 +6278,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         f" when the master goes on (the panel's Output key too);"
                         f" {unit}_configure disables it"
                     )
-        return OutputOnResult(
+        result = OutputOnResult(
             live=live,
             measured={name: _measured(states[name]) for name in outputs},
             timers={name: _timer(states[name]) for name in outputs},
@@ -6280,6 +6287,13 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             op_id=op_id,
             notes=notes,
         )
+        set_to = {name: self._output_reading(snap, name) for name in outputs}
+        result._shown = tuple(
+            one
+            for name, c in set_to.items()
+            for one in shown_set(name, c["volts_set"], c["amps_set"])
+        )
+        return result
 
     def _preview(
         self,
@@ -7009,6 +7023,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     op_id=op_id,
                     notes=notes,
                 )
+                set_to = after["volts_set"], after["amps_set"]
+                result._shown = tuple(shown_set(output, *set_to))
         finally:
             self._store(ctx, snap)
         return result

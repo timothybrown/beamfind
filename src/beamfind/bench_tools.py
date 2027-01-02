@@ -2041,6 +2041,8 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     result = await spec.handler(
         dataclasses.replace(call, authority=authority), inner_args
     )
+    tool = spec.name.removeprefix(f"{spec.unit}_")
+    app.kept.offer(spec.unit, tool, result, reads=spec.reads)
     return ArmedCallResult(
         tool=spec.name, grant_id=grant.id, result=result.model_dump(mode="json")
     )

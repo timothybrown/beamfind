@@ -106,13 +106,13 @@ def _named(pairs: list) -> str:
 
 
 def _lines(readings: list[Words], state: str) -> list[str]:
-    """An output's numbers: what it gives while on, else what it's set to."""
+    """An output's numbers: what it gives while on, else what it's set to. So too while it's
+    on and nothing was measured since a change."""
     by = {r["name"]: r for r in readings}
-    wanted = (
-        ("volts", "amps", "watts", "shape", "frequency", "amplitude")
-        if state == "on"
-        else ("volts_set", "set", "shape", "frequency", "amplitude")
-    )
+    measured, signal = ("volts", "amps", "watts"), ("shape", "frequency", "amplitude")
+    if state != "on" or not by.keys() & {*measured}:
+        measured = ("volts_set", "set")
+    wanted = measured + signal
     lines = []
     for name in wanted:
         if (r := by.get(name)) is None:
@@ -373,6 +373,8 @@ def rows(
             name = f"{u['name']} {o['name']}, {read}"
             mine = [r for r in u["readings"] if r["output"] == o["name"]]
             line = next(iter(_lines(mine, "on")), "")
+            if line.startswith("set "):  # which the digits' font can't spell
+                line = f"{line.removeprefix('set ')} set"
             digits, _, symbol = line.partition(" ")
             numbers.append({"label": name, "digits": digits, "unit": symbol})
         if left:

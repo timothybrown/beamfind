@@ -40,6 +40,10 @@ class StatusArgs(ToolInput):
     )
 
 
+def shown_setting(mode: Mode, value: float | None) -> Shown:
+    return Shown("set", value, SETPOINT_UNITS[mode], text=mode, output="INPUT")
+
+
 class LoadStatus(ToolResult):
     """Null fields and unknown switches have no trustworthy reading in this call."""
 
@@ -76,8 +80,7 @@ class LoadStatus(ToolResult):
             for what, unit in (("volts", "V"), ("amps", "A"), ("watts", "W"))
         ]
         if self.mode:
-            value, unit = self.setpoints.get(self.mode), SETPOINT_UNITS[self.mode]
-            found.append(Shown("set", value, unit, text=self.mode, output="INPUT"))
+            found.append(shown_setting(self.mode, self.setpoints.get(self.mode)))
         return [one for one in found if one.value is not None or one.text]
 
 
@@ -102,6 +105,10 @@ class ConfigureResult(ToolResult):
         " off. The load can still take about half a second to shut off, so check its"
         " status a second later."
     )
+
+    def to_show(self) -> list[Shown]:
+        known = self.setpoint is not None
+        return [shown_setting(self.mode, self.setpoint)] if known else []
 
 
 # The same help for the preview's arguments and the call's: it may be all that shows
@@ -190,6 +197,9 @@ class InputOnResult(ToolResult):
     readings: dict[str, float | None] = dict.fromkeys(QUANTITIES)
     timer_s: float | Literal["none"]
     deadline: str | None
+
+    def to_show(self) -> list[Shown]:
+        return [shown_setting(self.mode, self.setpoint)]
 
 
 class LowerArgs(ToolInput):

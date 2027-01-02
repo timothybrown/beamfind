@@ -74,6 +74,7 @@ from beamfind.generator.types import (
     StatusArgs,
     TriggerArgs,
     TriggerResult,
+    shown_signal,
 )
 from beamfind.generator.waveform_file import read_waveform
 from beamfind.instruments.base import (
@@ -135,6 +136,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
     quarantine_exit = "safe"
     over_network = True  # shown by tests/test_behind_adapter.py
     limits_model = GENERATOR_LIMITS
+    sets_and_reads = frozenset({"configure", "output_on", "set_live"})
     locks_panel: ClassVar[bool] = True  # whether a command locks the panel and reads it
     # The model that identified itself last.
     _identified: GeneratorModelRow | None = None
@@ -1861,7 +1863,7 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                         f"{channel} reads {readings[channel]} after ON;"
                         f" {self.stop_failed()}"
                     )
-            return OutputOnResult(
+            result = OutputOnResult(
                 op_id=change.op_id,
                 outputs=readings,
                 envelope=args.envelope,
@@ -1869,6 +1871,11 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
                 deadline=clock_text(plan.deadline_wall),
                 notes=[*found, *self._rests({ch: currents[ch] for ch in on})],
             )
+            # As read just before the ON, which changes none of them.
+            result._shown = tuple(
+                one for ch in on for one in shown_signal(ch, currents[ch])
+            )
+            return result
 
     @tool(
         name="output_on",

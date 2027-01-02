@@ -88,6 +88,12 @@ def shown_output(name: str, output: Supplies) -> list[Shown]:
     return [one for one in found if one.value is not None or one.text]
 
 
+def shown_set(name: str, volts: float | None, amps: float | None) -> list[Shown]:
+    """What an output is set to, after a turn-on or a change."""
+    found = (("volts_set", volts, "V"), ("amps_set", amps, "A"))
+    return [Shown(*one, output=name) for one in found if one[1] is not None]
+
+
 class SupplyStatus(ToolResult):
     model: str
     firmware: str
@@ -122,6 +128,9 @@ class ConfigureResult(ToolResult):
     channel: str
     volts: float | None
     amps: float | None
+
+    def to_show(self) -> list[Shown]:
+        return shown_set(self.channel, self.volts, self.amps)
 
 
 # The shortest timer leaves room for what goes out between the commit, where it starts,
@@ -181,6 +190,9 @@ class OutputOnResult(ToolResult):
     measured: dict[str, Measured]
     timer_s: float | Literal["none"]
     deadline: str | None = Field(description="When Beamfind tries to turn them off")
+
+    def to_show(self) -> list[Shown]:
+        return [one for name, to in self.set_to.items() for one in shown_set(name, *to)]
 
 
 class SetLiveArgs(ToolInput):

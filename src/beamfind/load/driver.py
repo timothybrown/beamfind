@@ -230,6 +230,7 @@ class LoadDriver(LoadHooks, Driver):
     turn_off_suffix = "input_off"
     quarantine_exit = "safe"
     limits_model = LOAD_LIMITS
+    sets_and_reads = frozenset({"configure", "input_on"})
     # One for every load, since all the drivers' paragraphs together have little room.
     instructions_paragraph = (
         "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"

@@ -129,7 +129,8 @@ async def test_a_reading_is_never_shown_as_newer_than_it_is(rack, door):
     assert shown["read_at"] <= after
     assert not any(r["may_be_older"] for r in volts)
     await supply_on(rack)
-    assert one(await door({"ask": "view"}), "supply")["readings"] == []
+    left = one(await door({"ask": "view"}), "supply")["readings"]
+    assert {r["name"] for r in left} == {"volts_set", "amps_set"}  # nothing measured
 
 
 @pytest.mark.parametrize(

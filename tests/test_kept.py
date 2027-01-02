@@ -191,7 +191,7 @@ async def rack(tmp_path):
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
 
-        async def call(unit, tool, **arguments):
+        async def call(unit, tool, /, **arguments):
             result = await client.call_tool(f"{unit}_{tool}", arguments)
             assert not result.is_error, text(result)
             await settle(app)
@@ -240,4 +240,68 @@ async def test_what_measure_read_is_current_until_the_next_setting(
         writes=False,
         deadline_s=30,
     )
+    assert rack.current(unit) == {}
+
+
+PAIR = {"volts": 3.3, "amps": 0.5}
+SET = {"volts_set": 3.3, "amps_set": 0.5}
+LIVE = {"channel": "CH1", "expect_before": PAIR, "volts": 3.0}
+ON = {"channels": ["CH1"], "timer_s": 600}
+SIGNAL = {"frequency": 1000.0, "amplitude": 0.5, "offset": 0.1}
+FASTER = {"channel": "CH1", "change": {"frequency": 2000.0}}
+# Each call, what it takes (or its preview), and what the output is set to after it.
+CHANGES = {
+    "load": [
+        ("configure", {"mode": "cc", "setpoint": 0.5}, {"set": 0.5}),
+        ("input_on", {"setpoint": 1, "change_to": 1.5, "timer_s": 60}, {"set": 1.0}),
+        ("configure", {"setpoint": 1.5}, {"set": 1.5}),
+    ],
+    "supply": [
+        ("configure", {"channels": {"CH1": PAIR}}, SET),
+        ("output_on", ON, SET),
+        ("set_live", LIVE, SET | {"volts_set": 3.0}),
+    ],
+    "psu": [
+        ("configure", {"channel": "CH1"} | PAIR, SET),
+        ("output_on", ON, SET),
+        ("set_live", LIVE, SET | {"volts_set": 3.0}),
+    ],
+    "afg": [
+        ("configure", {"channel": "CH1"} | SIGNAL, SIGNAL),
+        ("output_on", {"timer_s": 60}, SIGNAL),
+        ("set_live", FASTER, SIGNAL | {"frequency": 2000.0}),
+    ],
+}
+
+
+@pytest.mark.parametrize("unit", CHANGES)
+async def test_what_a_change_set_is_kept_until_the_next_and_nothing_measured(
+    rack, unit
+):
+    """The load's turn-on is under a grant."""
+    call, output = rack.call, "INPUT" if unit == "load" else "CH1"
+    rack.app.sims["load"].source_volts = 5.0
+    if unit == "load":
+        grant = {"INPUT": {"volts": 30, "amps": 2}}
+        said = await call("load", "preview_input_on", grant=grant)
+        about = {"notes": said["grant_notes"], "label": "steps", "minutes": 9}
+        await call("bench", "arm", envelope={"load": grant}, **about)
+    for tool, takes, wanted in CHANGES[unit]:
+        if tool.endswith("_on") or (unit, tool) == ("afg", "set_live"):
+            said = await call(unit, f"preview_{tool}", **takes)
+            takes = said.get("arguments") or takes | {
+                "expect": said["expect"],
+                "notes": said["approval_notes"],
+            }
+        if tool == "input_on":
+            takes = {"tool": "load_input_on", "arguments": takes}
+            said = await call("bench", "armed_call", **takes)
+        else:
+            said = await call(unit, tool, **takes)
+        assert "may_be_older" not in str(said)  # what only the page is told
+        [result] = rack.current(unit).values()
+        shown = [one for one in result.to_show() if one.name != "shape"]
+        assert {one.name for one in shown} == wanted.keys()
+        assert {one.name: one.value for one in shown if one.output == output} == wanted
+    await call(unit, "input_off" if unit == "load" else "output_off")
     assert rack.current(unit) == {}

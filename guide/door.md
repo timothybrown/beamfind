@@ -50,7 +50,7 @@ All times are Unix times by the lab machine's clock. Compare them with the answe
 | `running`, `holder` | The call that runs on it, and which session holds it. If `holders_known` at the top is false, Beamfind couldn't tell at that moment |
 | `panel_stop` | How to stop it at its panel. Empty if Beamfind has no words for it |
 | `outputs` | See below |
-| `readings` | What the last reading gave, each with its unit, the step of its last digit (`resolution`, if the meter's driver knows it), when it was read (`read_at`), and whether it `may_be_older`: a meter's latest reading can be from long before. It's empty once anything has changed since. An output that's `unknown` has none |
+| `readings` | What was last read, each with its unit, the step of its last digit (`resolution`, if the meter's driver knows it), when it was read (`read_at`), and whether it `may_be_older`: a meter's latest reading can be from long before. After Claude turns an output on or changes its settings, that output has its settings as Beamfind read them back, and no measured values, since those may still be settling. It's empty once anything else has changed. An output that's `unknown` has none |
 | `picture_at` | When Claude last took a picture of a scope's screen. Ask for it with `picture` |
 
 An output's `state` is one of these:

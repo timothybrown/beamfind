@@ -294,11 +294,14 @@ class ToolResult(BaseModel):
     _images: tuple[ImageContent, ...] = PrivateAttr(default=())
     # Set by the worker as it hands the result back, for ``Kept``.
     _mark: ReadMark | None = PrivateAttr(default=None)
+    # Settings read in the call that the result doesn't tell Claude, for ``to_show``.
+    _shown: tuple[Shown, ...] = PrivateAttr(default=())
 
     def to_show(self) -> list[Shown]:
-        """The readings in this result for a page or a lamp to show (``view.py``). None
-        by default."""
-        return []
+        """What this result read, for a page or a lamp to show (``view.py``). After a
+        turn-on or a change that's the settings alone: what was measured right after may
+        still be settling."""
+        return list(self._shown)
 
     def attach_image(self, data: bytes, mime_type: Literal["image/png"]) -> None:
         """Attach an image, given as its bytes, after any attached before. Raises
@@ -1059,8 +1062,9 @@ class Driver:
     turns_on: ClassVar[bool] = True  # or only reads its outputs and switches them off
     turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
-    # The tools, by their own names, that change settings and give readings taken with
-    # them: their results are kept like a PASSIVE tool's (``Kept``).
+    # The tools, by their own names, that change something and give readings taken after
+    # it or the settings as read back: their results are kept like a PASSIVE tool's
+    # (``Kept``).
     sets_and_reads: ClassVar[frozenset[str]] = frozenset()
     # What it is, for a page that draws it.
     kind: ClassVar[str] = "instrument"

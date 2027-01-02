@@ -1,4 +1,5 @@
 """The newest result of each tool that reads, and each scope's last picture, in memory.
+Of a turn-on or a change of settings it's the settings, as read back.
 
 A result counts only while nothing has changed on its instrument since and nobody has read
 the outputs again (``ReadMark.current``). So a value can go too early, never too late, but

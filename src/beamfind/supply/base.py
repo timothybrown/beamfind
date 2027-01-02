@@ -33,6 +33,7 @@ class SupplyDriver(Driver):
     kind = "supply"
     output_bearing = True
     quarantine_exit = "safe"
+    sets_and_reads = frozenset({"configure", "output_on", "set_live"})
     # How the outputs are switched, which each type says.
     switches: ClassVar[Literal["main", "separate"] | None] = None
 

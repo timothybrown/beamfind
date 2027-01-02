@@ -56,7 +56,7 @@ Then ask Claude to show you its last capture.
 
 ## What it shows
 
-- **It asks no instrument anything.** It shows what Claude last read, and how long ago. A value goes as soon as anything changes on its instrument, so after a restart of Beamfind the rack is nearly empty until Claude reads again.
+- **It asks no instrument anything.** It shows what Claude last read, and how long ago. A value goes as soon as anything changes on its instrument. After Claude turns an output on or changes its settings, you see what it's set to, such as "set 1 A", until Claude reads again. After a restart of Beamfind the rack is nearly empty until then.
 - **"Was off"** means that it read off. It never says just "off", since somebody may have used the panel since, and benchtop doesn't notice that.
 - **"Not counted, may be live"** names outputs that Beamfind can't read or switch off, such as a generator's Trigger Out. Stop doesn't reach them either.
 - **Tap an instrument** for what it's wired to, who turned it on, and how to stop it at its panel.
