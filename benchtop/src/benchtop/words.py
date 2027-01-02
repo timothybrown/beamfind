@@ -15,14 +15,8 @@ from urllib.parse import quote
 WAS_S = 60.0  # older than this, it "was" on
 FADES_S = (10.0, 300.0)  # a value fades from the first age on, over the second
 REPORT_S = 600.0  # how long the bar tells of the last stop
-LOOKS = {
-    "led": "red",
-    "led14": "red",
-    "vfd": "green",
-    "lcd": "blue",
-    "screen": "blue",
-    "crt": "green",
-}
+LIGHTS = {"led": "red", "vfd": "green", "lcd": "blue", "crt": "white"}  # and its color
+DRAWS = ("numeric", "alpha", "matrix", "screen")
 COLORS = ("red", "green", "amber", "blue", "white", "grey")
 PREFIXES = {-9: "n", -6: "µ", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}
 KINDS = {"dc": "DC", "ac": "AC"}
@@ -85,10 +79,15 @@ def state_word(state: str, age: float | None) -> str:
 
 
 def look(display: str | None) -> Words:
-    kind, _, color = (display or "").partition(" ")
-    if kind not in LOOKS:
-        kind, color = "lcd", "blue"
-    return {"kind": kind, "color": color if color in COLORS else LOOKS[kind]}
+    """How it lights, what it can draw and its color, as in ``vfd numeric green``."""
+    lights, draws, color = [*(display or "").split(), "", "", ""][:3]
+    if lights not in LIGHTS or draws not in DRAWS:
+        lights, draws = "lcd", "screen"
+    return {
+        "lights": lights,
+        "draws": draws,
+        "color": color if color in COLORS else LIGHTS[lights],
+    }
 
 
 def who(label: str) -> str:

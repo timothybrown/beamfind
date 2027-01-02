@@ -144,6 +144,7 @@ class K2000MeasureArgs(MeasureArgs):
 
 class Keithley2000(ScpiMultimeter):
     model = "keithley2000"
+    display = "vfd matrix green"
     models = (
         MeterModelRow(
             idn_maker=MAKER,

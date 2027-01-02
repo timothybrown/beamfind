@@ -304,7 +304,7 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
 
     instrument_label = "scope"
     sets_and_reads = frozenset({"measure"})
-    display = "crt green"
+    display = "crt screen green"
     suggested_name = "scope"
 
     @classmethod

@@ -43,10 +43,11 @@ section { display: none }
 .win { background: #081a33; color: var(--color, var(--blue)); border-radius: 3px; box-shadow: inset 0 3px 7px #000c; padding: 9px 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; min-height: 50px }
 .red { --color: var(--red) } .green { --color: var(--green) } .amber { --color: var(--amber) }
 .blue { --color: var(--blue) } .white { --color: var(--white) } .grey { --color: var(--grey) }
-.led, .led14 { background: #150504 } .vfd { background: #04110f } .crt { background: #03150c } .screen { background: #0b1a2b }
+.led { background: #150504 } .vfd { background: #04110f } .crt { background: #03150c }
 .win.grey { background: #aab5a4; box-shadow: inset 0 3px 7px #0006 }
 .digits { font: 900 24px/1.15 Doto, monospace; white-space: pre-wrap; opacity: calc(.36 + .64 * var(--fade, 1)); transition: opacity .5s }
-.led .digits { font: 26px/1.15 Seg7, monospace } .led14 .digits { font: 24px/1.15 Seg14, monospace }
+.numeric .digits { font: 26px/1.15 Seg7, monospace } .alpha .digits { font: 24px/1.15 Seg14, monospace; word-spacing: .5em }
+.screen .digits { font: 600 24px/1.2 Archivo, sans-serif; font-variant-numeric: tabular-nums }
 .win img { width: 100%; max-height: 130px; object-fit: contain; object-position: left; border-radius: 2px }
 [aria-expanded=true] .win img { max-height: none }
 .win small { font-size: 14px; font-weight: 600 }

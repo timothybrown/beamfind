@@ -1529,6 +1529,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("catalog_file", "/etc/keithley2230.json"),
         ("catalog_file", "keithley2230.toml"),
         ("stb_mode", "none"),
+        ("display", "led14 red"),
+        ("display", "vfd numeric"),  # only a screen needs no color
         ("output_bearing", 1),
         ("turn_off_suffix", "output_stop"),
         ("turn_off_suffix", "poweroff"),  # its tool's name wouldn't end in _off

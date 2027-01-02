@@ -89,6 +89,7 @@ class HPE3631A(SeparateSwitchSupply):
     model = "hp_e3631a"
     reached_by = (Vxi11(behind_adapter=True), Serial(LineTransport))
     # untested: e3631a-maker
+    display = "vfd alpha green"
     models = tuple(
         E3631ARow(
             maker,

@@ -128,6 +128,7 @@ class HPMeasureArgs(MeasureArgs):
 
 class HP34401A(ScpiMultimeter):
     model = "hp34401a"
+    display = "vfd alpha green"
     models = (
         MeterModelRow(
             idn_maker=MAKER,

@@ -109,6 +109,7 @@ class FlukeMeasureArgs(MeasureArgs):
 
 class Fluke8846A(HP34401A):
     model = "fluke8846a"
+    display = "vfd matrix green"
     models = tuple(
         MeterModelRow(
             idn_maker=maker,

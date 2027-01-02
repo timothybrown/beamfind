@@ -256,7 +256,7 @@ class SwitchDriver(Driver, metaclass=ABCMeta):
     models: tuple[SwitchModelRow, ...]
 
     instrument_label = "relay switch"
-    kind, display = "switch", "led14 red"
+    kind, display = "switch", "lcd alpha grey"
     sets_and_reads = frozenset({"select"})  # it reads where the relays are
     output_bearing = False
     takes_parts = True

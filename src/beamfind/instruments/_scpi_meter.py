@@ -1013,6 +1013,7 @@ class TruevoltLike(ScpiMultimeter):
     """One that speaks as the 34461A does: a null of its own for each function, dB and dBm
     by ``CALCulate:SCALe``, and ``DATA:LAST?``, which gives the last reading's unit too."""
 
+    display = "lcd screen"
     last_reading_step = 'read with mode "latest" gives the last reading'
     # By what the meter calls them, in capitals.
     scales: ClassVar[Mapping[str, str]] = {"DB": "dB", "DBM": "dBm"}

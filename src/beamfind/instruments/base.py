@@ -1068,9 +1068,9 @@ class Driver:
     sets_and_reads: ClassVar[frozenset[str]] = frozenset()
     # What it is, for a page that draws it.
     kind: ClassVar[str] = "instrument"
-    # What the instrument's own display is, for a page that draws it: led, led14, vfd, lcd,
-    # screen (it sends a picture) or crt, and for all but a screen its color.
-    display: ClassVar[str] = "lcd blue"
+    # What its own display is, for a page that draws it (``DISPLAY``): how it lights, what it
+    # can draw, which is 7 segments, 14 segments, dots or a picture, and its color.
+    display: ClassVar[str] = "lcd screen"
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
     # The bench sheet for the family, by its file's name in bench-sheets/ without .md.
@@ -2716,7 +2716,18 @@ def _sequence(value: IdentitySequence) -> bool:
 
 
 _IDN_FIELD = "an *IDN? field: text, with no commas or surrounding spaces"
+DISPLAY = re.compile(
+    "(led|lcd|vfd|crt) (screen|(numeric|alpha|matrix|screen)"
+    " (red|green|amber|blue|white|grey))"
+)
 _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
+    "display": (
+        (
+            "led, lcd, vfd or crt, then numeric, alpha, matrix or screen, then red,"
+            " green, amber, blue, white or grey, which only a screen may leave out"
+        ),
+        lambda v: isinstance(v, str) and DISPLAY.fullmatch(v) is not None,
+    ),
     "model": (
         (
             "lower-case letters, digits and underscores, starting with a letter (at"

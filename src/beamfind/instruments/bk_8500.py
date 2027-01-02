@@ -546,6 +546,7 @@ class BK8500(FramedLoad):
     model = "bk_8500"
     simulator = simulated("8500")
     # untested: bk-names
+    display = "vfd matrix green"
     models = (
         load_row("8500", 120, 30, 300, 0.001),
         load_row("8502", 500, 15, 300, 0.001),

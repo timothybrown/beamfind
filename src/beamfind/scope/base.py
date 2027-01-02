@@ -116,7 +116,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     """The base of every scope class. See the module docstring."""
 
     output_bearing = False
-    kind, display = "scope", "screen"
+    kind, display = "scope", "lcd screen"
     quarantine_exit = "reenumeration"
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a scope (one sent while the"

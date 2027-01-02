@@ -71,8 +71,9 @@ If a tool changes settings and gives readings taken with them, name it in `sets_
 keeps its result like a PASSIVE tool's. Meters do that for `measure` already.
 
 Other programs see the instrument through [the door](../guide/door.md). Its class gives its `kind`. Say in
-`display` what its own display is, if that differs from the class's: `led`, `led14`, `vfd`, `lcd`, `screen` or
-`crt`, and a color. A result of your own shows its readings if it has `to_show`, as `ReadResult` does.
+`display` what its own display is, if that differs from the class's, in three words: how it lights (`led`,
+`lcd`, `vfd` or `crt`), what it can draw (`numeric`, `alpha`, `matrix` or `screen`) and its color. For example,
+`vfd numeric green`. A result of your own shows its readings if it has `to_show`, as `ReadResult` does.
 
 ## 4. Classify each tool and command form
 

@@ -1390,6 +1390,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     model = "keithley2230"
     reached_by = (Usbtmc(),)
+    display = "vfd matrix green"
     models = KEITHLEY_ROWS
     vid = "05e6"
     catalog_file = "keithley2230.json"

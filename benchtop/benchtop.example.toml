@@ -14,7 +14,9 @@ names = []
 # that out. Set it if Claude says that an upload doesn't get through.
 # address = "http://bench.example.net:8137"
 
-# An instrument's display, by its name in Beamfind's bench file: led, led14, vfd, lcd, screen
-# or crt, and red, green, amber, blue, white or grey.
+# An instrument's display, by its name in Beamfind's bench file, in three words:
+# how it lights (led, lcd, vfd or crt), what it can draw (numeric for 7 segments, alpha for
+# 14, matrix for dots, or screen for a picture) and its color (red, green, amber, blue, white
+# or grey). A screen needs no color.
 [looks]
-# dvm = "led red"
+# dvm = "led numeric red"

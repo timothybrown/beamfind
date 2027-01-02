@@ -45,7 +45,7 @@ All times are Unix times by the lab machine's clock. Compare them with the answe
 
 | Field | What it says |
 |---|---|
-| `kind`, `model`, `display` | What it is, and what its own display is like. `model` is null until it has answered |
+| `kind`, `model`, `display` | What it is, and what its own display is like in three words: how it lights (`led`, `lcd`, `vfd` or `crt`), what it can draw (`numeric`, `alpha`, `matrix` or `screen`) and its color, which a `screen` may not have. `model` is null until it has answered |
 | `health` | Whether Beamfind can use it |
 | `running`, `holder` | The call that runs on it, and which session holds it. If `holders_known` at the top is false, Beamfind couldn't tell at that moment |
 | `panel_stop` | How to stop it at its panel. Empty if Beamfind has no words for it |

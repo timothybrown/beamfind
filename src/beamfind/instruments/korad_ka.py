@@ -173,6 +173,7 @@ REFUSED: Final = {
 class KoradKA(SeparateSwitchSupply):
     model = "korad_ka"
     reached_by = (Serial(LineTransport),)
+    display = "led numeric red"
     models = _ROWS
     vid = None
     catalog_file = "korad_ka.json"

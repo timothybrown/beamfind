@@ -332,7 +332,7 @@ class HP3456A(Multimeter):
     reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp3456a.json"
     family_label = "HP 3456A"
-    display = "led red"
+    display = "led numeric red"
     suggested_name = "dvm"
     bench_sheet = "meter3456a"
     checked_text = "one 3456A, whose firmware is not reported"

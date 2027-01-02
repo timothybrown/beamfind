@@ -327,7 +327,7 @@ class HP3478A(adapter.Refusals, Multimeter):
     reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp3478a.json"
     family_label = "HP 3478A"
-    display = "lcd grey"
+    display = "lcd alpha grey"
     suggested_name = "dmm"
     bench_sheet = "meter3478a"
     checked_text = None

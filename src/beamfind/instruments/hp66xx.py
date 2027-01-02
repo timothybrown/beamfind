@@ -91,6 +91,7 @@ _ROWS = tuple(
 class HP66xx(SeparateSwitchSupply):
     model = "hp66xx"
     reached_by = (Vxi11(behind_adapter=True),)
+    display = "vfd alpha green"
     models = _ROWS
     vid = None
     catalog_file = "hp66xx.json"

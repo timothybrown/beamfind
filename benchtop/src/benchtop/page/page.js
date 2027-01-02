@@ -23,14 +23,22 @@ function el(tag, name, text, ...children) {
   return made;
 }
 
+// Seven segments draw a number and nothing else.
+function reading(line, draws) {
+  const [, before, digits, after] = line.match(/^(set )?(-?[\d.]+)(.*)$/) || [];
+  if (draws !== 'numeric') return el('span', 'digits', line);
+  return digits ? el('span', '', '', el('small', '', before), el('span', 'digits', digits), el('small', '', after))
+    : el('small', '', line);
+}
+
 function tile(t) {
-  const win = el('div', `win ${t.look.kind} ${t.look.color}`);
+  const win = el('div', `win ${t.look.lights} ${t.look.draws} ${t.look.color}`);
   win.style.setProperty('--fade', t.fade);
   for (const v of t.values) win.append(el('span', 'digits', v.digits), el('small', '', v.unit));
   if (t.cells.length) {
     win.append(el('div', 'cells', '', ...t.cells.map(c => el('div', 'cell', '',
       el('span', '', '', el('i', `light ${c.lamp}`), c.label),
-      ...c.lines.map(line => el('span', 'digits', line))))));
+      ...c.lines.map(line => reading(line, t.look.draws))))));
   }
   if (t.picture) win.append(image(t.picture, `The screen of ${t.name}`));
   if (t.note) win.append(el('small', '', t.note));

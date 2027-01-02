@@ -244,7 +244,7 @@ class Keithley195(KeithleyX):
     models = (_row("195A"), _row("195"))
     catalog_file = "keithley195.json"
     family_label = "Keithley 195"
-    display = "led red"
+    display = "led numeric red"
     bench_sheet = "meter-keithley"
     unsure = (
         "whether each reading that it measures is a new one, and whether its keys work while"

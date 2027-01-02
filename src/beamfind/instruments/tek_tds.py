@@ -180,6 +180,7 @@ class TekTDS(TekTDSScope):
         Vxi11(behind_adapter=True),
         UsbGpib(untried=True),  # untested: usbgpib-instruments
     )
+    display = "crt screen"
     models = _ROWS
     vid = None
     catalog_file = "tek_tds.json"

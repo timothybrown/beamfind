@@ -46,6 +46,7 @@ def _row(
 class ITECHIT8500(FramedLoad):
     model = "itech_it8500"
     simulator = simulated("IT8512+")
+    display = "vfd matrix green"
     models = (
         _row("IT8511+", 120, 30, 150),
         _row("IT8511A+", 150, 30, 150, ohms=0.1),
