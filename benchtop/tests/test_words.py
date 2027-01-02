@@ -88,6 +88,14 @@ def test_a_tile_says_why_it_was_not_read():
     assert all(NOT_READ[reason] in said[name] for name, reason in why.items() if reason)
     assert said["afg"] == "" and "No reading yet" not in said["switch"]
     assert f"Last answered {day(view['time'])}." in said["load"]
+    for name, kind in (
+        ("dc_volts", "DC"),
+        ("ac_volts", "AC"),
+        ("ac_dc_volts", "AC+DC"),
+    ):
+        its["dvm"]["readings"][0]["name"] = name
+        [dvm] = [t for t in shown(view)["tiles"] if t["name"] == "dvm"]
+        assert dvm["values"][0]["unit"] == f"V {kind}"
     its["load"]["on_usb"] = True
     assert notes()["load"] == "It's on USB now, and nobody has asked it yet."
 
@@ -128,6 +136,11 @@ def test_an_output_that_is_on_shows_its_setting_until_it_is_measured():
     [load] = [unit for unit in view["instruments"] if unit["name"] == "load"]
     [setting] = [r for r in load["readings"] if r["name"] == "set"]
     setting["value"] = 1.5
+    sine = [
+        setting | {"name": "shape", "value": None, "text": "sine"},
+        setting | {"name": "frequency", "value": 1e3, "unit": "Hz"},
+        setting | {"name": "offset", "value": 0.3, "unit": "V"},
+    ]
     dc = [
         setting | {"name": "shape", "value": None, "text": "dc"},
         setting | {"name": "offset", "value": 0.2, "unit": "V"},
@@ -137,10 +150,12 @@ def test_an_output_that_is_on_shows_its_setting_until_it_is_measured():
         (load["readings"], "0.000 V", "0.000 V"),
         ([setting], "set 1.5 A", "1.5 A set"),
         (dc, "set 0.2 V", "0.2 V set"),
+        (sine, "sine", "1 kHz"),
     ):
         load["readings"] = readings
         page = shown(view)
         [tile] = [tile for tile in page["tiles"] if tile["name"] == "load"]
         assert tile["cells"][0]["lines"][0] == line
+        assert ("offset 0.3 V" in tile["cells"][0]["lines"]) is (readings is sine)
         far = [n for n in page["room"]["numbers"] if n["label"].startswith("load")]
         assert [f"{n['digits']} {n['unit']}" for n in far] == [big]

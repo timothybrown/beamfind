@@ -19,7 +19,7 @@ LIGHTS = {"led": "red", "vfd": "green", "lcd": "blue", "crt": "white"}  # and it
 DRAWS = ("numeric", "alpha", "matrix", "screen")
 COLORS = ("red", "green", "amber", "blue", "white", "grey")
 PREFIXES = {-9: "n", -6: "µ", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}
-KINDS = {"dc": "DC", "ac": "AC"}
+KINDS = {"ac_dc": "AC+DC", "ac": "AC", "dc": "DC"}  # the first that fits
 STOPPED = "Claude can still ask to turn things on."
 NOT_READING = "Beamfind didn't start reading. Try again."
 CANNOT_READ = "This Beamfind can't read by itself yet. Update or restart it."
@@ -125,8 +125,11 @@ def _lines(readings: list[Words], state: str) -> list[str]:
     measured, signal = ("volts", "amps", "watts"), ("shape", "frequency", "amplitude")
     if state != "on" or not by.keys() & {*measured}:
         measured = ("volts_set", "set")
+    before = {"volts_set": "set ", "set": "set ", "offset": "offset "}
     if (by.get("shape") or {}).get("text") == "dc":
-        signal = ("offset", "shape")
+        signal, before["offset"] = ("offset", "shape"), "set "
+    elif (by.get("offset") or {}).get("value"):
+        signal += ("offset",)
     wanted = measured + signal
     lines = []
     for name in wanted:
@@ -140,9 +143,7 @@ def _lines(readings: list[Words], state: str) -> list[str]:
             if name in ("volts", "amps", "watts")
             else number(r["value"], r["unit"])
         )
-        lines.append(
-            f"{'set ' if name in ('volts_set', 'set', 'offset') else ''}{digits} {unit}"
-        )
+        lines.append(f"{before.get(name, '')}{digits} {unit}")
     return lines
 
 
@@ -209,7 +210,12 @@ def _tile(
                 if r["value"] is not None
                 else (str(r["text"]), "")
             )
-            what = KINDS.get(r["name"].partition("_")[0], "")
+            fits = (
+                what
+                for how, what in KINDS.items()
+                if f"{r['name']}_".startswith(f"{how}_")
+            )
+            what = next(fits, "")
             label = r["name"] if unit["kind"] in ("switch", "scope") else what
             values.append({"digits": digits, "unit": f"{symbol} {label}".strip()})
     away = name in view["bench"]["not_reached"]
@@ -406,9 +412,11 @@ def rows(
             read = ago(view["time"] - o["read_at"]) if o["read_at"] else "age unknown"
             name = f"{u['name']} {o['name']}, {read}"
             mine = [r for r in u["readings"] if r["output"] == o["name"]]
-            line = next(iter(_lines(mine, "on")), "")
-            if line.startswith("set "):  # which the digits' font can't spell
-                line = f"{line.removeprefix('set ')} set"
+            lines = []
+            for line in _lines(mine, "on"):  # the digits' font can't spell a word
+                said = " set" if line.startswith("set ") else ""
+                lines.append(line.removeprefix("set ") + said)
+            line = next((one for one in lines if one[0] in "-0123456789"), "")
             digits, _, symbol = line.partition(" ")
             numbers.append({"label": name, "digits": digits, "unit": symbol})
         if left:
