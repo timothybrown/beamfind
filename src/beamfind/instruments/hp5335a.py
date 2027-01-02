@@ -51,7 +51,7 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, StrictBool
 
@@ -86,6 +86,9 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 # A letter or a space, 14 characters with the number at their end, and the exponent. The
 # transport has taken off the LF. A second letter in front is firmware 1.1's (add. p. 7).
@@ -733,6 +736,20 @@ class HP5335A(Counter):
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
+
+    watch_listens = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], CounterReadResult]:
+        """It listens for one reading. In WAIT the counter keeps the last one for whoever
+        listens first, however old it is (``WA1``)."""
+
+        def read(ctx: SequenceContext) -> CounterReadResult:
+            result = self._read(ctx, CounterReadArgs(), app.wall)
+            old = {"may_be_arbitrarily_old": True}
+            result.readings = [r.model_copy(update=old) for r in result.readings]
+            return result
+
+        return self._that_reads(read)
 
     def _read(
         self, ctx: SequenceContext, args: CounterReadArgs, wall: Callable[[], float]

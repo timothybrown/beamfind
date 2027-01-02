@@ -1643,6 +1643,18 @@ class Driver:
         ``local_key`` must implement it. The base has no remote mode: it does
         nothing."""
 
+    # Whether ``watch_read`` takes the panel from somebody who is at it, for a moment.
+    watch_takes_panel: ClassVar[bool] = False
+    # Whether it listens, for a reading that may never come.
+    watch_listens: ClassVar[bool] = False
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], ToolResult] | None:
+        """The sequence that reads what a page shows, for somebody who presses "Read now"
+        (``read_now.py``), or None if there's nothing to read at the moment. Only Claude
+        reads an instrument whose driver has no such method of its own. It changes no
+        setting, and leaves what's meant for Claude (``SequenceContext.looking``)."""
+        return None
+
     def to_show(self, result: ToolResult) -> list[Shown]:
         """What one of its results gives for a page to show. No I/O."""
         return result.to_show()

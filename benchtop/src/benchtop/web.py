@@ -1,6 +1,6 @@
 """The web server: the page, its events, and the Stop.
 
-It can only do what Beamfind's door does: look and stop. While somebody watches, it asks for
+It can only do what Beamfind's door does: look, have the instruments read and stop. While somebody watches, it asks for
 the view once a second, and sends each watcher the words for it (``words.rows``).
 
 It also keeps the whiteboard (``board.py``). Claude's tool (``mcp_server.py``) asks for a sheet
@@ -22,6 +22,7 @@ import base64
 import ipaddress
 import json
 import logging
+import math
 import os
 import socket
 import subprocess
@@ -48,7 +49,7 @@ from starlette.routing import Route
 from benchtop import door
 from benchtop.board import TOO_BIG, UPLOAD_MAX, Board, NotUp
 from benchtop.settings import FILE, Settings, SettingsError, load
-from benchtop.words import put_up, rows, source
+from benchtop.words import CANNOT_READ, NOT_READING, countdown, put_up, rows, source
 
 log = logging.getLogger("benchtop")
 PAGE = Path(__file__).parent / "page"
@@ -60,6 +61,8 @@ FILES = {
 STATE = "~/.local/state/benchtop"
 EVERY_S, AGAIN_S, GIVE_UP_S = 1.0, 0.5, 120.0
 VIEW_S, STOP_S, START_S = 2.0, 90.0, 20.0
+READ_S, READING_S = 5.0, 300.0  # how often, and how long, a press reads
+SAID_S = 10.0  # how long the page says that a press began nothing
 NOT_RUNNING = "Beamfind isn't running. Nothing here is known."
 STRANGE = "Beamfind's answer can't be read. Nothing here is known."
 ONLY_HERE = (
@@ -108,15 +111,28 @@ class Bench:
         self._news = asyncio.Condition()
         self._presses, self._sending = 0, False
         self._stopping: asyncio.Task[None] | None = None
+        self._reading: asyncio.Task[None] | None = None
+        self._until = 0.0  # when it ends by itself
+        self._why: dict[str, str | None] = {}  # what the door didn't read
+        self._not_reading, self._said = -math.inf, ""  # when a press last began nothing
 
     def rows(self) -> dict:
         looks, now = self.settings.looks, time.time()
         try:
-            shown = rows(self.view, self.problem, self.stop, looks, now)
+            shown = rows(self.view, self.problem, self.stop, looks, now, self._why)
         except KeyError, TypeError, ValueError, AttributeError:
             log.exception("couldn't word what the door said")
             shown = rows(None, STRANGE, None, looks, now)
-        return shown | {"sheets": self.board.sheets if self.board else []}
+        clock, label = time.monotonic(), "Read now"
+        if self._reading is not None:
+            label = f"End reading, {countdown(self._until - clock)}"
+        elif clock - self._not_reading < SAID_S:
+            shown["bar"]["said"] = [self._said, *shown["bar"]["said"]]
+        return shown | {
+            "sheets": self.board.sheets if self.board else [],
+            "read": label,
+            "reading": self._reading is not None,
+        }
 
     async def picture(self, name: str) -> bytes | None:
         """The last one of a scope's screen. The door is asked again only for a newer one."""
@@ -194,8 +210,38 @@ class Bench:
         finally:
             self.watching -= 1
 
+    def press_read(self) -> None:
+        """Two pages can press at once, so a press never ends what another began."""
+        self._until = time.monotonic() + READING_S
+        if self._reading is None:
+            self._reading = asyncio.create_task(self._read())
+
+    def end_reading(self) -> None:
+        if self._reading is not None:
+            self._reading.cancel()
+            self._reading, self._why = None, {}
+
+    async def _read(self) -> None:
+        """Have everything read once, and then what may be read again and again."""
+        more: dict = {}
+        try:
+            while time.monotonic() < self._until and (self.watching or not more):
+                answer = await door.ask(self.path, "read_now", VIEW_S, **more)
+                its = answer.get("instruments", {})
+                self._why = {name: one.get("why") for name, one in its.items()}
+                more = {"repeat": True}
+                await asyncio.sleep(READ_S)
+        except Exception as e:  # noqa: BLE001 - the button must come back
+            log.warning("couldn't have the instruments read: %r", e)
+            if not more:
+                self._not_reading = time.monotonic()
+                old = isinstance(e, door.Refused)
+                self._said = CANNOT_READ if old else NOT_READING
+        self._reading, self._why = None, {}
+
     def press_stop(self) -> None:
         """A press while one is on its way is sent after that one."""
+        self.end_reading()
         self._presses += 1
         self.stop = {"state": "waiting", "sent_at": time.time()}
         if not self._sending:
@@ -365,6 +411,10 @@ def build(bench: Bench, claude: Path | None = None) -> Gate:
         bench.press_stop()
         return JSONResponse({"sent": True}, 202, headers=HEADERS)
 
+    async def read(request: Request) -> Response:
+        bench.end_reading() if "end" in request.query_params else bench.press_read()
+        return JSONResponse({"pressed": True}, 202, headers=HEADERS)
+
     async def picture(request: Request) -> Response:
         try:
             png = await bench.picture(request.path_params["name"])
@@ -420,6 +470,7 @@ def build(bench: Bench, claude: Path | None = None) -> Gate:
         listener = await listen_to_claude(bench, claude)
         yield
         looking.cancel()
+        bench.end_reading()
         if listener is not None:
             listener.close()
         await bench.finish_stop()  # one that was taken goes out, also in a restart
@@ -427,6 +478,7 @@ def build(bench: Bench, claude: Path | None = None) -> Gate:
     routes = [
         Route("/events", events),
         Route("/stop", stop, methods=["POST"]),
+        Route("/read", read, methods=["POST"]),
         Route("/picture/{name}", picture),
         Route("/board/{name}/image", sheet),
         Route("/board/{name}", sheet),

@@ -76,6 +76,7 @@ REFUSED: Final = {"T3PS30051P": _TWIN, "T3PS16081P": _TWIN}
 
 
 class SiglentSPD1000X(SiglentSPD):
+    watch_takes_panel = False  # its keys go on working
     model = "siglent_spd1000x"
     models = _ROWS
     other_ids = ()

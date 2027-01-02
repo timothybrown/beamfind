@@ -59,7 +59,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, StrictBool
 
@@ -96,6 +96,9 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 # Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
 # settling delay can be longer than any wait (p. 3-11).
@@ -726,6 +729,13 @@ class HP3456A(Multimeter):
         return await self._passive(
             call, "read", lambda ctx: self._read(ctx, args, call.app.wall)
         )
+
+    watch_listens = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], ReadResult]:
+        """It listens for the reading that waits."""
+        latest = ReadArgs(mode="latest")
+        return self._that_reads(lambda ctx: self._read(ctx, latest, app.wall))
 
     def _read(
         self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]

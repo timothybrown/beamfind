@@ -156,7 +156,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
@@ -238,6 +238,9 @@ from beamfind.workers import (
     TurnOffFirst,
     UnitState,
 )
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 log = logging.getLogger(__name__)
 
@@ -2396,6 +2399,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         for _ in range(ERROR_QUEUE_MAX):
             reply = ctx.query("system.error").strip()
             code = _error_code(reply)
+            if ctx.looking and code != 0:
+                # At once, since this reading may not end well.
+                ctx.note(*self._found_notes(ctx, [reply]))
             if code == 0:
                 return found, True
             if code is None:
@@ -3953,6 +3959,11 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 else:
                     seen.amps = None
                     seen.possible_amps = None
+
+    watch_takes_panel = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], SupplyStatus]:
+        return self._status
 
     def idle_read(self) -> Callable[[SequenceContext], dict | None]:
         return self.idle_snapshot
@@ -7171,7 +7182,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         if frozen is not None:
             notices.append(frozen)
         notices += output_readings.whose(ctx.unit, found_on)
-        if not found:
+        if ctx.looking:
+            found = []  # noted already
+        elif not found:
             # What on_connect found in the error queue has been reported, and the
             # queue is drained now.
             self._clear(ctx, "connect-errors")

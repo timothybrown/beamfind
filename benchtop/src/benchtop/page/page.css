@@ -20,6 +20,7 @@ header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; pad
 h1 { margin: 0; font-size: 22px; font-weight: 700; font-stretch: 112% }
 nav { display: flex; gap: 2px; margin-right: auto }
 nav a { color: #cfe0e4; text-decoration: none; padding: 10px 12px; border-bottom: 3px solid transparent }
+nav button { color: #fff; padding: 0 14px; margin: 0 8px; border: 1px solid #ffffff73; border-radius: 6px }
 nav a[aria-current] { color: #fff; border-color: var(--lamp) }
 .stop { position: absolute; top: 12px; right: var(--edge); background: var(--stop); color: #fff; font-weight: 700; padding: 0 22px; border-radius: 6px; box-shadow: inset 0 -4px #9c1d10 }
 .stop:active { box-shadow: inset 0 3px #9c1d10 }
@@ -106,7 +107,7 @@ figcaption i { display: inline-block; width: 16px; height: 4px; border-radius: 2
 @media (max-width: 600px) {
   header { padding-bottom: 0 }
   .stop { display: block; position: sticky; top: 0; z-index: 5; width: 100%; min-height: 64px; border-radius: 0; font-size: 20px }
-  nav { width: 100% } nav a { padding: 10px 8px }
+  nav { width: 100%; flex-wrap: wrap } nav a { padding: 10px 8px } nav button { flex: 1 0 100%; margin: 4px 0 8px }
   #units { padding: 8px 16px; background-size: 16px 22px }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }

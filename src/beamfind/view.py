@@ -18,6 +18,7 @@ Claude. What it can't tell at once is unknown.
 """
 
 import math
+from collections.abc import Collection
 from operator import itemgetter
 from typing import Any
 
@@ -36,8 +37,11 @@ from beamfind.scope.driver import DigitalScope
 from beamfind.service_timer import TimerBook
 
 
-def bench_view(app: App, started: float) -> dict[str, Any]:
-    """The bench as it is now. ``started`` is the service's start, on the wall clock."""
+def bench_view(
+    app: App, started: float, on_usb: Collection[str] = ()
+) -> dict[str, Any]:
+    """The bench as it is now. ``started`` is the service's start, on the wall clock, and
+    ``on_usb`` has the instruments that came back and nobody asked (``OnUsb``)."""
     assert app.leases is not None
     held, taken_back = app.leases.try_snapshot(), app.leases.try_taken_back_snapshot()
     leases = {entry["unit"]: LeaseInfo.model_validate(entry) for entry in held or ()}
@@ -85,6 +89,8 @@ def bench_view(app: App, started: float) -> dict[str, Any]:
                 "model": unit.model,
                 "display": driver.display,
                 "health": unit.health,
+                "last_answered": state.last_answered,
+                "on_usb": name in on_usb,
                 "running": unit.busy,
                 "holder": unit.lease
                 and {"by": unit.lease.label, "until": unit.lease.until_epoch},

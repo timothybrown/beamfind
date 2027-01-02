@@ -1,0 +1,45 @@
+{
+ "door": 1,
+ "instruments": {
+  "afg": {
+   "started": true,
+   "why": null
+  },
+  "counter": {
+   "started": false,
+   "why": "bus"
+  },
+  "crt": {
+   "started": false,
+   "why": "bus"
+  },
+  "dvm": {
+   "started": false,
+   "why": "in_use"
+  },
+  "load": {
+   "started": true,
+   "why": null
+  },
+  "meter": {
+   "started": true,
+   "why": null
+  },
+  "psu": {
+   "started": false,
+   "why": "never"
+  },
+  "scope": {
+   "started": false,
+   "why": "in_use"
+  },
+  "supply": {
+   "started": false,
+   "why": "in_use"
+  },
+  "switch": {
+   "started": false,
+   "why": "bus"
+  }
+ }
+}

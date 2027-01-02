@@ -21,6 +21,20 @@ COLORS = ("red", "green", "amber", "blue", "white", "grey")
 PREFIXES = {-9: "n", -6: "µ", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}
 KINDS = {"dc": "DC", "ac": "AC"}
 STOPPED = "Claude can still ask to turn things on."
+NOT_READING = "Beamfind didn't start reading. Try again."
+CANNOT_READ = "This Beamfind can't read by itself yet. Update or restart it."
+# Why the door didn't read one. Of one that's off the tile says so already.
+NOT_READ = {
+    "in_use": "Not read: Claude is using it.",
+    "panel": "Not read: its panel is yours.",
+    "fault": "Not read: it's set aside after a fault. Ask Claude about it.",
+    "takes_panel": "Read once, since reading takes its panel for a moment.",
+    "failed": "It didn't answer. To try it again, end the reading and press Read now.",
+    "bus": "Not read: its GPIB bus is in use.",
+    "shares_bus": "Read once, since others share its GPIB bus.",
+    "no_reading": "No reading came. It may be off, in Hold or without a signal.",
+    "never": "Only Claude reads this one.",
+}
 type Words = dict[str, Any]
 
 
@@ -157,9 +171,14 @@ def _more(unit: Words, bench: Words) -> list[str]:
 
 
 def _tile(
-    unit: Words, view: Words, looks: dict[str, str], unsure: bool, lost: bool = False
+    unit: Words,
+    view: Words,
+    looks: dict[str, str],
+    unsure: bool,
+    lost: bool = False,
+    why: str | None = None,
 ) -> Words:
-    """``unsure``: no output's state counts. ``lost``: nothing does."""
+    """``unsure``: no output's state counts. ``lost``: nothing does. ``why`` it wasn't read."""
     now, name = view["time"], unit["name"]
     readings = [] if lost else unit["readings"]
     times = [r["read_at"] for r in readings]
@@ -197,11 +216,17 @@ def _tile(
     note = picture = ""
     if away:
         note = "Can't be reached. Mostly that means it's switched off."
+        if unit.get("last_answered"):
+            note += f" Last answered {day(unit['last_answered'])}."
+        if unit.get("on_usb"):
+            note = "It's on USB now, and nobody has asked it yet."
     elif unit["picture_at"]:
         picture = f"/picture/{quote(name)}?{unit['picture_at']}"
         note = f"Claude took a picture of its screen {ago(now - unit['picture_at'])}."
-    elif not cells and not values and not lost:
+    elif not cells and not values and not lost and why not in NOT_READ:
         note = "No reading yet"
+    if not lost and why in NOT_READ:
+        note = f"{note} {NOT_READ[why]}".strip()
     first, over = FADES_S
     return {
         "name": name,
@@ -348,9 +373,11 @@ def rows(
     stop: Words | None,
     looks: dict[str, str],
     now: float,
+    why: dict[str, str | None] | None = None,
 ) -> Words:
     """All that the page shows. ``view`` is the last one, and ``problem`` says why there's no
-    newer one. Then nothing in it counts as known."""
+    newer one. Then nothing in it counts as known. ``why`` has what the door said of each
+    instrument that it didn't read."""
     waiting = stop is not None and stop["state"] == "waiting"
     headline, said = stop_words(stop, view, now)
     unsure = bool(problem) or waiting
@@ -364,7 +391,11 @@ def rows(
         room = {"headline": "Unknown", "numbers": [], "rest": problem}
         return {"bar": bar, "tiles": tiles, "room": room}
     bench, word = view["bench"], "unknown" if waiting else view["bench"]["word"]
-    tiles = [_tile(u, view, looks, unsure) for u in view["instruments"]]
+    why = why or {}
+    tiles = [
+        _tile(u, view, looks, unsure, why=why.get(u["name"]))
+        for u in view["instruments"]
+    ]
     on, numbers, rest = _outputs(view, "on"), [], ""
     beside = _beside(bench)
     if word == "on":

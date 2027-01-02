@@ -153,10 +153,10 @@ class MeterDriver(Driver, metaclass=ABCMeta):
 
     # How a meter's tools run: each is one sequence on the worker.
 
-    async def _passive[T](
-        self, call: CallContext, label: str, fn: Callable[[SequenceContext], T]
-    ) -> T:
-        """One worker item including the opening comparison, without a lease."""
+    def _that_reads[T](
+        self, fn: Callable[[SequenceContext], T]
+    ) -> Callable[[SequenceContext], T]:
+        """A sequence that only reads, with what its start found in its notes."""
 
         def sequence(ctx: SequenceContext) -> T:
             with self.reading(ctx) as found:
@@ -164,8 +164,14 @@ class MeterDriver(Driver, metaclass=ABCMeta):
                     ctx.note(note)
                 return fn(ctx)
 
+        return sequence
+
+    async def _passive[T](
+        self, call: CallContext, label: str, fn: Callable[[SequenceContext], T]
+    ) -> T:
+        """One worker item including the opening comparison, without a lease."""
         return await call.app.workers[self.unit.name].submit(
-            sequence,
+            self._that_reads(fn),
             label=f"{self.unit.name}_{label}",
             authority=call.authority,
             writes=False,

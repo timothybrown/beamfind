@@ -158,7 +158,7 @@ from beamfind.limits import NONE
 from beamfind.output.readings import ours, timed_out
 from beamfind.server import SERVER_NAME, build_server
 from beamfind.words import clock_or_date, listed, time_left
-from beamfind.workers import OWN_ITEM_S, Authority, Health
+from beamfind.workers import LOOK, OWN_ITEM_S, Authority, Health
 
 # Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
 log = logging.getLogger("beamfind.daemon")
@@ -1065,7 +1065,7 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
     Beamfind's that has read on since does, since that one can be turned off."""
     state = app.workers[name].state
     reasons: list[str] = []
-    if state.busy is not None:
+    if state.busy not in (None, LOOK.label):  # a page's reading is over soon
         reasons.append(f"running {state.busy}")
     if state.queued:
         reasons.append(f"{state.queued} queued")

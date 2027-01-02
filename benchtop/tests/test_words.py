@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from benchtop.words import number, rows
+from benchtop.words import NOT_READ, day, number, rows
 
 SAMPLES = Path(__file__).parents[2] / "tests" / "door" / "samples"
 VIEW = json.loads((SAMPLES / "view.json").read_text())
@@ -71,6 +71,25 @@ def test_nothing_is_worded_as_surer_than_it_is(view, wanted, headline):
     for page in (gone, shown(view, stop=waiting)):
         assert all(label.endswith(" unknown") for label in labels(page))
         assert page["room"]["headline"] == "Unknown"
+
+
+def test_a_tile_says_why_it_was_not_read():
+    view = with_states(OFF, "answering_off", 1, "load")
+    sample = json.loads((SAMPLES / "read_now.json").read_text())["instruments"]
+    why = {name: one["why"] for name, one in sample.items()} | {"meter": "failed"}
+    its = {unit["name"]: unit for unit in view["instruments"]}
+    its["load"] |= {"last_answered": view["time"]}
+
+    def notes():
+        page = rows(view, "", None, {}, view["time"], why)
+        return {tile["name"]: tile["note"] for tile in page["tiles"]}
+
+    said = notes()
+    assert all(NOT_READ[reason] in said[name] for name, reason in why.items() if reason)
+    assert said["afg"] == "" and "No reading yet" not in said["switch"]
+    assert f"Last answered {day(view['time'])}." in said["load"]
+    its["load"]["on_usb"] = True
+    assert notes()["load"] == "It's on USB now, and nobody has asked it yet."
 
 
 @pytest.mark.parametrize(

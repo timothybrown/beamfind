@@ -33,7 +33,7 @@ if systemd-run --user --quiet --wait -p PrivateDevices=yes true 2>/dev/null; the
 else
     sed '/^PrivateDevices=/d' "$here/benchtop.service" > "$units/benchtop.service"
     echo "This system doesn't let benchtop be closed off from your files and Beamfind's main socket."
-    echo "It runs all the same. A fault in it could then do more than look and stop."
+    echo "It runs all the same. A fault in it could then do more than look, read and stop."
 fi
 systemctl --user daemon-reload
 systemctl --user enable --quiet benchtop.service

@@ -13,7 +13,7 @@ from dataclasses import replace
 from decimal import Decimal
 from itertools import chain
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from beamfind.approval_text import checked_text_problem
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
@@ -115,6 +115,9 @@ from beamfind.workers import (
     TurnOffFirst,
     UnitState,
 )
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
@@ -567,6 +570,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         return output_readings.not_off(self._read_outputs(ctx))
 
+    watch_takes_panel = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], SupplyStatus]:
+        return lambda ctx: self._status(ctx, False, None)
+
     def idle_read(self) -> Callable[[SequenceContext], dict | None]:
         return self._idle_snapshot
 
@@ -608,7 +616,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 setup = self.connected(ctx).setup
             # untested: hp66xx-trip-state
             tripped = self._found_tripped(ctx, outputs) if self.trip_reads_on else []
-            errors = self.collect_errors(ctx)
+            errors = [] if ctx.looking else self.collect_errors(ctx)
             if full and self._odd is None:
                 self._unanswered = False
         left = {

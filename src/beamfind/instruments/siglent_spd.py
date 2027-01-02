@@ -192,6 +192,7 @@ REFUSED: Final = {
 class SiglentSPD(SeparateSwitchSupply):
     """What differs on a sister of these two is in its rows and in the attributes here."""
 
+    watch_takes_panel = False  # its keys go on working
     model = "siglent_spd"
     unread = UNREAD
     refused = REFUSED

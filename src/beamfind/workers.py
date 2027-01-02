@@ -389,6 +389,9 @@ HAND_BACK = Authority(None, "hand-back", "none")
 PUT_BACK = Authority(None, "put-back", "none")
 # A stop that came through the door (``door.py``), which no session sent.
 DOOR = Authority(None, "the door", "safe")
+# A reading that somebody asked for through the door (``read_now.py``). What it finds that's
+# meant for Claude waits for Claude's next call.
+LOOK = Authority(None, "read now", "none")
 # The worker's own recurring items (``schedule_background``).
 BACKGROUND = Authority(None, "background", "none")
 # A quarantine incident's probe of a reset link (``HangRecovery``).
@@ -490,6 +493,8 @@ class UnitState:
     # it's identified again or fails another way. And whether that was its adapter.
     no_answer_at: float | None = None
     adapter_silent: bool = False
+    # Whether its device wasn't there when it was last tried.
+    missing: bool = False
     # The bench file lost this unit without its outputs read off (``App.retire_if``). Set
     # under the worker's lock: no turn-on commits after it, and no restart waits for it.
     left_unread: bool = False
@@ -1131,6 +1136,12 @@ class SequenceContext:
         thread's (``reclaimed``)."""
         self._worker._edit_notices(edit)
 
+    @property
+    def looking(self) -> bool:
+        """Whether this reading is for the door (``LOOK``). Then an error list is left for
+        Claude, and what a sequence can't help reading of it goes to ``note``."""
+        return self.authority is LOOK
+
     def skip_error_collection(self) -> None:
         """Leave the error queue unread at the end of this item, unless something
         is sent after this call (such as a refusal that sent nothing)."""
@@ -1282,11 +1293,13 @@ class SequenceContext:
         self._worker._new_connection()
 
     def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
-        if self._optional is None:
+        # All of a ``LOOK`` is optional, but for giving the panel back.
+        if self._optional is None and (not self.looking or self._cleaning):
             return
         if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):
             raise TurnOffFirst(f"a turn-off was waiting, so {entry} wasn't sent")
-        self._optional.append((entry, args))
+        if self._optional is not None:
+            self._optional.append((entry, args))
 
     @contextmanager
     def busy(self, seconds: float, reason: str) -> Iterator[None]:
@@ -2374,6 +2387,7 @@ class InstrumentWorker:
         self.state = UnitState(name=unit.name)
         self.draining = False
         self._marks = 0  # how many results it has marked (``_mark``)
+        self._called_at = -math.inf  # when a session last called it, on ``_clock``
         self._driver = driver
         self._by_cable = getattr(driver, "known_by_its_cable", False)
         sequence = getattr(driver, "identity_sequence", None)
@@ -2594,14 +2608,18 @@ class InstrumentWorker:
                 )
             self._queue.put((_STARTUP_PRIORITY, self._seq, item))
 
-    async def ensure_identified(self) -> int:
+    def called_within(self, seconds: float) -> bool:
+        """Whether a session's call ran on it, or waited, that lately."""
+        return self._clock() - self._called_at < seconds
+
+    async def ensure_identified(self, authority: Authority = IDENTIFY) -> int:
         """Open and identify the unit if it isn't (with ``on_connect``, as for any
         call), and return its connection generation. It writes nothing of its own
         (bench_arm, Task 19)."""
         return await self.submit(
             self._generation,
-            label="identify",
-            authority=IDENTIFY,
+            label=authority.label,
+            authority=authority,
             writes=False,
             deadline_s=OWN_ITEM_S,
             only_reads_outputs=True,
@@ -2690,6 +2708,8 @@ class InstrumentWorker:
                 loop=loop,
                 future=loop.create_future(),
             )
+            if authority.session is not None:
+                self._called_at = self._clock()
             self._seq += 1
             self._pending.add(item)
             self.state.queued += 1
@@ -3507,6 +3527,8 @@ class InstrumentWorker:
             with self._lock:
                 if item.authority is HAND_BACK:
                     self._hand_back_pending = False
+                if item.authority.session is not None:
+                    self._called_at = self._clock()
                 self._current = None
                 if deferred is None:
                     self.state.busy = None
@@ -3964,7 +3986,7 @@ class InstrumentWorker:
             try:
                 identity = self._driver.identify(ctx)
             except Exception as error:
-                self._keep_from_asking(error)
+                self._keep_from_asking(ctx, error)
                 raise
         self._confirm_identity(identity)
         self._ask_first = False
@@ -3978,7 +4000,7 @@ class InstrumentWorker:
                 Health.OK, f"identified on connection {self.state.generation}"
             )
 
-    def _keep_from_asking(self, error: Exception) -> None:
+    def _keep_from_asking(self, ctx: SequenceContext, error: Exception) -> None:
         """On a bus the address alone leads to an instrument, so a wrong one may be there,
         which each ``*IDN?`` could disturb. If it took the first one and said that it's
         another, or nothing, it isn't asked again before a restart of the service or an
@@ -3986,7 +4008,9 @@ class InstrumentWorker:
         said who it is since the last restart may just be busy, and is asked again until
         four fields name another, or always if it has outputs, which it's asked about at
         each call. So is one that didn't take the question, since it was probably off. One
-        that's alone behind its adapter is asked by each call, since that disturbs no other."""
+        that's alone behind its adapter is asked by each call, since that disturbs no other.
+        Silence counts only in a session's call: people press "Read now" while an instrument
+        is still starting up."""
         shares = not getattr(self._transport, "alone", False)
         if not (shares and getattr(self._transport, "asks_behind", False)):
             return
@@ -4001,7 +4025,7 @@ class InstrumentWorker:
         ):
             return
         lost = _find(error, AmbiguousIO)
-        if reply is None and (lost is None or lost.phase != "read"):
+        if reply is None and (ctx.looking or lost is None or lost.phase != "read"):
             return
         said = "gave no answer that Beamfind could read"
         if reply is not None:
@@ -4168,7 +4192,9 @@ class InstrumentWorker:
         """Whether a new connection's set-up may go out for this item. On an instrument
         that nobody has confirmed, it waits for somebody's call, and for the user to
         accept the instrument's commands."""
-        return self._accepted_by_user and not self._unattended(item)
+        # One that a page only tries is asked who it is, and no more.
+        tried = item.authority is LOOK and item.only_reads_outputs
+        return self._accepted_by_user and not (tried or self._unattended(item))
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
@@ -4617,6 +4643,7 @@ class InstrumentWorker:
         where = (self._node, self._usb_path, self._last_good_wall)
         generation = self.state.generation
         gone = ctx._gone or _find(error, DeviceGone) or _find(collected, DeviceGone)
+        self.state.missing = gone is not None
         transport = self._transport
         tried: str | None = None
         command = ctx._in_flight
@@ -5645,7 +5672,9 @@ class InstrumentWorker:
         transport = self._transport
         if transport is None or transport.poisoned or ctx._gone is not None:
             return None
-        if ctx._skip_errors:  # the sequence asked (skip_error_collection)
+        if (
+            ctx._skip_errors or ctx.looking
+        ):  # the sequence asked (skip_error_collection)
             return None
         if self._unattended(ctx._item):
             return None
@@ -5677,10 +5706,18 @@ class InstrumentWorker:
         The notes pending for the connection's first result go first, and only to a
         caller who will read them: an item with a caller, not cancelled, whose
         result has a ``notes`` list or whose error the caller is shown with its notes
-        (``_reported``). Otherwise they stay pending for the next."""
+        (``_reported``). Otherwise they stay pending for the next. What a ``LOOK`` noted
+        joins them."""
+        if item.authority is LOOK:
+            with self._lock:
+                left = self.state.connection_notes
+                self.state.connection_notes = list(dict.fromkeys([*left, *notes]))
+            self._settle(item, result, error)
+            return
         if (
             item.future is not None
             and not cancelled
+            and item.authority is not DOOR  # a page, which shows no notes
             and (
                 isinstance(getattr(result, "notes", None), list)
                 if error is None

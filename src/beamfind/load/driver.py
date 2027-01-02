@@ -12,7 +12,7 @@ from functools import partial
 from math import floor, inf, isfinite
 from pathlib import Path
 from types import MappingProxyType
-from typing import ClassVar, Literal, NoReturn
+from typing import TYPE_CHECKING, ClassVar, Literal, NoReturn
 
 from beamfind.approval_text import checked_text_problem
 from beamfind.arming import NO_TIMER_UNDER_GRANT, LevelRange
@@ -142,6 +142,9 @@ from beamfind.workers import (
     TurnOffFirst,
     UnitState,
 )
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 log = logging.getLogger(__name__)
 
@@ -724,6 +727,13 @@ class LoadDriver(LoadHooks, Driver):
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         return output_readings.not_off({INPUT: self._read_now(ctx)})
+
+    watch_takes_panel = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], LoadStatus] | None:
+        if self.read_problem():
+            return None
+        return lambda ctx: self._status(ctx, None, app.arming)
 
     def idle_read(self) -> Callable[[SequenceContext], dict | None] | None:
         # There's nothing to read on an unsupported load, and a hand-back would follow.

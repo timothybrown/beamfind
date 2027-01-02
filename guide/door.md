@@ -1,6 +1,6 @@
 # The door: let another program look at the bench
 
-Beside the socket that Claude Code uses, Beamfind has a second one, the door. A program of yours can look at the bench through it, get the recordings and pictures that Claude took, and stop everything, and nothing else. It can't turn anything on or change a setting, and nothing that comes through it approves anything.
+Beside the socket that Claude Code uses, Beamfind has a second one, the door. A program of yours can look at the bench through it, have the instruments read, get the recordings and pictures that Claude took, and stop everything, and nothing else. It can't turn anything on or change a setting, and nothing that comes through it approves anything.
 
 To see what it gives, run this on the lab machine:
 
@@ -20,6 +20,7 @@ Send one line of JSON. One line comes back, and the connection closes.
 |---|---|
 | `{"ask": "view"}` | The bench as it is now |
 | `{"ask": "stop"}` | Everything is sent a stop, as by `bench_safe`, and you get what each output then read |
+| `{"ask": "read_now"}` | Every instrument that's free is read once. The answer comes at once, and the values with the next view |
 | `{"ask": "capture", "id": "c-20270101-140212-3fa9", "channel": "CH1"}` | A recording that Beamfind saved, ready to draw |
 | `{"ask": "picture", "instrument": "scope"}` | The last picture that Claude took of a scope's screen |
 
@@ -47,6 +48,8 @@ All times are Unix times by the lab machine's clock. Compare them with the answe
 |---|---|
 | `kind`, `model`, `display` | What it is, and what its own display is like in three words: how it lights (`led`, `lcd`, `vfd` or `crt`), what it can draw (`numeric`, `alpha`, `matrix` or `screen`) and its color, which a `screen` may not have. `model` is null until it has answered |
 | `health` | Whether Beamfind can use it |
+| `last_answered` | When it last answered anything, or null if it hasn't since Beamfind started |
+| `on_usb` | True if it's on USB now and nobody has asked it since it came. It's never true for one on a serial cable or a network |
 | `running`, `holder` | The call that runs on it, and which session holds it. If `holders_known` at the top is false, Beamfind couldn't tell at that moment |
 | `panel_stop` | How to stop it at its panel. Empty if Beamfind has no words for it |
 | `outputs` | See below |
@@ -68,6 +71,23 @@ An output's `state` is one of these:
 - An output that isn't `off` may be on. `panel_stop` says what to do at the instrument.
 
 **A stop in a program is an extra.** [Know the stop at the panel](safety.md#bench-safety-rules) before you turn anything on.
+
+## Read now
+
+`instruments` says for each instrument whether its reading has `started`. If not, `why` says so:
+
+- `in_use`: a session holds it, or a call runs or waits.
+- `panel`: the user took its panel back.
+- `fault`: it's set aside after a fault.
+- `takes_panel`: reading it takes its panel for a moment, so it's read only without `repeat`.
+- `off`: it can't be reached. Without `repeat`, Beamfind tries it once.
+- `failed`: with `repeat`, its last reading failed.
+- `no_reading`: with `repeat`, it gave no reading the last time, such as a meter in Hold or a counter without a signal.
+- `bus`: a session called an instrument on its GPIB bus in the last minute, or an output there may be on. A reading that doesn't come could keep the bus for 15 seconds, and a session's log would have a hole.
+- `shares_bus`: others share its GPIB bus, so it's read only without `repeat`.
+- `never`: Beamfind doesn't read this kind by itself, such as a scope, a relay switch or a model that nobody has confirmed yet. Without `repeat`, one that was off is still tried once.
+
+**To read again and again, add `"repeat": true` from the second time on.** Then nobody at a panel is disturbed, the GPIB bus stays free, and an instrument that's off isn't tried each time. The instruments behind one GPIB adapter are read or tried one after another, so the last of them can take a minute. Stop after a few minutes: each reading goes into the audit log, and each can lose its reply, which sets the instrument aside.
 
 ## A recording
 

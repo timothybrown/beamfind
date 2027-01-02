@@ -3,7 +3,7 @@
 
 # Who can open the page. "127.0.0.1" is this computer alone. "0.0.0.0" is everybody on every
 # network this computer is on. They can see the bench and the whiteboard, and
-# stop the bench, and nothing more.
+# read and stop the bench, and nothing more.
 listen = "127.0.0.1"
 port = 8137
 

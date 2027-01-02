@@ -143,6 +143,7 @@ _ROWS = tuple(
 
 
 class OwonSPE(SeparateSwitchSupply):
+    watch_takes_panel = False  # its keys go on working
     model = "owon_spe"
     reached_by = (Serial(LineTransport),)
     models = _ROWS

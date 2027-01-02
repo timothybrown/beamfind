@@ -459,6 +459,7 @@ def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
 
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
+    watch_takes_panel = False  # its keys go on working
     model = "tek_afg"
     # Its network and GPIB ports come only with option GL (Quick Start pp. 1 and 16).
     # untested: afg2021-links

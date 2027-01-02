@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any, ClassVar, NoReturn
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn
 
 import anyio.to_thread
 
@@ -115,6 +115,9 @@ from beamfind.workers import (
     SequenceContext,
     TurnOffFirst,
 )
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 # Why a turn-on whose timer had started sent no ON, each part of a sentence.
 TIMER_GONE = ("the timer's deadline passed", "the service timer stopped")
@@ -495,6 +498,10 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
             )
         if ctx.frozen_notice:
             notices.append(ctx.frozen_notice)
+        if not ctx.looking:
+            errors += self.collect_errors(ctx)
+        for error in errors if ctx.looking else ():
+            ctx.note(error)
         result = GeneratorStatus(
             change=change,
             model=identity.row.idn_model,
@@ -506,10 +513,15 @@ class GeneratorDriver(GeneratorHooks, SwitchedOutputs):
             panel_locked=self.panel_locked(ctx),
             power_on=self.power_on(ctx),
             fixed_outputs=self.fixed_outputs(),
-            errors=errors + self.collect_errors(ctx),
+            errors=errors,
         )
         ctx.skip_error_collection()
         return result
+
+    watch_takes_panel = True
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], GeneratorStatus]:
+        return lambda ctx: self._reading(ctx, "status", self._status, None, app.arming)
 
     def _reading[T](
         self, ctx: SequenceContext, what: str, read: Callable[..., T], *args: Any

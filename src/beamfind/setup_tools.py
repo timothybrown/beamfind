@@ -637,6 +637,16 @@ def _on_usb(app: App, nodes: Sequence[ScannedNode]) -> dict[str, bool]:
     return there
 
 
+def on_usb(app: App) -> dict[str, bool]:
+    """``_on_usb`` for what's there now, or nothing if that can't be told. It reads sysfs."""
+    if app.scan_root is None:
+        return {}
+    notes: list[str] = []
+    nodes = list_usbtmc(app.scan_root, notes=notes)
+    skipped = any(note.startswith("Skipped ") for note in notes)
+    return {} if skipped else _on_usb(app, nodes)
+
+
 def found_not_set_up(app: App, on_usb: dict[str, bool] | None = None) -> str | None:
     """bench_status's line on the instruments plugged in by USB that setup could add:
     those ``_may_be_asked`` lets through. It reads sysfs and nothing else, so it names

@@ -87,6 +87,8 @@ function paint(rows) {
   room(rows.bar.mood, rows.room);
   document.body.classList.toggle('stale', rows.bar.mood === 'lost');
   pin(rows.sheets);
+  at('read').textContent = rows.read;
+  at('read').value = rows.reading ? '/read?end' : '/read';
   at('units').replaceChildren(...rows.tiles.map(tile));
   for (const unit of at('units').children) if (unit.dataset.name === focused) unit.focus();
 }
@@ -145,6 +147,13 @@ at('stop').onclick = async () => {
     bar('waiting', unsent, []);
     setTimeout(() => { if (unsent === warning) unsent = ''; last = null; }, WARN_MS);
   }
+  last = null;
+};
+
+at('read').onclick = async () => {
+  const failed = () => bar('waiting', "Beamfind didn't start reading. Try again.", []);
+  const answer = await fetch(at('read').value, {method: 'POST', signal: AbortSignal.timeout(SEND_MS)}).catch(() => null);
+  if (!answer?.ok) failed();
   last = null;
 };
 

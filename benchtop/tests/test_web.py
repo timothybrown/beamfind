@@ -32,6 +32,7 @@ def test_a_post_from_another_page_is_refused(client, origin):
     assert client.bench.stop is None
     assert client.post("/stop", headers={"Origin": ADDRESS}).status_code == 202
     assert client.bench.stop["state"] == "waiting"
+    assert client.post("/read", headers=headers).status_code == 403
     # An upload may come from no page at all, but not from another one.
     assert client.put("/stop", headers=headers).status_code == 403
     wanted = 404 if origin is None else 403
@@ -116,6 +117,62 @@ def test_a_stop_is_sent_again_until_a_whole_answer_comes(
     bench, asked, started = asyncio.run(_stop_through(short_path, answers, press_at))
     assert asked == [("Unknown", "waiting")] * len(answers) and started == 1
     assert bench.stop["state"] == "done"
+
+
+@pytest.mark.parametrize("end", ["time", "nobody watches", "a press", "a stop", None])
+def test_a_press_reads_again_and_again_until_it_ends(short_path, monkeypatch, end):
+    """Without a door it says that nothing began."""
+    monkeypatch.setattr(web, "READ_S", 0.02)
+    monkeypatch.setattr(web, "READING_S", 0.1 if end == "time" else 60)
+    monkeypatch.setattr(web, "GIVE_UP_S", 0.1)
+    asked = []
+
+    async def answer(reader, writer):
+        ask = json.loads(await reader.readline())
+        if ask["ask"] == "read_now":
+            asked.append(ask.get("repeat", False))
+            said = {"door": 1, "instruments": {"load": {"why": "takes_panel"}}}
+            writer.write(json.dumps(said).encode() + b"\n")
+        writer.close()
+
+    async def play() -> None:
+        path = short_path / "door.sock"
+        server = end and await asyncio.start_unix_server(answer, str(path))
+        bench = Bench(path, Settings())
+        bench.watching = 1
+        bench.press_read()
+        bench.end_reading()  # before it has begun
+        assert bench.rows()["read"] == "Read now"
+        bench.press_read()
+        bench.press_read()  # on another page at the same time
+        assert bench.rows()["reading"]
+        await asyncio.sleep(0.05)
+        if end is None:
+            assert bench.rows()["bar"]["said"][0] == web.NOT_READING
+            old = '{"door": 1, "error": "ask with one line"}\n'
+
+            async def refuses(reader, writer):
+                writer.write(old.encode())
+                writer.close()
+
+            server = await asyncio.start_unix_server(refuses, str(path))
+            bench.press_read()
+            await asyncio.sleep(0.05)
+            assert bench.rows()["bar"]["said"][0] == web.CANNOT_READ
+            server.close()
+            return
+        ends = {"a press": bench.end_reading, "a stop": bench.press_stop}
+        if end == "nobody watches":
+            bench.watching = 0
+        ends.get(end, lambda: None)()
+        await asyncio.sleep(0.1)
+        so_far = len(asked)
+        await asyncio.sleep(0.06)
+        assert len(asked) == so_far >= 2 and bench.rows()["read"] == "Read now"
+        assert asked == [False] + [True] * (so_far - 1)
+        server.close()
+
+    asyncio.run(play())
 
 
 def test_a_strange_view_says_that_nothing_is_known(tmp_path):

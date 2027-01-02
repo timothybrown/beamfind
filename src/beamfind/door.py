@@ -1,11 +1,12 @@
-"""The door: a second socket, on which a program of the user's can look at the bench and stop
-it, and do nothing else. ``guide/door.md`` describes it.
+"""The door: a second socket, on which a program of the user's can look at the bench, have it
+read and stop it, and do nothing else. ``guide/door.md`` describes it.
 
 One line of JSON comes in, one goes out, and the connection closes. ``{"ask": "view"}`` gives
 ``bench_view``, and ``{"ask": "stop"}`` stops everything as ``bench_safe`` does, for nobody's
-session. ``capture`` gives a saved recording (``recording.py``), and ``picture`` a scope's last
-screen picture. Anything else is refused: a session's hello, a tool call and a control request
-too. So nothing that comes through it can turn anything on or approve anything.
+session. ``read_now`` has every free instrument read (``read_now.py``). ``capture`` gives a
+saved recording (``recording.py``), and ``picture`` a scope's last screen picture. Anything
+else is refused: a session's hello, a tool call and a control request too. So nothing that
+comes through it can turn anything on or approve anything.
 
 The service binds it beside its main socket, and answers on it until it has drained. Each
 peer has a task of its own and ``PEER_S`` for its line and for taking the answer, so a slow
@@ -29,6 +30,7 @@ from pydantic import Field, FiniteFloat, TypeAdapter, ValidationError
 from beamfind.app import App
 from beamfind.bench_tools import BenchSafeResult, stop_everything
 from beamfind.instruments.base import SafeReport, ToolInput
+from beamfind.read_now import OnUsb, ReadNow
 from beamfind.recording import Unanswered, recording
 from beamfind.view import always_live, bench_view
 from beamfind.workers import DOOR
@@ -40,13 +42,18 @@ DOOR_VERSION = 1
 PEER_S = 2.0
 LINE_MAX = 4096
 REFUSED = (
-    'ask with one line: {"ask": "view"}, {"ask": "stop"}, {"ask": "capture", "id": …,'
-    ' "channel": …} or {"ask": "picture", "instrument": …}'
+    'ask with one line: {"ask": "view"}, {"ask": "stop"}, {"ask": "read_now"},'
+    ' {"ask": "capture", "id": …, "channel": …} or {"ask": "picture", "instrument": …}'
 )
 
 
 class Simple(ToolInput):
     ask: Literal["view", "stop"]
+
+
+class ReadNowAsk(ToolInput):
+    ask: Literal["read_now"]
+    repeat: bool = False
 
 
 class CaptureAsk(ToolInput):
@@ -63,7 +70,7 @@ class PictureAsk(ToolInput):
 
 
 _ASKED = TypeAdapter(
-    Annotated[Simple | CaptureAsk | PictureAsk, Field(discriminator="ask")]
+    Annotated[Simple | ReadNowAsk | CaptureAsk | PictureAsk, Field(discriminator="ask")]
 )
 
 
@@ -75,7 +82,8 @@ def door_path(environment: Mapping[str, str] = os.environ) -> Path | None:
 
 async def serve_door(listener: socket.socket, app: App, started: float) -> None:
     """Answer on ``listener`` until this is cancelled. ``app`` must have started."""
-    reading = anyio.CapacityLimiter(1)
+    reading, read_now = anyio.CapacityLimiter(1), ReadNow(app)
+    usb = OnUsb(app)
 
     async def peer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -83,7 +91,7 @@ async def serve_door(listener: socket.socket, app: App, started: float) -> None:
                 line = await reader.readuntil(b"\n")
             answer = {
                 "door": DOOR_VERSION,
-                **await _answer(app, line, started, reading),
+                **await _answer(app, line, started, reading, read_now, usb),
             }
             writer.write(json.dumps(answer, allow_nan=False).encode() + b"\n")
             async with asyncio.timeout(PEER_S):
@@ -106,12 +114,18 @@ async def serve_door(listener: socket.socket, app: App, started: float) -> None:
         finally:
             server.close()
             server.abort_clients()
+            read_now.stop()
     except OSError:
         log.exception("the door failed: nobody can look through it until a restart")
 
 
 async def _answer(
-    app: App, line: bytes, started: float, reading: anyio.CapacityLimiter
+    app: App,
+    line: bytes,
+    started: float,
+    reading: anyio.CapacityLimiter,
+    read_now: ReadNow,
+    usb: OnUsb,
 ) -> dict[str, Any]:
     try:
         asked = _ASKED.validate_json(line)
@@ -133,8 +147,10 @@ async def _answer(
             return _picture(app, asked.instrument)
     except Unanswered as e:
         return {"error": str(e)}
+    if isinstance(asked, ReadNowAsk):
+        return {"instruments": read_now.ask(repeat=asked.repeat)}
     if asked.ask == "view":
-        return bench_view(app, started)
+        return bench_view(app, started, usb.names())
     sent_at = app.wall()
     return {"sent_at": sent_at, **_report(app, await stop_everything(app, DOOR))}
 

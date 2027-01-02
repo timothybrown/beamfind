@@ -7,6 +7,7 @@ import pytest
 
 from beamfind import bench_tools
 from beamfind.cli import render_safe
+from beamfind.read_now import OnUsb
 from beamfind.transports.base import TransportError
 from beamfind.view import bench_view
 from beamfind.words import clock_or_date
@@ -176,7 +177,16 @@ async def test_one_that_is_back_says_so_once(bench, tmp_path):
         b.sims["scope"].gone = False
         bus = FakeSysfs(tmp_path / "usb" / "sys")
         bus.add(1, "2-2", vid="0699", pid="03a4", product="MSO2024B")
-        b.app.scan_root = bus.root  # it's on, and nobody has asked it yet
+        usb, b.app.scan_root = OnUsb(b.app), bus.root  # and nobody has asked it yet
+        assert usb.names() == set()
+        await usb._task
+        assert usb.names() == {"scope"}
+        state = b.app.workers["scope"].state
+        state.missing = False  # as if it was there and couldn't be opened
+        assert usb.names() == set()
+        state.missing = True
+        b.clock.sleep(10)  # nobody has looked for a while
+        assert usb.names() == set()
         tried = clock_or_date(b.app.workers["scope"].state.no_answer_at)
         _, units = await status(b)
         said = f"scope didn't answer at {tried}. The next call tries again."
@@ -189,6 +199,7 @@ async def test_one_that_is_back_says_so_once(bench, tmp_path):
         for times in (1, 0):
             result = await b.call("scope_status")
             assert result.structured_content["notes"].count(back) == times, text(result)
+        assert usb.names() == set()
 
 
 @pytest.mark.parametrize("how", ["gone", "part of the list unread", "a call runs"])

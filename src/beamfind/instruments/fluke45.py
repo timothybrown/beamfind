@@ -49,7 +49,7 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from beamfind.catalog.model import Catalog, Form, for_unit, load_catalog
 from beamfind.catalog.scpi import ParsedCommand, render
@@ -112,6 +112,9 @@ from beamfind.workers import (
     Health,
     SequenceContext,
 )
+
+if TYPE_CHECKING:
+    from beamfind.app import App
 
 DMM4020_PROFILE = "dmm4020"
 FLUKE45_PROFILE = "fluke45"
@@ -1106,6 +1109,11 @@ class Fluke45Family(Multimeter):
             last_reading=self.last_sample[0] if self.last_sample else None,
             last_secondary=self.last_sample[1] if len(self.last_sample) == 2 else None,
         )
+
+    def watch_read(self, app: App) -> Callable[[SequenceContext], MeterReadResult]:
+        """What its display shows. It starts no measurement."""
+        latest = ReadArgs(mode="latest")
+        return self._that_reads(lambda ctx: self._read(ctx, latest, app.wall))
 
     def _read(
         self, ctx: SequenceContext, args: ReadArgs, wall: Callable[[], float]

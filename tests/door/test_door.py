@@ -185,7 +185,15 @@ async def test_what_may_have_gone_off_or_changed_is_unknown_without_a_reading(
         assert bench["on"] == [["supply", "CH1"]]
 
 
-TIMES = ("time", "started", "version", "until", "at", "triggered_between")
+TIMES = (
+    "last_answered",
+    "time",
+    "started",
+    "version",
+    "until",
+    "at",
+    "triggered_between",
+)
 
 
 def masked(value, key=""):
@@ -210,6 +218,8 @@ async def test_the_samples_are_what_it_answers_and_have_no_serial_number(
     await rack.call("scope", "screenshot")
     answers = {"view": await door({"ask": "view"}), "stop": await door({"ask": "stop"})}
     answers["refused"] = await door({"ask": "turn on"})
+    answers["read_now"] = await door({"ask": "read_now"})
+    await test_kept.settle(rack.app)
     answers["picture"] = await door({"ask": "picture", "instrument": "scope"})
     png = base64.b64decode(answers["picture"]["png"])
     assert png == rack.app.kept.picture("scope").png
