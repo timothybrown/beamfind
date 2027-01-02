@@ -24,7 +24,8 @@ if [ ! -x "$uv" ]; then
     echo "benchtop needs uv, as Beamfind does. Install Beamfind first: sh deploy/install.sh" >&2
     exit 1
 fi
-mkdir -p "$base" "$units" "$(dirname "$settings")"
+# The last one is for the whiteboard. Without it systemd would put the sheets in with the settings.
+mkdir -p "$base" "$units" "$(dirname "$settings")" "$HOME/.local/state/benchtop"
 UV_PROJECT_ENVIRONMENT="$base/venv" "$uv" sync --project "$here" --locked --no-dev --no-editable --reinstall-package benchtop --quiet
 [ -e "$settings" ] || cp "$here/benchtop.example.toml" "$settings"
 if systemd-run --user --quiet --wait -p PrivateDevices=yes true 2>/dev/null; then
