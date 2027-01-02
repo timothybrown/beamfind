@@ -1,7 +1,7 @@
 /* The colors and sizes to change first. An instrument's display color is one of the last six. */
 :root {
   --wall: #1d5468; --deep: #123846; --case: #dcd5c3; --ink: #1c2022;
-  --lamp: #ffcf33; --stop: #d8301f; --lost: #4a5358; --unknown: #c9772b;
+  --lamp: #ffcf33; --stop: #d8301f; --lost: #4a5358; --unknown: #a85c17;
   --red: #ff4630; --green: #4df291; --amber: #ffb000; --blue: #a9d2ff; --white: #fff; --grey: #1c2022;
   --board: #fbfbf7; --grid: #dcdfdc; --label: #4c5659;
   --line-1: #257de0; --line-2: #f47230; --line-3: #00b894; --line-4: #f2a600;
@@ -16,13 +16,15 @@
 body { margin: 0; min-height: 100vh; background: var(--wall); color: #fff; color-scheme: dark; font: 16px/1.5 Archivo, "Helvetica Neue", Arial, sans-serif; overflow-x: clip }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; min-height: 44px }
 :focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px }
-header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 10px var(--edge); background: var(--deep) }
+html { scroll-padding-top: 84px } /* what gets the focus isn't under the header */
+#whiteboard :focus-visible { outline-color: #174e9e }
+header { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 10px var(--edge); background: var(--deep) }
 h1 { margin: 0; font-size: 22px; font-weight: 700; font-stretch: 112% }
 nav { display: flex; gap: 2px; margin-right: auto }
 nav a { color: #cfe0e4; text-decoration: none; padding: 10px 12px; border-bottom: 3px solid transparent }
 nav button { color: #fff; padding: 0 14px; margin: 0 8px; border: 1px solid #ffffff73; border-radius: 6px }
 nav a[aria-current] { color: #fff; border-color: var(--lamp) }
-.stop { position: absolute; top: 12px; right: var(--edge); background: var(--stop); color: #fff; font-weight: 700; padding: 0 22px; border-radius: 6px; box-shadow: inset 0 -4px #9c1d10 }
+.stop { position: fixed; top: 12px; z-index: 5; right: var(--edge); background: var(--stop); color: #fff; font-weight: 700; padding: 0 22px; border-radius: 6px; box-shadow: inset 0 -4px #9c1d10 }
 .stop:active { box-shadow: inset 0 3px #9c1d10 }
 #bar { margin: 0; padding: 12px var(--edge); font-size: 17px; display: flex; flex-wrap: wrap; gap: 2px 22px }
 #bar b { font-weight: 700 }
@@ -33,7 +35,7 @@ main { padding: 6px max(16px, 3vw) 40px; max-width: 1500px; margin: auto }
 section { display: none }
 [data-view=rack] #units { display: block; columns: 2 480px; column-gap: 5px }
 [data-view=room] #far { display: grid }
-[data-view=board] #board { display: block }
+[data-view=board] #whiteboard { display: block }
 
 /* the rack */
 #units { background: var(--deep) radial-gradient(circle at 50% 50%, #07191f 3.4px, transparent 4px) 0 8px / 22px 22px; border-radius: 4px; padding: 8px 22px }
@@ -65,7 +67,7 @@ section { display: none }
 .away .win { background: none; color: inherit; box-shadow: none; padding: 0; min-height: 0 }
 
 /* the whiteboard */
-#board { background: var(--board); color: var(--ink); border: 9px solid #c9ced0; border-bottom-width: 20px; border-radius: 4px; box-shadow: 0 5px 0 #0005; padding: 18px clamp(14px, 2vw, 26px) 16px }
+#whiteboard { background: var(--board); color: var(--ink); border: 9px solid #c9ced0; border-bottom-width: 20px; border-radius: 4px; box-shadow: 0 5px 0 #0005; padding: 18px clamp(14px, 2vw, 26px) 16px }
 #sheet h2 { margin: 0; font-size: clamp(22px, 2.4vw, 31px); line-height: 1.1 }
 #sheet p { margin: 8px 0 12px; max-width: 66ch; font-size: 17px; overflow-wrap: anywhere }
 #sheet .from { color: #5a6468; font-size: 14px; margin: 0 0 12px }
@@ -104,10 +106,13 @@ figcaption i { display: inline-block; width: 16px; height: 4px; border-radius: 2
 
 /* No news: nothing on the page counts any more. */
 .stale #units { filter: grayscale(1) opacity(.45) }
+@media (max-width: 920px) { /* no room for Stop beside the rest */
+  header { position: static; padding-bottom: 0 }
+  .stop { display: block; position: sticky; top: 0; width: 100%; min-height: 64px; border-radius: 0; font-size: 20px }
+  nav { width: 100% }
+}
 @media (max-width: 600px) {
-  header { padding-bottom: 0 }
-  .stop { display: block; position: sticky; top: 0; z-index: 5; width: 100%; min-height: 64px; border-radius: 0; font-size: 20px }
-  nav { width: 100%; flex-wrap: wrap } nav a { padding: 10px 8px } nav button { flex: 1 0 100%; margin: 4px 0 8px }
+  nav { flex-wrap: wrap } nav a { padding: 10px 8px } nav button { flex: 1 0 100%; margin: 4px 0 8px }
   #units { padding: 8px 16px; background-size: 16px 22px }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
