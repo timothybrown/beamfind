@@ -414,8 +414,8 @@ def rows(
             mine = [r for r in u["readings"] if r["output"] == o["name"]]
             lines = []
             for line in _lines(mine, "on"):  # the digits' font can't spell a word
-                said = " set" if line.startswith("set ") else ""
-                lines.append(line.removeprefix("set ") + said)
+                ending = " set" if line.startswith("set ") else ""
+                lines.append(line.removeprefix("set ") + ending)
             line = next((one for one in lines if one[0] in "-0123456789"), "")
             digits, _, symbol = line.partition(" ")
             numbers.append({"label": name, "digits": digits, "unit": symbol})

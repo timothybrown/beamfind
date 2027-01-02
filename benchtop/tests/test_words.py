@@ -127,7 +127,10 @@ def test_a_stop_that_did_not_read_all_off_names_what_is_left(state):
     assert (
         on["bar"]["headline"] == "8 on." and "A stop was sent" in on["bar"]["said"][1]
     )
-    assert report["instruments"]["load"]["panel_stop"] in said
+    for page in (shown(with_states(OFF, OFF), stop=stop), on):
+        said = " ".join([page["bar"]["headline"], *page["bar"]["said"]])
+        assert "Not read off: load INPUT." in said
+        assert report["instruments"]["load"]["panel_stop"] in said
     assert "everything" not in said.lower() and "stopped" not in said.lower()
 
 
