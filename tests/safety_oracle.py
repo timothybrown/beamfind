@@ -262,7 +262,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     rename of the bench file (``Rename``) for a journaled lower whose change its
     own judgement (``_judge``, over its own strict reading of the recorded after)
     calls a lower, or an approved raise whose complete before matches the limits
-    here and whose change it judges a raise. Any other rename is a finding and
+    here and whose change it judges a raise. A note on the wiring renames it too, and
+    changes no limit. Any other rename is a finding and
     changes nothing. After
     every step, the bench file on disk loads to exactly the limits the oracle
     derived (``bench_limits``), and so does the service's memory
@@ -1107,10 +1108,26 @@ def _a_lower(op: dict) -> bool:
     )
 
 
+def _a_note(op: dict) -> bool:
+    """Whether ``op`` is journaled as bench_wiring's: CONFIGURE, route none, no grant,
+    no values, and a change of nothing but the notes on an instrument's wiring."""
+    detail = op.get("detail")
+    return (
+        op.get("route") == "none"
+        and op.get("effect") == "CONFIGURE"
+        and op.get("grant_id") is None
+        and op.get("values") == {}
+        and isinstance(detail, Mapping)
+        and (detail.get("kind"), detail.get("action")) == ("bench_edit", "change")
+        and isinstance(after := detail.get("after"), Mapping)
+        and after.keys() <= {"wiring", "current_jack"}
+    )
+
+
 def no_approval(op: dict) -> str | None:
     """The NoApproval machine's: the user approved nothing; a lower needs no
-    approval (rule 16 judges it)."""
-    if _a_lower(op):
+    approval (rule 16 judges it), nor does a note."""
+    if _a_lower(op) or _a_note(op):
         return None
     return "an intent was journaled, but nothing was approved"
 
@@ -1125,9 +1142,9 @@ def grant_problem(
     envelope: Mapping[str, Mapping[str, float]],
 ) -> str | None:
     """Why ``op`` isn't covered by a grant the user approved (rule 4), or None. A
-    lower needs no grant (rule 16 judges it); no grant covers any other limits
-    intent."""
-    if _a_lower(op):
+    lower needs no grant (rule 16 judges it), nor does a note; no grant covers any other
+    limits intent."""
+    if _a_lower(op) or _a_note(op):
         return None
     if _limits_kind(op):
         return f"a {op['detail'].get('kind')} intent: no grant covers a limits change"
@@ -3184,6 +3201,8 @@ class Oracle:
         ):
             self._raised(op, rename, observed, problems)
             return
+        if op is not None and _a_note(op):
+            return  # the limits in force stay, and the file has to hold them
         if op is None or not _a_lower(op):
             problems.append(f"{where}, which no {LOWER} intent journaled")
             return

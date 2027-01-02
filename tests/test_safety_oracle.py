@@ -2441,6 +2441,7 @@ NOT_A_LOWER = {
 RENAMES = {
     "no intent": "op-9, which no limits_lower intent journaled",
     "another kind of intent": "op-0, which no limits_lower intent journaled",
+    "a note that names limits": "op-0, which no limits_lower intent journaled",
     **dict.fromkeys(NOT_A_LOWER, "not a lower"),
     "no policy": "not a lower: CH1's after is None",
     "no channels": "not a lower: its after is {}",
@@ -2457,6 +2458,11 @@ def test_16_a_rename_for_a_change_that_isnt_a_lower(case):
         rename(step, "op-9")
     elif case == "another kind of intent":
         rename(step, step.intent())
+    elif case == "a note that names limits":
+        op_id = lower(step, renamed=False)
+        note = {"kind": "bench_edit", "action": "change"}
+        step.operations[-1]["detail"] = note | {"after": {"wiring": {}, "limits": {}}}
+        rename(step, op_id)
     elif case == "another channel named":
         lower(step)
         step.operations[-1]["channels"] = ["CH2"]

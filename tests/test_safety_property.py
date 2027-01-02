@@ -928,6 +928,14 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_safe": st.just({}),
     "bench_scan": st.just({}),
     "bench_status": st.just({}),
+    "bench_wiring": st.fixed_dictionaries(
+        {
+            "instrument": st.sampled_from([UNIT, "nosuch"]),
+            "wiring": st.dictionaries(
+                st.sampled_from(["CH1", "nosuch"]), st.sampled_from(["x", "y"])
+            ),
+        }
+    ),
     "capture_info": st.fixed_dictionaries(
         {"capture_id": CAPTURE_ID}, optional={"preview": st.booleans()}
     ),

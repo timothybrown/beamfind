@@ -3425,6 +3425,38 @@ MUTANTS = (
         "assert result.is_error and why in text(result), text(result)",
     ),
     Mutant(
+        "NOTE_KEEPS_COVER",
+        "a changed wiring note leaves the approval for live changes standing",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                "        self.workers[unit].state.rewired += 1\n",
+                "        pass\n",
+            ),
+        ),
+        (
+            "tests/test_wiring_notes.py::test_only_a_changed_note_ends_what_was_approved[changed]",
+        ),
+        "assert live.is_error is changed, text(live)",
+    ),
+    Mutant(
+        "NOTE_KEEPS_GRANT",
+        "a changed wiring note leaves the grants standing",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                '        self.arming.revoke_unit(unit, lost=True, why=f"{unit}\'s wiring note changed")\n',
+                "        pass\n",
+            ),
+        ),
+        (
+            "tests/test_wiring_notes.py::test_only_a_changed_note_ends_what_was_approved[changed]",
+        ),
+        "assert bool(b.app.arming.snapshot()) is not changed",
+    ),
+    Mutant(
         "GEN_GRANT_NO_NOTES",
         "bench_arm grants a generator range without checking its required notes",
         None,
