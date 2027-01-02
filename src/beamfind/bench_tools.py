@@ -1693,7 +1693,8 @@ def _stop_said(app: App, reports: dict[str, SafeReport]) -> tuple[list[str], str
                     f" {why}"
                 ).rstrip()
                 continue
-            unreached += f" {name} didn't answer: {listed(lost)} {verb} unknown."
+            was = was_on(app.workers[name])[1]
+            unreached += f" {name} didn't answer: {listed(lost)} {verb} unknown.{was}"
             continue
         for live in found:
             if names := [o for o, now in outputs.items() if now == live]:

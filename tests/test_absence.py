@@ -67,6 +67,11 @@ async def left_by_an_earlier_run(b):
     b.app.workers["afg"].state.left_on = {"CH1": Ours(b.clock.wall())}
 
 
+async def the_load_stays_on(b):
+    b.press_on("load")
+    b.tap.answers[LOAD.input] = [b"ON\n"]  # whatever it's told
+
+
 CALM = (
     "afg didn't answer at {0}. It's switched off or unplugged, which is normal if the user"
     " isn't using it. Its outputs are unknown, not off. Ask the user if you need it. The"
@@ -182,18 +187,39 @@ async def test_one_that_is_not_on_usb_is_said_to_be_off_only_if_that_is_sure(
 
 
 @pytest.mark.parametrize(
-    ("gone", "stays_on", "said"),
+    ("gone", "before", "said"),
     [
-        (None, False, "Every output Beamfind could reach read off."),
+        (None, nothing, "Every output Beamfind could reach read off."),
         (
             "afg",
-            False,
+            nothing,
             "Every output Beamfind could reach read off. afg didn't answer: CH1 is unknown.",
         ),
-        ("afg", True, "load: INPUT is on. afg didn't answer: CH1 is unknown."),
+        (
+            "afg",
+            the_load_stays_on,
+            "load: INPUT is on. afg didn't answer: CH1 is unknown.",
+        ),
+        (
+            "afg",
+            lambda b: read_on(b, "afg"),
+            (
+                "Every output Beamfind could reach read off. afg didn't answer: CH1 is"
+                " unknown. CH1 was on at {0}."
+            ),
+        ),
+        (
+            "afg",
+            left_by_an_earlier_run,
+            (
+                "Every output Beamfind could reach read off. afg didn't answer: CH1 is"
+                " unknown. Beamfind turned CH1 on at {0}, before its last restart, and it"
+                " hasn't read off since."
+            ),
+        ),
         (
             "supply",
-            False,
+            nothing,
             (
                 "Every output Beamfind could reach read off. Beamfind could not confirm"
                 " that supply CH1, CH2, CH3, I1+I2 and V1+V2 are off. another program has it"
@@ -202,17 +228,17 @@ async def test_one_that_is_not_on_usb_is_said_to_be_off_only_if_that_is_sure(
     ],
 )
 async def test_a_stop_says_first_what_is_on_and_names_what_it_did_not_reach(
-    bench, monkeypatch, gone, stays_on, said
+    bench, monkeypatch, gone, before, said
 ):
     async with bench.serving() as b:
+        said = said.format(clock_or_date(b.clock.wall()))
+        await before(b)
+        b.clock.sleep(300)
         if gone:
             b.sims[gone].gone = True
         if gone == "supply":
             taken = Mock(side_effect=TransportError("another program has it"))
             monkeypatch.setattr(b.app.workers[gone], "_open_transport", taken)
-        if stays_on:
-            b.press_on("load")
-            b.tap.answers[LOAD.input] = [b"ON\n"]  # whatever it's told
         result = (await b.call("bench_safe")).structured_content
         b.tap.answers.clear()
         assert result["said"] == said == render_safe(result).splitlines()[0]
