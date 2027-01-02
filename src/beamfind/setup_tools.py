@@ -2835,6 +2835,10 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     _no_absent(after, "after")
     if all(_same(before[name], after[name]) for name in before):
         raise ToolError("before and after are the same. There is nothing to change")
+    touched = {*after.get("wiring", ()), *after}  # the user has seen these themselves
+    if filed is not None and touched & filed.wiring_dates.keys():
+        dates = {k: day for k, day in filed.wiring_dates.items() if k not in touched}
+        after["wiring_dates"] = dates
     return _Plan(
         "change",
         unit,
@@ -3499,7 +3503,7 @@ def _write(
                 elif name == "parts":
                     for part, values in value.items():
                         set_part(doc, unit, part, values)
-                elif value is False or value is None:
+                elif value is False or value is None or value == {}:
                     # An older release refuses a file with a key it doesn't know, so
                     # `unconfirmed` is there only while it's true. A timer can go too.
                     drop_unit_field(doc, unit, name)

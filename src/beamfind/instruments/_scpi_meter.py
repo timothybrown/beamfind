@@ -862,7 +862,7 @@ class ScpiMultimeter(Multimeter):
         if jack not in (None, "none") and now.function not in CURRENT:
             shown = re.sub(r"(m?A)$", r" \1", jack)
             ctx.note(
-                f"As noted on {self.unit.noted_on('current_jack')}, a lead is in the"
+                f"{self.unit.who_noted('current_jack')}, a lead is in the"
                 f" {shown} jack. That jack {self.jack_conducts}. Check the wiring."
             )
         model, firmware = status_identity(unit.identity)

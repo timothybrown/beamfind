@@ -74,7 +74,7 @@ async def test_an_unreached_generator_still_lists_its_fixed_outputs(tmp_path):
         report = safe.structured_content["units"]["afg"]
         assert report["outputs"] == {"CH1": "unknown"}
         [fixed] = report["cannot_switch"]
-        assert "it goes to: scope CH3." in fixed
+        assert 'it goes to: "scope CH3".' in fixed
         panel = app.drivers["afg"].panel_stop()
         assert any(panel in note for note in report["notes"])
         assert "Trigger Out" in text(safe)

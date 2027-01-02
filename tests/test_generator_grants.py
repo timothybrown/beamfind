@@ -59,7 +59,7 @@ LIMITS_LINE = "CH1 −0.5 V to +1 V at High Z"
 RANGE = {"high": 1.0, "low": -0.25}
 RANGE_LINE = "afg CH1 −0.25 V to +1 V at High Z"
 TRIGGER_NOTE = (
-    "afg: Trigger Out is always live. As noted on 2026-12-09, it goes to: scope CH3"
+    'afg: Trigger Out is always live. As noted on 2026-12-09, it goes to: "scope CH3"'
 )
 TIMER_NOTE = (
     "afg: Each armed turn-on or live change sets a timer, due by the grant's expiry if"

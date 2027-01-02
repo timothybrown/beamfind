@@ -325,7 +325,7 @@ async def test_only_the_user_gives_the_panel_back_and_nobody_reads_latest(tmp_pa
         await rig.status()
         status = await rig.status()
         assert "The amps jack " in notes(status)
-        assert "it goes to: nothing." in notes(status)
+        assert 'it goes to: "nothing".' in notes(status)
         assert "gives a 5 V pulse" in notes(status) and status.serial is None
         done = await configure(rig, function="ac_volts", range="auto")
         direct = await rig.query(PANEL.query)

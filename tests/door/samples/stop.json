@@ -7,7 +7,7 @@
   [
    "afg",
    "TRIGGER_OUT",
-   "Trigger Out is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode. As noted on 2026-12-20, it goes to: scope CH3."
+   "Trigger Out is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode. As noted on 2026-12-20, it goes to: \"scope CH3\"."
   ],
   [
    "scope",

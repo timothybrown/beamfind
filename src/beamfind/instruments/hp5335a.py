@@ -682,8 +682,8 @@ class HP5335A(Counter):
             )
 
         key = f"input_{args.input.lower()}"
-        wired, noted = self.unit.wiring.get(key, "unknown"), self.unit.noted_on(key)
-        ask = f"as noted on {noted}, input {args.input} goes to {wired!r}: ask the user"
+        wired, noted = self.unit.wiring.get(key, "unknown"), self.unit.who_noted(key)
+        ask = f"a{noted[1:]}, input {args.input} goes to {wired!r}: ask the user"
         if args.max_v > HIGH_V:
             refuse(
                 f"{args.max_v:g} V is too much for the counter: with x10 it measures up to"

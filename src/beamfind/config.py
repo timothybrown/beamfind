@@ -2,6 +2,7 @@
 
 import re
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -314,6 +315,16 @@ class Part(_Model):
 NOWHERE = "none"  # a selector with nothing closed
 
 
+def _unquoted(note: str) -> str:
+    """``note`` with one plain ' for whatever could look like the end of a quotation."""
+    likely = "\"＂″‴‶‷ʺ˝ˮ״❝❞〝〞〟〃'"
+    plain = (
+        "'" if c in likely or unicodedata.category(c) in ("Pi", "Pf") else c
+        for c in note
+    )
+    return re.sub("'+", "'", "".join(plain))
+
+
 class UnitConfig(_Model):
     name: str
     driver: str
@@ -380,18 +391,22 @@ class UnitConfig(_Model):
 
     def noted_on(self, key: str) -> date:
         """When the note on ``key``, or ``current_jack``, was written."""
-        return max(self.wiring_dates.get(key, self.wiring_date), self.wiring_date)
+        return self.wiring_dates.get(key, self.wiring_date)
+
+    def who_noted(self, key: str) -> str:
+        """Whose the note on ``key`` is, and its date. Only bench_wiring gives one a date
+        of its own, and nobody asked the user about that text."""
+        by = "Claude " if key in self.wiring_dates else ""
+        return f"As {by}noted on {self.noted_on(key)}"
 
     def noted(self, text: str, key: str) -> str:
-        """``text`` with the user's note on where ``key`` goes behind it, and its date.
-        Nothing follows a note: it's free text, and prompts show it."""
+        """``text`` with the note on where ``key`` goes behind it. It's free text, and
+        prompts show it, so it's in quotation marks, which it can't end itself."""
         if not (note := self.wiring.get(key)):
             return text
         stop = "." if text.endswith(".") else ""
-        text = (
-            f"{text.removesuffix('.')}. As noted on {self.noted_on(key)}, it goes to:"
-        )
-        return f"{text} {note}{stop}"
+        text = f"{text.removesuffix('.')}. {self.who_noted(key)}, it goes to:"
+        return f'{text} "{_unquoted(note)}"{stop}'
 
     @property
     def known_as(self) -> str:
