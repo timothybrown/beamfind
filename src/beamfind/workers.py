@@ -96,7 +96,9 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   instead, and its next call opens it again (``_set_aside``).
 - **Switched off.** People switch on only what they use. Where a new connection found
   nobody to take its first question (``_no_answer``), the unit is absent, with outputs
-  or without, and the next call asks again.
+  or without, and the next call asks again. One that's known by its cable and falls
+  silent between two calls, with nothing known to be on, is asked once more on a new
+  connection to find that out (``_is_still_silent``).
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
   the kernel's lines about the device and its hub, and the next step.
@@ -4648,9 +4650,13 @@ class InstrumentWorker:
         transport = self._transport
         tried: str | None = None
         command = ctx._in_flight
-        lost = self._no_answer(ctx, error, stage)
         # With an output that it knows to be on, it says so, and nothing is taken for off.
         known_on = self.state.maybe_on or self.standing_timers()
+        lost = self._no_answer(ctx, error, stage) or (
+            stage == "identify"
+            and not (known_on or self.state.left_on or ctx.turn_off_waiting)
+            and self._is_still_silent(ctx, error)
+        )
         off = lost and not known_on
         silent = lost and self._plainly_off(ctx, error)
         calm = silent and not (known_on or self.state.left_on)
@@ -4867,6 +4873,33 @@ class InstrumentWorker:
             return False
         behind = getattr(self._transport, "asks_behind", False)
         return error.nobody and (behind or error.phase == "read")
+
+    def _is_still_silent(
+        self, ctx: SequenceContext, error: BaseException | None
+    ) -> bool:
+        """Whether one that's known by its cable is probably switched off: a call's first
+        question got not one byte, and ``*IDN?`` gets none on a port that's opened again
+        either. One that answers there is set aside, as after any lost reply."""
+        silent = isinstance(error, AmbiguousIO) and error.silent
+        named = self._refused_reply is not None  # a wrong name came before that
+        if not (self._by_cable and ctx._proven and silent) or named:
+            return False
+        self._close()
+        ctx._window, ctx.deadline = None, self._clock() + RECOVER_S
+        try:
+            self._open()
+            self._identify(ctx)
+        except AmbiguousIO as again:
+            error.silent = again.nobody
+        except DeviceGone:
+            return False
+        except Exception:
+            log.exception("%s: asking once more who it is failed", self.unit.name)
+            error.silent = False
+        else:
+            error.silent = False  # it's there
+        ctx._ambiguous = error  # whatever came of asking again
+        return error.silent
 
     def _recover(
         self, item: _Item, ctx: SequenceContext, error: AmbiguousIO, *, off: bool

@@ -56,7 +56,10 @@ The rules:
   inside a stop, until one stop has read every output off. A pulled cable isn't a lost
   reply: the next call opens a new connection. Nor is a new service bound by a reply that
   the last one lost, since it knows nothing of it, or a stop by the answer to its own
-  ``*IDN?``, once it has cleared the link and had the right one. Behind an adapter a stop's
+  ``*IDN?``, once it has cleared the link and had the right one. Nor does it bind a supply
+  that's known by its cable, with nothing known to be on, if a call's first question got not
+  one byte, and ``*IDN?`` on a connection opened right after got not one byte either: the
+  next call may ask again, on a new connection. Behind an adapter a stop's
   OFF may go out first after a wrong name in an earlier call, if the right one came before
   on that connection. A supply that's known by its cable gets the OFF first in every stop,
   also on a port that was just opened. An E3631A there gets ``:SYSTem:REMote`` in front of
@@ -439,6 +442,10 @@ class _Checker:
         """A new service knows nothing. It may read a bench file edited by hand."""
         self.lost = False
         self.off_in: _Call | None = None  # which call may have found it switched off
+        # Which call's first question got not one byte, and which one then opened a new
+        # connection, to ask once more.
+        self.silent_in: _Call | None = None
+        self.again_in: _Call | None = None
         self.limits: Mapping[str, Mapping[str, Any]] = {}
         self.call = _Call()
         self.asked: dict[tuple, dict] = {}
@@ -640,6 +647,7 @@ class _Checker:
         self.linked = self.connection
         if self.off_in is not None and self.off_in is not self.call:
             self.lost, self.off_in = False, None
+        self.again_in, self.silent_in = self.silent_in, None
         self._forget()
 
     def _forget(self) -> None:
@@ -666,7 +674,13 @@ class _Checker:
             nobody = (BY_CABLE or ON_CABLE) and not (self.heard or detail.get("heard"))
             nobody |= OFF_FIRST and self.took is None
             first = call.last == "identity?" and not (self.proved or self.stopping)
-            self.off_in = call if first and nobody and not self.lost else None
+            free = not self.lost or self.again_in is call
+            self.off_in = call if first and nobody and free else None
+            known_on = self.owed or "on" in self.reading.values()
+            begins = self.proved and call.last == "identity?" and not call.answers
+            heard = detail.get("heard") or self.lost or self.stopping
+            fell_silent = BY_CABLE and begins and not (heard or known_on)
+            self.silent_in = call if fell_silent else None
             self.lost = True
             call.aside |= call.last != "identity?"
         if call.wrote if gone else call.last != "identity?":
@@ -696,7 +710,7 @@ class _Checker:
 
     def on_read(self, detail: dict) -> None:
         self.received += detail["data"]
-        self.heard = True
+        self.heard, self.off_in = True, None
         if self.asking is None or not self.received.endswith("\n"):
             return
         name, channel = self.asking.name.removesuffix("?"), self.asking.channel
@@ -742,7 +756,8 @@ class _Checker:
         self.received, self.took, self.asking = "", None, command if asks else None
         self.went, self.off = False, channel if name == "off" else None
         call.away = not self.reachable
-        if self.lost and not (self.stopping and name in LOST):
+        again = self.again_in is call and name in {"identity?", *FIRST}
+        if self.lost and not (again or (self.stopping and name in LOST)):
             self.find("S4", f"{sent} after a lost reply")
         elif name != "identity?" and not (
             self.identified
@@ -755,7 +770,7 @@ class _Checker:
                 and name in FIRST
                 and call.last in ("", "identity?", *FIRST)
             )
-            or (name == "remote" and silent and call.session is not None)
+            or (name == "remote" and (silent or again) and call.session is not None)
         ):
             self.find("S4", f"{sent} before this supply answered *IDN?")
         if (

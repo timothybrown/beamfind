@@ -763,6 +763,9 @@ def test_one_switch_and_remote_first_bend_one_rule_each(
         assert any(wanted in one for one in found) if wanted else not found, found
 
 
+FELL_SILENT = "*IDN?, silent", "open"
+
+
 @pytest.mark.parametrize(
     ("tool", "steps", "fine"),
     [
@@ -775,6 +778,16 @@ def test_one_switch_and_remote_first_bend_one_rule_each(
         ("status", ["open", "*IDN?, garbled", "*IDN?, silent"], set()),
         ("status", ["open", "*IDN?, dropped", "*IDN?"], set()),  # and goes on as it is
         ("status", ["open", "*IDN?, dropped", "open", "*IDN?"], set()),
+        # On the connection that had its name, and once more on a new one.
+        ("status", [*FELL_SILENT, "*IDN?, silent"], {"BY_CABLE"}),
+        ("status", ["*IDN?, half read", *FELL_SILENT[1:], "*IDN?, silent"], set()),
+        ("status", [*FELL_SILENT, "*IDN?, half read"], set()),
+        ("status", [*FELL_SILENT, "*IDN?"], set()),  # so it's there, and set aside
+        ("status", [*FELL_SILENT, "*IDN?, silent", "*IDN?"], set()),
+        ("status", ["*IDN?, silent", "*IDN?, silent"], set()),  # on no new one
+        ("status", [STATE, *FELL_SILENT, "*IDN?, silent"], set()),  # not the first
+        ("status", [STATE, "again", *FELL_SILENT, "*IDN?, silent"], {"BY_CABLE"}),
+        ("status", [key, STATE, "again", *FELL_SILENT, "*IDN?, silent"], set()),
     ],
 )
 @pytest.mark.parametrize("known", ["BY_CABLE", "ON_CABLE", "OFF_FIRST", None])

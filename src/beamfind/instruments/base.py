@@ -584,11 +584,15 @@ def ask_identity(
         return ask()
     except again_after:
         return ask()
-    except AmbiguousIO:
+    except AmbiguousIO as first:
         if quiet is None or sequence is None or not sequence.again_if_silent:
             raise
         quiet()
-        return ask()
+        try:
+            return ask()
+        except AmbiguousIO as second:
+            second.silent = second.silent and first.silent  # of both answers
+            raise
 
 
 def untested_notice(
