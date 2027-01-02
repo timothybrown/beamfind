@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from socket import gethostname
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -99,10 +100,20 @@ def test_the_newest_fifty_stay_also_over_a_restart(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "case", ["no page", "no Beamfind", "refused", "up", "two", "ssh"]
+    "case",
+    ["no page", "no Beamfind", "refused", "up", "two", "ssh", "ssh, IPv6", "no IPv4"],
 )
 def test_claude_hears_what_became_of_a_sheet(short_path, monkeypatch, case):
-    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.9 5000 192.0.2.7 22")
+    to = "2001:db8::7" if "IP" in case else "192.0.2.7"
+    monkeypatch.setenv("SSH_CONNECTION", f"192.0.2.9 5000 {to} 22")
+    own = [{"family": "inet6", "local": "2001:db8::7"}]
+    if case != "no IPv4":
+        own.append({"family": "inet", "local": "192.0.2.7"})
+    lo = [{"family": "inet", "local": "127.0.0.1"}]
+    ports = json.dumps([{"addr_info": lo}, {"addr_info": own}])
+    (short_path / "ip").write_text(f"#!/bin/sh\necho '{ports}'")
+    (short_path / "ip").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{short_path}:/usr/bin:/bin")
     its_door, socket = short_path / "door.sock", short_path / "b" / "board.sock"
     sheet = {
         "title": "A spike",
@@ -116,10 +127,12 @@ def test_claude_hears_what_became_of_a_sheet(short_path, monkeypatch, case):
         "up": 'On the whiteboard: "A spike". Nobody has the page open. It\'s at http://192',
         "two": "Give exactly one of capture, screen and upload.",
         "ssh": "curl -T FILE http://192.0.2.7:8137/board/",
+        "ssh, IPv6": "curl -T FILE http://192.0.2.7:8137/board/",
+        "no IPv4": f"curl -T FILE http://{gethostname()}:8137/board/",
     }[case]
     if case == "two":
         sheet["screen"] = "scope"
-    if case == "ssh":
+    if "ssh" in case or case == "no IPv4":
         sheet = {"title": "A spike", "text": "", "upload": "png"}
 
     async def answer(reader, writer):
@@ -145,7 +158,7 @@ def test_claude_hears_what_became_of_a_sheet(short_path, monkeypatch, case):
         try:
             [said] = (await build_tool(socket).call_tool("board_show", sheet)).content
         except ToolError as e:
-            assert case not in ("up", "ssh")
+            assert case in ("no page", "no Beamfind", "refused", "two")
             assert bench.board.sheets == []
             return str(e)
         finally:

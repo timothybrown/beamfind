@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -136,6 +137,8 @@ class Bench:
         host = self.settings.listen
         if host in ("0.0.0.0", "::"):
             host = reached_at or "localhost"
+            if ":" in host and self.settings.listen == "0.0.0.0":
+                host = ipv4_beside(host)
         host = f"[{host}]" if ":" in host else host
         return f"http://{host}:{self.settings.port}"
 
@@ -235,6 +238,21 @@ class Bench:
             return None
         whole = isinstance(answer.get("instruments"), dict)
         return answer if whole and answer.get("again") is False else None
+
+
+def ipv4_beside(address: str) -> str:
+    """The IPv4 address of the network port that has this IPv6 one: an ssh over IPv6 came
+    there, and the page may listen on IPv4 alone. This computer's name if there's none."""
+    with suppress(OSError, subprocess.SubprocessError, ValueError):
+        for port in json.loads(
+            subprocess.check_output(["ip", "-j", "addr"], timeout=2)
+        ):
+            has = port.get("addr_info", [])
+            if any(one.get("local") == address.partition("%")[0] for one in has):
+                for one in has:
+                    if one.get("family") == "inet":
+                        return one["local"]
+    return socket.gethostname()
 
 
 def local(listen: str) -> bool:
