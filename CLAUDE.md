@@ -112,7 +112,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
   - Only commands whose manual page the catalog gives for that model go out, sets included.
   - Without `unconfirmed = true` in its bench-file entry, every call but a turn-off is refused. That line is the user's decision, and setup asks them for it.
   - When Beamfind connects by itself, it sends only `*IDN?`, or the question that its manual has in its place, and the queries that read whether each output is on, unless a turn-off is due.
-  - No arming grant covers it, only a turn-off may clear its connection after a lost reply, and it shows a standing notice.
+  - No arming grant covers it, only a turn-off may clear its connection after a lost reply, and it shows a standing notice. A supply on a serial cable that gave not one byte to a call's first question, with nothing known to be on, is asked once more who it is, on a connection opened again. If it's silent there too, it counts as switched off.
   A model that's confirmed over one link shows a notice on another that nobody has tried. Its rules stay those of a confirmed model.
 - **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it. The simulator of a driver written from its manual models what the manual says instead: each entry cites its page and reads "Not yet settled on the bench" until a bench report settles it.
 - **Never weaken the safety oracle, the property test or the mutation check to make a test pass.** If one of them fails, the code is wrong until shown otherwise.
