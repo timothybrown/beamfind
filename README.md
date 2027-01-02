@@ -23,7 +23,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
 
 Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. Over the network that's a GPIB adapter or an instrument's own port, and either has to speak VXI-11. An AR488, a GPIB adapter on USB, works for two instruments so far, and we've tried one of them. A UsbGpib, another one, works for those two and three Tektronix scopes, and nobody has tried it yet. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
-[benchtop](benchtop/README.md) is a web page that shows your bench and can stop it, on a screen or your phone. Claude can put plots and pictures on it for you. Your own program can [look at the bench and stop it](guide/door.md), too.
+[benchtop](benchtop/README.md) is a web page that shows your bench and can stop it, on a screen or your phone. Claude can put plots and pictures on it for you. Your own program can [look at the bench, have it read and stop it](guide/door.md), too.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
