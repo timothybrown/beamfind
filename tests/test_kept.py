@@ -303,5 +303,25 @@ async def test_what_a_change_set_is_kept_until_the_next_and_nothing_measured(
         shown = [one for one in result.to_show() if one.name != "shape"]
         assert {one.name for one in shown} == wanted.keys()
         assert {one.name: one.value for one in shown if one.output == output} == wanted
+    # The load is asked for its input before its panel goes back, and nothing is new.
+    state = rack.app.workers[unit].state
+    assert (state.remote == "held") is (unit in ("load", "supply"))
+    await call("bench", "release", instruments=[unit])
+    assert state.remote == "local" and [*rack.current(unit).values()] == [result]
     await call(unit, "input_off" if unit == "load" else "output_off")
     assert rack.current(unit) == {}
+
+
+@pytest.mark.parametrize("found", ["local", "another input", "no answer"])
+async def test_what_a_load_was_set_to_ends_if_its_hand_back_finds(rack, found):
+    sim = rack.app.sims["load"]
+    await rack.call("load", "configure", mode="cc", setpoint=0.5)
+    assert rack.current("load")
+    happens = {
+        "local": sim.panel_shift_on_off,
+        "another input": lambda: sim._input(True, sim.clock(), "a test"),
+        "no answer": sim.lose_next_reply,
+    }
+    happens[found]()
+    await rack.call("bench", "release", instruments=["load"])
+    assert rack.current("load") == {}
