@@ -135,6 +135,7 @@ from beamfind.output.readings import (
     absence,
     adapter_absence,
     ours,
+    timed_out,
     was_on,
     whose,
 )
@@ -1091,6 +1092,16 @@ def held_since_read(
     )
 
 
+def _own_timers_over(app: App, unit: UnitStatus) -> None:
+    """An output that read on, and that its own timer has turned off since, is unknown."""
+    state = app.workers[unit.name].state
+    for name, live in unit.outputs.items():
+        if live == "on" and timed_out(state, name, app.wall()):
+            unit.outputs[name] = "unknown"
+            unit.snapshot["channels"][name]["live"] = "unknown"
+            unit.last_read[name] = f"on at {clock_or_date(unit.observed_at)}"
+
+
 def _panel_outputs(
     unit: UnitStatus,
     *,
@@ -1204,6 +1215,7 @@ async def _bench_status(call: CallContext, args: StatusArgs) -> BenchStatus:
         for name in sorted(app.workers)
     ]
     for unit in units:
+        _own_timers_over(app, unit)
         driver = app.drivers[unit.name]
         locked = driver.local_key is not None
         if locked or driver.output_bearing:

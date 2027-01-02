@@ -155,7 +155,7 @@ from beamfind.connection import serve
 from beamfind.door import door_path, serve_door
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
-from beamfind.output.readings import ours
+from beamfind.output.readings import ours, timed_out
 from beamfind.server import SERVER_NAME, build_server
 from beamfind.words import clock_or_date, listed, time_left
 from beamfind.workers import OWN_ITEM_S, Authority, Health
@@ -1081,7 +1081,8 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
         reasons += [
             f"{ours(state, output)} {MAY_IT}"
             for output in state.own_on
-            if output not in split or len(driver.driven_with(output)) == 1
+            if (output not in split or len(driver.driven_with(output)) == 1)
+            and not timed_out(state, output, app.wall())
         ]
     try:
         found = driver.busy_reasons(state)

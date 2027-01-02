@@ -26,10 +26,12 @@ from beamfind.app import App
 from beamfind.bench_tools import (
     LeaseInfo,
     UnitStatus,
+    _own_timers_over,
     _panel_outputs,
     _unit_status,
 )
 from beamfind.instruments.base import Driver
+from beamfind.output.readings import own_timer
 from beamfind.scope.driver import DigitalScope
 from beamfind.service_timer import TimerBook
 
@@ -60,10 +62,7 @@ def bench_view(app: App, started: float) -> dict[str, Any]:
         unit = _unit_status(app, name, leases, taken_back)
         for output in driver.unused_outputs(unit.snapshot):
             unit.outputs.pop(output, None)
-        for output, live in unit.outputs.items():
-            own = _own_timer(app, unit, output) if live == "on" else None
-            if own and own[0] <= now:  # and nobody told Beamfind
-                unit.outputs[output] = "unknown"
+        _own_timers_over(app, unit)
         locked = driver.local_key is not None
         if locked or driver.output_bearing:
             known = taken_back is not None
@@ -122,7 +121,7 @@ def _output(
     if book and (due := timer_of(book, output)):
         left = due["seconds_left"]
         timer = {"off_at": now + left, "overdue": due["overdue"], "by": "beamfind"}
-    elif unit.outputs[output] == "on" and (own := _own_timer(app, unit, output)):
+    elif unit.outputs[output] == "on" and (own := own_timer(state, output)):
         # Without a time if that isn't known.
         off_at = own[0] if own[1] else None
         timer = {"off_at": off_at, "overdue": False, "by": "instrument"}
@@ -156,19 +155,6 @@ def timer_of(book: TimerBook, output: str) -> dict | None:
     names = book.channels if book.one_switch else [output]
     due = [view for name in names if (view := book.view(name))]
     return min(due, key=itemgetter("seconds_left"), default=None)
-
-
-def _own_timer(app: App, unit: UnitStatus, output: str) -> tuple[float, bool] | None:
-    """When the instrument's own timer has turned an output off, and whether that's known to
-    a second. It counts from a moment after the approval. Without one, as for a turn-on
-    from before a restart, it's over at the latest that long after the reading."""
-    state = app.workers[unit.name].state
-    approval = state.approvals.get(state.turned_on_by.get(output, ""))
-    channel = ((unit.snapshot or {}).get("channels") or {}).get(output, {})
-    seconds, read = channel.get("timer_s"), unit.observed_at
-    if not channel.get("timer_on") or seconds is None or read is None:
-        return None
-    return (approval.at if approval else read) + seconds, approval is not None
 
 
 def _readings(app: App, unit: UnitStatus) -> list[dict[str, Any]]:

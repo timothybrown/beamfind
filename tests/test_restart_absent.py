@@ -127,8 +127,10 @@ class Bench:
 
 
 @pytest.fixture
-def bench(tmp_path):
-    return Bench(tmp_path)
+def bench(tmp_path, monkeypatch):
+    b = Bench(tmp_path)
+    monkeypatch.setattr(time, "time", b.clock.wall)  # the drivers' own
+    return b
 
 
 async def read_on(b, name):

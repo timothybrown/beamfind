@@ -144,10 +144,12 @@ async def test_a_reading_is_never_shown_as_newer_than_it_is(rack, door):
     "case", ["its timer", "a restart since", "a pair", "a takeover"]
 )
 async def test_what_may_have_gone_off_or_changed_is_unknown_without_a_reading(
-    rack, door, case
+    rack, door, case, monkeypatch
 ):
     """The supply's own timer turns it off, and nobody tells Beamfind, also if it was turned
-    on before a restart. Somebody with the panel back may set anything."""
+    on before a restart. Somebody with the panel back may set anything. bench_status says
+    the same, and a restart asks nobody whether it may go off."""
+    monkeypatch.setattr("time.time", rack.clock.wall)  # the drivers' own
     worker, output = rack.app.workers["supply"], "V1+V2" if case == "a pair" else "CH1"
     if case == "a pair":
         rack.app.sims["supply"].combine = "SERIES"
@@ -168,6 +170,19 @@ async def test_what_may_have_gone_off_or_changed_is_unknown_without_a_reading(
     assert {o["name"]: o["state"] for o in view["outputs"]}[output] == "unknown"
     left = {o["name"] for o in view["outputs"] if o["state"] != "unknown"}
     assert {r["output"] for r in view["readings"]} <= left
+    status = (await rack.client.call_tool("bench_status", {})).structured_content
+    unit = next(unit for unit in status["units"] if unit["name"] == "supply")
+    assert unit["outputs"][output] == "unknown"
+    assert unit["snapshot"]["channels"][output]["live"] == "unknown"
+    assert case == "a takeover" or unit["last_read"][output].startswith("on at ")
+    answer = await daemon.idle_answer(rack.app, drain=False)
+    assert ("whether it may go off" in str(answer)) is (case == "a takeover"), answer
+    if case == "its timer":  # and somebody turns it on again at the panel
+        await rack.call("bench", "release", instruments=["supply"])
+        rack.app.sims["supply"].panel_press_output()
+        await rack.call("supply", "status")
+        bench = (await door({"ask": "view"}))["bench"]
+        assert bench["on"] == [["supply", "CH1"]]
 
 
 TIMES = ("time", "started", "version", "until", "at", "triggered_between")

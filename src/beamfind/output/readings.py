@@ -93,6 +93,28 @@ def ours(state: UnitState, output: str) -> str | None:
     return None
 
 
+def own_timer(state: UnitState, output: str) -> tuple[float, bool] | None:
+    """When the instrument's own timer has turned an output off, and whether that's known to
+    a second. It counts from a moment after the approval. Without one, as for a turn-on
+    from before a restart, or if the output read on again after that, it's over at the
+    latest that long after the reading."""
+    approval = state.approvals.get(state.turned_on_by.get(output, ""))
+    channel = ((state.snapshot or {}).get("channels") or {}).get(output, {})
+    seconds, read = channel.get("timer_s"), state.snapshot_at
+    if not channel.get("timer_on") or seconds is None or read is None:
+        return None
+    if approval and approval.at + seconds > read:
+        return approval.at + seconds, True
+    return read + seconds, False
+
+
+def timed_out(state: UnitState, output: str, now: float) -> bool:
+    """Whether its own timer has turned an output off that last read on: nobody tells
+    Beamfind, so it's unknown until it's read."""
+    own = own_timer(state, output)
+    return own is not None and own[0] <= now
+
+
 def adapter_absence(worker: InstrumentWorker) -> str:
     at, behind = worker.state.no_answer_at, worker.behind_adapter()
     return (
