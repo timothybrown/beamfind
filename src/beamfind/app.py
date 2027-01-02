@@ -966,12 +966,13 @@ class App:
     def controlled_since_start(self, unit: str) -> str | None:
         """Why Beamfind may have controlled ``unit`` since the service started, or
         owe it a turn-off: it passed identity on some connection, or a service timer
-        stands for it. None if neither. In memory only."""
+        stands for it. None if neither. A stop that goes on is neither: it may be for one
+        that never answered. In memory only."""
         worker = self.workers.get(unit)
         if worker is not None and worker.state.ever_identified:
             return f"{unit} has passed its identity check since Beamfind started"
         book = self._timer_books.get(unit)
-        reasons = [] if book is None else book.busy_reasons()
+        reasons = [] if book is None else book.busy_reasons(stops=False)
         return reasons[0] if reasons else None
 
     def retire_if(

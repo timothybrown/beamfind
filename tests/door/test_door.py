@@ -17,6 +17,7 @@ from beamfind.generator.types import GeneratorStatus
 from beamfind.instruments.base import SafeReport
 from beamfind.meter.types import Reading, ReadResult
 from beamfind.scope.analog import ReadingOut, Value
+from beamfind.service_timer import TimerBook
 from beamfind.view import timer_of
 from beamfind.workers import Health, Ours
 from tests import test_kept
@@ -75,12 +76,15 @@ QUIET = {
     "left on by the last run": ("load", {"left_on": {"INPUT": Ours(0)}}, "unknown", []),
     "not tried": ("load", {"health_since": None}, "unknown", []),
     "switched off": ("load", {}, "answering_off", ["load"]),
+    "stopped while off": ("load", {}, "answering_off", ["load"]),
     "without outputs": ("meter", {}, "last_read_off", ["meter"]),
 }
 
 
 @pytest.mark.parametrize("case", QUIET)
-async def test_an_output_that_cannot_be_read_is_never_given_as_off(rack, door, case):
+async def test_an_output_that_cannot_be_read_is_never_given_as_off(
+    rack, door, case, monkeypatch
+):
     """Nor does the bench's one word say "off" then. One that's most likely just switched off
     doesn't make the bench unknown for good: it's named."""
     unit, how, word, named = QUIET[case]
@@ -89,7 +93,10 @@ async def test_an_output_that_cannot_be_read_is_never_given_as_off(rack, door, c
     state.health, state.snapshot, state.maybe_on = Health.ABSENT, None, frozenset()
     for field, value in how.items():
         setattr(state, field, value)
-    view = await door({"ask": "view"})
+    stops = ["INPUT"] if case == "stopped while off" else []  # Beamfind goes on with it
+    with monkeypatch.context() as patched:
+        patched.setattr(TimerBook, "stopping", lambda book: stops)
+        view = await door({"ask": "view"})
     assert {o["state"] for o in one(view, unit)["outputs"]} <= {"unknown"}
     assert view["bench"]["word"] == word
     assert view["bench"]["not_reached"] == named

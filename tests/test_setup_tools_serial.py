@@ -169,6 +169,11 @@ async def a_timer(app, client, monkeypatch):
     start_timer(app.drivers["afg"].timer, "start", 600)
 
 
+async def only_a_stop(app, client, monkeypatch):
+    """It goes on, as over a network, since the instrument never read off."""
+    app.drivers["afg"].timer.stop_asked(["CH1"])(["CH1"])
+
+
 async def a_damaged_line(app, client, monkeypatch):
     app.journal._intents.write_bytes(b'{"type": "int\n')
 
@@ -226,6 +231,7 @@ CASES = [
         *CASES,
         # The serial it would be given.
         (operated("old", {"serial": "7654321"}), "on serial 7654321"),
+        (only_a_stop, None),  # which turns nothing on, so the serial changes
     ],
 )
 async def test_a_serial_stays_if_beamfind_may_have_controlled_it(
@@ -236,10 +242,16 @@ async def test_a_serial_stays_if_beamfind_may_have_controlled_it(
     app, session = from_file(path), new_session()
     app.sims["afg"].serial = "7654321"
     original = path.read_bytes()
-    async with running(app, session), connected(app, "legacy", session) as client:
+    async with (
+        running(app, session, confirms=missing is not only_a_stop),
+        connected(app, "legacy", session) as client,
+    ):
         await settle(app)
         await missing(app, client, monkeypatch)
         refused = await change(client, "afg", WRONG, "7654321")
+        if reason is None:
+            edited(refused)
+            return
         assert refused.is_error and reason in text(refused), text(refused)
         assert path.read_bytes() == original
         assert app.retiring == set() and app.waiting_for_restart == []

@@ -55,7 +55,7 @@ def bench_view(app: App, started: float) -> dict[str, Any]:
         quiet = (
             state.unreachable
             and not (state.maybe_on or state.left_on)
-            and not ((book := app.timer_book(name)) and book.busy_reasons())
+            and not ((book := app.timer_book(name)) and book.busy_reasons(stops=False))
         )
         unit = _unit_status(app, name, leases, taken_back)
         for output in driver.unused_outputs(unit.snapshot):
