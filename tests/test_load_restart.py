@@ -9,7 +9,7 @@ import pytest
 from beamfind import daemon
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import load_rig
-from tests.test_server import text
+from tests.test_server import settle, text
 
 pytestmark = pytest.mark.anyio
 
@@ -68,6 +68,7 @@ async def not_supported(r, patcher):
     await r.unplug()
     ADAPTER.other_model(r.sim)
     assert not (await r.tool("load_status")).is_error
+    await settle(r.app)  # the panel is handed back behind it
 
 
 @pytest.mark.parametrize(

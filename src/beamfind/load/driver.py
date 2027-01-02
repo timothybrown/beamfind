@@ -725,8 +725,9 @@ class LoadDriver(LoadHooks, Driver):
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         return output_readings.not_off({INPUT: self._read_now(ctx)})
 
-    def idle_read(self) -> Callable[[SequenceContext], dict | None]:
-        return self._idle_snapshot
+    def idle_read(self) -> Callable[[SequenceContext], dict | None] | None:
+        # There's nothing to read on an unsupported load, and a hand-back would follow.
+        return None if self.read_problem() else self._idle_snapshot
 
     def _idle_snapshot(self, ctx: SequenceContext) -> dict | None:
         """The input for the check before a restart. The load answers only in remote,
