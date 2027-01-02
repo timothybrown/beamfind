@@ -9,6 +9,7 @@ import pytest
 
 from beamfind import daemon
 from beamfind.sim.hp_e3631a import IDENTITY, NAMES
+from beamfind.view import bench_view
 from tests.instruments import hp_e3631a_rig as rig
 from tests.instruments.hp66xx_rig import LINK
 from tests.instruments.hp_e3631a_rig import hp_e3631a_rig
@@ -141,6 +142,9 @@ async def test_a_setting_goes_to_its_output_and_n25vs_with_a_minus(
         assert last.endswith("N25V comes on at -12 V, limited to 0.5 A.")
         r.sim.ohms["N25V"] = 10
         found = await r.turn_on()
+        [psu] = bench_view(r.app, 0)["instruments"]
+        shown = {(s["output"], s["name"]): s["value"] for s in psu["readings"]}
+        assert shown["N25V", "volts_set"] == -12 and shown["P25V", "volts_set"] == 12
         line = "0.5 A, so its voltage isn't held: -4.9995 V of -12 V"
         assert line in found.text, found.text
         found = await r.call("psu_status")

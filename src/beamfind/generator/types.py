@@ -253,6 +253,8 @@ def shown_signal(name: str, channel: ChannelStatus) -> list[Shown]:
     if shape := settings.get("shape"):
         found.append(Shown("shape", text=str(shape), output=name))
     units = {"frequency": "Hz", "amplitude": "Vpp", "offset": "V"}
+    if shape == "dc":  # the others are left over from the last wave
+        units = {"offset": "V"}
     return found + [
         Shown(what, float(value), unit, output=name)
         for what, unit in units.items()

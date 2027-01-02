@@ -1641,6 +1641,10 @@ class Driver:
         ``local_key`` must implement it. The base has no remote mode: it does
         nothing."""
 
+    def to_show(self, result: ToolResult) -> list[Shown]:
+        """What one of its results gives for a page to show. No I/O."""
+        return result.to_show()
+
     def read_journal(self, journal: Journal) -> None:
         """Before the workers start: what an earlier run of the service left to put back.
         The base has nothing."""

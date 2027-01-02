@@ -176,7 +176,7 @@ def _readings(app: App, unit: UnitStatus) -> list[dict[str, Any]]:
     known = {None} | {o for o, live in unit.outputs.items() if live != "unknown"}
     kept = app.kept.current(unit.name, app.workers[unit.name].state)
     for result in sorted(kept.values(), key=lambda r: r._mark.number, reverse=True):
-        if shown := result.to_show():
+        if shown := app.drivers[unit.name].to_show(result):
             return [
                 {
                     "name": one.name,

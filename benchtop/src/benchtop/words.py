@@ -112,6 +112,8 @@ def _lines(readings: list[Words], state: str) -> list[str]:
     measured, signal = ("volts", "amps", "watts"), ("shape", "frequency", "amplitude")
     if state != "on" or not by.keys() & {*measured}:
         measured = ("volts_set", "set")
+    if (by.get("shape") or {}).get("text") == "dc":
+        signal = ("offset", "shape")
     wanted = measured + signal
     lines = []
     for name in wanted:
@@ -125,7 +127,9 @@ def _lines(readings: list[Words], state: str) -> list[str]:
             if name in ("volts", "amps", "watts")
             else number(r["value"], r["unit"])
         )
-        lines.append(f"{'set ' if name.endswith('set') else ''}{digits} {unit}")
+        lines.append(
+            f"{'set ' if name in ('volts_set', 'set', 'offset') else ''}{digits} {unit}"
+        )
     return lines
 
 

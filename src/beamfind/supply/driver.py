@@ -24,7 +24,9 @@ from beamfind.instruments.base import (
     Driver,
     OutputState,
     SafeReport,
+    Shown,
     ToolError,
+    ToolResult,
     TurnOffArgs,
     check_hooks,
     check_kept,
@@ -656,6 +658,15 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             volts = self.rated(output).signed(volts)
             lines.append(at_limit_line(output, now.regulation, now.volts, volts, amps))
         return [line for line in lines if line]
+
+    def to_show(self, result: ToolResult) -> list[Shown]:
+        """A setting with its sign at the terminals, which the results leave out."""
+        return [
+            replace(one, value=self.rated(one.output).signed(one.value))
+            if one.name == "volts_set"
+            else one
+            for one in super().to_show(result)
+        ]
 
     def _voltage_line(
         self, output: str, volts: float | None, volts_set: float | None

@@ -109,10 +109,15 @@ def test_an_output_that_is_on_shows_its_setting_until_it_is_measured():
     [load] = [unit for unit in view["instruments"] if unit["name"] == "load"]
     [setting] = [r for r in load["readings"] if r["name"] == "set"]
     setting["value"] = 1.5
+    dc = [
+        setting | {"name": "shape", "value": None, "text": "dc"},
+        setting | {"name": "offset", "value": 0.2, "unit": "V"},
+    ]
     view["bench"]["on"] = [["load", "INPUT"]]
     for readings, line, big in (
         (load["readings"], "0.000 V", "0.000 V"),
         ([setting], "set 1.5 A", "1.5 A set"),
+        (dc, "set 0.2 V", "0.2 V set"),
     ):
         load["readings"] = readings
         page = shown(view)

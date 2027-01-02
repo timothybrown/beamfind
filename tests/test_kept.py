@@ -267,7 +267,12 @@ CHANGES = {
         ("set_live", LIVE, SET | {"volts_set": 3.0}),
     ],
     "afg": [
-        ("configure", {"channel": "CH1"} | SIGNAL, SIGNAL),
+        (
+            "configure",
+            {"channel": "CH1", "shape": "dc", "offset": 0.2},
+            {"offset": 0.2},
+        ),
+        ("configure", {"channel": "CH1", "shape": "sine"} | SIGNAL, SIGNAL),
         ("output_on", {"timer_s": 60}, SIGNAL),
         ("set_live", FASTER, SIGNAL | {"frequency": 2000.0}),
     ],

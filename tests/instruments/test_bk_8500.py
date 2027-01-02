@@ -487,6 +487,8 @@ async def test_an_old_or_slow_answer_holds_up_no_call(
         ("load_configure", {INPUT: [b"<hot>", None], MEASURE: [None]}, None),
         ("load_configure", {MEASURE: [None, b"<no>"]}, "changes"),
         ("load_configure", {INPUT: [None, None, b"<hot>"]}, "changes"),
+        # What was read before ends too, though the input still reads on.
+        ("bench_release", {INPUT: [b"<hot>"]}, None),
         ("load_status", {}, lambda sim: sim.settings.update({"CURR:PROT": 0.1104})),
     ],
     ids=[
@@ -496,6 +498,7 @@ async def test_an_old_or_slow_answer_holds_up_no_call(
         "warned",
         "behind it",
         "warns after",
+        "warns as its panel goes back",
         "level",
     ],
 )
@@ -509,8 +512,13 @@ async def test_an_approval_ends_with_what_it_rests_on(
         r.tap.answers, asked = {what: [*said] for what, said in answers.items()}, {}
         if tool == "load_configure":
             asked = {"setpoint": 0.05}
+        if tool == "bench_release":
+            assert r.app.kept.current("load", r.app.workers["load"].state)
+            asked = {"instruments": ["load"]}
         r.mark()
         found = await r.tool(tool, **asked)
+        if tool == "bench_release":
+            assert not r.app.kept.current("load", r.app.workers["load"].state)
         assert ("X2A 500" in r.sent) is (does == "changes"), text(found)
         assert not asked or "approval" in text(found), text(found)
         assert ("temperature" in text(found)) is (

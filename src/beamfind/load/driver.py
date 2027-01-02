@@ -877,14 +877,16 @@ class LoadDriver(LoadHooks, Driver):
 
     def hand_back(self, ctx: SequenceContext) -> None:
         """The worker's hand-back, once nobody holds the load. What was read before still
-        counts if the takeover check found nothing else than that reading."""
+        counts if the takeover check found nothing else than that reading, and no trip."""
         if self.read_problem():
             return  # No ordinary sequence takes control of an unsupported load.
         state, before = ctx.unit, (ctx.unit.snapshot, ctx.unit.snapshot_at)
         if state.remote == "held" and not self._still_remote(ctx):
             return  # the panel has control already
         self._leave(ctx)
-        if before[0] and before[0]["channels"] == state.snapshot["channels"]:
+        tripped = self._beside and trips_in(self._beside.trip_flags)
+        same = before[0] and before[0]["channels"] == state.snapshot["channels"]
+        if same and not tripped:
             state.snapshot, state.snapshot_at = before
 
     def _enter(self, ctx: SequenceContext) -> None:
