@@ -448,6 +448,10 @@ def unit_table(unit: UnitConfig) -> dict:
 
 def _scalar(key: str, value: object) -> object:
     """Write the JSON spelling of a wiring date as a TOML date."""
+    if key == "wiring_dates" and isinstance(value, Mapping):
+        row = tomlkit.inline_table()
+        row.update({name: _scalar("wiring_date", day) for name, day in value.items()})
+        return row
     if key == "wiring_date" and isinstance(value, str):
         try:
             return date.fromisoformat(value)
@@ -494,6 +498,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         "fixture_revision",
         "timer_default_s",
         "wiring_date",
+        "wiring_dates",
     ):
         value = table.get(key)
         if value is not None and value is not False:

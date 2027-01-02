@@ -164,7 +164,7 @@ isolate the circuit. Check cannot_switch.
 - Otherwise, read before you rely on a state: bench_status is what Beamfind last \
 heard. Say how old it is. Unknown isn't off.
 - Wiring in the bench file is a dated note: confirm it, correct it with \
-bench_file_edit.
+bench_wiring.
 - Claude Code asks the user before every call of a marked tool (may energize or \
 overwrite). The only other approval is a grant: bench_arm, itself prompted, sets \
 its bounds, and bench_armed_call runs an energizing tool in it. Approval never \

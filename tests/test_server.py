@@ -1180,6 +1180,9 @@ async def test_every_tools_result_matches_its_listed_output_schema(
                     "safety_problem": False,
                 },
             ),
+            "bench_wiring": await c.call_tool(
+                "bench_wiring", {"instrument": "supply", "wiring": {"CH1": "x"}}
+            ),
             "capture_list": await c.call_tool("capture_list"),
             "capture_info": await c.call_tool(
                 "capture_info", {"capture_id": record.id}

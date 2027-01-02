@@ -27,7 +27,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
-from beamfind.config import UnitConfig
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._scpi_meter import (
     _RESOLUTION,
@@ -251,6 +251,11 @@ class Keysight34461A(TruevoltLike):
         ):
             return f"a {row.idn_model} has no 10 A jack, and the bench file has a lead in it"
         return None
+
+    def check_notes(self, unit: UnitConfig) -> None:
+        super().check_notes(unit)
+        if self._small and unit.current_jack == "10A":
+            raise ConfigError(f"{unit.name} has no 10 A jack")
 
     def on_connect(self, ctx: SequenceContext) -> None:
         super().on_connect(ctx)

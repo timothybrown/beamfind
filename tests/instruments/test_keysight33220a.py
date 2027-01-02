@@ -82,9 +82,7 @@ async def test_only_a_whole_answer_counts(rig, question, answer, known):
         one = found.data["channels"]["CH1"]
         assert {name: (one["settings"] | one)[name] for name in known} == known
         assert found.data["power_on"] == ("last" if "RECall" in question else "default")
-        assert (
-            "Sync at the front (to scope trigger) may give logic pulses" in found.text
-        )
+        assert "As noted on 2026-12-30, it goes to: scope trigger." in found.text
 
 
 Z, FAST = of(load=None), of(load=None, frequency=1e7)

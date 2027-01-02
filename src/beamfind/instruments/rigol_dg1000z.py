@@ -646,10 +646,8 @@ class RigolDG1000Z(ScpiGenerator):
             ("SYNC2", "CH2's Sync/Ext Mod/Trig/FSK", "a Sync or trigger signal"),
             ("CLOCK_OUT", "10MHz In/Out", "the 10 MHz clock"),
         ):
-            wiring = self.unit.wiring.get(key)
-            to = f" (to {wiring})" if wiring else ""
             found[key] = (
-                f"{name} on the rear panel{to} may give {what} with both outputs off"
+                f"{name} on the rear panel may give {what} with both outputs off"
             )
         return found
 
@@ -658,9 +656,11 @@ class RigolDG1000Z(ScpiGenerator):
         pulses = "logic pulses, so expect up to 5 V"
         volts = {"SYNC1": pulses, "SYNC2": pulses, "CLOCK_OUT": "up to 3.3 Vpp"}
         return {
-            key: f"{text}: {volts[key]}. Beamfind can't switch it."
+            key: self.unit.noted(
+                f"{text}: {volts[key]}. Beamfind can't switch it.", key
+            )
             for key, text in self._rear().items()
         }
 
     def always_live(self) -> list[str]:
-        return list(self._rear().values())
+        return [self.unit.noted(text, key) for key, text in self._rear().items()]

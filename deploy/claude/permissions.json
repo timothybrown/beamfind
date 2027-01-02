@@ -12,6 +12,7 @@
       "mcp__beamfind__bench_safe",
       "mcp__beamfind__bench_scan",
       "mcp__beamfind__bench_status",
+      "mcp__beamfind__bench_wiring",
       "mcp__beamfind__capture_info",
       "mcp__beamfind__capture_list",
       "mcp__beamfind__capture_window",

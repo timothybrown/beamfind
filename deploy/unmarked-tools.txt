@@ -17,6 +17,7 @@ bench_restart
 bench_safe
 bench_scan
 bench_status
+bench_wiring
 capture_info
 capture_list
 capture_window

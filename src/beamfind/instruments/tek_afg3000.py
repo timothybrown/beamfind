@@ -32,6 +32,7 @@ from beamfind.instruments.tek_afg import _SLOTS, TekAFGFamily, _AFGRow, _pulse_f
 from beamfind.sim.tek_afg3000 import SimAFG3021B
 from beamfind.transports.open import Usbtmc, Vxi11
 
+_TRIGGER_OUT = "Trigger Out may run with the main output off"
 _STORED = ("edit", "file", *_SLOTS.values())  # the shapes of stored waveforms
 _SLOW = ("ramp", "sinc", "gaussian", "lorentz", "haversine")
 _SLOW += ("exponential_rise", "exponential_decay")
@@ -209,22 +210,18 @@ class TekAFG3000(TekAFGFamily):
             " unsure, switch off the generator."
         )
 
-    def _trigger_out(self) -> str:
-        wiring = self.unit.wiring.get("TRIGGER_OUT")
-        to = f" (to {wiring})" if wiring else ""
-        return f"Trigger Out{to} may run with the main output off"
-
     # untested: afg3000-trigger-out
     def fixed_outputs(self) -> dict[str, str]:
         """TTL pulses (TR p. 16). The manuals give no highest voltage, and don't say that
         turning the output off stops them."""
-        return {
-            "TRIGGER_OUT": f"{self._trigger_out()}. It gives TTL pulses, so expect up to"
-            " 5 V. Beamfind can't switch it."
-        }
+        text = (
+            f"{_TRIGGER_OUT}. It gives TTL pulses, so expect up to 5 V. Beamfind can't"
+            " switch it."
+        )
+        return {"TRIGGER_OUT": self.unit.noted(text, "TRIGGER_OUT")}
 
     def always_live(self) -> list[str]:
-        return [self._trigger_out()]
+        return [self.unit.noted(_TRIGGER_OUT, "TRIGGER_OUT")]
 
     def _setting_command(self, name: str, value: Setting) -> tuple[str, dict]:
         if name == "phase" and 3.141592 < abs(value) <= math.pi:

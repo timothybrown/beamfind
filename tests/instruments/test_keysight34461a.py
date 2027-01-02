@@ -635,7 +635,7 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
     async with rig_for(tmp_path) as rig:
         first = await rig.status()
         assert "may have put its panel in remote" in notes(first)
-        assert "VM Comp connector (nothing) gives a 3.3 V pulse" in notes(first)
+        assert "VM Comp connector gives a 3.3 V pulse" in notes(first)
         assert first.remote == "unknown" and "3 A jack" not in notes(first)
         for call in (rig.status, rig.read, lambda: rig.query(PANEL.query)):
             await call()
@@ -660,7 +660,7 @@ async def test_the_panel_is_given_back_unless_held_or_the_function_is_unread(
         assert rig.lines[count - 1] == "FUNCtion?" and len(rig.lines) == count
     lead = meter_unit(FAMILY, current_jack="3A")
     async with rig_for(tmp_path, unit=lead) as rig:
-        assert "a lead in the 3 A jack" in notes(await rig.status())
+        assert "a lead is in the 3 A jack" in notes(await rig.status())
 
 
 @pytest.mark.parametrize(

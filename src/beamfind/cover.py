@@ -38,6 +38,8 @@ class Cover[Envelope]:
     # The class's own value for what the approval bounds.
     envelope: Envelope
     grant_id: str | None
+    # How often the notes on its wiring had changed as the call began.
+    rewired: int = 0
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,8 @@ class CoverBook[Envelope]:
             why = reasons.reconnected
         elif cover.safe_epoch != ctx.unit.safe_epoch:
             why = reasons.stopped
+        elif cover.rewired != ctx.unit.rewired:  # also one that was put aside meanwhile
+            why = reasons.missing
         elif cover.deadline is not None and (
             clock is None or clock() >= cover.deadline
         ):

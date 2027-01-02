@@ -933,7 +933,12 @@ class App:
                 self._edit_gate.notify_all()
 
     def commit_edit(
-        self, candidate: Candidate, op_id: str, unit: str, action: str
+        self,
+        candidate: Candidate,
+        op_id: str,
+        unit: str,
+        action: str,
+        running: UnitConfig | None = None,
     ) -> Written:
         """Rename bench_file_edit's change into the bench file and publish it
         (``_publish_edit``), freezing on any failure once the rename has landed.
@@ -948,7 +953,7 @@ class App:
             return self.bench_file.commit(
                 candidate,
                 op_id,
-                publish=partial(self._publish_edit, unit, action, op_id),
+                publish=partial(self._publish_edit, unit, action, op_id, running),
                 replaced=lambda: renamed.append(True),
             )
         except BaseException as e:
@@ -998,17 +1003,27 @@ class App:
         return True
 
     def _publish_edit(
-        self, unit: str, action: str, op_id: str, config: BenchConfig
+        self,
+        unit: str,
+        action: str,
+        op_id: str,
+        running: UnitConfig | None,
+        config: BenchConfig,
     ) -> None:
         """Under the writer's lock, in rename order: a removed unit retires before
         anything else; then the file's configuration and the line saying the edit
         waits for a restart; last, a removed unit's limits leave the limits record
         (a failure there freezes the service, with the rest already published). The
-        running units and their drivers are untouched."""
+        running units and their drivers are untouched, but for ``running``: the unit's
+        entry with the notes on its wiring that the edit changed and nothing else, which
+        count at once."""
         if action == "remove":
             self.retiring.add(unit)
             self.removed.add(unit)
         self.file_config = config
+        if running is not None:
+            self._take_notes(unit, running)
+            return
         self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
         if action == "remove":
             limits = self._limits_record_now()
@@ -1016,6 +1031,26 @@ class App:
                 limits = {name: kept for name, kept in limits.items() if name != unit}
                 self._write_limits_record(limits)
                 self._limits_written = limits
+
+    def _take_notes(self, unit: str, new: UnitConfig) -> None:
+        """Put ``new`` onto the running instrument, which is its entry with other notes on
+        its wiring. What was approved for the old wiring ends, if more than a date changed.
+        No timer does, and nothing at the instrument."""
+        driver, worker = self.drivers[unit], self.workers[unit]
+        old = driver.unit
+        with worker.commit_barrier():
+            driver.take_notes(new)
+            worker.unit = new
+        units = {**self.config.units, unit: new}
+        self.config = self.config.model_copy(update={"units": units})
+        self._end_if_rewired(unit, old, new)
+
+    def _end_if_rewired(self, unit: str, old: UnitConfig, new: UnitConfig) -> None:
+        if (old.wiring, old.current_jack) == (new.wiring, new.current_jack):
+            return
+        self.workers[unit].state.rewired += 1
+        # A request that's being approved is refused too, as after a loss.
+        self.arming.revoke_unit(unit, lost=True, why=f"{unit}'s wiring note changed")
 
     def commit_bench(self, unit: str, candidate: Candidate, op_id: str) -> Written:
         """Rename and publish one unit's change, freezing on an unfinished rename."""
@@ -1112,6 +1147,7 @@ class App:
     def swap_unit(self, unit: str, config: BenchConfig) -> None:
         """Publish just this unit under the writer's lock, in rename order."""
         driver = self.drivers[unit]
+        old = driver.unit
         try:
             unit_config = config.units[unit]
             updated = self.config.model_copy(
@@ -1127,6 +1163,7 @@ class App:
         worker = self.workers.get(unit)
         if worker is not None:
             worker.unit = unit_config
+            self._end_if_rewired(unit, old, unit_config)  # a raise can change it too
         self.limits_revision[unit] += 1
         self.file_config = config
         limits = {**self._limits_record_now(), unit: self._unit_policies(driver)}

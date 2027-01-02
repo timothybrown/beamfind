@@ -33,11 +33,13 @@ def _cover(**fields) -> Cover:
     )
 
 
-def _context(session="token", *, generation=1, safe_epoch=0, grant_id=None):
+def _context(session="token", *, generation=1, safe_epoch=0, grant_id=None, rewired=0):
     route = "prompt" if grant_id is None else "arming"
     return SimpleNamespace(
         authority=Authority(session, "label", route, grant_id=grant_id),
-        unit=SimpleNamespace(generation=generation, safe_epoch=safe_epoch),
+        unit=SimpleNamespace(
+            generation=generation, safe_epoch=safe_epoch, rewired=rewired
+        ),
     )
 
 
@@ -149,6 +151,7 @@ ENDINGS = {
         None,
         "a stop ran since CH1's cover",
     ),
+    "a changed wiring note": ({}, {"rewired": 1}, _unread, None, "CH1 has no cover"),
     "the deadline before the grant": (
         {"deadline": 100.0, "grant_id": "g1"},
         {"grant_id": "g1"},

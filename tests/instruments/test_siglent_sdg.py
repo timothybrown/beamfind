@@ -146,7 +146,7 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
             settings = found.data["channels"]["CH1"]["settings"]
             assert settings["shape"] == shape.lower() and settings["load"] == "high_z"
         assert found.data["row"]["idn_model"] == model and not r.sim.stalled
-        assert "Aux In/Out on the rear panel (to scope trigger)" in found.text
+        assert "As noted on 2026-12-27, it goes to: scope trigger." in found.text
         assert "We aren't sure yet whether its USB connection holds up" in found.text
         for name in r.sim.channels:
             r.sim.panel_output(name)

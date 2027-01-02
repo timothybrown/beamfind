@@ -849,10 +849,11 @@ class ScpiMultimeter(Multimeter):
         for note in self._state_notes(now):
             ctx.note(note)
         self._note_jack(ctx, now)
-        ctx.note(
-            f"The rear {self.pulse_from} ({self.unit.wiring['vm_comp']}) gives a"
-            f" {self.pulse} pulse after each measurement, the panel's own ones too."
+        pulse = (
+            f"The rear {self.pulse_from} gives a {self.pulse} pulse after each"
+            " measurement, the panel's own ones too."
         )
+        ctx.note(self.unit.noted(pulse, "vm_comp"))
         if self.last_sample and self.last_sample[0].modifiers != 0:
             ctx.note(
                 "Null or scaling was on, or unknown, when the last reading was taken."
@@ -861,8 +862,8 @@ class ScpiMultimeter(Multimeter):
         if jack not in (None, "none") and now.function not in CURRENT:
             shown = re.sub(r"(m?A)$", r" \1", jack)
             ctx.note(
-                f"The bench file has a lead in the {shown} jack. That"
-                f" jack {self.jack_conducts}. Check the wiring."
+                f"As noted on {self.unit.noted_on('current_jack')}, a lead is in the"
+                f" {shown} jack. That jack {self.jack_conducts}. Check the wiring."
             )
         model, firmware = status_identity(unit.identity)
         hold = ctx.remote_hold()

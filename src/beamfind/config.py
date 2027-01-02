@@ -50,6 +50,8 @@ LINE_FIELDS = SERIAL_FIELDS[2:]
 # An instrument behind a network adapter needs these, and no other cable or serial. One on
 # a network port of its own has only the first, and its own serial number.
 NETWORK_FIELDS = ("address", "link", "gateway_serial")
+# What the user has noted of how an instrument is connected.
+NOTES = ("wiring", "wiring_date", "wiring_dates", "current_jack")
 # The fields that are None unless the unit's driver uses them. None is never written
 # into a unit's table, nor shown as a value.
 OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port", *NETWORK_FIELDS)
@@ -331,6 +333,9 @@ class UnitConfig(_Model):
     # When the wiring was declared (Design 6: declared wiring is dated); TOML's date
     # literal, such as 2026-12-09, loads as a date.
     wiring_date: date
+    # Those of the notes on wiring that were written later, and of ``current_jack``
+    # (bench_wiring). An older release refuses a file with these.
+    wiring_dates: dict[str, date] = Field({}, exclude_if=lambda dates: not dates)
     # Proposed as timer_s by the preview, so it must be a value output_on accepts.
     # None: the class proposes its own.
     timer_default_s: int | None = Field(None, ge=1, le=60000, strict=True)
@@ -372,6 +377,21 @@ class UnitConfig(_Model):
                 )
             return {"instrument_serial": None, **fields}
         return fields
+
+    def noted_on(self, key: str) -> date:
+        """When the note on ``key``, or ``current_jack``, was written."""
+        return max(self.wiring_dates.get(key, self.wiring_date), self.wiring_date)
+
+    def noted(self, text: str, key: str) -> str:
+        """``text`` with the user's note on where ``key`` goes behind it, and its date.
+        Nothing follows a note: it's free text, and prompts show it."""
+        if not (note := self.wiring.get(key)):
+            return text
+        stop = "." if text.endswith(".") else ""
+        text = (
+            f"{text.removesuffix('.')}. As noted on {self.noted_on(key)}, it goes to:"
+        )
+        return f"{text} {note}{stop}"
 
     @property
     def known_as(self) -> str:

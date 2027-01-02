@@ -1290,6 +1290,27 @@ class Driver:
         self._check_replacement(unit)
         self.unit = unit
 
+    def places_to_note(self) -> list[str]:
+        """What a note on its wiring can be about: its channels and outputs, its sockets
+        that no stop reaches and the keys that its driver asks for."""
+        channels = [*self.unit.limits] or [
+            name
+            for row in self.models
+            for name in getattr(row, "channel_names", tuple)()
+        ]
+        others = (getattr(self, "switched", ()), self.fixed_outputs(), self.wiring_keys)
+        return [*channels, *(name for names in others for name in names or ())]
+
+    def check_notes(self, unit: UnitConfig) -> None:
+        """Refuse, with a ConfigError, ``unit``, which is this running instrument's own
+        entry with other notes on its wiring (``config.NOTES``)."""
+        _check_unit(type(self), unit)
+        self.validate_unit(unit)
+
+    def take_notes(self, unit: UnitConfig) -> None:
+        """Take those notes. In memory, on any thread, also while it can't be reached."""
+        self.unit = unit
+
     def _check_replacement(self, unit: UnitConfig) -> None:
         """Check that a candidate can be used by this running driver."""
         old = self.unit

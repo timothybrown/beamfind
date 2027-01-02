@@ -547,16 +547,14 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         )
 
     def fixed_outputs(self) -> dict[str, str]:
-        wiring = self.unit.wiring.get("TRIGGER_OUT")
-        to = f" (to {wiring})" if wiring else ""
-        return {
-            "TRIGGER_OUT": f"Trigger Out{to} is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode."
-        }
+        text = (
+            "Trigger Out is always live, 0 to 3.5 V even with the main output off. Pulses"
+            " stop in DC mode."
+        )
+        return {"TRIGGER_OUT": self.unit.noted(text, "TRIGGER_OUT")}
 
     def always_live(self) -> list[str]:
-        wiring = self.unit.wiring.get("TRIGGER_OUT")
-        to = f" (to {wiring})" if wiring else ""
-        return [f"Trigger Out{to} is always live"]
+        return [self.unit.noted("Trigger Out is always live", "TRIGGER_OUT")]
 
     def read_errors(
         self, ctx: SequenceContext, connecting: bool

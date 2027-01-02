@@ -480,10 +480,8 @@ class HP34401A(ScpiMultimeter):
 
     def _status(self, ctx: SequenceContext) -> StatusResult:
         result = super()._status(ctx)
-        ctx.note(
-            f"The bench file says of the amps jack: {self.unit.wiring['current']}. That"
-            f" jack {self.jack_conducts}. Check the wiring."
-        )
+        text = f"The amps jack {self.jack_conducts}. Check the wiring."
+        ctx.note(self.unit.noted(text, "current"))
         interface = int((result.firmware or "0-0-0").split("-")[1])
         note, link, first = "08", "a GPIB", 2
         if self._by_line:

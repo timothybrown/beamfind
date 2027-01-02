@@ -4,7 +4,7 @@ This page is about the Fluke 45 family on a serial cable: the Tektronix DMM4020,
 
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings and fuses, and what happens if [the circuit opens](#measure-current). Isolate and discharge the circuit before resistance, continuity or diode tests, which pass a current of their own. **No meter tool asks for your approval.**
 
-In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"mA"` or `"none"`. Set `wiring_date` to the date you checked it. Describe the voltage leads, current path and DB-9 connection in `[units.meter.wiring]` under `volts`, `current` and `connector`, including unused inputs. Check the [example](../deploy/bench.example.toml) against your own setup.
+In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"mA"` or `"none"`. Set `wiring_date` to the date you checked it. If you move a lead later, tell Claude: it corrects the note and the jack with `bench_wiring`, which gives them that day's date. Describe the voltage leads, current path and DB-9 connection in `[units.meter.wiring]` under `volts`, `current` and `connector`, including unused inputs. Check the [example](../deploy/bench.example.toml) against your own setup.
 
 **`bench_safe` and `beamfind safe` skip the meter.** They request a stop on switchable outputs on other instruments. The meter has no output-off tool. A stop doesn't disconnect its leads, change its function or stop the test current.
 

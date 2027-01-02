@@ -16,6 +16,8 @@ class ApprovedChange:
         self.ctx, self.timer = ctx, timer
         self.op_id: str | None = None
         self.status: Status = "unknown"
+        # Before the call's last checks, so a note that changes after them ends its cover.
+        self.rewired = ctx.unit.rewired
 
     def __enter__(self) -> Self:
         return self
@@ -77,4 +79,5 @@ class ApprovedChange:
             deadline=self.plan.deadline,
             envelope=envelope,
             grant_id=by.grant_id if by.route == "arming" else None,
+            rewired=self.rewired,
         )

@@ -322,6 +322,7 @@ class TurnOnContext:
             identity=SimpleNamespace(serial="1234567"),
             generation=1,
             safe_epoch=0,
+            rewired=0,
             turned_on_by={},
         )
 

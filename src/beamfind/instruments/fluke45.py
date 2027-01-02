@@ -215,7 +215,7 @@ GONE_STEPS = (
 type SequenceKind = Literal["read", "setting", "approved", "hand_back"]
 
 CHECK_JACK = (
-    "Check the leads. If they're right, correct current_jack with bench_file_edit."
+    "Check the leads. If they're right, correct current_jack with bench_wiring."
 )
 RANGE_TABLE_SENTENCE = (
     "Range names come from the Fluke 45 manual's table, and a meter emulating a"

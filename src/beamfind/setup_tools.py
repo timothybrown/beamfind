@@ -133,6 +133,7 @@ from beamfind.config import (
     ENTRY_KINDS,
     LINE_FIELDS,
     NETWORK_FIELDS,
+    NOTES,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
     UNIT_NAME,
@@ -274,6 +275,11 @@ CHECK_FAILED = "the check before the restart failed (the service log says why)"
 EDIT_DEADLINE_S = 60.0
 LIMITS_UNAVAILABLE = "Until then the limits tools are unavailable."
 # How an edit that doesn't restart ends its ``next``.
+NOTES_COUNT = "These notes count from now on"
+NO_RESTART = "so there's nothing to restart for."
+DATES_REFUSAL = (
+    "Beamfind writes wiring_dates itself. Correct or confirm a note with bench_wiring."
+)
 TO_APPLY = f" Call bench_restart when the bench is idle. {LIMITS_UNAVAILABLE}"
 # A unit's fields, in the order its table and the changes list them.
 _FIELDS = (
@@ -294,11 +300,12 @@ _FIELDS = (
     "fixture_revision",
     "timer_default_s",
     "wiring_date",
+    "wiring_dates",
     "limits",
     "parts",
     "wiring",
 )
-_TABLES = ("limits", "parts", "wiring")
+_TABLES = ("limits", "parts", "wiring", "wiring_dates")
 _IDENTITY = ("driver", "usb_serial")
 # Changing the cable's IDs requires removal. Moving it to another port or
 # changing the line settings takes effect at the next restart.
@@ -2322,11 +2329,18 @@ class ReadArgs(ToolInput):
     )
 
 
+ABOUT_WIRING = (
+    "Wiring is the user's dated note. Beamfind can't see a wire. Confirm it before you"
+    " rely on it."
+)
+
+
 class BenchFileView(ToolResult):
     path: str
     changed_on_disk: bool
     waiting_for_restart: list[str]
     units: dict[str, dict]
+    about_wiring: str = ABOUT_WIRING
     shown: list[str] = Field(
         default_factory=list,
         exclude_if=lambda lines: not lines,
@@ -2508,6 +2522,9 @@ class UnitFields(ToolInput):
     )
     wiring_date: Annotated[date, BeforeValidator(_iso_date)] | None = Field(
         None, description="When the wiring was declared, as YYYY-MM-DD"
+    )
+    wiring_dates: dict[Channel, Annotated[date, BeforeValidator(_iso_date)]] | None = (
+        Field(None, description="As bench_file_read gives it: Beamfind writes it")
     )
     limits: dict[str, dict[str, LimitValue]] | None = Field(
         None, description="Each channel's limits, as bench_file_read shows them"
@@ -2789,6 +2806,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(SERIALS_REFUSAL)
     if named & set(_CABLE):
         raise ToolError(CABLE_REFUSAL)
+    if "wiring_dates" in named:
+        raise ToolError(DATES_REFUSAL)
     if "gateway_serial" in named:
         raise ToolError(ADAPTER_REFUSAL)
     filed = app.file_config.units.get(unit)
@@ -3417,6 +3436,38 @@ def _check_shown(shown: list[str] | None, expected: list[str]) -> None:
         raise ToolError(problem)
 
 
+def _running_with(app: App, plan: _Plan) -> UnitConfig | None:
+    """The running instrument's own entry with the notes on its wiring that the edit
+    names, if it changes nothing else: those count at once. What waits for a restart
+    goes on waiting, a note that isn't named too."""
+    driver, after = app.drivers.get(plan.unit), plan.after
+    if plan.action != "change" or driver is None or plan.unit in app.retiring:
+        return None
+    if any(
+        name not in NOTES and not _same(plan.before.get(name), value)
+        for name, value in after.items()
+    ):
+        return None
+    unit = driver.unit
+    notes = {name: after[name] for name in NOTES if name in after}
+    if named := {*after.get("wiring", ()), *({"current_jack"} & after.keys())}:
+        given = after.get("wiring_dates", unit.wiring_dates)
+        dates = {k: day for k, day in unit.wiring_dates.items() if k not in named}
+        notes["wiring_dates"] = dates | {k: given[k] for k in named if k in given}
+    if "wiring" in notes:
+        notes["wiring"] = unit.wiring | notes["wiring"]
+    running = unit.model_copy(update=notes)
+    if (
+        "wiring_date" in after
+    ):  # which would make a text look fresh that isn't the file's
+        filed = app.file_config.units[plan.unit]
+        wiring = filed.wiring | after.get("wiring", {})
+        jack = after.get("current_jack", filed.current_jack)
+        if (running.wiring, running.current_jack) != (wiring, jack):
+            return None
+    return running
+
+
 def _write(
     app: App,
     authority: Authority,
@@ -3424,6 +3475,7 @@ def _write(
     reason: str,
     *,
     last_check: Callable[[], None] | None,
+    tool: str = EDIT_TOOL,
 ) -> EditResult | UsbDevice:
     """Steps 5 to 8: prepare, journal the intent, commit, record the outcome.
     ``last_check`` runs just before the rename, and refuses by raising. An addition is
@@ -3506,13 +3558,13 @@ def _write(
             label=authority.label,
             unit=unit,
             generation=0,
-            effect=Effect.ENERGIZE,
-            route="prompt",
+            effect=Effect.ENERGIZE if tool == EDIT_TOOL else Effect.CONFIGURE,
+            route="prompt" if tool == EDIT_TOOL else "none",
             grant_id=None,
             channels=[],
             values={},
             detail=detail,
-            tool="bench_file_edit",
+            tool=tool,
         )
     except JournalError as e:
         _journal_failed(journal, op_id, f"couldn't journal the intent: {e}")
@@ -3523,7 +3575,8 @@ def _write(
     status: Literal["done", "failed", "unknown"] = "unknown"
     outcome: dict[str, Any] = {"file": "unchanged"}
     try:
-        written = app.commit_edit(candidate, op_id, unit, plan.action)
+        running = _running_with(app, plan)
+        written = app.commit_edit(candidate, op_id, unit, plan.action, running)
     except Cancelled:
         status, outcome["reason"] = "failed", "cancelled"
         raise
@@ -3549,6 +3602,10 @@ def _write(
             notes.append(f"Beamfind couldn't record the result of change {op_id}. {e}")
     if plan.action == "remove" and plan.unread is None and unit in app.workers:
         notes += _still_timed(app, unit)  # else the user has approved it
+    next_step = _change(app, plan) + TO_APPLY
+    if running is not None:
+        more = TO_APPLY if app.waiting_for_restart else ""
+        next_step = f"{NOTES_COUNT}.{more}" if more else f"{NOTES_COUNT}, {NO_RESTART}"
     return EditResult(
         action=plan.action,
         unit=unit,
@@ -3556,7 +3613,7 @@ def _write(
         op_id=op_id,
         history=str(written.history),
         waiting_for_restart=list(app.waiting_for_restart),
-        next=_change(app, plan) + TO_APPLY,
+        next=next_step,
         allow_rules=allow_rules,
         notes=notes,
     )
@@ -3630,6 +3687,11 @@ def _allowed(
         for name, other in current.units.items():
             if other.usb_port == port:
                 return f"{name} already uses USB port {port}. Each instrument needs its own."
+    if (running := _running_with(app, plan)) is not None:
+        try:
+            app.drivers[unit].check_notes(running)
+        except ConfigError as e:
+            return str(e)
     if candidate != current.model_copy(update={"units": units}):
         return (
             f"The edit for {unit} would also change other settings, so Beamfind"
@@ -3818,7 +3880,7 @@ def _never_controlled(unit: str) -> str:
 async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
     done = await _edit(call, args)
     # Only an edit that was written gets here, with nothing of it still held.
-    if args.restart:
+    if args.restart and done.waiting_for_restart:
         await _restart_after(call, done)
     return done
 
@@ -3928,6 +3990,91 @@ async def _edit(call: CallContext, args: EditArgs) -> EditResult:
         raise ToolError(what, next_step=e.next_step) from e
     done.notes = [*notes, *done.notes]
     return done
+
+
+# bench_wiring
+
+
+class WiringArgs(ToolInput):
+    instrument: str = Field(description="The instrument's name under [units]")
+    wiring: dict[Channel, WiringText] = Field(
+        default_factory=dict,
+        description='The notes to write, such as {"CH1": "scope CH2"}',
+    )
+    current_jack: StrictStr | None = Field(
+        None, description="For a meter whose entry has it: the jack that's wired"
+    )
+
+
+class WiringResult(ToolResult):
+    said: str
+    wiring: dict[str, str] = Field(description="All its notes, each with its date")
+    history: str = Field(description="The copy kept of the file as it was before")
+
+
+async def _bench_wiring(call: CallContext, args: WiringArgs) -> WiringResult:
+    write = partial(_write_notes, call.app, call.authority, args)
+    return await anyio.to_thread.run_sync(write, limiter=call.app.setup_limiter)
+
+
+def _write_notes(app: App, authority: Authority, args: WiringArgs) -> WiringResult:
+    """The notes as given, with today's date. Nothing is asked of the instrument, so
+    neither its being off nor the user at its panel matters."""
+    unit = args.instrument
+    after: dict[str, Any] = {"wiring": dict(args.wiring)} if args.wiring else {}
+    if args.current_jack is not None:
+        after["current_jack"] = args.current_jack
+    if not after:
+        raise ToolError("Give the notes to write, or current_jack.")
+    with app.bench_edit(on_worker=False):
+        app.check_writable_bench(edits_waiting_ok=True)
+        assert app.leases is not None
+        app.leases.check_write(unit, authority.session)
+        filed, driver = app.file_config.units.get(unit), app.drivers.get(unit)
+        if filed is None:
+            raise ToolError(f"{unit} isn't in the bench file")
+        if driver is None or unit in app.retiring:  # added since the service started
+            driver = _driver_class(app, filed.driver)(filed, sleep=app.sleep)
+        names = list(dict.fromkeys([*filed.wiring, *driver.places_to_note()]))
+        if unknown := [name for name in args.wiring if name not in names]:
+            raise ToolError(
+                f"{unit} has no note for {listed(unknown)}. Its notes are {listed(names)}."
+            )
+        if "current_jack" in after and filed.current_jack is None:
+            raise ToolError(f"{unit}'s entry has no current_jack")
+        before: dict[str, Any] = {"current_jack": filed.current_jack}
+        before["wiring"] = {name: filed.wiring.get(name) for name in args.wiring}
+        before = {name: before[name] for name in after}
+        worker = app.workers.get(unit)
+        count = worker.state.rewired if worker else 0
+        today = date.fromtimestamp(app.wall())
+        dates = dict.fromkeys([*args.wiring, *(after.keys() - {"wiring"})], today)
+        after["wiring_dates"] = filed.wiring_dates | dates
+        if before | {"wiring_dates": filed.wiring_dates} == after:
+            raise ToolError(f"{unit}'s notes say that already, with today's date.")
+        shown = {k: v for k, v in after.items() if k != "wiring_dates"}
+        plan = _Plan("change", unit, before, after, before, shown)
+        done = _write(app, authority, plan, "", last_check=None, tool="bench_wiring")
+        assert isinstance(done, EditResult)
+        now = app.file_config.units[unit]
+    said = [f"{name} goes to {text}" for name, text in args.wiring.items()]
+    if args.current_jack is not None:
+        said.append(f"current_jack is {args.current_jack}")
+    if not done.next.startswith(NOTES_COUNT):
+        ends = "They count once Beamfind has restarted."
+    elif worker.state.rewired != count:
+        ends = f"They count from now on. Every approval that covered {unit} has ended."
+    else:
+        ends = "Nothing else has changed, so approvals stand."
+    notes = now.wiring | (
+        {"current_jack": now.current_jack} if now.current_jack else {}
+    )
+    return WiringResult(
+        said=f"{unit}'s notes as of {today}: {', '.join(said)}. {ends}",
+        notes=done.notes,
+        wiring={name: f"{text} ({now.noted_on(name)})" for name, text in notes.items()},
+        history=done.history,
+    )
 
 
 # bench_restart
@@ -4135,8 +4282,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " network, or behind an adapter there, bench_identify_network. To remove"
                 " an instrument, turn its outputs off, copy all its settings from"
                 " bench_file_read into before and omit after. If it can't be read, such as one"
-                " that's gone or broken, without_reading_outputs says how. To change wiring, parts,"
-                " wiring_date, fixture_revision, timer_default_s, current_jack or a"
+                " that's gone or broken, without_reading_outputs says how. Correct"
+                " wiring and current_jack with bench_wiring. To change parts,"
+                " wiring_date, fixture_revision, timer_default_s or a"
                 " serial instrument's usb_port or line settings, or a network one's address or"
                 " link, copy the current values from"
                 " bench_file_read into before and put the new values for the same"
@@ -4147,7 +4295,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " energizing operation on it. To change any other serial, the"
                 " driver or a cable's USB IDs, remove the instrument and add it again."
                 " Settings stay in effect until Beamfind restarts: set restart, or call"
-                " bench_restart. After a removal or a"
+                " bench_restart. Only notes on wiring count at once. After a removal or a"
                 " corrected serial, use only readings and turn-offs until then. Beamfind"
                 " blocks changes that need approval even under a grant, but some settings"
                 " can still change."
@@ -4158,6 +4306,28 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             read_only=False,
             always_load=False,
             handler=_bench_file_edit,
+            unit=None,
+            targets=lambda args: [],
+        ),
+        ToolSpec(
+            name="bench_wiring",
+            title="Correct what an instrument is connected to",
+            description=(
+                "Write down what an instrument's channels, sockets and current jack are"
+                " connected to, as the user tells you, with today's date. It counts at"
+                " once, without a restart, also while the instrument is off, and sends"
+                " nothing to it. Give only the notes that changed or that the user has"
+                " just confirmed, by their names in bench_file_read. Never write what you"
+                " only suppose. A changed note ends every approval that covers the"
+                " instrument. Limits, a relay switch's parts and addresses aren't notes:"
+                " they have tools of their own."
+            ),
+            input_model=WiringArgs,
+            output_model=WiringResult,
+            effect=Effect.CONFIGURE,
+            read_only=False,
+            always_load=False,
+            handler=_bench_wiring,
             unit=None,
             targets=lambda args: [],
         ),

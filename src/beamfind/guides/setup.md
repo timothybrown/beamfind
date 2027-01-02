@@ -992,7 +992,9 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   `afg_limits_raise`, without a restart. Finish any pending one first. Before a raise,
   check the wiring again. A generator's new `load` is a raise, and CH1 must read off.
   Tighten and loosen in separate calls.
-- **Wiring, a relay switch's `parts`, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
+- **Wiring and `current_jack`** change through `bench_wiring`, without a restart. Write what
+  the user tells you, never what you suppose.
+- **A relay switch's `parts`, `wiring_date`, `timer_default_s`, line settings,
   `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
   what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. To take a
   `timer_default_s` out, give null in `after`. If a meter is silent, first check its power, cable and menu.

@@ -156,6 +156,7 @@ class Fluke8846A(HP34401A):
     identity_sequence = IdentitySequence(again_if_silent=True)
     current_jacks = frozenset({"100mA", "400mA", "10A", "none"})
     functions = _BY_MODEL["8846A"]
+    _whole = None  # its model's own, whatever the jack
     settings_type = FlukeSettings
     # U pp. 1-16, 1-19 and 3-9. In ohms 1 PLC has some noise beside that.
     resolution: ClassVar[Mapping[float, float | None]] = {
@@ -261,7 +262,22 @@ class Fluke8846A(HP34401A):
     def on_connect(self, ctx: SequenceContext) -> None:
         super().on_connect(ctx)
         assert ctx.unit.identity is not None
-        self.functions = _BY_MODEL[ctx.unit.identity.row.idn_model]
+        self._whole = _BY_MODEL[ctx.unit.identity.row.idn_model]
+        self._fit_the_jack()
+
+    def take_notes(self, unit: UnitConfig) -> None:
+        super().take_notes(unit)
+        self._fit_the_jack()
+
+    def _fit_the_jack(self) -> None:
+        """The 100 mA jack doesn't take the 400 mA range. What was last read names the jack
+        by the note too, and another name mustn't pass for a change at the panel."""
+        if self._seen is not None and self._seen.amps_terminals in ("100mA", "400mA"):
+            named = {"amps_terminals": self._small_jack}
+            self._seen = self._seen.model_copy(update=named)
+        if self._whole is None:  # nobody has said which model it is
+            return
+        self.functions = self._whole
         if self.unit.current_jack == "100mA":
             self.functions = self.functions | {
                 n: replace(f, takes=tuple(r for r in f.takes if r != MILLIAMPS[-1]))

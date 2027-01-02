@@ -1,6 +1,8 @@
 """What every approved change does around its writes (``beamfind.output.approved``), on
 an instrument with two outputs that go live together."""
 
+from types import SimpleNamespace
+
 import pytest
 from conftest import FakeClock
 
@@ -16,6 +18,7 @@ class Call:
     """What an approved change uses of its call's context."""
 
     unsent = False
+    unit = SimpleNamespace(rewired=0)
 
     def __init__(self):
         self.commits = []

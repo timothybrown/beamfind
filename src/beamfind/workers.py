@@ -514,6 +514,7 @@ class UnitState:
     # notice: queued as its first identity is accepted, taken by the first caller
     # who will read them (``take_connection_notes``), dropped with the connection.
     connection_notes: list[str] = field(default_factory=list)
+    rewired: int = 0  # how often a note on its wiring has changed
     safe_epoch: int = 0  # how many stops were accepted here: see the module docstring
     # Whether the driver left the unit in remote under a session's hold ("held"),
     # returned it to local ("local"), or may have left it in remote ("unknown"); only

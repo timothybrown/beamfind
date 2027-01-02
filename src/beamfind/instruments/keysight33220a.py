@@ -526,23 +526,16 @@ class Keysight33220A(ScpiGenerator):
     # untested: k33220a-sync-after-off
     def _sockets(self) -> dict[str, tuple[str, str]]:
         """A pp. 68, 119 and 347. No page says that the Sync signal stops with the output."""
-
-        def to(key: str) -> str:
-            return f" (to {wired})" if (wired := self.unit.wiring.get(key)) else ""
-
         pulses, too = "may give logic pulses", "with the output off too"
         return {
-            "SYNC": (f"Sync at the front{to('SYNC')} {pulses} {too}", "up to 5 V"),
+            "SYNC": (f"Sync at the front {pulses} {too}", "up to 5 V"),
             "TRIGGER_OUT": (
-                (
-                    f"Trig In/Out at the back{to('TRIGGER_OUT')} {pulses} {too}, if somebody"
-                    " turned that on"
-                ),
+                (f"Trig In/Out at the back {pulses} {too}, if somebody turned that on"),
                 "about 3 V",
             ),
             "CLOCK_OUT": (
                 (
-                    f"10 MHz Out at the back{to('CLOCK_OUT')}, which comes with option 001,"
+                    "10 MHz Out at the back, which comes with option 001,"
                     f" gives a clock {too}"
                 ),
                 "0.63 Vpp",
@@ -551,9 +544,9 @@ class Keysight33220A(ScpiGenerator):
 
     def fixed_outputs(self) -> dict[str, str]:
         return {
-            key: f"{text}: {volts}. Beamfind doesn't switch it."
+            key: self.unit.noted(f"{text}: {volts}. Beamfind doesn't switch it.", key)
             for key, (text, volts) in self._sockets().items()
         }
 
     def always_live(self) -> list[str]:
-        return [text for text, _ in self._sockets().values()]
+        return [self.unit.noted(text, k) for k, (text, _) in self._sockets().items()]

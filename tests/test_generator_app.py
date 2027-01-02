@@ -270,7 +270,8 @@ async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch
         assert "link unavailable" in text(result)
         assert "bench_safe" in text(result)
         if tool == "afg_output_off":
-            assert "Trigger Out (to scope CH3) is always live" in text(result)
+            assert "Trigger Out is always live" in text(result)
+            assert "As noted on 2026-12-09, it goes to: scope CH3." in text(result)
 
 
 @asynccontextmanager

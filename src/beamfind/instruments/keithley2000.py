@@ -567,10 +567,8 @@ class Keithley2000(ScpiMultimeter):
 
     def _status(self, ctx: SequenceContext) -> StatusResult:
         result = super()._status(ctx)
-        ctx.note(
-            f"The bench file says of the amps jack: {self.unit.wiring['current']}. That"
-            f" jack {self.jack_conducts}. Check the wiring."
-        )
+        text = f"The amps jack {self.jack_conducts}. Check the wiring."
+        ctx.note(self.unit.noted(text, "current"))
         if (closed := self._closed(ctx)) is not None:
             ctx.note(f"The scanner card has channels closed, or may have: {closed!r}.")
         return result

@@ -696,9 +696,7 @@ class SiglentSDG(TwoChannelGenerator):
             ("AUX_OUT", "Aux In/Out", "may give a Sync or trigger signal"),
             ("CLOCK_OUT", "10 MHz In/Out", "may give the 10 MHz clock"),
         ):
-            wiring = self.unit.wiring.get(key)
-            to = f" (to {wiring})" if wiring else ""
-            found[key] = f"{name} on the rear panel{to} {what} with both outputs off"
+            found[key] = f"{name} on the rear panel {what} with both outputs off"
         return found
 
     def fixed_outputs(self) -> dict[str, str]:
@@ -709,10 +707,12 @@ class SiglentSDG(TwoChannelGenerator):
             "CLOCK_OUT": "up to 3.3 Vpp",
         }
         return {
-            key: f"{text}: {volts[key]}. Beamfind can't switch it."
+            key: self.unit.noted(
+                f"{text}: {volts[key]}. Beamfind can't switch it.", key
+            )
             for key, text in self._rear().items()
         }
 
     # untested: sdg-rear-sockets
     def always_live(self) -> list[str]:
-        return list(self._rear().values())
+        return [self.unit.noted(text, key) for key, text in self._rear().items()]
