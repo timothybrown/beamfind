@@ -294,8 +294,19 @@ def _dies(rig):
     op = rig.journal.operations()[-1]
     changes = {"CH1": [[True, 900], [True, 60]]}
     more = op | {"op_id": "later", "detail": op["detail"] | {"changes": changes}}
+    more["status"] = "pending"
     rig.journal.operations = lambda unit=None: [op, more]
     _restarts(rig)
+
+
+async def _loses_power(rig):
+    """Right behind a live change: the supply comes back with the timer from before it,
+    which isn't what Beamfind set last."""
+    rig.clock.sleep(10)
+    await call(rig, "set_live", live_args(volts=4.0, timer_s=60))
+    rig.sim.power_cycle()
+    _restarts(rig)
+    await rig.call("status")  # one without an approval opens the new connection
 
 
 async def _garbles_it(rig):
@@ -327,6 +338,7 @@ def _forgets_what_was_there(rig):
         ((True, 900), "none", _is_stopped, (True, 900)),
         ((True, 900), 600, _garbles_it, (True, 900)),
         ((True, 900), 600, _dies, (True, 900)),
+        ((False, 60), 600, _loses_power, (True, 600)),
         ((False, 60), 600, _takes_it_back, (True, 600)),
     ],
 )

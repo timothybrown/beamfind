@@ -5908,7 +5908,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         due |= dict.fromkeys(names, ([False, delay], [True, delay]))
                 elif detail.get("serial") == self.unit.known_as:
                     # If it died before its write, each still is as the one before left it.
-                    held = {name: own[1] for name, own in due.items()}
+                    done = op["status"] == "done"
+                    held = {} if done else {name: own[1] for name, own in due.items()}
                     due = detail["changes"]
                 self.changed.run = op["op_id"]
                 if op["op_id"] == last["op_id"]:
