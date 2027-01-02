@@ -319,6 +319,25 @@ async def test_an_output_of_beamfinds_own_holds_a_restart_until_it_reads_off(
         assert (await daemon.idle_answer(b.app, drain=False))["idle"]
 
 
+async def test_a_restart_waits_for_the_put_back_that_its_own_check_starts(bench):
+    """The supply's timer has turned CH1 off, and the check is the first to read that."""
+    async with bench.serving() as b:
+        await turn_on_ch1(b.client)
+        await b.call("bench_release", instruments=["supply"])
+        b.clock.sleep(601)
+        sim = b.sims["supply"]
+        handle = sim.handle
+
+        def slowly(message):
+            if b"?" not in message:
+                time.sleep(0.05)
+            handle(message)
+
+        sim.handle = slowly
+        answer = await daemon.idle_answer(b.app, drain=False)
+        assert answer["idle"], answer
+
+
 async def test_a_live_change_that_never_went_out_leaves_the_output_the_users(
     bench, monkeypatch
 ):

@@ -185,10 +185,13 @@ EXIT_OK = 0
 EXIT_UNFINISHED = 1
 EXIT_START = 2
 
-# Builder's numbers. How long the idle check keeps trying the lease manager's lock
-# before it answers not idle; how often it tries, and how often the stop looks for
-# calls still in flight; how long, once drained, the calls in flight get to be
-# answered, and their replies to be written, before every connection is closed.
+# Builder's numbers. How long the idle check waits for a put-back that its own reads
+# started, well within the 30 s that the command line gives the whole check; how long it
+# keeps trying the lease manager's lock before it answers not idle; how often it tries,
+# and how often the stop looks for calls still in flight; how long, once drained, the
+# calls in flight get to be answered, and their replies to be written, before every
+# connection is closed.
+PUT_BACK_WAIT_S = 10.0
 LEASES_WAIT_S = 5.0
 POLL_S = 0.01
 REPLY_S = 2.0
@@ -896,6 +899,12 @@ async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> 
     if app.leases is None:
         return {"idle": False, "reasons": ["the service hasn't started"]}
     fresh = await _idle_reads(app)
+    # A read that first finds an output off has its timer or limits put back right behind it.
+    with anyio.move_on_after(PUT_BACK_WAIT_S):
+        while any(
+            app.workers[n].state.busy or app.workers[n].state.queued for n in fresh
+        ):
+            await anyio.sleep(POLL_S)
     for book in filter(None, map(app.timer_book, app.workers)):  # one more try, if due
         await anyio.to_thread.run_sync(book.write_end_record)
     deadline = anyio.current_time() + LEASES_WAIT_S
