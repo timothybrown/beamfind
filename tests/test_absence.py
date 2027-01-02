@@ -72,6 +72,10 @@ async def the_load_stays_on(b):
     b.tap.answers[LOAD.input] = [b"ON\n"]  # whatever it's told
 
 
+async def half_an_answer_comes(b):
+    b.tap.answers |= {LOAD.input: [b"O"], LOAD.identify: [b"O"]}
+
+
 CALM = (
     "afg didn't answer at {0}. It's switched off or unplugged, which is normal if the user"
     " isn't using it. Its outputs are unknown, not off. Ask the user if you need it. The"
@@ -84,48 +88,82 @@ STILL_ON = (
 
 
 @pytest.mark.parametrize(
-    ("before", "said"),
+    ("name", "before", "said"),
     [
-        (nothing, CALM),
+        ("afg", nothing, CALM),
+        ("load", nothing, CALM),
+        ("load", half_an_answer_comes, None),
         (
+            "afg",
             lambda b: read_on(b, "afg"),
             "afg stopped answering at {0}. CH1 was on at {1}." + STILL_ON,
         ),
-        (lambda b: a_timer(b, "afg"), "afg stopped answering at {0}." + STILL_ON),
         (
+            "load",
+            lambda b: read_on(b, "load"),
+            "afg stopped answering at {0}. CH1 was on at {1}." + STILL_ON,
+        ),
+        (
+            "afg",
+            lambda b: a_timer(b, "afg"),
+            "afg stopped answering at {0}." + STILL_ON,
+        ),
+        (
+            "afg",
             left_by_an_earlier_run,
             "afg stopped answering at {0}. Beamfind turned CH1 on at {1}, before its last"
             " restart, and it hasn't read off since." + STILL_ON,
         ),
     ],
-    ids=["nothing on", "on", "a timer", "left on by an earlier run"],
+    ids=[
+        "off",
+        "load off",
+        "load there",
+        "on",
+        "load on",
+        "a timer",
+        "left on by an earlier run",
+    ],
 )
 async def test_an_instrument_that_is_off_is_no_fault_unless_it_was_on(
-    bench, monkeypatch, before, said
+    bench, monkeypatch, name, before, said
 ):
+    """The load's cable stays in, so only its silence shows that it's off."""
+    if said is None:
+        async with bench.serving() as b:
+            await before(b)
+            assert "switched off or unplugged" not in text(await b.call("load_status"))
+            b.tap.answers.clear()
+        return
+    output = "INPUT" if name == "load" else "CH1"
+    said = said.replace("afg", name).replace("CH1", output)
     async with bench.serving() as b:
         then = clock_or_date(b.clock.wall())
         await before(b)
         b.clock.sleep(300)
-        b.sims["afg"].gone = True
-        first, *rest = text(await b.call("afg_status")).splitlines()
-        now = clock_or_date(b.app.workers["afg"].state.no_answer_at)
-        said = said.format(now, then)
-        assert first == said
-        _, units = await status(b)
-        assert units["afg"]["said"] == said
-        assert set(units["afg"]["outputs"].values()) == {"unknown"}
-        keys = b.app.drivers["afg"].panel_stop()
-        if before is nothing:  # no panel keys, and no device nodes either
-            assert not rest and keys not in str(units["afg"]["notices"])
+        if name == "load":
+            LOAD.switch_off(b.sims[name])
         else:
-            assert str(rest).count(keys) == 1 and keys in str(units["afg"]["notices"])
-        if "CH1 was on" in said:  # which another failure doesn't take away
-            taken = Mock(side_effect=TransportError("another program has it"))
-            monkeypatch.setattr(b.app.workers["afg"], "_open_transport", taken)
-            await b.call("afg_status")
+            b.sims[name].gone = True
+        for _ in range(2):  # the connection was open, and then it's opened again
+            first, *rest = text(await b.call(f"{name}_status")).splitlines()
+            now = clock_or_date(b.app.workers[name].state.no_answer_at)
+            assert first == said.format(now, then)
             _, units = await status(b)
-            assert units["afg"]["said"].endswith(f"CH1 was on at {then}.")
+            assert units[name]["said"] == first
+            assert set(units[name]["outputs"].values()) == {"unknown"}
+            keys = b.app.drivers[name].panel_stop()
+            notices = str(units[name]["notices"])
+            if before is nothing:  # no panel keys, and no device nodes either
+                assert not rest and keys not in notices
+            else:
+                assert str(rest).count(keys) == 1 and keys in notices
+        if f"{output} was on" in said:  # which another failure doesn't take away
+            taken = Mock(side_effect=TransportError("another program has it"))
+            monkeypatch.setattr(b.app.workers[name], "_open_transport", taken)
+            await b.call(f"{name}_status")
+            _, units = await status(b)
+            assert units[name]["said"].endswith(f"{output} was on at {then}.")
             monkeypatch.undo()
 
 

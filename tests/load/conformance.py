@@ -41,6 +41,8 @@ from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
 
 FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
+# What a call says of one that fell silent with nothing known to be on.
+SWITCHED_OFF = "It's switched off or unplugged, which is normal if the user isn't using"
 NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
@@ -1420,7 +1422,7 @@ async def a_first_write_to_a_switched_off_load_leaves_no_hold(r):
     assert r.state.identity is not None and r.state.remote == "local"
     a.switch_off(r.sim)
     failed = await r.tool("load_configure", mode="cv")
-    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert failed.is_error and SWITCHED_OFF in text(failed)
     assert r.state.remote == "unknown"
     a.switch_on(r.sim)
     r.clock.sleep(5)
@@ -1434,7 +1436,7 @@ async def status_of_a_switched_off_load_says_it_isnt_answering(r):
     assert r.state.identity is not None and r.live == "off"
     a.switch_off(r.sim)
     failed = await r.tool("load_status")
-    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert failed.is_error and SWITCHED_OFF in text(failed)
     assert r.live == "unknown"
     await r.is_absent()
     a.switch_on(r.sim)
@@ -1505,7 +1507,7 @@ async def a_held_load_switched_off_is_absent_until_it_answers(r):
         r.mark()
         with pytest.raises(TransportError) as lost:
             await lose()
-        assert NOT_ANSWERING in "\n".join(lost.value.__notes__)
+        assert SWITCHED_OFF in str(lost.value)
         assert r.sent == [a.input, a.identify]
         await r.is_absent()
         result = await r.tool("load_input_off")
@@ -1523,9 +1525,9 @@ async def a_held_load_switched_off_is_absent_until_it_answers(r):
 async def a_silent_load_still_drawing_can_be_turned_off_once_it_answers(r):
     a = r.adapter
     query = {"instrument": "load", "command": a.query}
-    for tool, arguments, asked in (
-        ("load_status", {}, [a.input]),
-        ("command_query", query, [a.input, a.query]),
+    for tool, arguments, asked, says in (
+        ("load_status", {}, [a.input], SWITCHED_OFF),
+        ("command_query", query, [a.input, a.query], NOT_ANSWERING),  # it read on
     ):
         await r.hold()
         await r.arm()
@@ -1533,7 +1535,7 @@ async def a_silent_load_still_drawing_can_be_turned_off_once_it_answers(r):
         r.tap.answers = {asked[-1]: [b"", None], a.identify: [b"", None]}
         r.mark()
         failed = await r.tool(tool, **arguments)
-        assert failed.is_error and NOT_ANSWERING in text(failed), tool
+        assert failed.is_error and says in text(failed), tool
         assert r.sent == [*asked, a.identify] and r.sim.input_on, tool
         await r.is_absent()
         # It answers again, and an ordinary turn-off is enough.

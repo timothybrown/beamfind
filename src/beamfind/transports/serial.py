@@ -380,8 +380,11 @@ class SerialTransport(Transport):
                     TransportError("this family sends no prompt to confirm a clear"),
                 )
                 return
-            if not self._await_ready(port, deadline):
-                raise TransportError(NO_ANSWER)
+            instead: list[bytes] = []
+            if not self._await_ready(port, deadline, instead):
+                unanswered = TransportError(NO_ANSWER)
+                unanswered.nobody = not (instead or self._buffer)
+                raise unanswered
         except BaseException as error:
             if attempted:
                 self.opening_clear = ClearAttempt(name, error)
@@ -618,8 +621,11 @@ class SerialTransport(Transport):
         self._command = _clear_name(framing.clear_byte)
         self._discard_until_quiet(port, deadline)
         self._write_clear_byte(port, framing.clear_byte, deadline)
-        if not self._await_ready(port, deadline):
-            raise self._ambiguous("read", f"no {READY} by the deadline")
+        instead: list[bytes] = []
+        if not self._await_ready(port, deadline, instead):
+            lost = self._ambiguous("read", f"no {READY} by the deadline")
+            lost.silent = not (instead or self._buffer)
+            raise lost
         self._unpoison()
         self.just_cleared = True
 

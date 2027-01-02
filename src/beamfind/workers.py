@@ -4622,9 +4622,10 @@ class InstrumentWorker:
         command = ctx._in_flight
         lost = self._no_answer(ctx, error, stage)
         # With an output that it knows to be on, it says so, and nothing is taken for off.
-        off = lost and not (self.state.maybe_on or self.standing_timers())
+        known_on = self.state.maybe_on or self.standing_timers()
+        off = lost and not known_on
         silent = lost and self._plainly_off(ctx, error)
-        calm = silent and off and not self.state.left_on
+        calm = silent and not (known_on or self.state.left_on)
         said = self._note_silence(error) if silent else ""
         if error is not None and stage in ("open", "identify") and not silent:
             self.state.no_answer_at = None
@@ -4651,6 +4652,10 @@ class InstrumentWorker:
                 )
             command = ambiguous.command or command
             tried = self._recover(item, ctx, ambiguous, off=off)
+            if not lost and ctx._gone is not None and ctx._gone.nobody:
+                # Its recovery asked once more, and not one byte came either.
+                silent, said = True, self._note_silence(None)
+                calm = not (known_on or self.state.left_on)
         elif error is not None and stage == "open":
             tried = f"opened it afresh, which failed: {_describe(error)}"
             self._unreachable(
@@ -4719,7 +4724,11 @@ class InstrumentWorker:
             lines = fault.lines(instrument=label)
             if calm:  # nothing's wrong, so that's for the log only
                 log.info("%s: %s", self.unit.name, "\n".join([str(why), *lines]))
-                ctx._notes = [n for n in ctx._notes if n != ctx._reopening]
+                known = (ctx._reopening, str(ctx._gone))
+                ctx._notes = [n for n in ctx._notes if n not in known]
+                step = getattr(self._driver, "if_it_is_on", None)
+                if gone is None and step:  # the port was there
+                    ctx.note(step)
                 if self._on_a_shared_bus and isinstance(error, AmbiguousIO):
                     ctx.note(str(error))  # the bus may have been busy
                 if self.unit.address and not self.unit.link:  # which may have moved
@@ -4786,7 +4795,8 @@ class InstrumentWorker:
                 f" {item.label} while quarantined; it stays quarantined{until}"
             )
             return "closed the transport; it stays quarantined"
-        state.no_answer_at, state.adapter_silent = self._wall(), False
+        state.no_answer_at = None if error.answered else self._wall()
+        state.adapter_silent = False
         self._set_health(
             Health.ABSENT,
             f"the device went away during {item.label}: {_describe(error)}",

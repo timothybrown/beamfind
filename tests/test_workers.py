@@ -3089,7 +3089,7 @@ async def test_the_opening_clear_is_audited_from_the_open_path(make_bench):
     )
     assert second["command"] == "*IDN?"
     silent, port, _ = meter_bench(make_bench, ctrl_c=False)
-    with pytest.raises(TransportError, match="no answer to Ctrl-C"):
+    with pytest.raises(TransportError, match="It's switched off or unplugged"):
         await silent.run(lambda ctx: ctx.query("function"), writes=False)
     assert port.lines_sent() == ["\x03"]
     [audited] = silent.commands()

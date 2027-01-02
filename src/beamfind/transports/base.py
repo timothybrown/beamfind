@@ -38,9 +38,10 @@ class TransportError(Exception):
     adapter said that not one byte was taken, or not one came over a cable since it opened.
     ``silent`` is True where not one byte of a reply came over a cable, or where nobody on a
     network took one in time. ``adapter`` is True where that nobody is the network adapter,
-    and ``elsewhere`` where one of its kind is there that may be the one."""
+    ``elsewhere`` where one of its kind is there that may be the one, and ``answered`` where
+    it's gone for what it was asked and yet answered something, so it isn't switched off."""
 
-    nobody = silent = adapter = elsewhere = False
+    nobody = silent = adapter = elsewhere = answered = False
 
 
 class NoAccess(TransportError):

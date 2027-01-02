@@ -747,7 +747,7 @@ class LoadDriver(LoadHooks, Driver):
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """After a lost reply, tell a load that has stopped answering from one that
         lost a single reply. The USB port of a load that is switched off stays up, so
-        only its silence shows it.
+        only its silence shows it: ``nobody`` if not one byte came either time.
 
         One that doesn't answer ``*IDN?`` is absent, like an unplugged one: the next
         call opens the port again and checks the identity before anything else. If the
@@ -758,18 +758,19 @@ class LoadDriver(LoadHooks, Driver):
         This runs once the sequence is over, so a stop has sent all that it can. With
         another one waiting, nothing is asked and the load is set aside."""
         self._end_cover()
+        gone = DeviceGone(NOT_ANSWERING)
         if ctx.unit.identity is not None:  # a lost reply to *IDN? takes it away
             if ctx.turn_off_waiting:
                 return Health.QUARANTINED
             ctx.clear()
             try:
                 ctx.query(IDN_ENTRY)
-            except AmbiguousIO:
-                pass
+            except AmbiguousIO as again:
+                gone.nobody = error.silent and again.silent
             else:
                 return Health.QUARANTINED
         ctx.note(NOT_ANSWERING)
-        raise DeviceGone(NOT_ANSWERING) from error
+        raise gone from error
 
     def _unconfirmed(self) -> str:
         """How the notice begins that gives the panel's own stop."""

@@ -1022,7 +1022,8 @@ class Driver:
       before the link is opened again and ``*IDN?`` has been answered, whatever the
       firmware. For a driver with outputs that has no recovery of its own;
     - ``absent_next_step``: what the user can check when the instrument doesn't answer,
-      in place of the worker's generic words.
+      in place of the worker's generic words;
+    - ``if_it_is_on``: what else can keep it silent on a cable, said beside that it's off.
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device (for a serial driver, the instrument at the cable's far end);
@@ -1082,6 +1083,7 @@ class Driver:
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
     absent_next_step: ClassVar[str | None] = None
+    if_it_is_on: ClassVar[str | None] = None
     reopens_after_lost_reply: ClassVar[bool] = False
     limits_model: ClassVar[LimitsModel | None] = None
     reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
@@ -2820,6 +2822,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "None or non-empty text",
         lambda v: v is None or _words(v),
     ),
+    "if_it_is_on": ("None or non-empty text", lambda v: v is None or _words(v)),
     "reopens_after_lost_reply": ("True or False", lambda v: type(v) is bool),
     "limits_model": (
         "None or a LimitsModel",

@@ -119,7 +119,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports import ar488
-from beamfind.transports.base import AmbiguousIO, Transport
+from beamfind.transports.base import AmbiguousIO, Transport, TransportError
 from beamfind.transports.open import kind_of, kinds_of, link_of
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
@@ -829,6 +829,7 @@ async def check_a_lost_prompt_recovers_once_and_names_the_menu(
             step = caught.value.fault.next_step  # the likely cause comes first
             assert step.index("menu") < step.index("switched on") < step.index("cable")
             assert rig.health is Health.ABSENT and rig.worker.takeovers() == held
+            assert rig.worker.state.no_answer_at is None  # it isn't switched off
             reason = rig.worker.state.health_reason or ""
             for words in ("menu", "power switch", "RS-232"):
                 assert words in reason, reason
@@ -845,8 +846,10 @@ async def check_the_meter_is_never_quarantined_or_wedged(
         # Switched off: absent, and absent again while it stays off.
         panel.switch_off(rig.sim)
         for _ in range(2):
-            with pytest.raises(Exception):  # noqa: B017 - it isn't there
+            with pytest.raises(TransportError, match="It's switched off or") as off:
                 await rig.query(panel.query)
+            notes = "\n".join(off.value.__notes__)
+            assert "check its RS-232 settings" in notes and "menu" not in notes
             assert rig.health is Health.ABSENT, rig.worker.state.health_reason
             assert rig.driver.busy_reasons(rig.worker.state) == []
         panel.switch_on(rig.sim)

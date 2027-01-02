@@ -310,7 +310,10 @@ class OwonOELTransport(Transport):
                 self._pending += rest
                 return line
         self._pending += reply
-        raise AmbiguousIO("read", self._command, "no LF by the deadline")
+        lost = AmbiguousIO("read", self._command, "no LF by the deadline")
+        lost.silent = not reply
+        lost.nobody = lost.silent and not self._introduced
+        raise lost
 
     def clear(self, deadline: float) -> None:
         if self._port is None:

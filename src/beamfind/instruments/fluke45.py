@@ -305,6 +305,7 @@ class Fluke45Family(Multimeter):
         "if a panel menu is open on the meter, close it. Else check that it's switched"
         " on and its USB-serial cable is in. The next call opens it again"
     )
+    if_it_is_on = "If it's on, check its RS-232 settings against the bench file."
     untested_sentence = (
         "Check the first readings carefully. Resistance, continuity and diode tests"
         " pass current through the circuit. Current measurement can open or close it."
@@ -1509,6 +1510,9 @@ class Fluke45Family(Multimeter):
                 f"{what} after {lost} lost its answer"
                 f" ({type(e).__name__}: {e}): {GONE_STEPS}"
             )
+            # With a panel menu open, it answers Ctrl-C (bench 2026-12-13).
+            gone.answered = step != "Ctrl-C"
+            gone.nobody = not gone.answered and getattr(e, "silent", False)
             # A meter held in remote that drops lines (a menu the user opened
             # after taking the panel back) counts as a takeover here too.
             with contextlib.suppress(Exception):
